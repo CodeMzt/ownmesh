@@ -2,4 +2,4 @@
 # tools/check_contracts.py, tools/check_repo.py). Install into a repository-local .venv.
 cryptography==46.0.3
 jsonschema==4.25.1
-PyYAML==6.0.3
+PyYAML==6.0.4
