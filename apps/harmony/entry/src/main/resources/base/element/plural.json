@@ -1,0 +1,30 @@
+{
+  "plural": [
+    {
+      "name": "bundle_expiresInMinutes",
+      "value": [
+        {
+          "quantity": "one",
+          "value": "Expires in %d minute"
+        },
+        {
+          "quantity": "other",
+          "value": "Expires in %d minutes"
+        }
+      ]
+    },
+    {
+      "name": "devices_count",
+      "value": [
+        {
+          "quantity": "one",
+          "value": "%d device"
+        },
+        {
+          "quantity": "other",
+          "value": "%d devices"
+        }
+      ]
+    }
+  ]
+}

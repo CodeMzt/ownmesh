@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <!-- Window-level theme only; all in-app colors/typography come from OwnMeshTheme (Compose). -->
+    <style name="Theme.OwnMesh" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:windowBackground">@color/om_canvas</item>
+        <item name="android:statusBarColor">@android:color/transparent</item>
+        <item name="android:navigationBarColor">@android:color/transparent</item>
+        <item name="android:windowLightStatusBar">true</item>
+    </style>
+</resources>

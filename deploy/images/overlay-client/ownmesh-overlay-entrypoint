@@ -1,0 +1,22 @@
+#!/bin/sh
+# Overlay client entrypoint hook.
+# Reads /run/secrets/overlay (control_url + runtime-injected one-time auth_key) and starts the pinned
+# Tailscale containerboot. The one-time auth key is injected at runtime by `meshctl egress join` /
+# overlay join and is never part of rendered non-secret configuration.
+set -eu
+DIR="/run/secrets/overlay"
+if [ -f "${DIR}/control_url" ]; then
+  export TS_CONTROL_URL="$(cat "${DIR}/control_url")"
+fi
+if [ -f "${DIR}/auth_key" ]; then
+  # containerboot consumes TS_AUTHKEY; the file is root/20003-readable 0400 and never logged.
+  export TS_AUTHKEY="$(cat "${DIR}/auth_key")"
+fi
+if [ -f "${DIR}/hostname" ]; then
+  export TS_HOSTNAME="$(cat "${DIR}/hostname")"
+fi
+if [ ! -x /usr/local/bin/containerboot ]; then
+  echo "ownmesh-overlay-entrypoint: /usr/local/bin/containerboot missing in pinned overlay client image" >&2
+  exit 70
+fi
+exec /usr/local/bin/containerboot

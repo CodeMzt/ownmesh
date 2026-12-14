@@ -1,0 +1,33 @@
+# OwnMesh optional guard - persistent Linux baseline loader.
+#
+# NOT enabled by default. The guard is opt-in: install the policy file under
+# /etc/ownmesh/guard-policy.json (root-owned, 0600), install the Python package under
+# /usr/local/lib/ownmesh/guards, then explicitly `systemctl enable --now ownmesh-guard`.
+# Reloading is idempotent: apply atomically replaces only table inet ownmesh_guard.
+#
+# UNTESTED on a systemd host in the development environment: verify on the target Linux
+# distribution before relying on boot persistence (see README verification status).
+[Unit]
+Description=OwnMesh optional egress guard (nftables baseline)
+Documentation=https://ownmesh.dev/docs/guides/guards
+After=network-pre.target local-fs.target
+Before=network.target
+ConditionPathExists=/etc/ownmesh/guard-policy.json
+
+[Service]
+Type=oneshot
+RemainAfterExit=yes
+ExecStart=/usr/bin/env python3 -m ownmesh_guards apply /etc/ownmesh/guard-policy.json --apply
+ExecStop=/usr/bin/env python3 -m ownmesh_guards cleanup /etc/ownmesh/guard-policy.json --apply
+# State/audit live under /var/lib/ownmesh/guards (admin-owned, 0700).
+Environment=OWNMESH_GUARDS_STATE_DIR=/var/lib/ownmesh/guards
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadWritePaths=/var/lib/ownmesh/guards
+CapabilityBoundingSet=CAP_NET_ADMIN
+AmbientCapabilities=CAP_NET_ADMIN
+
+[Install]
+WantedBy=multi-user.target

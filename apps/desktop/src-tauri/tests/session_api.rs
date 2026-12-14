@@ -1,0 +1,663 @@
+//! Admin session + allowlisted API proxy + inventory verification flows against a real
+//! in-process HTTP server.
+
+mod common;
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use common::*;
+use ownmesh_desktop_lib::core::{ApiRequest, TestHarness};
+use serde_json::{json, Value as JsonValue};
+
+const SESSION_COOKIE: &str = "sess_tok_1";
+const CSRF_TOKEN: &str = "csrf_tok_1";
+const GOOD_PASSWORD: &str = "correct horse battery staple";
+
+struct Sim {
+    now: Mutex<i64>,
+    inventory: Mutex<String>,
+    force_401: AtomicBool,
+    redirect: AtomicBool,
+    expected_origin: Mutex<String>,
+}
+
+impl Sim {
+    fn new(inventory: String) -> Arc<Self> {
+        Arc::new(Sim {
+            now: Mutex::new(now_s()),
+            inventory: Mutex::new(inventory),
+            force_401: AtomicBool::new(false),
+            redirect: AtomicBool::new(false),
+            expected_origin: Mutex::new(String::new()),
+        })
+    }
+    fn set_origin(&self, origin: &str) {
+        *self.expected_origin.lock().unwrap() = origin.to_string();
+    }
+}
+
+fn authed(req: &TestRequest, sim: &Sim) -> bool {
+    let cookie_ok = req
+        .header("cookie")
+        .map(|c| c.contains(&format!("mesh_admin_session={SESSION_COOKIE}")))
+        .unwrap_or(false);
+    let csrf_ok = req.header("x-csrf-token") == Some(CSRF_TOKEN);
+    let origin_ok = req.header("origin") == Some(sim.expected_origin.lock().unwrap().as_str());
+    let ct_ok = req
+        .header("content-type")
+        .map(|c| c.starts_with("application/json"))
+        .unwrap_or(false);
+    cookie_ok && csrf_ok && origin_ok && ct_ok
+}
+
+fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send + Sync + 'static {
+    move |req| {
+        let now = *sim.now.lock().unwrap();
+        match (req.method.as_str(), req.path.as_str()) {
+            ("POST", "/api/v1/session") => {
+                let body = req.json_body().unwrap_or(JsonValue::Null);
+                let password = body["password"].as_str().unwrap_or("");
+                if password == "rate-limit" {
+                    return TestResponse::problem(429, "rate_limited", true, Some(30));
+                }
+                let ok = password == GOOD_PASSWORD
+                    && body["code"].as_str() == Some("123456")
+                    && req.header("origin") == Some(sim.expected_origin.lock().unwrap().as_str());
+                if !ok {
+                    return TestResponse::problem(401, "invalid_credentials", false, None);
+                }
+                TestResponse::json(
+                    200,
+                    json!({
+                        "authenticated": true,
+                        "csrf": CSRF_TOKEN,
+                        "device": { "id": DEVICE_ID, "name": DEVICE_NAME },
+                        "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
+                        "fresh": true,
+                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300)
+                    }),
+                )
+                .with_header(
+                    "Set-Cookie",
+                    &format!("mesh_admin_session={SESSION_COOKIE}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800"),
+                )
+            }
+            ("POST", "/api/v1/session/step-up") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                let body = req.json_body().unwrap_or(JsonValue::Null);
+                let password = body["password"].as_str().unwrap_or("");
+                if password == "rate-limit" {
+                    return TestResponse::problem(429, "rate_limited", true, Some(30));
+                }
+                if password != GOOD_PASSWORD {
+                    return TestResponse::problem(403, "step_up_failed", false, None);
+                }
+                TestResponse::json(
+                    200,
+                    json!({
+                        "fresh": true,
+                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300)
+                    }),
+                )
+            }
+            ("DELETE", "/api/v1/session") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                TestResponse::empty(204)
+            }
+            ("GET", "/api/v1/session") => TestResponse::json(
+                200,
+                json!({
+                    "authenticated": true,
+                    "csrf": CSRF_TOKEN,
+                    "fresh": false,
+                    "fresh_until": null
+                }),
+            ),
+            ("GET", "/api/v1/inventory") => {
+                if sim.force_401.load(Ordering::SeqCst) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                let cookie_ok = req
+                    .header("cookie")
+                    .map(|c| c.contains(&format!("mesh_admin_session={SESSION_COOKIE}")))
+                    .unwrap_or(false);
+                if !cookie_ok {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                TestResponse {
+                    status: 200,
+                    headers: vec![("Content-Type".into(), "application/json".into())],
+                    body: sim.inventory.lock().unwrap().as_bytes().to_vec(),
+                }
+            }
+            ("GET", "/api/v1/overview") => {
+                if sim.redirect.load(Ordering::SeqCst) {
+                    return TestResponse {
+                        status: 302,
+                        headers: vec![("Location".into(), "https://evil.example/steal".into())],
+                        body: Vec::new(),
+                    };
+                }
+                if sim.force_401.load(Ordering::SeqCst) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                TestResponse::json(200, json!({ "collected_at": "2026-01-01T00:05:00Z", "services": [] }))
+            }
+            ("POST", "/api/v1/devices/dev_work_pc/actions") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                if req.header("idempotency-key").is_none() {
+                    return TestResponse::problem(400, "invalid_request", false, None);
+                }
+                let body = req.json_body().unwrap_or(JsonValue::Null);
+                match body["action"].as_str().unwrap_or("") {
+                    "recheck" => TestResponse::json(200, json!({ "ok": true, "action": "recheck" })),
+                    "revoke" => TestResponse::problem(403, "fresh_login_required", false, None),
+                    "disable" => TestResponse::problem(403, "step_up_failed", false, None),
+                    "enable" => TestResponse::problem(429, "rate_limited", true, Some(12)),
+                    _ => TestResponse::problem(400, "invalid_request", false, None),
+                }
+            }
+            _ => TestResponse::problem(404, "not_found", false, None),
+        }
+    }
+}
+
+async fn setup(
+    dir: &tempfile::TempDir,
+) -> (
+    TestHarness,
+    Arc<Sim>,
+    TestServer,
+    TestServer,
+    TestServer,
+    String,
+) {
+    let inventory = InventorySpec::base("SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=").envelope();
+    let sim = Sim::new(inventory);
+    let admin = TestServer::start(admin_handler(sim.clone())).await;
+    sim.set_origin(&admin.origin);
+    let portal = TestServer::start(|_| TestResponse::problem(404, "not_found", false, None)).await;
+    let internal = TestServer::start(|_| TestResponse::problem(404, "not_found", false, None)).await;
+    let bundle = build_bundle(
+        &admin.origin,
+        &portal.origin,
+        &internal.origin,
+        DEVICE_ID,
+        DEVICE_NAME,
+        "target",
+    );
+    let harness = TestHarness::new(
+        dir.path().to_path_buf(),
+        now_s(),
+        SIGNER_SEED,
+        TEST_PASSPHRASE,
+        true,
+        None,
+    );
+    harness
+        .core
+        .bundle_apply_trust(&bundle, true, None, false)
+        .await
+        .unwrap();
+    let locator = locator_for(&bundle);
+    (harness, sim, admin, portal, internal, locator)
+}
+
+#[tokio::test]
+async fn login_step_up_preserves_session_and_only_401_clears_it() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+
+    // Unauthenticated state.
+    let state = core.session_state();
+    assert!(!state.session.authenticated);
+    let err = core.inventory_fetch_verified().await.unwrap_err();
+    assert_eq!(err.code, "SESSION_INVALID");
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices/dev_work_pc/actions".into(),
+            body: Some(json!({ "action": "recheck" })),
+            idempotency_key: Some("idem-key-0001".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 401);
+    assert_eq!(outcome.problem.unwrap().code, "session_invalid");
+    assert!(!outcome.session_expired, "no session existed to expire");
+
+    // Wrong password: structured 401 outcome, no session.
+    let outcome = core.auth_login("wrong-pass", Some("123456")).await.unwrap();
+    assert_eq!(outcome.status, 401);
+    assert!(!outcome.ok);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "invalid_credentials");
+    assert!(!core.session_state().session.authenticated);
+
+    // Correct password + TOTP.
+    let outcome = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    let body = outcome.body.as_ref().unwrap();
+    assert_eq!(body["fresh"], true);
+    assert!(body.get("csrf").is_none(), "csrf must never be returned to the WebView");
+    assert!(!serde_json::to_string(&outcome).unwrap().contains(CSRF_TOKEN));
+    let login_req = admin.last_request().unwrap();
+    assert_eq!(login_req.method, "POST");
+    assert_eq!(login_req.path, "/api/v1/session");
+    assert_eq!(login_req.header("origin"), Some(admin.origin.as_str()));
+    assert!(login_req.header("cookie").is_none());
+
+    let state = core.session_state().session;
+    assert!(state.authenticated);
+    assert!(state.fresh);
+    assert_eq!(state.auth_method.as_deref(), Some("password"));
+    assert_eq!(
+        state.fresh_until.as_deref(),
+        Some(ownmesh_trust::encoding::format_timestamp(now_s() + 300).as_str())
+    );
+
+    // GET /api/v1/session through the proxy strips csrf from the body.
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/session".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    assert!(outcome.body.as_ref().unwrap().get("csrf").is_none());
+
+    // --- API allowlist and input validation (never reach the server) ---
+    let before = admin.request_count();
+    let bad_requests: Vec<(ApiRequest, &str)> = vec![
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/inventory".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/bootstrap/0123456789abcdef0123456789abcdef".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "https://evil.example/api/v1/overview".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/overview?x=1".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/devices/..%2f..%2fetc".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/devices/../../etc".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "TRACE".into(), path: "/api/v1/overview".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/overview".into(), body: Some(json!({})), idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({})), idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({"action": "pwn"})), idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({"action": "recheck"})), idempotency_key: Some("short".into()) },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: "/api/v1/overview".into(), body: None, idempotency_key: Some("idem-key-0001".into()) },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({"action": "recheck", "pad": "x".repeat(70 * 1024)})), idempotency_key: Some("idem-key-0002".into()) },
+            "INPUT_TOO_LARGE",
+        ),
+    ];
+    for (req, code) in bad_requests {
+        let err = core.api_request(req).await.unwrap_err();
+        assert_eq!(err.code, code, "request should be rejected locally: {err:?}");
+    }
+    assert_eq!(admin.request_count(), before, "rejected requests must never reach the network");
+
+    // --- authenticated write: Rust injects cookie, CSRF, Origin, Content-Type ---
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices/dev_work_pc/actions".into(),
+            body: Some(json!({ "action": "recheck" })),
+            idempotency_key: Some("idem-key-0001".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    assert_eq!(outcome.body.as_ref().unwrap()["action"], "recheck");
+    let req = admin.last_request().unwrap();
+    assert_eq!(
+        req.header("cookie"),
+        Some(format!("mesh_admin_session={SESSION_COOKIE}").as_str())
+    );
+    assert_eq!(req.header("x-csrf-token"), Some(CSRF_TOKEN));
+    assert_eq!(req.header("origin"), Some(admin.origin.as_str()));
+    assert_eq!(req.header("idempotency-key"), Some("idem-key-0001"));
+    assert_eq!(req.json_body().unwrap()["action"], "recheck");
+
+    // 403 fresh_login_required is passed through unchanged; session stays intact.
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices/dev_work_pc/actions".into(),
+            body: Some(json!({ "action": "revoke" })),
+            idempotency_key: Some("idem-key-0003".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 403);
+    assert!(!outcome.ok);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "fresh_login_required");
+    assert!(!outcome.session_expired);
+    assert!(core.session_state().session.authenticated);
+
+    // --- step-up: failure and rate limit stay dialog-local and preserve the session ---
+    let outcome = core.auth_step_up("wrong-pass", None).await.unwrap();
+    assert_eq!(outcome.status, 403);
+    assert!(!outcome.ok);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "step_up_failed");
+    assert!(!outcome.session_expired);
+    let state = core.session_state().session;
+    assert!(state.authenticated, "step_up failure must not log out");
+    assert!(state.fresh);
+    assert_eq!(
+        state.fresh_until.as_deref(),
+        Some(ownmesh_trust::encoding::format_timestamp(now_s() + 300).as_str())
+    );
+    let req = admin.last_request().unwrap();
+    assert_eq!(req.path, "/api/v1/session/step-up");
+    assert_eq!(req.header("x-csrf-token"), Some(CSRF_TOKEN));
+    assert!(req.header("cookie").is_some());
+    // Session still works after failed step-up.
+    assert!(core.session_state().session.authenticated);
+
+    let outcome = core.auth_step_up("rate-limit", None).await.unwrap();
+    assert_eq!(outcome.status, 429);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "rate_limited");
+    assert_eq!(outcome.problem.as_ref().unwrap().retry_after_s, Some(30));
+    assert!(!outcome.session_expired);
+    assert!(core.session_state().session.authenticated);
+
+    // Fresh expires on the client clock; successful step-up extends fresh_until and keeps
+    // the same session/cookie/CSRF.
+    harness.clock.advance(400);
+    assert!(core.session_state().session.authenticated);
+    assert!(!core.session_state().session.fresh);
+    *sim.now.lock().unwrap() = now_s() + 400;
+    let outcome = core.auth_step_up(GOOD_PASSWORD, None).await.unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    assert!(core.session_state().session.authenticated);
+    assert!(core.session_state().session.fresh);
+    assert_eq!(
+        core.session_state().session.fresh_until.as_deref(),
+        Some(ownmesh_trust::encoding::format_timestamp(now_s() + 700).as_str())
+    );
+    let req = admin.last_request().unwrap();
+    assert_eq!(
+        req.header("cookie"),
+        Some(format!("mesh_admin_session={SESSION_COOKIE}").as_str()),
+        "cookie must be preserved across step-up"
+    );
+
+    // --- only 401 session_invalid clears the Rust session ---
+    sim.force_401.store(true, Ordering::SeqCst);
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/overview".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 401);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "session_invalid");
+    assert!(outcome.session_expired);
+    assert!(!core.session_state().session.authenticated);
+    assert!(core.session_state().session.fresh_until.is_none());
+
+    // --- re-login, then redirects are never followed ---
+    sim.force_401.store(false, Ordering::SeqCst);
+    let outcome = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert!(outcome.ok);
+    sim.redirect.store(true, Ordering::SeqCst);
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/overview".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 302);
+    assert!(!outcome.ok);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "unexpected_redirect");
+    sim.redirect.store(false, Ordering::SeqCst);
+
+    // --- logout: server DELETE with cookie/CSRF/Origin, then local clear ---
+    let logout = core.auth_logout().await.unwrap();
+    assert!(logout.local_cleared);
+    assert_eq!(logout.server_status, Some(204));
+    assert!(!core.session_state().session.authenticated);
+    let req = admin.last_request().unwrap();
+    assert_eq!(req.method, "DELETE");
+    assert_eq!(req.path, "/api/v1/session");
+    assert_eq!(req.header("x-csrf-token"), Some(CSRF_TOKEN));
+    // Logout is idempotent locally even when already signed out.
+    let again = core.auth_logout().await.unwrap();
+    assert!(again.local_cleared);
+    assert_eq!(again.server_status, None);
+}
+
+#[tokio::test]
+async fn inventory_fetch_verify_fail_closed_and_prepare() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+    let spec = InventorySpec::base("SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=");
+
+    // No verified inventory yet.
+    let err = core.remote_prepare(TARGET_ID, "control").unwrap_err();
+    assert_eq!(err.code, "INVENTORY_REQUIRED");
+
+    let login = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert!(login.ok);
+
+    // --- fetch + verify against persisted trust state ---
+    let view = core.inventory_fetch_verified().await.unwrap();
+    assert!(view.verified);
+    assert_eq!(view.revision, 1);
+    assert_eq!(view.sequence, 1);
+    assert_eq!(view.subject_device_id, DEVICE_ID);
+    assert_eq!(view.authenticated_kids, vec!["ta_k0".to_string()]);
+    assert!(!view.targets.is_empty());
+    let target = &view.targets[0];
+    assert_eq!(target.target_id, TARGET_ID);
+    assert_eq!(target.name, TARGET_NAME);
+    assert_eq!(target.addresses, vec!["127.0.0.1".to_string()]);
+    assert_eq!(target.grant.remote, "control");
+    assert_eq!(target.grant.files, "read");
+    assert!(target.grant.clipboard);
+    assert_eq!(target.certificate.revision, 1);
+    assert_eq!(target.certificate.certificate_id.len(), 32);
+    assert_eq!(target.certificate.ssh_host_fingerprint, spec.host_fingerprint);
+    assert!(target.certificate_valid_now);
+    assert!(!target.revoked);
+    assert!(view.sessions_ended.is_empty());
+    let req = admin.last_request().unwrap();
+    assert_eq!(req.method, "GET");
+    assert_eq!(req.path, "/api/v1/inventory");
+
+    // Atomically persisted high-water mark.
+    let instance_json: JsonValue =
+        serde_json::from_str(&std::fs::read_to_string(dir.path().join("instance.json")).unwrap()).unwrap();
+    assert_eq!(instance_json["trust_state"]["highest_sequence"], 1);
+    assert_eq!(instance_json["trust_state"]["highest_revision"], 1);
+
+    // --- remote.prepare: grant-driven effective mode ---
+    let prep = core.remote_prepare(TARGET_ID, "view").unwrap();
+    assert_eq!(prep.mode, "view");
+    assert_eq!(prep.effective_mode, "view");
+    assert!(!prep.control_allowed);
+    assert!(!prep.clipboard_allowed, "view-only sessions never get clipboard");
+    assert_eq!(prep.host, "127.0.0.1");
+    assert_eq!(prep.certificate_revision, 1);
+    let prep = core.remote_prepare(TARGET_ID, "control").unwrap();
+    assert!(prep.control_allowed);
+    assert!(prep.clipboard_allowed);
+    assert_eq!(prep.inventory_expires, "2026-01-02T00:00:00Z");
+    let err = core.remote_prepare("dev_missing", "control").unwrap_err();
+    assert_eq!(err.code, "GRANT_DENIED");
+    assert_eq!(err.details.as_ref().unwrap()["reason"], "target_not_in_inventory");
+    let err = core.remote_prepare(TARGET_ID, "admin").unwrap_err();
+    assert_eq!(err.code, "INVALID_INPUT");
+
+    // Identical replay is idempotent and does not end sessions.
+    let replay = core.inventory_verify(&spec.envelope()).await.unwrap();
+    assert_eq!(replay.sequence, 1);
+    assert!(replay.sessions_ended.is_empty());
+
+    // --- expired inventory: rejected, not advanced, no fail-closed latch ---
+    let mut expired_spec = spec.clone();
+    expired_spec.sequence = 2;
+    expired_spec.expires = now_s() - 5;
+    let err = core.inventory_verify(&expired_spec.envelope()).await.unwrap_err();
+    assert_eq!(err.code, "POLICY_INVALID");
+    assert_eq!(err.details.as_ref().unwrap()["reason"], "inventory_expired");
+    assert_eq!(err.details.as_ref().unwrap()["fail_closed"], false);
+    assert!(core.trust_status().fail_closed.is_none());
+
+    // --- subject binding ---
+    let mut wrong_subject = spec.clone();
+    wrong_subject.subject = "dev_other".into();
+    wrong_subject.sequence = 2;
+    wrong_subject.revision = 2;
+    let err = core.inventory_verify(&wrong_subject.envelope()).await.unwrap_err();
+    assert_eq!(err.code, "TRUST_ANCHOR_MISMATCH");
+    assert_eq!(
+        core.instance_current().verified_inventory.unwrap().sequence,
+        1,
+        "rejected inventory must not advance state"
+    );
+
+    // --- unpinned/wrong signature -> fail closed, sessions blocked, latch until reset ---
+    let mut forged = spec.clone();
+    forged.sequence = 2;
+    forged.revision = 2;
+    forged.signer_seed = OTHER_SEED;
+    forged.signer_kid = "ta_k0".into();
+    let err = core.inventory_verify(&forged.envelope()).await.unwrap_err();
+    assert_eq!(err.code, "TRUST_KEY_UNKNOWN");
+    assert_eq!(err.details.as_ref().unwrap()["fail_closed"], true);
+    assert_eq!(err.details.as_ref().unwrap()["reason"], "signature_verification_failed");
+    let status = core.trust_status();
+    assert!(status.fail_closed.is_some());
+    assert!(status.verified_inventory.is_none(), "verified snapshot cleared on fail-closed");
+    let err = core.inventory_fetch_verified().await.unwrap_err();
+    assert_eq!(err.code, "TRUST_FAIL_CLOSED");
+    let err = core.remote_prepare(TARGET_ID, "control").unwrap_err();
+    assert_eq!(err.code, "TRUST_FAIL_CLOSED");
+    let err = core.trust_reset(false).await.unwrap_err();
+    assert_eq!(err.code, "CONFIRMATION_REQUIRED");
+    let reset = core.trust_reset(true).await.unwrap();
+    assert!(reset.fail_closed_cleared);
+    assert!(core.trust_status().fail_closed.is_none());
+
+    // State was preserved across the failed verification (high-water mark still 1).
+    let replay = core.inventory_verify(&spec.envelope()).await.unwrap();
+    assert_eq!(replay.sequence, 1);
+
+    // --- rollback triggers fail closed -----------------------------------------------------------------
+    // First advance the high-water mark with an expiry-only refresh (same content, seq 4).
+    let mut advance = spec.clone();
+    advance.sequence = 4;
+    advance.issued_at = now_s();
+    advance.expires = now_s() + 86_400;
+    let advanced = core.inventory_verify(&advance.envelope()).await.unwrap();
+    assert_eq!(advanced.sequence, 4);
+    assert_eq!(advanced.revision, 1);
+
+    let mut rollback = spec.clone();
+    rollback.revision = 2;
+    rollback.sequence = 2;
+    rollback.grant_remote = "view".into();
+    rollback.grant_clipboard = false;
+    let rollback_err = core.inventory_verify(&rollback.envelope()).await.unwrap_err();
+    assert_eq!(rollback_err.code, "TRUST_ROLLBACK", "err={rollback_err:?}");
+    let err = rollback_err;
+    assert_eq!(err.details.as_ref().unwrap()["fail_closed"], true);
+    let reset = core.trust_reset(true).await.unwrap();
+    assert!(reset.fail_closed_cleared);
+    assert!(core.inventory_verify(&advance.envelope()).await.is_ok());
+
+    // --- grant downgrade / target revocation reflected in remote.prepare ---
+    let mut downgraded = spec.clone();
+    downgraded.revision = 2;
+    downgraded.sequence = 5;
+    downgraded.grant_remote = "view".into();
+    downgraded.grant_clipboard = false;
+    let view2 = core.inventory_verify(&downgraded.envelope()).await.unwrap();
+    assert_eq!(view2.sequence, 5);
+    let prep = core.remote_prepare(TARGET_ID, "control").unwrap_err();
+    assert_eq!(prep.code, "GRANT_DENIED");
+    assert_eq!(prep.details.as_ref().unwrap()["reason"], "remote_access_denied");
+    assert!(core.remote_prepare(TARGET_ID, "view").is_ok());
+
+    let mut revoked = downgraded.clone();
+    revoked.revision = 3;
+    revoked.sequence = 6;
+    revoked.revoked = vec![TARGET_ID.to_string()];
+    let view3 = core.inventory_verify(&revoked.envelope()).await.unwrap();
+    assert!(view3.targets[0].revoked);
+    let prep = core.remote_prepare(TARGET_ID, "view").unwrap_err();
+    assert_eq!(prep.code, "GRANT_DENIED");
+    assert_eq!(prep.details.as_ref().unwrap()["reason"], "target_revoked");
+
+    // --- HTTP fetch error propagation on 401 clears the session -------------
+    sim.force_401.store(true, Ordering::SeqCst);
+    let err = core.inventory_fetch_verified().await.unwrap_err();
+    assert_eq!(err.code, "SESSION_INVALID");
+    assert_eq!(err.details.as_ref().unwrap()["session_expired"], true);
+    assert!(!core.session_state().session.authenticated);
+
+    // Malformed inventory supplied directly is rejected as an invalid document.
+    let err = core.inventory_verify("{not-json").await.unwrap_err();
+    assert!(err.code == "INVALID_DOCUMENT" || err.code == "INVALID_INPUT");
+    let huge = "x".repeat(600 * 1024);
+    let err = core.inventory_verify(&huge).await.unwrap_err();
+    assert_eq!(err.code, "INPUT_TOO_LARGE");
+}

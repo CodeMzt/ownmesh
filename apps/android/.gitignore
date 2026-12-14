@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Android / Gradle local state — never commit build outputs, caches, or local machine paths.
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+.idea/
+.kotlin/
+captures/
+.externalNativeBuild/
+.cxx/
+*.jks
+*.keystore
+apps/android/app/release/
+*.apk
+*.aab
+*.ap_
+*.dex
+.DS_Store
+Thumbs.db

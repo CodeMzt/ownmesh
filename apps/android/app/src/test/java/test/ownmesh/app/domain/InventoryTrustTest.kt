@@ -1,0 +1,411 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package test.ownmesh.app.domain
+
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.security.KeyPairGenerator
+import java.security.Signature
+import java.time.Instant
+
+/** Signed inventory trust state machine tests using real Ed25519 keys generated in-test. */
+class InventoryTrustTest {
+    private val now = Instant.parse("2026-01-01T00:00:00Z")
+    private val subject = "dev_client_1"
+
+    private class TestKey(val kid: String) {
+        private val keyPair = KeyPairGenerator.getInstance("Ed25519").generateKeyPair()
+        private val rawPublic: ByteArray = keyPair.public.encoded.takeLast(32).toByteArray()
+        val publicB64: String = Base64Url.encodeNoPad(rawPublic)
+
+        fun signB64(message: String): String {
+            val signer = Signature.getInstance("Ed25519")
+            signer.initSign(keyPair.private)
+            signer.update(message.toByteArray(Charsets.UTF_8))
+            return Base64Url.encodeNoPad(signer.sign())
+        }
+    }
+
+    private val k0 = TestKey("k0")
+    private val k1 = TestKey("k1")
+    private val k2 = TestKey("k2")
+    private val hostKey = TestKey("hp0")
+    private val ticketKey = TestKey("pt0")
+
+    private fun authorityKeyJson(key: TestKey, status: KeyStatus): JsonObject = buildJsonObject {
+        put("kid", key.kid)
+        put("purpose", "target-authority")
+        put("public_key", key.publicB64)
+        put("not_before", "2025-01-01T00:00:00Z")
+        put("not_after", "2030-01-01T00:00:00Z")
+        put("status", status.wire)
+    }
+
+    private fun envelopeKeyJson(key: TestKey, purpose: String): JsonObject = buildJsonObject {
+        put("kid", key.kid)
+        put("purpose", purpose)
+        put("public_key", key.publicB64)
+        put("not_before", "2025-01-01T00:00:00Z")
+        put("not_after", "2030-01-01T00:00:00Z")
+    }
+
+    private fun targetJson(
+        targetId: String = "dev_target",
+        certKey: TestKey = k0,
+        certKid: String = certKey.kid,
+        certRevision: Long = 1,
+        remote: String = "control",
+        files: String = "read",
+        clipboard: Boolean = true,
+        name: String = "workstation",
+    ): JsonObject {
+        val doc = buildJsonObject {
+            put("v", 1)
+            put("target_id", targetId)
+            put("addresses", buildJsonArray { add("100.64.0.20") })
+            put("transport", "linux-ssh")
+            put("ssh_host_fingerprint", "SHA256:target-fingerprint")
+            put("not_before", "2025-06-01T00:00:00Z")
+            put("not_after", "2026-06-01T00:00:00Z")
+            put("revision", certRevision)
+            put("certificate_id", "0123456789abcdef0123456789abcdef")
+        }
+        val certSig = certKey.signB64(InventoryTrust.CERTIFICATE_PREFIX + CanonicalJson.encode(doc))
+        return buildJsonObject {
+            put("target_id", targetId)
+            put("name", name)
+            put("addresses", buildJsonArray { add("100.64.0.20") })
+            put("transport", "linux-ssh")
+            put("ssh_host_fingerprint", "SHA256:target-fingerprint")
+            put("certificate", buildJsonObject {
+                put("document", doc)
+                put("signature", certSig)
+                put("kid", certKid)
+            })
+            put("grant", buildJsonObject {
+                put("remote", remote)
+                put("files", files)
+                put("clipboard", clipboard)
+            })
+        }
+    }
+
+    private fun envelope(
+        keys: List<JsonObject>,
+        signers: List<TestKey>,
+        targets: List<JsonObject> = listOf(targetJson()),
+        sequence: Long = 1,
+        revision: Long = 1,
+        issuedAt: String = "2026-01-01T00:00:00Z",
+        expires: String = "2026-01-01T00:20:00Z",
+        subjectId: String = subject,
+        revoked: List<String> = emptyList(),
+        hostKeys: List<JsonObject> = listOf(envelopeKeyJson(hostKey, "host-policy")),
+        ticketKeys: List<JsonObject> = listOf(envelopeKeyJson(ticketKey, "password-ticket")),
+        signerKids: List<String>? = null,
+    ): String {
+        val payload = buildJsonObject {
+            put("v", 1)
+            put("sequence", sequence)
+            put("revision", revision)
+            put("issued_at", issuedAt)
+            put("expires", expires)
+            put("subject_device_id", subjectId)
+            put("targets", buildJsonArray { targets.forEach { add(it) } })
+            put("revoked_targets", buildJsonArray { revoked.forEach { add(it) } })
+            put("authority_keys", buildJsonArray { keys.forEach { add(it) } })
+            put("host_policy_keys", buildJsonArray { hostKeys.forEach { add(it) } })
+            put("password_ticket_keys", buildJsonArray { ticketKeys.forEach { add(it) } })
+        }
+        val message = InventoryTrust.SIGNING_PREFIX + CanonicalJson.encode(payload)
+        val kids = signerKids ?: signers.map { it.kid }
+        val signatures = buildJsonArray {
+            signers.forEachIndexed { index, key ->
+                add(buildJsonObject {
+                    put("kid", kids[index])
+                    put("signature", key.signB64(message))
+                })
+            }
+        }
+        return buildJsonObject {
+            put("payload", payload)
+            put("signatures", signatures)
+        }.toString()
+    }
+
+    private fun trustedKey(key: TestKey, status: KeyStatus, addedRevision: Long = 1) = TrustedAuthorityKey(
+        kid = key.kid,
+        purpose = "target-authority",
+        publicKey = key.publicB64,
+        notBefore = Instant.parse("2025-01-01T00:00:00Z"),
+        notAfter = Instant.parse("2030-01-01T00:00:00Z"),
+        status = status,
+        addedRevision = addedRevision,
+    )
+
+    private fun prior(vararg keys: TrustedAuthorityKey, targets: Map<String, TrustedTarget> = emptyMap()): InventoryTrustState =
+        InventoryTrustState(subjectDeviceId = subject, keys = keys.associateBy { it.kid }, targets = targets)
+
+    private fun assertRejected(code: String, result: InventoryVerification) {
+        assertEquals("expected $code but got $result", InventoryVerification.Rejected(code), result)
+    }
+
+    private fun verified(result: InventoryVerification): InventoryVerification.Verified {
+        assertTrue("expected Verified but got $result", result is InventoryVerification.Verified)
+        return result as InventoryVerification.Verified
+    }
+
+    private fun seedK0(): InventoryTrustState = prior(trustedKey(k0, KeyStatus.ACTIVE))
+
+    @Test
+    fun initialIssuanceVerifiesSignatureGrantAndContentDigest() {
+        val text = envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE)), listOf(k0))
+        val result = verified(InventoryTrust.evaluate(text, seedK0(), subject, now))
+        assertEquals(1L, result.newState.highestSequence)
+        assertEquals(1L, result.newState.highestRevision)
+        val target = result.newState.targets.getValue("dev_target")
+        assertEquals("100.64.0.20", target.addresses.single())
+        assertEquals("linux-ssh", target.transport)
+        assertEquals("SHA256:target-fingerprint", target.sshHostFingerprint)
+        assertEquals(AccessGrant(RemoteAccess.CONTROL, FilesAccess.READ, clipboard = true), target.grant)
+        assertEquals(1L, target.certificateRevision)
+        assertEquals("0123456789abcdef0123456789abcdef", target.certificateId)
+        assertEquals(AccessGrant(RemoteAccess.CONTROL, FilesAccess.READ, true), target.grant)
+        assertTrue(result.newState.contentDigest!!.length == 64)
+        assertEquals("\"rev-1-seq-1\"", InventoryTrust.etag(1, 1))
+        // Stored target binding is what the remote/files screens will authorize against.
+        val binding = TargetBinding("dev_target", target.name, target.addresses, target.transport, target.sshHostFingerprint, target.certificateRevision, target.certificateId, target.grant)
+        assertTrue(PermissionPolicy.relevantChange(null, binding))
+    }
+
+    @Test
+    fun signaturesFromUnknownKeysOrWrongKeyDoNotAuthenticate() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        assertRejected("inventory_no_pretrusted_signature", InventoryTrust.evaluate(envelope(keys, listOf(k1)), seedK0(), subject, now))
+        // Signature claims kid k0 but was produced by k1.
+        assertRejected(
+            "inventory_no_pretrusted_signature",
+            InventoryTrust.evaluate(envelope(keys, listOf(k1), signerKids = listOf("k0")), seedK0(), subject, now),
+        )
+        // Empty trust state (before onboarding trust is established) never authenticates.
+        assertRejected("inventory_no_pretrusted_signature", InventoryTrust.evaluate(envelope(keys, listOf(k0)), InventoryTrustState(), subject, now))
+    }
+
+    @Test
+    fun subjectClockAndWindowRulesFailClosed() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        assertRejected("inventory_subject_mismatch", InventoryTrust.evaluate(envelope(keys, listOf(k0), subjectId = "other"), seedK0(), subject, now))
+        assertRejected("inventory_expired", InventoryTrust.evaluate(envelope(keys, listOf(k0)), seedK0(), subject, Instant.parse("2026-01-01T00:20:00Z")))
+        assertRejected("inventory_issued_in_future", InventoryTrust.evaluate(envelope(keys, listOf(k0)), seedK0(), subject, Instant.parse("2025-12-31T23:50:00Z")))
+        assertRejected(
+            "inventory_window_invalid",
+            InventoryTrust.evaluate(envelope(keys, listOf(k0), expires = "2026-01-01T00:30:00Z"), seedK0(), subject, now),
+        )
+        assertRejected(
+            "inventory_unknown_field",
+            InventoryTrust.evaluate(envelope(keys, listOf(k0)).replace("\"payload\"", "\"unknown\":1,\"payload\""), seedK0(), subject, now),
+        )
+    }
+
+    @Test
+    fun expiryOnlyRefreshKeepsDigestAndHigherRevisionRequiresHigherSequence() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        val first = envelope(keys, listOf(k0), sequence = 1, revision = 1)
+        val s1 = verified(InventoryTrust.evaluate(first, seedK0(), subject, now)).newState
+
+        // Idempotent replay of identical bytes is accepted without change.
+        val replay = verified(InventoryTrust.evaluate(first, s1, subject, now))
+        assertFalse(replay.relevantChange)
+        assertEquals(1L, replay.newState.highestSequence)
+
+        // Equal sequence with different signed bytes is equivocation.
+        assertRejected("inventory_equivocation", InventoryTrust.evaluate(envelope(keys, listOf(k0), sequence = 1, revision = 1, issuedAt = "2026-01-01T00:00:01Z"), s1, subject, now))
+
+        // Expiry-only refresh: higher sequence, same revision/content digest.
+        val refreshed = verified(InventoryTrust.evaluate(envelope(keys, listOf(k0), sequence = 2, revision = 1, issuedAt = "2026-01-01T00:01:00Z", expires = "2026-01-01T00:20:00Z"), s1, subject, now)).newState
+        assertEquals(2L, refreshed.highestSequence)
+        assertEquals(1L, refreshed.highestRevision)
+        assertEquals(s1.contentDigest, refreshed.contentDigest)
+
+        // Higher revision with same sequence is rejected.
+        assertRejected("inventory_revision_sequence_invalid", InventoryTrust.evaluate(envelope(keys, listOf(k0), targets = listOf(targetJson(name = "renamed")), sequence = 2, revision = 2), refreshed, subject, now))
+        // Higher revision + higher sequence but different content at equal revision is a digest conflict.
+        assertRejected("inventory_digest_conflict", InventoryTrust.evaluate(envelope(keys, listOf(k0), targets = listOf(targetJson(name = "renamed")), sequence = 3, revision = 1), refreshed, subject, now))
+        // Lower sequence is a rollback.
+        assertRejected("inventory_sequence_rollback", InventoryTrust.evaluate(first, refreshed, subject, now))
+        // Higher revision + higher sequence with consistent content (same revision keeps digest).
+        val s3 = verified(InventoryTrust.evaluate(envelope(keys, listOf(k0), targets = listOf(targetJson(certRevision = 2)), sequence = 3, revision = 2), refreshed, subject, now)).newState
+        assertEquals(2L, s3.highestRevision)
+        assertEquals(2L, s3.targets.getValue("dev_target").certificateRevision)
+        // Certificate revision rollback under a newer inventory is rejected.
+        assertRejected("inventory_certificate_rollback", InventoryTrust.evaluate(envelope(keys, listOf(k0), targets = listOf(targetJson(certRevision = 1)), sequence = 4, revision = 3), s3, subject, now))
+    }
+
+    @Test
+    fun authenticatedCatchUpIntroducesSuccessorAndRequiresMandatoryDualSigning() {
+        val s1 = verified(InventoryTrust.evaluate(envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE)), listOf(k0)), seedK0(), subject, now)).newState
+
+        // K1 is announced as next by K0 only; next never signs inventory.
+        val announced = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), authorityKeyJson(k1, KeyStatus.NEXT)), listOf(k0), sequence = 2, revision = 2),
+            s1, subject, now,
+        )).newState
+        assertEquals(KeyStatus.NEXT, announced.keys.getValue("k1").status)
+        assertRejected("inventory_no_pretrusted_signature", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), authorityKeyJson(k1, KeyStatus.NEXT)), listOf(k1), sequence = 3, revision = 3),
+            announced, subject, now,
+        ))
+
+        // Overlap: K1 becomes active, certificates are reissued under K1. Both active keys must sign.
+        val overlapKeys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), authorityKeyJson(k1, KeyStatus.ACTIVE))
+        val overlapTargets = listOf(targetJson(certKey = k1))
+        assertRejected("inventory_missing_mandatory_signature", InventoryTrust.evaluate(
+            envelope(overlapKeys, listOf(k0), targets = overlapTargets, sequence = 3, revision = 3),
+            announced, subject, now,
+        ))
+        val overlap = verified(InventoryTrust.evaluate(
+            envelope(overlapKeys, listOf(k0, k1), targets = overlapTargets, sequence = 3, revision = 3),
+            announced, subject, now,
+        ))
+        assertEquals(KeyStatus.ACTIVE, overlap.newState.keys.getValue("k1").status)
+        assertEquals("k1", overlap.newState.targets.getValue("dev_target").certificateKid)
+        // The signed certificate document content (revision, id, grant, addresses, host key) is
+        // unchanged — only the signer rotated — so active sessions stay connected.
+        assertFalse(overlap.relevantChange)
+
+        // K0 retires; K0 (pre-existing eligible) + K1 both sign this transition.
+        val retired = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRING), authorityKeyJson(k1, KeyStatus.ACTIVE)), listOf(k0, k1), targets = overlapTargets, sequence = 4, revision = 4),
+            overlap.newState, subject, now,
+        )).newState
+        assertEquals(KeyStatus.RETIRING, retired.keys.getValue("k0").status)
+
+        // After retirement K1 alone authenticates; K0-only inventory is rejected.
+        val changedTargets = listOf(targetJson(certKey = k1, files = "write"))
+        val afterK0 = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.VERIFY_ONLY), authorityKeyJson(k1, KeyStatus.ACTIVE)), listOf(k1), targets = changedTargets, sequence = 5, revision = 5),
+            retired, subject, now,
+        )).newState
+        assertEquals(KeyStatus.VERIFY_ONLY, afterK0.keys.getValue("k0").status)
+        // A grant change in the verified inventory is a relevant change (sessions must close).
+        assertTrue(afterK0.targets.getValue("dev_target").grant.canWriteFiles)
+        assertRejected("inventory_no_pretrusted_signature", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.VERIFY_ONLY), authorityKeyJson(k1, KeyStatus.ACTIVE)), listOf(k0), targets = changedTargets, sequence = 6, revision = 6),
+            afterK0, subject, now,
+        ))
+        // verify_only key can still verify unexpired certificates it signed.
+        val verifyOnlyCert = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.VERIFY_ONLY), authorityKeyJson(k1, KeyStatus.ACTIVE)), listOf(k1), targets = listOf(targetJson(certKey = k0, certRevision = 2, files = "write")), sequence = 6, revision = 6),
+            afterK0, subject, now,
+        ))
+        assertEquals("k0", verifyOnlyCert.newState.targets.getValue("dev_target").certificateKid)
+    }
+
+    @Test
+    fun tombstonesArePermanentAndKeysCannotBeRemovedOrRebound() {
+        val activeK0 = authorityKeyJson(k0, KeyStatus.ACTIVE)
+        val k1Active = authorityKeyJson(k1, KeyStatus.ACTIVE)
+        val overlap = verified(InventoryTrust.evaluate(
+            envelope(listOf(activeK0, k1Active), listOf(k0, k1), sequence = 2, revision = 2),
+            seedK0(), subject, now,
+        )).newState
+        assertTrue(overlap.keys.containsKey("k1"))
+
+        // Active K1 cannot be silently dropped.
+        assertRejected("inventory_key_removed", InventoryTrust.evaluate(
+            envelope(listOf(activeK0), listOf(k0), sequence = 3, revision = 3), overlap, subject, now,
+        ))
+        // Key material for an existing kid is immutable.
+        val rebound = buildJsonObject {
+            put("kid", "k1"); put("purpose", "target-authority"); put("public_key", k2.publicB64)
+            put("not_before", "2025-01-01T00:00:00Z"); put("not_after", "2030-01-01T00:00:00Z"); put("status", "active")
+        }
+        assertRejected("inventory_key_binding_changed", InventoryTrust.evaluate(
+            envelope(listOf(activeK0, rebound), listOf(k0, k1), sequence = 3, revision = 3, signerKids = listOf("k0", "k1")), overlap, subject, now,
+        ))
+
+        // Retire K0, then K1 -> retired; no later document may resurrect either.
+        val k0Retired = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRED), k1Active), listOf(k0, k1), targets = listOf(targetJson(certKey = k1)), sequence = 3, revision = 3), overlap, subject, now,
+        )).newState
+        val k1RetiredState = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRED), authorityKeyJson(k1, KeyStatus.RETIRED), authorityKeyJson(k2, KeyStatus.ACTIVE)), listOf(k1, k2), targets = listOf(targetJson(certKey = k2)), sequence = 4, revision = 4),
+            k0Retired, subject, now,
+        )).newState
+        assertEquals(KeyStatus.RETIRED, k1RetiredState.keys.getValue("k1").status)
+        // K1 retired -> active is rejected (signed by K2 active, pre-existing).
+        assertRejected("inventory_key_status_transition_forbidden", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRED), k1Active, authorityKeyJson(k2, KeyStatus.ACTIVE)), listOf(k1, k2), sequence = 5, revision = 5),
+            k1RetiredState, subject, now,
+        ))
+        // A tombstoned kid can never be rebound to different key material.
+        val k1Reborn = buildJsonObject {
+            put("kid", "k1"); put("purpose", "target-authority"); put("public_key", k2.publicB64)
+            put("not_before", "2025-01-01T00:00:00Z"); put("not_after", "2030-01-01T00:00:00Z"); put("status", "active")
+        }
+        assertRejected("inventory_key_binding_changed", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRED), k1Reborn, authorityKeyJson(k2, KeyStatus.ACTIVE)), listOf(k2), sequence = 5, revision = 5),
+            k1RetiredState, subject, now,
+        ))
+
+        // verify_only -> active is always forbidden.
+        val verifyOnlyState = prior(
+            trustedKey(k0, KeyStatus.VERIFY_ONLY),
+            trustedKey(k1, KeyStatus.ACTIVE),
+            targets = overlap.targets,
+        )
+        assertRejected("inventory_key_status_transition_forbidden", InventoryTrust.evaluate(
+            envelope(
+                listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active),
+                listOf(k0, k1),
+                targets = listOf(targetJson(certKey = k1)),
+                sequence = 3, revision = 3,
+            ),
+            verifyOnlyState, subject, now,
+        ))
+    }
+
+    @Test
+    fun retiredKeyCannotVerifyCertificatesAndRevokedTargetsDisappear() {
+        val k1Active = authorityKeyJson(k1, KeyStatus.ACTIVE)
+        val s2 = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), sequence = 2, revision = 2),
+            seedK0(), subject, now,
+        )).newState
+        // K0 retired: new certificate still signed by K0 must be rejected.
+        assertRejected("inventory_certificate_key_ineligible", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.RETIRED), k1Active), listOf(k0, k1), targets = listOf(targetJson(certKey = k0, certRevision = 2)), sequence = 3, revision = 3),
+            s2, subject, now,
+        ))
+        // Certificate signed by a next key is rejected (k1 was announced as next, not active).
+        val announced = prior(trustedKey(k0, KeyStatus.ACTIVE), trustedKey(k1, KeyStatus.NEXT))
+        assertRejected("inventory_certificate_key_ineligible", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), authorityKeyJson(k1, KeyStatus.NEXT)), listOf(k0), targets = listOf(targetJson(certKey = k1)), sequence = 3, revision = 3),
+            announced, subject, now,
+        ))
+        // Revoking the target removes it and signals a relevant change (sessions must close).
+        val revoked = verified(InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = emptyList(), revoked = listOf("dev_target"), sequence = 3, revision = 3),
+            s2, subject, now,
+        ))
+        assertTrue(revoked.relevantChange)
+        assertTrue(revoked.newState.targets.isEmpty())
+        assertTrue("dev_target" in revoked.newState.revokedTargetIds)
+        // A revoked target can never be re-listed in a later document.
+        assertRejected("inventory_target_revoked", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = listOf(targetJson()), revoked = listOf("dev_target"), sequence = 4, revision = 4),
+            revoked.newState, subject, now,
+        ))
+        // Server-issued grant with clipboard=true but remote!=control fails closed.
+        assertRejected("inventory_grant_invalid", InventoryTrust.evaluate(
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE)), listOf(k0), targets = listOf(targetJson(remote = "view", clipboard = true)), sequence = 2, revision = 2),
+            seedK0(), subject, now,
+        ))
+    }
+}

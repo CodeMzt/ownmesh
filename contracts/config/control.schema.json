@@ -1,0 +1,686 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/config/control.schema.json",
+  "title": "OwnMesh control.toml schema 1 (rendered runtime configuration)",
+  "description": "Runtime configuration for the control plane (02 §3.1), normally rendered from deployment.toml by `meshctl config render` and validated before container start. Unknown keys always fail; every key is overridable as MESH__<SECTION>__<KEY> (environment > TOML > default), except secret values which never come from TOML, environment, or the API. `server.*_origin` and `mesh.cidrs` are required deployment-specific values. Semantic rules checked in addition to this schema: four origins are distinct canonical origins; http origins require development.insecure_http=true (true also requires socket_path in a private directory or dev_bind on 127.0.0.1); egress_auth_bind != ops_bind; session_idle_s <= session_ttl_s <= 7 days; mesh.inventory_stale_s >= 2 x inventory_refresh_s; mesh.cidrs IPv4 within 100.64.0.0/10 (/16-/24) first and optional IPv6 within fd7a:115c:a1e0::/48 (/48-/64); egress.metrics_url/spki_sha256 required once egress_registration.phase=active; headscale.base_url empty or loopback/private/overlay origin; development.fake_headscale and seed_demo require insecure_http; db.auto_migrate=true requires insecure_http. Removed keys are unknown keys and fail startup: server.bind, server.port, server.internal_bind, server.internal_port, server.behind_proxy, server.trusted_proxies, mesh.address_index_min, mesh.address_index_max, db.backup_schedule_s, db.backup_freeze_timeout_s. `egress.phase` is persisted database state, not a control.toml key. There is no security.require_totp key: TOTP is always required whenever admin.totp exists.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "server",
+    "mesh"
+  ],
+  "properties": {
+    "server": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "public_origin": {
+          "type": "string",
+          "pattern": "^(?:https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?)$",
+          "description": "Required. Canonical overlay-only admin origin https://admin.<domain>."
+        },
+        "portal_origin": {
+          "type": "string",
+          "pattern": "^(?:https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?)$",
+          "description": "Required. Canonical public portal origin https://mesh.<domain>."
+        },
+        "internal_origin": {
+          "type": "string",
+          "pattern": "^(?:https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?)$",
+          "description": "Required. Canonical overlay-only internal origin https://internal.<domain>."
+        },
+        "headscale_url": {
+          "type": "string",
+          "pattern": "^(?:https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?|http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?)$",
+          "description": "Required. Canonical public Headscale origin https://hs.<domain>."
+        },
+        "socket_path": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/run/ownmesh/control/app.sock"
+        },
+        "egress_auth_bind": {
+          "type": "string",
+          "pattern": "^(127\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\\[::1\\]):([1-9][0-9]{0,4})$",
+          "default": "127.0.0.1:8002"
+        },
+        "ops_bind": {
+          "type": "string",
+          "pattern": "^(127\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\\[::1\\]):([1-9][0-9]{0,4})$",
+          "default": "127.0.0.1:8003"
+        },
+        "max_body_bytes": {
+          "type": "integer",
+          "minimum": 1024,
+          "maximum": 1048576,
+          "default": 32768
+        },
+        "request_timeout_s": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 120,
+          "default": 15
+        },
+        "shutdown_grace_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 60,
+          "default": 12
+        }
+      },
+      "required": [
+        "public_origin",
+        "portal_origin",
+        "internal_origin",
+        "headscale_url"
+      ]
+    },
+    "secrets": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/run/secrets"
+        },
+        "state_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/var/lib/ownmesh/secrets"
+        }
+      }
+    },
+    "db": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/var/lib/ownmesh/control.db"
+        },
+        "busy_timeout_ms": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 60000,
+          "default": 5000
+        },
+        "readers": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 16,
+          "default": 4
+        },
+        "wal_autocheckpoint": {
+          "type": "integer",
+          "minimum": 100,
+          "maximum": 100000,
+          "default": 1000
+        },
+        "backup_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/var/lib/ownmesh/backups"
+        },
+        "backup_keep": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 365,
+          "default": 7
+        },
+        "auto_migrate": {
+          "type": "boolean",
+          "default": false,
+          "description": "true rejected unless development.insecure_http=true"
+        }
+      }
+    },
+    "security": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "session_ttl_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "default": 28800
+        },
+        "session_idle_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "default": 7200
+        },
+        "session_fresh_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 900,
+          "default": 300
+        },
+        "max_sessions": {
+          "type": "integer",
+          "minimum": 8,
+          "maximum": 1024,
+          "default": 128
+        },
+        "max_challenges_per_device": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 12
+        },
+        "max_trusted_keys": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 64,
+          "default": 8
+        },
+        "challenge_ttl_s": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 300,
+          "default": 90
+        },
+        "host_policy_ttl_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 300,
+          "default": 120
+        },
+        "password_ticket_ttl_s": {
+          "type": "integer",
+          "minimum": 30,
+          "maximum": 120,
+          "default": 45
+        }
+      }
+    },
+    "mesh": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "cidrs": {
+          "type": "array",
+          "minItems": 1,
+          "maxItems": 2,
+          "uniqueItems": true,
+          "items": {
+            "oneOf": [
+              {
+                "type": "string",
+                "pattern": "^(?:100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.0\\.0/16|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|128)\\.0/17|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|64|128|192)\\.0/18|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|32|64|96|128|160|192|224)\\.0/19|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|16|32|48|64|80|96|112|128|144|160|176|192|208|224|240)\\.0/20|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248)\\.0/21|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|4|8|12|16|20|24|28|32|36|40|44|48|52|56|60|64|68|72|76|80|84|88|92|96|100|104|108|112|116|120|124|128|132|136|140|144|148|152|156|160|164|168|172|176|180|184|188|192|196|200|204|208|212|216|220|224|228|232|236|240|244|248|252)\\.0/22|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|2|4|6|8|10|12|14|16|18|20|22|24|26|28|30|32|34|36|38|40|42|44|46|48|50|52|54|56|58|60|62|64|66|68|70|72|74|76|78|80|82|84|86|88|90|92|94|96|98|100|102|104|106|108|110|112|114|116|118|120|122|124|126|128|130|132|134|136|138|140|142|144|146|148|150|152|154|156|158|160|162|164|166|168|170|172|174|176|178|180|182|184|186|188|190|192|194|196|198|200|202|204|206|208|210|212|214|216|218|220|222|224|226|228|230|232|234|236|238|240|242|244|246|248|250|252|254)\\.0/23|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.0/24)$"
+              },
+              {
+                "type": "string",
+                "pattern": "^fd7a:115c:a1e0:[0-9a-f:]+/(48|49|5[0-9]|6[0-4])$"
+              }
+            ]
+          },
+          "description": "Required. 1-2 CIDRs: required IPv4 /16-/24 inside 100.64.0.0/10 first, optional IPv6 /48-/64 inside fd7a:115c:a1e0::/48. Must match Headscale's configured allocation prefixes; alignment/canonical form checked semantically."
+        },
+        "inventory_refresh_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 300,
+          "default": 15
+        },
+        "inventory_stale_s": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600,
+          "default": 45
+        },
+        "health_probe_interval_s": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 300,
+          "default": 30
+        },
+        "health_timeout_s": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 3
+        }
+      },
+      "required": [
+        "cidrs"
+      ]
+    },
+    "headscale": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "pattern": "^(|(https?)://[a-z0-9]([a-z0-9.-]*[a-z0-9])?(:[1-9][0-9]{0,4})?)$",
+          "default": "http://127.0.0.1:8080",
+          "description": "Loopback Headscale HTTP API origin (http allowed only for loopback/private/overlay); empty disables enrollment/recheck."
+        },
+        "timeout_s": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 10,
+          "default": 2.0
+        },
+        "retries": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 2,
+          "default": 1
+        },
+        "circuit_open_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 120,
+          "default": 15
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": false
+        },
+        "metrics_url": {
+          "type": "string",
+          "pattern": "^(|https://[a-z0-9.-]+(:[0-9]{1,5})?/metrics)$",
+          "default": "",
+          "description": "Required only when egress is active; empty while pending."
+        },
+        "spki_sha256": {
+          "type": "string",
+          "pattern": "^(|[A-Za-z0-9_-]{43})$",
+          "default": "",
+          "description": "Unpadded base64url SHA-256 of the egress P-256 metrics certificate SPKI; required once active."
+        },
+        "timeout_s": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 5,
+          "default": 1.5
+        },
+        "stale_after_s": {
+          "type": "integer",
+          "minimum": 3,
+          "maximum": 3600,
+          "default": 8
+        },
+        "kick_timeout_s": {
+          "type": "number",
+          "minimum": 0.2,
+          "maximum": 10,
+          "default": 2
+        },
+        "max_backfill": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 16,
+          "default": 8
+        }
+      }
+    },
+    "traffic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "collector_interval_s": {
+          "type": "number",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 2
+        },
+        "cleanup_interval_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 3600,
+          "default": 300
+        },
+        "retention_raw_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 7200,
+          "default": 900
+        },
+        "retention_minute_s": {
+          "type": "integer",
+          "minimum": 3600,
+          "maximum": 604800,
+          "default": 90000
+        },
+        "retention_hour_s": {
+          "type": "integer",
+          "minimum": 86400,
+          "maximum": 7776000,
+          "default": 2678400
+        },
+        "min_bucket_coverage": {
+          "type": "number",
+          "minimum": 0.5,
+          "maximum": 1.0,
+          "default": 0.9
+        },
+        "max_streams": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 128,
+          "default": 12
+        },
+        "heartbeat_s": {
+          "type": "integer",
+          "minimum": 5,
+          "maximum": 60,
+          "default": 15
+        },
+        "stream_queue": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 32,
+          "default": 4
+        }
+      }
+    },
+    "subscription": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "templates_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/usr/share/ownmesh/templates"
+        },
+        "cache_entries": {
+          "type": "integer",
+          "minimum": 16,
+          "maximum": 4096,
+          "default": 256
+        },
+        "cache_ttl_s": {
+          "type": "integer",
+          "minimum": 60,
+          "maximum": 604800,
+          "default": 86400
+        },
+        "warm_on_start": {
+          "type": "boolean",
+          "default": true
+        },
+        "refresh_interval_s": {
+          "type": "integer",
+          "minimum": 900,
+          "maximum": 86400,
+          "default": 3600
+        }
+      }
+    },
+    "rate_limit": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "window_s": {
+          "type": "integer",
+          "minimum": 10,
+          "maximum": 3600,
+          "default": 60
+        },
+        "login_failures_per_source": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 6
+        },
+        "login_failures_total": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 30
+        },
+        "pairing_creations_per_device": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10000,
+          "default": 20
+        },
+        "api_per_session": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 600
+        },
+        "actions_per_session": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 60
+        },
+        "portal_per_ip": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 60
+        },
+        "portal_per_token": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 120
+        },
+        "bootstrap_per_ip": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 100000,
+          "default": 60
+        },
+        "internal_auth_per_service": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 1000000,
+          "default": 1200
+        }
+      }
+    },
+    "retention": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "audit_days": {
+          "oneOf": [
+            {
+              "const": 0
+            },
+            {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 3650
+            }
+          ],
+          "default": 180
+        },
+        "revoked_device_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 365,
+          "default": 30
+        },
+        "idempotency_hours": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 168,
+          "default": 24
+        },
+        "outbox_days": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 90,
+          "default": 14
+        }
+      }
+    },
+    "logging": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "level": {
+          "enum": [
+            "debug",
+            "info",
+            "warning",
+            "error"
+          ],
+          "default": "info"
+        },
+        "format": {
+          "enum": [
+            "json",
+            "text"
+          ],
+          "default": "json"
+        },
+        "access_log": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "metrics": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "enabled": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    },
+    "development": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "insecure_http": {
+          "type": "boolean",
+          "default": false
+        },
+        "dev_bind": {
+          "type": "string",
+          "pattern": "^(?:(127\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])|\\[::1\\]):([1-9][0-9]{0,4}))?$",
+          "default": ""
+        },
+        "fake_headscale": {
+          "type": "boolean",
+          "default": false
+        },
+        "seed_demo": {
+          "type": "boolean",
+          "default": false
+        }
+      }
+    }
+  },
+  "$defs": {
+    "cidr": {
+      "type": "string",
+      "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])(\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])){3}/(3[0-2]|[12]?[0-9])|fd7a:115c:a1e0:[0-9a-f:]+/(48|49|5[0-9]|6[0-4]))$"
+    },
+    "duration_seconds": {
+      "type": "integer",
+      "minimum": 0
+    }
+  },
+  "x-ownmesh-fixed-identities": {
+    "note": "Fixed, non-configurable runtime identities from docs/design/10 §1.1/§1.2/§4.5 and ADR-0004. Not operator-configurable keys; UIDs/GIDs are fixed in images and Compose, group GIDs are allocated at install and recorded in the generated .env. Removed/unknown config keys are still rejected.",
+    "services": {
+      "control-plane": {
+        "uid": 10001,
+        "gid": 10001,
+        "supplementary_groups": [],
+        "rootfs": "read-only"
+      },
+      "egress-proxy": {
+        "uid": 10002,
+        "gid": 10002,
+        "supplementary_groups": [
+          "ownmesh-egress"
+        ],
+        "rootfs": "read-only",
+        "tokens": "none"
+      },
+      "egress-ctl": {
+        "uid": 10003,
+        "gid": 10003,
+        "supplementary_groups": [
+          "ownmesh-egress"
+        ],
+        "rootfs": "read-only"
+      },
+      "caddy": {
+        "uid": 20001,
+        "gid": 20001,
+        "supplementary_groups": [
+          "ownmesh-http"
+        ]
+      },
+      "headscale": {
+        "uid": 20002,
+        "gid": 20002
+      },
+      "overlay-client": {
+        "uid": 20003,
+        "gid": 20003
+      }
+    },
+    "groups": {
+      "ownmesh-http": "allocated at install; recorded in generated .env; members: 10001, 20001",
+      "ownmesh-egress": "allocated at install; recorded in generated .env; members: 10002, 10003"
+    },
+    "paths": {
+      "control_socket": "/run/ownmesh/control/app.sock",
+      "control_socket_dir": {
+        "path": "/run/ownmesh/control",
+        "mode": "0750",
+        "owner": "10001:ownmesh-http"
+      },
+      "egress_runtime_dir": {
+        "path": "/run/ownmesh/egress",
+        "mode": "0750",
+        "owner": "10003:ownmesh-egress"
+      },
+      "egress_proxy_control_dir": {
+        "path": "/run/ownmesh/egress/proxy",
+        "mode": "0750",
+        "owner": "10002:ownmesh-egress"
+      },
+      "egress_proxy_control_sock": {
+        "path": "/run/ownmesh/egress/proxy/control.sock",
+        "mode": "0660",
+        "peer_uid": 10003
+      },
+      "egress_auth_sock": {
+        "path": "/run/ownmesh/egress/auth.sock",
+        "mode": "0660",
+        "peer_uid": 10002
+      },
+      "egress_proxy_stats_sock": {
+        "path": "/run/ownmesh/egress/proxy-stats.sock",
+        "mode": "0660",
+        "peer_uid": 10002
+      },
+      "egress_tls_dir": {
+        "path": "/var/lib/ownmesh/egress-tls",
+        "mode": "0750",
+        "owner": "10003:ownmesh-egress",
+        "hy2_key_mode": "0440",
+        "metrics_dir_mode": "0700",
+        "metrics_key_mode": "0400"
+      },
+      "secrets_dir_control": "/run/secrets",
+      "secrets_state_dir_control": "/var/lib/ownmesh/secrets",
+      "control_data_dir": "/var/lib/ownmesh",
+      "host_agent_pin_state_linux": "/var/lib/ownmesh/host-agent/policy-keys.json",
+      "host_agent_pin_state_windows": "%ProgramData%\\OwnMesh\\host-agent\\policy-keys.json"
+    }
+  }
+}

@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- OwnMesh Orbit mark: a slightly open ring with one solid node at upper right. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="108"
+    android:viewportHeight="108">
+    <path
+        android:fillColor="#00000000"
+        android:pathData="M74.5,31.2 A24,24 0 1,1 54,30"
+        android:strokeColor="#141413"
+        android:strokeLineCap="round"
+        android:strokeWidth="4.6" />
+    <path
+        android:fillColor="#0066CC"
+        android:pathData="M75.5,26.5 m-5,0 a5,5 0 1,0 10,0 a5,5 0 1,0 -10,0" />
+</vector>

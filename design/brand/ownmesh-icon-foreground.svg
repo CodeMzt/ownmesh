@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none" role="img" aria-label="OwnMesh adaptive foreground">
+  <!-- OwnMesh adaptive-icon foreground layer. 1024 × 1024 transparent canvas, mark ⌀ 580 px (56.6 %),
+       inside the Android 66/108 dp (61.1 %) safe zone and the 72 dp visible keyline. -->
+  <g id="om-symbol">
+    <path class="om-ring" d="M760.57 474.85A251.33 251.33 0 1 1 557.8 264.88" stroke="#141413" stroke-width="77.33" stroke-linecap="round"/><circle class="om-node" cx="692.79" cy="337.41" r="82.86" fill="#0066CC"/>
+  </g>
+</svg>

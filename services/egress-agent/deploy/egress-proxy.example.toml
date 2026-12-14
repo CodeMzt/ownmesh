@@ -1,0 +1,62 @@
+# OwnMesh egress-proxy runtime configuration (example).
+#
+# Mounted read-only into the `egress-proxy` service (UID/GID 10002:10002 with
+# supplementary group ownmesh-egress). egress-proxy holds NO service/metrics
+# tokens, NO join token and no other control credential. Its only writable
+# location is /run/ownmesh/egress/proxy (0750 10002:ownmesh-egress), where it
+# creates control.sock (0660) and the generated/ directory holding rendered
+# upstream configs (0400) and the HY2 auth helper wrapper (0500).
+
+[identity]
+proxy_uid = 10002
+proxy_gid = 10002
+ctl_uid = 10003
+egress_gid = 10002
+
+[paths]
+runtime_dir = "/run/ownmesh/egress"
+# Derived defaults:
+#   proxy_dir          = /run/ownmesh/egress/proxy
+#   control_socket     = /run/ownmesh/egress/proxy/control.sock
+#   config_dir         = /run/ownmesh/egress/proxy/generated
+#   auth_socket        = /run/ownmesh/egress/auth.sock
+#   gost_auth_socket   = /run/ownmesh/egress/gost-auth.sock
+#   proxy_stats_socket = /run/ownmesh/egress/proxy-stats.sock
+#   stats_auth_file    = /run/ownmesh/egress/stats-auth.json
+# HY2 TLS pair is read-only from the egress-ctl-owned egress-tls volume:
+hy2_cert_file = "/var/lib/ownmesh/egress-tls/hy2/cert.pem"
+hy2_key_file = "/var/lib/ownmesh/egress-tls/hy2/key.pem"
+
+[binaries]
+# Pinned upstream binaries from the egress image (Hysteria 2.14.0, GOST 3.3.3).
+hy2 = "/usr/local/bin/hysteria"
+gost = "/usr/local/bin/gost"
+# auth_helper = "/usr/local/bin/egress-proxy"  # defaults to the running executable
+
+[listeners]
+# Actual Headscale-adopted overlay IPv4 address of this egress node. SOCKS5 and
+# the UDP relay range bind this address only; never 0.0.0.0.
+overlay_ip = "100.64.0.5"
+# Public Hysteria 2 listener: wildcard (0.0.0.0 or ::) or a public unicast IP.
+hy2_listen = "0.0.0.0:443"
+socks_port = 21080
+relay_port_min = 21100
+relay_port_max = 21199
+blocked_ports = [25, 465, 587]
+
+[stats]
+# Loopback-only stats APIs for egress-ctl polling. Each uses an independent
+# random secret from the ctl-generated stats_auth_file (never a control token).
+hy2_stats_bind = "127.0.0.1:21090"
+gost_stats_bind = "127.0.0.1:21091"
+stats_auth_wait_s = 30
+
+# Public-Internet DNS resolver used by HY2/GOST for domain-name targets
+# (host loopback resolvers and private resolvers are forbidden).
+egress_resolver = "1.1.1.1:53"
+
+[reload]
+# hot     - Hysteria re-reads cert/key on every handshake; reload validates + records
+# signal  - additionally send SIGHUP to children (POSIX only)
+# restart - stop and restart children
+mode = "hot"

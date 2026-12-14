@@ -1,0 +1,2372 @@
+{
+  "string": [
+    {
+      "name": "auth_codeLabel",
+      "value": "Verification code"
+    },
+    {
+      "name": "auth_codePlaceholder",
+      "value": "6-digit code"
+    },
+    {
+      "name": "auth_codeRequired",
+      "value": "Enter the verification code."
+    },
+    {
+      "name": "auth_deviceKeyHint",
+      "value": "Use the key registered on this device."
+    },
+    {
+      "name": "auth_deviceKeyLabel",
+      "value": "Device key"
+    },
+    {
+      "name": "auth_deviceKeySignIn",
+      "value": "Sign in with this device"
+    },
+    {
+      "name": "auth_deviceKeyUnavailable",
+      "value": "Device key sign-in needs the native P-256 signer (HUKS), which isn't linked in this build."
+    },
+    {
+      "name": "auth_or",
+      "value": "or"
+    },
+    {
+      "name": "auth_passwordLabel",
+      "value": "Admin password"
+    },
+    {
+      "name": "auth_passwordPlaceholder",
+      "value": "Enter admin password"
+    },
+    {
+      "name": "auth_passwordRequired",
+      "value": "Enter your admin password."
+    },
+    {
+      "name": "auth_previewNote",
+      "value": "Preview: any non-empty password signs in locally. Nothing is sent."
+    },
+    {
+      "name": "auth_registerKey",
+      "value": "Register this device's key"
+    },
+    {
+      "name": "auth_registerKeyUnavailable",
+      "value": "Registering the pairing key needs the native HUKS signer, which isn't linked in this build."
+    },
+    {
+      "name": "auth_sessionEnded",
+      "value": "Your session ended. Sign in again."
+    },
+    {
+      "name": "auth_signIn",
+      "value": "Sign in"
+    },
+    {
+      "name": "auth_signingIn",
+      "value": "Signing in…"
+    },
+    {
+      "name": "auth_signingOut",
+      "value": "Signing out…"
+    },
+    {
+      "name": "auth_subtitle",
+      "value": "Sign in to your OwnMesh console."
+    },
+    {
+      "name": "auth_title",
+      "value": "Sign in"
+    },
+    {
+      "name": "auth_totpHint",
+      "value": "6-digit code from your authenticator app"
+    },
+    {
+      "name": "auth_usePassword",
+      "value": "Use admin password"
+    },
+    {
+      "name": "brand_descriptor",
+      "value": "Private mesh, owned by you"
+    },
+    {
+      "name": "brand_oneLiner",
+      "value": "OwnMesh connects your computers, phones, and servers into one private network you host yourself."
+    },
+    {
+      "name": "brand_tagline",
+      "value": "Own your mesh."
+    },
+    {
+      "name": "bundle_compareConfirm",
+      "value": "The codes match"
+    },
+    {
+      "name": "bundle_consumed",
+      "value": "Already used"
+    },
+    {
+      "name": "bundle_copyFingerprint",
+      "value": "Copy full fingerprint"
+    },
+    {
+      "name": "bundle_copyJson",
+      "value": "Copy bundle JSON"
+    },
+    {
+      "name": "bundle_copyLocator",
+      "value": "Copy link"
+    },
+    {
+      "name": "bundle_created",
+      "value": "Bundle created"
+    },
+    {
+      "name": "bundle_downloadJson",
+      "value": "Download bundle"
+    },
+    {
+      "name": "bundle_expired",
+      "value": "Expired"
+    },
+    {
+      "name": "bundle_expiresAt",
+      "value": "Expires at %s"
+    },
+    {
+      "name": "bundle_fetchBundle",
+      "value": "Fetch bundle"
+    },
+    {
+      "name": "bundle_fetchConfirmBody",
+      "value": "OwnMesh will contact %s after you continue."
+    },
+    {
+      "name": "bundle_fetchConfirmTitle",
+      "value": "Fetch this bundle?"
+    },
+    {
+      "name": "bundle_fetching",
+      "value": "Fetching bundle…"
+    },
+    {
+      "name": "bundle_fingerprintCompare",
+      "value": "Compare this code with the one shown in the console. If it doesn't match, cancel."
+    },
+    {
+      "name": "bundle_fingerprintTitle",
+      "value": "Bundle fingerprint"
+    },
+    {
+      "name": "bundle_importFile",
+      "value": "Choose bundle file"
+    },
+    {
+      "name": "bundle_invalid",
+      "value": "This bundle isn't valid."
+    },
+    {
+      "name": "bundle_manualImportTitle",
+      "value": "Import a bundle manually"
+    },
+    {
+      "name": "bundle_pasteJson",
+      "value": "Paste bundle JSON"
+    },
+    {
+      "name": "bundle_regenerate",
+      "value": "Create new bundle"
+    },
+    {
+      "name": "bundle_revoked",
+      "value": "Revoked"
+    },
+    {
+      "name": "bundle_scanQr",
+      "value": "Scan this code on your device"
+    },
+    {
+      "name": "bundle_subtitle",
+      "value": "One-time setup material for this device."
+    },
+    {
+      "name": "bundle_superseded",
+      "value": "Replaced by a newer bundle"
+    },
+    {
+      "name": "bundle_title",
+      "value": "Device bundle"
+    },
+    {
+      "name": "common_back",
+      "value": "Back"
+    },
+    {
+      "name": "common_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "common_clearSearch",
+      "value": "Clear search"
+    },
+    {
+      "name": "common_close",
+      "value": "Close"
+    },
+    {
+      "name": "common_confirm",
+      "value": "Confirm"
+    },
+    {
+      "name": "common_connected",
+      "value": "Connected"
+    },
+    {
+      "name": "common_connectedNotification",
+      "value": "OwnMesh is running · %s connected"
+    },
+    {
+      "name": "common_copied",
+      "value": "Copied"
+    },
+    {
+      "name": "common_copy",
+      "value": "Copy"
+    },
+    {
+      "name": "common_copyDiagnostics",
+      "value": "Copy diagnostics"
+    },
+    {
+      "name": "common_details",
+      "value": "Details"
+    },
+    {
+      "name": "common_disconnect",
+      "value": "Disconnect"
+    },
+    {
+      "name": "common_done",
+      "value": "Done"
+    },
+    {
+      "name": "common_loadingNetwork",
+      "value": "Loading your network…"
+    },
+    {
+      "name": "common_preview",
+      "value": "Preview"
+    },
+    {
+      "name": "common_refresh",
+      "value": "Refresh"
+    },
+    {
+      "name": "common_remove",
+      "value": "Remove"
+    },
+    {
+      "name": "common_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "common_save",
+      "value": "Save"
+    },
+    {
+      "name": "common_tryAgain",
+      "value": "Try again"
+    },
+    {
+      "name": "common_working",
+      "value": "Working…"
+    },
+    {
+      "name": "common_you",
+      "value": "You"
+    },
+    {
+      "name": "devices_actionDone",
+      "value": "Action completed"
+    },
+    {
+      "name": "devices_actions",
+      "value": "Actions"
+    },
+    {
+      "name": "devices_add",
+      "value": "Add device"
+    },
+    {
+      "name": "devices_addBody",
+      "value": "Give the device a name and choose its kind."
+    },
+    {
+      "name": "devices_addressCopied",
+      "value": "Address copied"
+    },
+    {
+      "name": "devices_addresses",
+      "value": "Adopted addresses"
+    },
+    {
+      "name": "devices_addressPending",
+      "value": "Address pending adoption"
+    },
+    {
+      "name": "devices_addressQuarantined",
+      "value": "Address conflict — waiting for the operator"
+    },
+    {
+      "name": "devices_addTitle",
+      "value": "Add a device"
+    },
+    {
+      "name": "devices_bundleExpires",
+      "value": "Expires %s"
+    },
+    {
+      "name": "devices_bundleJsonLabel",
+      "value": "Bundle JSON"
+    },
+    {
+      "name": "devices_bundleOnce",
+      "value": "Shown once. It is kept in memory only and cleared when you close this sheet."
+    },
+    {
+      "name": "devices_bundleWarn",
+      "value": "The bundle carries one-time credentials. Share it only through a channel you trust."
+    },
+    {
+      "name": "devices_copyAddress",
+      "value": "Copy address"
+    },
+    {
+      "name": "devices_create",
+      "value": "Create device"
+    },
+    {
+      "name": "devices_details",
+      "value": "Device details"
+    },
+    {
+      "name": "devices_deviceId",
+      "value": "Device ID"
+    },
+    {
+      "name": "devices_deviceName",
+      "value": "Name"
+    },
+    {
+      "name": "devices_disable",
+      "value": "Disable"
+    },
+    {
+      "name": "devices_displayTitleLabel",
+      "value": "Display name"
+    },
+    {
+      "name": "devices_emptyBody",
+      "value": "Add your first device to see it here."
+    },
+    {
+      "name": "devices_emptyTitle",
+      "value": "No devices yet."
+    },
+    {
+      "name": "devices_enable",
+      "value": "Enable"
+    },
+    {
+      "name": "devices_enableResetNote",
+      "value": "This overlay device has no valid node on Headscale. Enable isn't possible; reset enrollment and issue a new bundle instead."
+    },
+    {
+      "name": "devices_enroll",
+      "value": "Enroll"
+    },
+    {
+      "name": "devices_enrollResetHint",
+      "value": "Device returned to pending. Issue an enrollment bundle next."
+    },
+    {
+      "name": "devices_freshHint",
+      "value": "This action needs a Fresh session. You'll be asked to confirm your password."
+    },
+    {
+      "name": "devices_groupManaged",
+      "value": "Managed hosts"
+    },
+    {
+      "name": "devices_groupOther",
+      "value": "Other devices"
+    },
+    {
+      "name": "devices_groupSources",
+      "value": "Sources & clients"
+    },
+    {
+      "name": "devices_identity",
+      "value": "Identity"
+    },
+    {
+      "name": "devices_issueBundle",
+      "value": "Issue bundle"
+    },
+    {
+      "name": "devices_kindClient",
+      "value": "Client"
+    },
+    {
+      "name": "devices_kindInfrastructure",
+      "value": "Infrastructure"
+    },
+    {
+      "name": "devices_kindLabel",
+      "value": "Kind"
+    },
+    {
+      "name": "devices_kindLabelShort",
+      "value": "Kind"
+    },
+    {
+      "name": "devices_kindProxyOnly",
+      "value": "Proxy only"
+    },
+    {
+      "name": "devices_kindTarget",
+      "value": "Target host"
+    },
+    {
+      "name": "devices_lastSeen",
+      "value": "Last seen %s"
+    },
+    {
+      "name": "devices_locatorLabel",
+      "value": "Join link"
+    },
+    {
+      "name": "devices_manage",
+      "value": "Manage"
+    },
+    {
+      "name": "devices_nameHint",
+      "value": "Lowercase letters, digits, and hyphens (2–32 characters)."
+    },
+    {
+      "name": "devices_nameLabel",
+      "value": "Device name"
+    },
+    {
+      "name": "devices_needSession",
+      "value": "Sign in to manage devices."
+    },
+    {
+      "name": "devices_noAddress",
+      "value": "No overlay address"
+    },
+    {
+      "name": "devices_offlineLastSeen",
+      "value": "Offline · last seen %s"
+    },
+    {
+      "name": "devices_pendingNoBundle",
+      "value": "No bundle is available. Issue one from actions."
+    },
+    {
+      "name": "devices_platformLabel",
+      "value": "Platform"
+    },
+    {
+      "name": "devices_previewWrite",
+      "value": "Preview: changes are applied to synthetic local data only."
+    },
+    {
+      "name": "devices_readOnlyPreview",
+      "value": "Read-only preview — enable preview data or connect to manage devices."
+    },
+    {
+      "name": "devices_recheck",
+      "value": "Recheck"
+    },
+    {
+      "name": "devices_rename",
+      "value": "Rename"
+    },
+    {
+      "name": "devices_renamePlaceholder",
+      "value": "New display title"
+    },
+    {
+      "name": "devices_renameTitle",
+      "value": "Rename device"
+    },
+    {
+      "name": "devices_resetBody",
+      "value": "This revokes credentials, keys, certificates, and grants, clears pinned addresses, and returns the device to pending. You can issue a new enrollment bundle afterwards."
+    },
+    {
+      "name": "devices_resetEnrollment",
+      "value": "Reset enrollment"
+    },
+    {
+      "name": "devices_resetTitle",
+      "value": "Reset enrollment"
+    },
+    {
+      "name": "devices_resetToPendingDone",
+      "value": "Enrollment reset. The device is pending again."
+    },
+    {
+      "name": "devices_revoke",
+      "value": "Revoke device"
+    },
+    {
+      "name": "devices_revokeBody",
+      "value": "It immediately loses network access, remote desktop, and file permissions. Type the device name to confirm."
+    },
+    {
+      "name": "devices_revokeConfirmPlaceholder",
+      "value": "Type the device name to confirm"
+    },
+    {
+      "name": "devices_revokeTitle",
+      "value": "Revoke “%s”?"
+    },
+    {
+      "name": "devices_revokeTypeToConfirm",
+      "value": "Type %s to confirm"
+    },
+    {
+      "name": "devices_rotateCredential",
+      "value": "Rotate credential"
+    },
+    {
+      "name": "devices_rotateCredentialBody",
+      "value": "This rotates the egress credential epoch. The device refreshes its profile with its existing token."
+    },
+    {
+      "name": "devices_rotateToken",
+      "value": "Rotate token"
+    },
+    {
+      "name": "devices_rotateTokenBody",
+      "value": "This revokes the current subscription token immediately and returns a one-time re-authorization bundle. Existing sessions keep working until the new bundle is consumed."
+    },
+    {
+      "name": "devices_save",
+      "value": "Save changes"
+    },
+    {
+      "name": "devices_searchNoResults",
+      "value": "No devices match “%s”."
+    },
+    {
+      "name": "devices_searchPlaceholder",
+      "value": "Search devices"
+    },
+    {
+      "name": "devices_staleBadge",
+      "value": "Stale"
+    },
+    {
+      "name": "devices_staleLastUpdate",
+      "value": "Data is stale · last update %s"
+    },
+    {
+      "name": "devices_statusDisabled",
+      "value": "Disabled"
+    },
+    {
+      "name": "devices_statusOffline",
+      "value": "Offline"
+    },
+    {
+      "name": "devices_statusOnline",
+      "value": "Online"
+    },
+    {
+      "name": "devices_statusPending",
+      "value": "Pending"
+    },
+    {
+      "name": "devices_statusRevoked",
+      "value": "Revoked"
+    },
+    {
+      "name": "devices_statusStale",
+      "value": "Data is stale"
+    },
+    {
+      "name": "devices_subtitle",
+      "value": "Manage the devices in this network."
+    },
+    {
+      "name": "devices_thisDevice",
+      "value": "This device"
+    },
+    {
+      "name": "devices_title",
+      "value": "Devices"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "OwnMesh private mesh client"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "OwnMesh"
+    },
+    {
+      "name": "errors_actionNotAllowed",
+      "value": "That action isn't allowed for this device right now."
+    },
+    {
+      "name": "errors_bootstrapConsumed",
+      "value": "Bundle already used — ask the operator to issue a new bundle."
+    },
+    {
+      "name": "errors_bootstrapInvalid",
+      "value": "This bundle isn't valid. Nothing was stored."
+    },
+    {
+      "name": "errors_bootstrapRequired",
+      "value": "This bundle must be consumed by fetching the subscription from the device."
+    },
+    {
+      "name": "errors_bundleFetchFailed",
+      "value": "Couldn't fetch the bundle. Check the connection and try again."
+    },
+    {
+      "name": "errors_bundleUnavailable",
+      "value": "This bundle is unavailable. It may have expired or already been used."
+    },
+    {
+      "name": "errors_conflict",
+      "value": "That conflicted with another change. Refresh and try again."
+    },
+    {
+      "name": "errors_csrfFailed",
+      "value": "Your security token expired. Refresh and try again."
+    },
+    {
+      "name": "errors_deviceStateInvalid",
+      "value": "The device's state doesn't allow that. Refresh and try again."
+    },
+    {
+      "name": "errors_egressUnavailable",
+      "value": "The exit service is unavailable."
+    },
+    {
+      "name": "errors_engineNotLinked",
+      "value": "The remote engine isn't linked in this build."
+    },
+    {
+      "name": "errors_fingerprintMismatch",
+      "value": "Fingerprint mismatch — do not continue."
+    },
+    {
+      "name": "errors_forbidden",
+      "value": "You don't have permission to do that."
+    },
+    {
+      "name": "errors_freshLoginRequired",
+      "value": "Confirm your admin password and verification code to continue."
+    },
+    {
+      "name": "errors_generic",
+      "value": "Something went wrong. Try again."
+    },
+    {
+      "name": "errors_headscaleUnavailable",
+      "value": "The network coordinator (Headscale) is unavailable. Try again shortly."
+    },
+    {
+      "name": "errors_hostKeyMismatch",
+      "value": "This computer's identity doesn't match the verified record. The connection was stopped."
+    },
+    {
+      "name": "errors_idempotencyInProgress",
+      "value": "The previous attempt is still processing. Wait a moment."
+    },
+    {
+      "name": "errors_invalidCode",
+      "value": "That code didn't work. Check the time on this device and try the newest code."
+    },
+    {
+      "name": "errors_invalidCredentials",
+      "value": "That password or code didn't work. Try again."
+    },
+    {
+      "name": "errors_invalidRequest",
+      "value": "The request wasn't valid. Check the form and try again."
+    },
+    {
+      "name": "errors_maintenanceInProgress",
+      "value": "Maintenance is in progress. Try again shortly."
+    },
+    {
+      "name": "errors_nameTaken",
+      "value": "That name is already in use."
+    },
+    {
+      "name": "errors_networkUnreachable",
+      "value": "Can't reach the control plane. Check that the VPN is connected, then try again."
+    },
+    {
+      "name": "errors_notFound",
+      "value": "That item wasn't found. It may have been removed."
+    },
+    {
+      "name": "errors_originMismatch",
+      "value": "This request came from an unexpected origin and was rejected."
+    },
+    {
+      "name": "errors_permissionConflict",
+      "value": "Permissions changed on another device. Review the latest rules before saving."
+    },
+    {
+      "name": "errors_preconditionFailed",
+      "value": "This changed somewhere else. Refresh and try again."
+    },
+    {
+      "name": "errors_rateLimited",
+      "value": "Too many attempts. Wait a moment and try again."
+    },
+    {
+      "name": "errors_restoreQuarantined",
+      "value": "This instance is in restore quarantine. Changes are disabled until reconciliation finishes."
+    },
+    {
+      "name": "errors_restoreQuarantineTitle",
+      "value": "Restore quarantine"
+    },
+    {
+      "name": "errors_secureStoreFailed",
+      "value": "Secure storage isn't available right now. Unlock the device and try again."
+    },
+    {
+      "name": "errors_sessionExpired",
+      "value": "Your session ended. Sign in again."
+    },
+    {
+      "name": "errors_sessionInvalid",
+      "value": "Your session has ended. Sign in again."
+    },
+    {
+      "name": "errors_sourceNotEnrolled",
+      "value": "This device isn't enrolled for the admin origin. Connect the tunnel first."
+    },
+    {
+      "name": "errors_stepUpFailed",
+      "value": "That password or code didn't work. Try again."
+    },
+    {
+      "name": "errors_trustAnchorMismatch",
+      "value": "The bundle doesn't match this instance's verified identity. Nothing was changed."
+    },
+    {
+      "name": "errors_unauthenticated",
+      "value": "Sign in to continue."
+    },
+    {
+      "name": "errors_unavailable",
+      "value": "The control plane is unavailable right now. Try again shortly."
+    },
+    {
+      "name": "errors_unknown",
+      "value": "Something went wrong. Try again."
+    },
+    {
+      "name": "errors_usageStale",
+      "value": "Usage data is stale. The last valid sample was at %s."
+    },
+    {
+      "name": "errors_validationFailed",
+      "value": "Some fields need attention."
+    },
+    {
+      "name": "errors_verifierUpgradeFailed",
+      "value": "Couldn't save the updated sign-in record. Try again."
+    },
+    {
+      "name": "errors_vpnNotLinked",
+      "value": "The VPN kernel isn't linked in this build."
+    },
+    {
+      "name": "errors_wrongPassword",
+      "value": "That password didn't work. Try again."
+    },
+    {
+      "name": "files_chooseFolder",
+      "value": "Choose a folder"
+    },
+    {
+      "name": "files_conflictBody",
+      "value": "OwnMesh never overwrites an existing file. Rename the new file, skip it, or cancel the transfer."
+    },
+    {
+      "name": "files_conflictRename",
+      "value": "Rename"
+    },
+    {
+      "name": "files_conflictRenameLabel",
+      "value": "New file name"
+    },
+    {
+      "name": "files_conflictSkip",
+      "value": "Skip"
+    },
+    {
+      "name": "files_conflictTitle",
+      "value": "A file with this name already exists"
+    },
+    {
+      "name": "files_conflictWaiting",
+      "value": "Waiting for your decision"
+    },
+    {
+      "name": "files_download",
+      "value": "Download"
+    },
+    {
+      "name": "files_engineNotLinked",
+      "value": "Transfer engine not linked"
+    },
+    {
+      "name": "files_engineNotLinkedBody",
+      "value": "Browsing and transfers need the Go remote-go files module and the host ownmesh-transfer subsystem. This build shows queue and policy state only; no bytes are moved."
+    },
+    {
+      "name": "files_folderChosen",
+      "value": "Local folder selected (root %s)"
+    },
+    {
+      "name": "files_folderPickFailed",
+      "value": "Couldn't use that folder."
+    },
+    {
+      "name": "files_hostSemantics",
+      "value": "Uploads use host ownmesh-transfer (begin / resume / write / commit / abort / status). The host allocates the opaque transfer ID; the app never sends or shows host temp paths."
+    },
+    {
+      "name": "files_local",
+      "value": "Local"
+    },
+    {
+      "name": "files_needsRoot",
+      "value": "Choose a local folder first."
+    },
+    {
+      "name": "files_noFolder",
+      "value": "No local folder selected"
+    },
+    {
+      "name": "files_noTargetBody",
+      "value": "A target appears here when the signed inventory grants file access to an online managed host."
+    },
+    {
+      "name": "files_noTargetTitle",
+      "value": "No file target"
+    },
+    {
+      "name": "files_path",
+      "value": "Path"
+    },
+    {
+      "name": "files_pauseAll",
+      "value": "Pause all"
+    },
+    {
+      "name": "files_permissionDenied",
+      "value": "Your grant doesn't allow file access to this target."
+    },
+    {
+      "name": "files_permissionReadOnly",
+      "value": "Read-only access: uploads and writes are disabled."
+    },
+    {
+      "name": "files_previewSimulated",
+      "value": "Preview: simulated transfer in synthetic local data."
+    },
+    {
+      "name": "files_queue",
+      "value": "Transfer queue"
+    },
+    {
+      "name": "files_queueDepth",
+      "value": "Queue limit: %s items (one upload and one download active at a time)."
+    },
+    {
+      "name": "files_queueEmpty",
+      "value": "No transfers yet"
+    },
+    {
+      "name": "files_rateLimit",
+      "value": "Rate limit"
+    },
+    {
+      "name": "files_rateUnlimited",
+      "value": "Unlimited"
+    },
+    {
+      "name": "files_remote",
+      "value": "Remote"
+    },
+    {
+      "name": "files_remotePathUnavailable",
+      "value": "Remote browsing isn't available until the engine is linked."
+    },
+    {
+      "name": "files_remove",
+      "value": "Remove"
+    },
+    {
+      "name": "files_reselect",
+      "value": "Reselect"
+    },
+    {
+      "name": "files_reselectBody",
+      "value": "The permission for this folder is missing or expired. Transfer metadata never shows stored paths until you select the root again."
+    },
+    {
+      "name": "files_reselectCancelled",
+      "value": "Transfer stays paused until you reselect."
+    },
+    {
+      "name": "files_reselectFileBody",
+      "value": "Choose the source file again to resume."
+    },
+    {
+      "name": "files_reselectTitle",
+      "value": "Choose the folder again"
+    },
+    {
+      "name": "files_resumeAll",
+      "value": "Resume all"
+    },
+    {
+      "name": "files_resumedFrom",
+      "value": "Resumed from %s%"
+    },
+    {
+      "name": "files_resumeFrom",
+      "value": "Resumed from %s%"
+    },
+    {
+      "name": "files_retry",
+      "value": "Retry"
+    },
+    {
+      "name": "files_sampleFolder",
+      "value": "Documents"
+    },
+    {
+      "name": "files_sampleSubfolder",
+      "value": "Projects"
+    },
+    {
+      "name": "files_stateCanceled",
+      "value": "Canceled"
+    },
+    {
+      "name": "files_stateCompleted",
+      "value": "Completed"
+    },
+    {
+      "name": "files_stateFailed",
+      "value": "Failed"
+    },
+    {
+      "name": "files_stateNeedsReselect",
+      "value": "Needs reselect"
+    },
+    {
+      "name": "files_statePaused",
+      "value": "Paused"
+    },
+    {
+      "name": "files_stateQueued",
+      "value": "Queued"
+    },
+    {
+      "name": "files_stateTransferring",
+      "value": "Transferring"
+    },
+    {
+      "name": "files_stateVerifying",
+      "value": "Verifying…"
+    },
+    {
+      "name": "files_subtitle",
+      "value": "Browse and transfer files through the host-agent."
+    },
+    {
+      "name": "files_target",
+      "value": "Target"
+    },
+    {
+      "name": "files_title",
+      "value": "Files"
+    },
+    {
+      "name": "files_upload",
+      "value": "Upload"
+    },
+    {
+      "name": "module_desc",
+      "value": "OwnMesh private mesh client"
+    },
+    {
+      "name": "nav_devices",
+      "value": "Devices"
+    },
+    {
+      "name": "nav_files",
+      "value": "Files"
+    },
+    {
+      "name": "nav_overview",
+      "value": "Overview"
+    },
+    {
+      "name": "nav_remote",
+      "value": "Remote"
+    },
+    {
+      "name": "nav_security",
+      "value": "Security"
+    },
+    {
+      "name": "nav_settings",
+      "value": "Settings"
+    },
+    {
+      "name": "nav_signOut",
+      "value": "Sign out"
+    },
+    {
+      "name": "nav_traffic",
+      "value": "Traffic"
+    },
+    {
+      "name": "onboarding_applyTitle",
+      "value": "Joining your mesh"
+    },
+    {
+      "name": "onboarding_applyUnavailable",
+      "value": "VPN kernel not linked"
+    },
+    {
+      "name": "onboarding_applyUnavailableBody",
+      "value": "The tunnel step needs the sing-box VPN extension kernel, which isn't linked in this build. No profile or VPN state was changed."
+    },
+    {
+      "name": "onboarding_cancelSetup",
+      "value": "Cancel setup"
+    },
+    {
+      "name": "onboarding_checkBinding",
+      "value": "Matches the link"
+    },
+    {
+      "name": "onboarding_checkFingerprint",
+      "value": "Fingerprint matches"
+    },
+    {
+      "name": "onboarding_checkSignature",
+      "value": "Signature verified"
+    },
+    {
+      "name": "onboarding_checkSignatureNative",
+      "value": "Needs the native trust module"
+    },
+    {
+      "name": "onboarding_checkSignaturePreview",
+      "value": "Simulated in preview"
+    },
+    {
+      "name": "onboarding_checkSize",
+      "value": "Size under 8 KiB"
+    },
+    {
+      "name": "onboarding_checksTitle",
+      "value": "Checks"
+    },
+    {
+      "name": "onboarding_chooseNameTitle",
+      "value": "Choose a network name"
+    },
+    {
+      "name": "onboarding_compareBeforeFetch",
+      "value": "Compare this code with the one shown in the administration console. If it doesn't match, cancel."
+    },
+    {
+      "name": "onboarding_compareTitle",
+      "value": "Compare this code with the console"
+    },
+    {
+      "name": "onboarding_confirmBody",
+      "value": "Compare this code with the one shown in the console before continuing."
+    },
+    {
+      "name": "onboarding_confirmTitle",
+      "value": "Confirm this bundle"
+    },
+    {
+      "name": "onboarding_consumedBody",
+      "value": "Bundle already used — ask the operator to issue a new bundle."
+    },
+    {
+      "name": "onboarding_consumedTitle",
+      "value": "Bundle already used"
+    },
+    {
+      "name": "onboarding_continueLabel",
+      "value": "Continue"
+    },
+    {
+      "name": "onboarding_disabledBody",
+      "value": "Ask the operator to enable it and issue a re-authorization bundle."
+    },
+    {
+      "name": "onboarding_disabledTitle",
+      "value": "This device is disabled"
+    },
+    {
+      "name": "onboarding_doneAction",
+      "value": "Open Overview"
+    },
+    {
+      "name": "onboarding_doneBody",
+      "value": "Signed in and ready. Your devices are on Overview."
+    },
+    {
+      "name": "onboarding_doneTitle",
+      "value": "You're connected"
+    },
+    {
+      "name": "onboarding_emptyInput",
+      "value": "Paste a join link or bundle JSON first."
+    },
+    {
+      "name": "onboarding_entryBody",
+      "value": "Scan the QR code from your administration console, paste a join link, or import the bundle JSON your operator gave you."
+    },
+    {
+      "name": "onboarding_evidence",
+      "value": "After the tunnel is up, the device key is registered and you sign in at %s."
+    },
+    {
+      "name": "onboarding_fetchFailedBody",
+      "value": "Check the connection and try again. No trust was stored."
+    },
+    {
+      "name": "onboarding_fetchFailedTitle",
+      "value": "Couldn't fetch the bundle"
+    },
+    {
+      "name": "onboarding_fetchingHint",
+      "value": "Fetching and checking the bundle…"
+    },
+    {
+      "name": "onboarding_fetchNote",
+      "value": "After you continue, OwnMesh contacts only %s to fetch the bundle. Nothing has been fetched yet."
+    },
+    {
+      "name": "onboarding_fieldAdminOrigin",
+      "value": "Admin origin"
+    },
+    {
+      "name": "onboarding_fieldDevice",
+      "value": "Device"
+    },
+    {
+      "name": "onboarding_fieldExpiry",
+      "value": "Expires"
+    },
+    {
+      "name": "onboarding_fieldHeadscale",
+      "value": "Headscale"
+    },
+    {
+      "name": "onboarding_fieldInstance",
+      "value": "Instance"
+    },
+    {
+      "name": "onboarding_fieldInternalOrigin",
+      "value": "Internal origin"
+    },
+    {
+      "name": "onboarding_fieldKeys",
+      "value": "Trust anchors"
+    },
+    {
+      "name": "onboarding_fieldPortal",
+      "value": "Portal"
+    },
+    {
+      "name": "onboarding_fieldPurpose",
+      "value": "Purpose"
+    },
+    {
+      "name": "onboarding_fingerprintSummary",
+      "value": "Fingerprint summary"
+    },
+    {
+      "name": "onboarding_invalidLocator",
+      "value": "This join link isn't valid. Check that the whole link was copied, then try again."
+    },
+    {
+      "name": "onboarding_locatorPlaceholder",
+      "value": "ownmesh://join/v1?s=…&b=…&f=…"
+    },
+    {
+      "name": "onboarding_locatorTooLarge",
+      "value": "A join link must be 512 bytes or smaller."
+    },
+    {
+      "name": "onboarding_manualBody",
+      "value": "Paste bundle JSON (up to 8 KiB) or choose a bundle file. Manual import never contacts any server."
+    },
+    {
+      "name": "onboarding_manualContinue",
+      "value": "Validate bundle"
+    },
+    {
+      "name": "onboarding_manualTitle",
+      "value": "Import a bundle manually"
+    },
+    {
+      "name": "onboarding_nativeTrustMissing",
+      "value": "Signature verification needs the native trust module from packages/remote-go, which isn't linked in this build. Nothing is stored."
+    },
+    {
+      "name": "onboarding_pasteLocator",
+      "value": "Join link"
+    },
+    {
+      "name": "onboarding_pendingBody",
+      "value": "The network hasn't picked up this device yet. Keep the app open or check again — your bundle is already consumed and won't be reused."
+    },
+    {
+      "name": "onboarding_pendingTitle",
+      "value": "Pending activation"
+    },
+    {
+      "name": "onboarding_permissionDenied",
+      "value": "Allow VPN access in system settings, then try again."
+    },
+    {
+      "name": "onboarding_portalHost",
+      "value": "Portal host"
+    },
+    {
+      "name": "onboarding_previewSimNote",
+      "value": "Preview simulation: steps advance locally after a short delay. No VPN or network activity happens."
+    },
+    {
+      "name": "onboarding_previewSimulate",
+      "value": "Preview: simulate a verified bundle"
+    },
+    {
+      "name": "onboarding_progressTitle",
+      "value": "Progress"
+    },
+    {
+      "name": "onboarding_proxyOnlyNote",
+      "value": "This device uses the proxy-only flow: the final profile arrives in one phase."
+    },
+    {
+      "name": "onboarding_purposeEnroll",
+      "value": "New device"
+    },
+    {
+      "name": "onboarding_purposeReauth",
+      "value": "Re-authorize this device"
+    },
+    {
+      "name": "onboarding_reauthNote",
+      "value": "Re-authorization replaces the subscription token and refreshes the existing profile. No re-enrollment happens."
+    },
+    {
+      "name": "onboarding_rebootstrapWarning",
+      "value": "This device already has an enrollment. Continuing replaces its existing credential and trust anchors — it does not re-enroll the device."
+    },
+    {
+      "name": "onboarding_retryFetch",
+      "value": "Try fetch again"
+    },
+    {
+      "name": "onboarding_retryPoll",
+      "value": "Check again"
+    },
+    {
+      "name": "onboarding_reviewLocator",
+      "value": "Review link"
+    },
+    {
+      "name": "onboarding_reviewTitle",
+      "value": "Check this link first"
+    },
+    {
+      "name": "onboarding_scanCancelled",
+      "value": "Scan cancelled."
+    },
+    {
+      "name": "onboarding_scanQr",
+      "value": "Scan QR code"
+    },
+    {
+      "name": "onboarding_scanUnavailable",
+      "value": "QR scanning isn't available on this device. Paste the join link instead."
+    },
+    {
+      "name": "onboarding_stepFinal",
+      "value": "Switching to the final profile"
+    },
+    {
+      "name": "onboarding_stepJoin",
+      "value": "Joining with the one-time key"
+    },
+    {
+      "name": "onboarding_stepPoll",
+      "value": "Waiting for the network to pick up this device"
+    },
+    {
+      "name": "onboarding_stepRestartVpn",
+      "value": "Restarting the tunnel with the final profile"
+    },
+    {
+      "name": "onboarding_stepSignIn",
+      "value": "Signing in on the admin origin"
+    },
+    {
+      "name": "onboarding_stepVpn",
+      "value": "Starting the private tunnel"
+    },
+    {
+      "name": "onboarding_title",
+      "value": "Set up this device"
+    },
+    {
+      "name": "onboarding_tooLarge",
+      "value": "The bundle must be 8 KiB or smaller."
+    },
+    {
+      "name": "onboarding_unavailableBody",
+      "value": "Bundle unavailable — it may have expired, been used, or been replaced. Ask the operator for a new bundle."
+    },
+    {
+      "name": "onboarding_unavailableTitle",
+      "value": "Bundle unavailable"
+    },
+    {
+      "name": "onboarding_vpnPermissionBody",
+      "value": "OwnMesh needs to add a VPN profile to connect this device to your private mesh. It does not route traffic through our servers."
+    },
+    {
+      "name": "overview_devicesEmpty",
+      "value": "No devices yet"
+    },
+    {
+      "name": "overview_devicesTitle",
+      "value": "Devices"
+    },
+    {
+      "name": "overview_egressActive",
+      "value": "Exit active"
+    },
+    {
+      "name": "overview_egressDegraded",
+      "value": "Exit degraded"
+    },
+    {
+      "name": "overview_egressNone",
+      "value": "No exit"
+    },
+    {
+      "name": "overview_egressPending",
+      "value": "Exit pending"
+    },
+    {
+      "name": "overview_egressTitle",
+      "value": "Exit"
+    },
+    {
+      "name": "overview_fetchedAt",
+      "value": "Updated %s"
+    },
+    {
+      "name": "overview_islandHint",
+      "value": "Open Devices to manage every device."
+    },
+    {
+      "name": "overview_islandTitle",
+      "value": "Device island"
+    },
+    {
+      "name": "overview_kicker",
+      "value": "This device"
+    },
+    {
+      "name": "overview_onboarding",
+      "value": "Set up or re-authorize"
+    },
+    {
+      "name": "overview_onlineSummary",
+      "value": "%s online · %s total"
+    },
+    {
+      "name": "overview_openSecurity",
+      "value": "Open security"
+    },
+    {
+      "name": "overview_previewNote",
+      "value": "Preview values are synthetic."
+    },
+    {
+      "name": "overview_quickActions",
+      "value": "Quick actions"
+    },
+    {
+      "name": "overview_securityFresh",
+      "value": "Session verified"
+    },
+    {
+      "name": "overview_securityNotFresh",
+      "value": "Session not Fresh"
+    },
+    {
+      "name": "overview_securitySignedOut",
+      "value": "Not signed in"
+    },
+    {
+      "name": "overview_securityTitle",
+      "value": "Security"
+    },
+    {
+      "name": "overview_self",
+      "value": "This device"
+    },
+    {
+      "name": "overview_setupAction",
+      "value": "Start setup"
+    },
+    {
+      "name": "overview_setupBody",
+      "value": "Import a one-time bundle from your administration console to join your private mesh."
+    },
+    {
+      "name": "overview_setupTitle",
+      "value": "Set up this device"
+    },
+    {
+      "name": "overview_stale",
+      "value": "Stale"
+    },
+    {
+      "name": "overview_staleAsOf",
+      "value": "Stale · fetched %s"
+    },
+    {
+      "name": "overview_title",
+      "value": "Overview"
+    },
+    {
+      "name": "overview_trafficTitle",
+      "value": "Traffic"
+    },
+    {
+      "name": "overview_trafficUnavailable",
+      "value": "No samples yet"
+    },
+    {
+      "name": "overview_vpnConnected",
+      "value": "Connected"
+    },
+    {
+      "name": "overview_vpnEgressPending",
+      "value": "Exit is still being prepared"
+    },
+    {
+      "name": "overview_vpnFailed",
+      "value": "Tunnel stopped with an error"
+    },
+    {
+      "name": "overview_vpnJoin",
+      "value": "Joining the mesh…"
+    },
+    {
+      "name": "overview_vpnNotLinked",
+      "value": "VPN kernel not linked in this build"
+    },
+    {
+      "name": "overview_vpnOverlayOnly",
+      "value": "Connected · Overlay only"
+    },
+    {
+      "name": "overview_vpnPolling",
+      "value": "Waiting for the network to pick up this device"
+    },
+    {
+      "name": "overview_vpnReclaimed",
+      "value": "Connection interrupted — reconnect to continue"
+    },
+    {
+      "name": "overview_vpnStopped",
+      "value": "Not connected"
+    },
+    {
+      "name": "overview_vpnTitle",
+      "value": "Private tunnel"
+    },
+    {
+      "name": "permission_camera_reason",
+      "value": "Scan the OwnMesh join QR code shown in your administration console."
+    },
+    {
+      "name": "permissions_canControl",
+      "value": "Can control"
+    },
+    {
+      "name": "permissions_changedElsewhere",
+      "value": "Permissions changed on another device. Review the latest rules before saving."
+    },
+    {
+      "name": "permissions_clipboardHint",
+      "value": "Only available with control permission."
+    },
+    {
+      "name": "permissions_clipboardSharing",
+      "value": "Clipboard sharing"
+    },
+    {
+      "name": "permissions_deny",
+      "value": "Deny"
+    },
+    {
+      "name": "permissions_emptyBody",
+      "value": "Add a permission between two active devices."
+    },
+    {
+      "name": "permissions_emptyTitle",
+      "value": "No permissions yet."
+    },
+    {
+      "name": "permissions_files",
+      "value": "File access"
+    },
+    {
+      "name": "permissions_readOnly",
+      "value": "Read only"
+    },
+    {
+      "name": "permissions_readWrite",
+      "value": "Read and write"
+    },
+    {
+      "name": "permissions_remoteDesktop",
+      "value": "Remote desktop"
+    },
+    {
+      "name": "permissions_remoteDesktopHint",
+      "value": "View only or allow input."
+    },
+    {
+      "name": "permissions_save",
+      "value": "Save permissions"
+    },
+    {
+      "name": "permissions_saved",
+      "value": "Permission saved"
+    },
+    {
+      "name": "permissions_subtitle",
+      "value": "Choose what each device can reach."
+    },
+    {
+      "name": "permissions_title",
+      "value": "Permissions"
+    },
+    {
+      "name": "permissions_viewOnly",
+      "value": "View only"
+    },
+    {
+      "name": "quarantine_actionDisabled",
+      "value": "Unavailable during restore"
+    },
+    {
+      "name": "quarantine_body",
+      "value": "This instance is in restore quarantine. Writes are disabled while reconciliation runs."
+    },
+    {
+      "name": "quarantine_checking",
+      "value": "Checking…"
+    },
+    {
+      "name": "quarantine_retryStatus",
+      "value": "Check status"
+    },
+    {
+      "name": "quarantine_title",
+      "value": "Restore quarantine"
+    },
+    {
+      "name": "remote_achievedFps",
+      "value": "Achieved %s fps"
+    },
+    {
+      "name": "remote_achievedNote",
+      "value": "Presets pace incremental update requests; achieved FPS may be lower and is never guaranteed."
+    },
+    {
+      "name": "remote_achievedUnknown",
+      "value": "Achieved FPS — not measured"
+    },
+    {
+      "name": "remote_cadence",
+      "value": "Update cadence"
+    },
+    {
+      "name": "remote_cadenceAuto",
+      "value": "Auto"
+    },
+    {
+      "name": "remote_cadenceBalanced",
+      "value": "Balanced"
+    },
+    {
+      "name": "remote_cadenceLow",
+      "value": "Low"
+    },
+    {
+      "name": "remote_cadenceSmooth",
+      "value": "Smooth"
+    },
+    {
+      "name": "remote_clipboard",
+      "value": "Clipboard"
+    },
+    {
+      "name": "remote_clipboardCopied",
+      "value": "Copied from remote"
+    },
+    {
+      "name": "remote_clipboardCopy",
+      "value": "Copy from remote"
+    },
+    {
+      "name": "remote_clipboardEmpty",
+      "value": "The local clipboard has no text."
+    },
+    {
+      "name": "remote_clipboardPaste",
+      "value": "Paste to remote"
+    },
+    {
+      "name": "remote_clipboardSent",
+      "value": "Clipboard text sent"
+    },
+    {
+      "name": "remote_clipboardTooLarge",
+      "value": "Clipboard text must be 64 KiB or smaller and contain no NUL characters."
+    },
+    {
+      "name": "remote_clipboardUnavailable",
+      "value": "Clipboard requires control permission and the clipboard grant."
+    },
+    {
+      "name": "remote_connect",
+      "value": "Connect"
+    },
+    {
+      "name": "remote_connected",
+      "value": "Connected"
+    },
+    {
+      "name": "remote_connecting",
+      "value": "Connecting to %s…"
+    },
+    {
+      "name": "remote_controlling",
+      "value": "Controlling"
+    },
+    {
+      "name": "remote_controlRequired",
+      "value": "Control is required for input and clipboard."
+    },
+    {
+      "name": "remote_display",
+      "value": "Display"
+    },
+    {
+      "name": "remote_displayOne",
+      "value": "Display %s"
+    },
+    {
+      "name": "remote_endSession",
+      "value": "End session"
+    },
+    {
+      "name": "remote_engineNotLinked",
+      "value": "Remote engine not linked"
+    },
+    {
+      "name": "remote_engineNotLinkedBody",
+      "value": "This is the real session surface, but frames and input need the Go remote-go engine (libownmeshremote.so via NAPI), which isn't linked in this build. No remote pixels are shown or claimed."
+    },
+    {
+      "name": "remote_errLeaseExpired",
+      "value": "The host policy lease expired. Reconnect to continue."
+    },
+    {
+      "name": "remote_errorTitle",
+      "value": "Connection stopped"
+    },
+    {
+      "name": "remote_errPasswordRequired",
+      "value": "This desktop needs a password. Enter it to continue."
+    },
+    {
+      "name": "remote_errPolicyDenied",
+      "value": "The host policy denied this session."
+    },
+    {
+      "name": "remote_errTransportLost",
+      "value": "The connection to the host agent dropped."
+    },
+    {
+      "name": "remote_errUnsupportedPixelFormat",
+      "value": "The server doesn't support the required 32-bpp pixel format."
+    },
+    {
+      "name": "remote_errVncAuthFailed",
+      "value": "That desktop password didn't work."
+    },
+    {
+      "name": "remote_grantDenied",
+      "value": "Your grant doesn't allow remote access to this target."
+    },
+    {
+      "name": "remote_grantViewOnly",
+      "value": "Your grant for this target is view-only."
+    },
+    {
+      "name": "remote_inputNotSent",
+      "value": "Input wasn't sent: the remote engine isn't linked."
+    },
+    {
+      "name": "remote_keyBackspace",
+      "value": "Backspace"
+    },
+    {
+      "name": "remote_keyboard",
+      "value": "Keys"
+    },
+    {
+      "name": "remote_keyCtrlAltDel",
+      "value": "Ctrl+Alt+Del"
+    },
+    {
+      "name": "remote_keyEnter",
+      "value": "Enter"
+    },
+    {
+      "name": "remote_keyEsc",
+      "value": "Esc"
+    },
+    {
+      "name": "remote_keyTab",
+      "value": "Tab"
+    },
+    {
+      "name": "remote_noTargetsBody",
+      "value": "Targets appear here after the signed inventory grants remote access to an online managed host."
+    },
+    {
+      "name": "remote_noTargetsTitle",
+      "value": "No reachable targets"
+    },
+    {
+      "name": "remote_passwordHint",
+      "value": "Asked for by %s. Stored only if you choose to save it."
+    },
+    {
+      "name": "remote_passwordLabel",
+      "value": "Desktop password"
+    },
+    {
+      "name": "remote_passwordTitle",
+      "value": "Desktop password"
+    },
+    {
+      "name": "remote_placeholderBody",
+      "value": "RFB canvas placeholder · canonical 32-bpp pixel format · no frames until the engine is linked"
+    },
+    {
+      "name": "remote_reconnect",
+      "value": "Reconnect"
+    },
+    {
+      "name": "remote_reconnectHint",
+      "value": "After a transport drop, reconnecting checks the signed inventory again and asks you to take control."
+    },
+    {
+      "name": "remote_releaseControl",
+      "value": "Release control"
+    },
+    {
+      "name": "remote_requestedCadence",
+      "value": "%s/s requested"
+    },
+    {
+      "name": "remote_retryConnect",
+      "value": "Connect again"
+    },
+    {
+      "name": "remote_selectTarget",
+      "value": "Target"
+    },
+    {
+      "name": "remote_sessionEnded",
+      "value": "Session ended"
+    },
+    {
+      "name": "remote_stateAuthenticating",
+      "value": "Signing in to the desktop"
+    },
+    {
+      "name": "remote_stateConnected",
+      "value": "Connected"
+    },
+    {
+      "name": "remote_stateConnecting",
+      "value": "Connecting"
+    },
+    {
+      "name": "remote_stateError",
+      "value": "Stopped"
+    },
+    {
+      "name": "remote_stateIdle",
+      "value": "Not connected"
+    },
+    {
+      "name": "remote_subtitle",
+      "value": "Connect to a managed host through its host-agent."
+    },
+    {
+      "name": "remote_surfaceTitle",
+      "value": "Remote surface"
+    },
+    {
+      "name": "remote_takeControl",
+      "value": "Take control"
+    },
+    {
+      "name": "remote_title",
+      "value": "Remote desktop"
+    },
+    {
+      "name": "remote_touchpad",
+      "value": "Touchpad"
+    },
+    {
+      "name": "remote_touchpadDisabled",
+      "value": "Take control to send input."
+    },
+    {
+      "name": "remote_touchpadHint",
+      "value": "One finger moves · tap clicks · two fingers scroll"
+    },
+    {
+      "name": "remote_viewOnly",
+      "value": "View only"
+    },
+    {
+      "name": "remote_waitingFrame",
+      "value": "Waiting for the desktop…"
+    },
+    {
+      "name": "remote_waitingTitle",
+      "value": "Connect to start a session"
+    },
+    {
+      "name": "security_activeSessions",
+      "value": "Active sessions"
+    },
+    {
+      "name": "security_added",
+      "value": "Added %s"
+    },
+    {
+      "name": "security_allSystemsNormal",
+      "value": "All systems normal"
+    },
+    {
+      "name": "security_currentSession",
+      "value": "This session"
+    },
+    {
+      "name": "security_degraded",
+      "value": "Degraded"
+    },
+    {
+      "name": "security_deny",
+      "value": "Deny"
+    },
+    {
+      "name": "security_draftKept",
+      "value": "Save the rule to apply it. Sensitive changes ask for password confirmation."
+    },
+    {
+      "name": "security_freshUntil",
+      "value": "Fresh until %s"
+    },
+    {
+      "name": "security_grantHint",
+      "value": "Grants are directional. Clipboard is only available with control."
+    },
+    {
+      "name": "security_keyId",
+      "value": "Key %s"
+    },
+    {
+      "name": "security_keyTypeDevice",
+      "value": "Device key"
+    },
+    {
+      "name": "security_lastUsed",
+      "value": "Last used %s"
+    },
+    {
+      "name": "security_noAccessBody",
+      "value": "Access rules come from the control plane. Connect to the admin origin to review them."
+    },
+    {
+      "name": "security_noAccessRules",
+      "value": "No access rules loaded"
+    },
+    {
+      "name": "security_noOwnGrants",
+      "value": "No grants yet. Ask the operator to allow access from this device."
+    },
+    {
+      "name": "security_noSessions",
+      "value": "No active sessions listed."
+    },
+    {
+      "name": "security_notFresh",
+      "value": "Not Fresh — sensitive actions will ask for verification."
+    },
+    {
+      "name": "security_noTrustedDevices",
+      "value": "No trusted devices yet."
+    },
+    {
+      "name": "security_ownGrants",
+      "value": "Your grants"
+    },
+    {
+      "name": "security_policyRevision",
+      "value": "Policy revision %s"
+    },
+    {
+      "name": "security_revoke",
+      "value": "Revoke"
+    },
+    {
+      "name": "security_revokeKeyBody",
+      "value": "The key and every session bound to it stop working immediately."
+    },
+    {
+      "name": "security_revokeKeyTitle",
+      "value": "Revoke trusted device?"
+    },
+    {
+      "name": "security_revokeSessionBody",
+      "value": "That session ends immediately."
+    },
+    {
+      "name": "security_revokeSessionTitle",
+      "value": "Sign out this session?"
+    },
+    {
+      "name": "security_ruleSummary",
+      "value": "%s → %s"
+    },
+    {
+      "name": "security_saveNeedsLogin",
+      "value": "Sign in to edit access rules."
+    },
+    {
+      "name": "security_serviceStatus",
+      "value": "Service status"
+    },
+    {
+      "name": "security_sessionsSubtitle",
+      "value": "Sessions on this account. Session cookies live in memory only."
+    },
+    {
+      "name": "security_signOutSession",
+      "value": "Sign out this session"
+    },
+    {
+      "name": "security_source",
+      "value": "Source"
+    },
+    {
+      "name": "security_subtitle",
+      "value": "Permissions, trusted devices, and sessions."
+    },
+    {
+      "name": "security_target",
+      "value": "Target"
+    },
+    {
+      "name": "security_targetOffline",
+      "value": "offline"
+    },
+    {
+      "name": "security_title",
+      "value": "Security"
+    },
+    {
+      "name": "security_trustedDevices",
+      "value": "Trusted devices"
+    },
+    {
+      "name": "security_trustedKeysSubtitle",
+      "value": "Keys allowed to sign in to this account."
+    },
+    {
+      "name": "security_unsignedBuild",
+      "value": "Unsigned build"
+    },
+    {
+      "name": "settings_about",
+      "value": "About"
+    },
+    {
+      "name": "settings_account",
+      "value": "Account"
+    },
+    {
+      "name": "settings_accountSignedIn",
+      "value": "Signed in as %s"
+    },
+    {
+      "name": "settings_accountSignedOut",
+      "value": "Not signed in"
+    },
+    {
+      "name": "settings_adminOrigin",
+      "value": "Admin origin"
+    },
+    {
+      "name": "settings_appearance",
+      "value": "Appearance"
+    },
+    {
+      "name": "settings_device",
+      "value": "This device"
+    },
+    {
+      "name": "settings_deviceName",
+      "value": "Device name"
+    },
+    {
+      "name": "settings_deviceToken",
+      "value": "Subscription token"
+    },
+    {
+      "name": "settings_deviceTokenMissing",
+      "value": "No token stored"
+    },
+    {
+      "name": "settings_deviceTokenStored",
+      "value": "Stored in secure storage (never shown)"
+    },
+    {
+      "name": "settings_engine",
+      "value": "Engine"
+    },
+    {
+      "name": "settings_headscaleUrl",
+      "value": "Headscale URL"
+    },
+    {
+      "name": "settings_instance",
+      "value": "This instance"
+    },
+    {
+      "name": "settings_instanceId",
+      "value": "Instance ID"
+    },
+    {
+      "name": "settings_internalOrigin",
+      "value": "Internal origin"
+    },
+    {
+      "name": "settings_langSystem",
+      "value": "System"
+    },
+    {
+      "name": "settings_language",
+      "value": "Language"
+    },
+    {
+      "name": "settings_legal",
+      "value": "OwnMesh is free software under the GNU GPL v3 or later. Brand assets follow design/brand."
+    },
+    {
+      "name": "settings_license",
+      "value": "License"
+    },
+    {
+      "name": "settings_licenseValue",
+      "value": "GPL-3.0-or-later"
+    },
+    {
+      "name": "settings_nativeRemote",
+      "value": "remote-go (trust, remote, files)"
+    },
+    {
+      "name": "settings_nativeStatus",
+      "value": "Native engines"
+    },
+    {
+      "name": "settings_nativeVpn",
+      "value": "sing-box VPN kernel"
+    },
+    {
+      "name": "settings_notAvailable",
+      "value": "Not available"
+    },
+    {
+      "name": "settings_notLinked",
+      "value": "Not linked"
+    },
+    {
+      "name": "settings_notOnboarded",
+      "value": "Not set up"
+    },
+    {
+      "name": "settings_portalOrigin",
+      "value": "Portal origin"
+    },
+    {
+      "name": "settings_preview",
+      "value": "Preview data"
+    },
+    {
+      "name": "settings_previewBody",
+      "value": "Design-review mode: shows synthetic devices, traffic, and access rules. No control-plane requests, VPN, remote desktop, or file transfers happen; onboarding steps are simulated locally and labelled."
+    },
+    {
+      "name": "settings_previewReset",
+      "value": "Preview data reset"
+    },
+    {
+      "name": "settings_resetDone",
+      "value": "Local network data removed"
+    },
+    {
+      "name": "settings_resetLocal",
+      "value": "Forget this network on this device"
+    },
+    {
+      "name": "settings_resetLocalBody",
+      "value": "Removes the stored trust anchors, token, and pinned keys from this device. The operator must issue a new bundle to reconnect."
+    },
+    {
+      "name": "settings_securityLink",
+      "value": "Permissions & security"
+    },
+    {
+      "name": "settings_sessionFresh",
+      "value": "Fresh session"
+    },
+    {
+      "name": "settings_sessionNotFresh",
+      "value": "Not Fresh"
+    },
+    {
+      "name": "settings_signOut",
+      "value": "Sign out"
+    },
+    {
+      "name": "settings_signOutBody",
+      "value": "Signing out ends this session on the control plane and clears the in-memory cookie."
+    },
+    {
+      "name": "settings_subtitle",
+      "value": "Appearance, language, this instance, and about."
+    },
+    {
+      "name": "settings_theme",
+      "value": "Theme"
+    },
+    {
+      "name": "settings_themeDark",
+      "value": "Dark"
+    },
+    {
+      "name": "settings_themeLight",
+      "value": "Light"
+    },
+    {
+      "name": "settings_themeSystem",
+      "value": "System"
+    },
+    {
+      "name": "settings_title",
+      "value": "Settings"
+    },
+    {
+      "name": "settings_unsignedBody",
+      "value": "This package was built without release signing. Official HAPs are signed offline in the protected signing environment; a release-tag HAP build is mandatory and missing tag-build evidence is BLOCKED."
+    },
+    {
+      "name": "settings_unsignedTitle",
+      "value": "Unsigned build"
+    },
+    {
+      "name": "settings_version",
+      "value": "Version"
+    },
+    {
+      "name": "settings_vpn",
+      "value": "VPN"
+    },
+    {
+      "name": "settings_vpnClear",
+      "value": "Clear VPN state"
+    },
+    {
+      "name": "settings_vpnClearBody",
+      "value": "Stops the tunnel if running and clears local VPN snapshots and profile files. You'll need to connect again."
+    },
+    {
+      "name": "settings_vpnCleared",
+      "value": "VPN state cleared"
+    },
+    {
+      "name": "shell_notLinked",
+      "value": "Not linked in this build"
+    },
+    {
+      "name": "shell_previewBanner",
+      "value": "Preview data · not connected to a control plane"
+    },
+    {
+      "name": "shell_previewHint",
+      "value": "Synthetic data for design review. No requests, VPN, remote desktop, or file transfers happen."
+    },
+    {
+      "name": "stepUp_body",
+      "value": "Enter your admin password and verification code to continue. Your draft is kept."
+    },
+    {
+      "name": "stepUp_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "stepUp_codeLabel",
+      "value": "Verification code"
+    },
+    {
+      "name": "stepUp_passwordLabel",
+      "value": "Admin password"
+    },
+    {
+      "name": "stepUp_submit",
+      "value": "Continue"
+    },
+    {
+      "name": "stepUp_title",
+      "value": "Confirm it's you"
+    },
+    {
+      "name": "stepUp_working",
+      "value": "Processing…"
+    },
+    {
+      "name": "traffic_download",
+      "value": "Download"
+    },
+    {
+      "name": "traffic_live",
+      "value": "Live"
+    },
+    {
+      "name": "traffic_noSamples",
+      "value": "No traffic recorded yet. Rates appear after the first samples arrive."
+    },
+    {
+      "name": "traffic_quotaCycle",
+      "value": "Quota cycle"
+    },
+    {
+      "name": "traffic_range24h",
+      "value": "24 h"
+    },
+    {
+      "name": "traffic_range30d",
+      "value": "30 d"
+    },
+    {
+      "name": "traffic_range5m",
+      "value": "5 min"
+    },
+    {
+      "name": "traffic_range7d",
+      "value": "7 d"
+    },
+    {
+      "name": "traffic_staleData",
+      "value": "Data is stale · last update %s"
+    },
+    {
+      "name": "traffic_subtitle",
+      "value": "Live rates and usage for this network."
+    },
+    {
+      "name": "traffic_title",
+      "value": "Traffic"
+    },
+    {
+      "name": "traffic_upload",
+      "value": "Upload"
+    },
+    {
+      "name": "traffic_usage",
+      "value": "Usage"
+    },
+    {
+      "name": "transfer_cancel",
+      "value": "Cancel"
+    },
+    {
+      "name": "transfer_pause",
+      "value": "Pause"
+    },
+    {
+      "name": "transfer_pausedAt",
+      "value": "Paused at %s%"
+    },
+    {
+      "name": "transfer_resume",
+      "value": "Resume"
+    },
+    {
+      "name": "vpn_ability_desc",
+      "value": "OwnMesh VPN tunnel (kernel not linked in this build)"
+    }
+  ]
+}

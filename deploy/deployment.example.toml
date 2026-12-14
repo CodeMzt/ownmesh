@@ -1,0 +1,87 @@
+# OwnMesh deployment.toml — synthetic example (schema = 1)
+# Validated against contracts/config/deployment.schema.json and rendered by
+# `meshctl config render` into control.toml plus per-service files.
+# This file MUST NOT contain secrets; see docs/design/10 §3.2 for the secret tree.
+# Domain, hosts, egress address, and quota values here are synthetic (example.test).
+
+schema = 1
+
+[instance]
+domain = "example.test"
+portal_host = "mesh.example.test"
+headscale_host = "hs.example.test"
+admin_host = "admin.example.test"
+internal_host = "internal.example.test"
+egress_host = "egress.example.test"
+timezone = "UTC"
+acme_email = "ops@example.test"
+
+[overlay]
+# /16-/24 inside 100.64.0.0/10; Headscale assigns addresses and OwnMesh adopts them.
+ipv4_cidr = "100.64.0.0/16"
+# /48-/64 inside fd7a:115c:a1e0::/48; arbitrary ULA prefixes are rejected.
+ipv6_cidr = "fd7a:115c:a1e0::/48"
+magic_dns_suffix = "mesh.internal"
+derp_region_code = "home"
+
+[ports]
+http = 80
+https = 443
+# Public/wildcard UDP for Hysteria 2 (egress-proxy); Caddy never opens UDP 443.
+hy2_udp = 443
+# Public STUN for embedded DERP; 0 disables it.
+stun_udp = 3478
+socks_tcp = 21080
+socks_udp_range = "21100-21199"
+egress_metrics = 9100
+
+[control]
+internal_url = "https://internal.example.test"
+# Single-host profile default; the split profile uses https://internal.example.test/internal/v1/egress/auth.
+egress_auth_url = "http://127.0.0.1:8002/internal/v1/egress/auth"
+audit_retention_days = 180
+
+[egress]
+tls_mode = "pinned-self-signed"
+# MUST remain false; the per-UID host firewall/cgroup matrix always denies private destinations.
+allow_private_targets = false
+blocked_ports = [25, 465, 587]
+
+[traffic]
+sample_seconds = 2
+quota_bytes = 1099511627776
+quota_cycle_day = 4
+quota_interface = "auto"
+# Must be >= 3 x sample_seconds; marks live data stale without zero-filling gaps.
+collector_stale_after = "8s"
+
+[traffic.retention]
+raw = "15m"
+minute = "25h"
+hour = "31d"
+
+[profiles]
+template_dir = "/etc/ownmesh/profiles"
+# Client and managed-node subscription refresh; 15m-24h.
+refresh_interval = "1h"
+
+[paths]
+# Absolute, local filesystem, no symlinks; NFS/SMB unsupported.
+state_root = "/srv/ownmesh"
+backup_dir = "/srv/ownmesh/backups"
+secrets_dir = "/srv/ownmesh/secrets"
+
+[tls]
+# acme: wildcard *.<domain> via DNS-01; internal-ca: lab/offline only, delivered as control_ca in bundles.
+provider = "acme"
+
+[tls.acme]
+mode = "wildcard-dns-01"
+# Must be compiled into the Caddy image selected at bootstrap.
+dns_provider = "rfc2136"
+
+[features]
+# Clean control start with egress enabled is egress.phase=pending until egress registers.
+egress = true
+embedded_derp = true
+clash_subscription = true

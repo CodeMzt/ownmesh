@@ -1,0 +1,537 @@
+diff --git a/core/display.js b/core/display.js
+index 4efd6f4..f82278e 100644
+--- a/core/display.js
++++ b/core/display.js
+@@ -1,3 +1,5 @@
++// Modified by OwnMesh (canonical wire pixel decoding: red/blue swap at the display
++// choke points; see apps/desktop/third_party/novnc/README.md).
+ /*
+  * noVNC: HTML5 VNC client
+  * Copyright (C) 2019 The noVNC authors
+@@ -8,6 +10,7 @@
+ 
+ import * as Log from './util/logging.js';
+ import Base64 from "./base64.js";
++import * as OwnMesh from "./ownmesh.js";
+ import { toSigned32bit } from './util/int.js';
+ 
+ export default class Display {
+@@ -392,12 +395,14 @@ export default class Display {
+     }
+ 
+     blitImage(x, y, width, height, arr, offset, fromQueue) {
++        // OwnMesh patch: with canonical shifts 16/8/0 the wire stores [B, G, R, X]; swap
++        // red/blue into real RGBA and force opaque alpha here so Raw, Hextile, Tight (copy/
++        // palette/gradient filters), Zlib and ZRLE all render correct RGB.
+         if (this._renderQ.length !== 0 && !fromQueue) {
+-            // NB(directxman12): it's technically more performant here to use preallocated arrays,
+-            // but it's a lot of extra work for not a lot of payoff -- if we're using the render queue,
+-            // this probably isn't getting called *nearly* as much
+-            const newArr = new Uint8Array(width * height * 4);
+-            newArr.set(new Uint8Array(arr.buffer, 0, newArr.length));
++            const newArr = new Uint8Array(arr.buffer,
++                                          arr.byteOffset + offset,
++                                          width * height * 4).slice();
++            OwnMesh.canonicalizePixelBytesInPlace(newArr, 0, width * height);
+             this._renderQPush({
+                 'type': 'blit',
+                 'data': newArr,
+@@ -411,6 +416,7 @@ export default class Display {
+             let data = new Uint8ClampedArray(arr.buffer,
+                                              arr.byteOffset + offset,
+                                              width * height * 4);
++            OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
+             let img = new ImageData(data, width, height);
+             this._drawCtx.putImageData(img, x, y);
+             this._damage(x, y, width, height);
+@@ -472,7 +478,9 @@ export default class Display {
+     }
+ 
+     _setFillColor(color) {
+-        const newStyle = 'rgb(' + color[0] + ',' + color[1] + ',' + color[2] + ')';
++        // OwnMesh patch: fill colors are canonical wire-order pixel bytes [B, G, R(, X)]
++        // (red at shift 16, blue at shift 0). Emit RGB with red and blue in the right order.
++        const newStyle = 'rgb(' + color[2] + ',' + color[1] + ',' + color[0] + ')';
+         if (newStyle !== this._prevDrawStyle) {
+             this._drawCtx.fillStyle = newStyle;
+             this._prevDrawStyle = newStyle;
+diff --git a/core/ownmesh.js b/core/ownmesh.js
+new file mode 100644
+index 0000000..2046763
+--- /dev/null
++++ b/core/ownmesh.js
+@@ -0,0 +1,141 @@
++/*
++ * OwnMesh first-party additions for the pinned noVNC 1.7.0 narrow patch.
++ * This file is part of the modified noVNC source and is licensed under MPL-2.0
++ * (see LICENSE.txt). Patch scope: canonical SetPixelFormat, allowlisted SetEncodings,
++ * Continuous Updates suppression, RGB decoding for shifts 16/8/0, URL redaction, and
++ * request-based update pacing. See apps/desktop/third_party/novnc/README.md.
++ */
++
++// Fixed canonical guard pixel format: 32 bpp, depth 24, little-endian, true-colour,
++// maxima 255, red shift 16, green shift 8, blue shift 0, alpha ignored.
++export const OWNMESH_CANONICAL_PIXEL_FORMAT = Object.freeze({
++    bitsPerPixel: 32,
++    depth: 24,
++    bigEndian: false,
++    trueColour: true,
++    redMax: 255,
++    greenMax: 255,
++    blueMax: 255,
++    redShift: 16,
++    greenShift: 8,
++    blueShift: 0,
++});
++
++// Guard-allowed lossless encodings and pseudo-encodings, in offer order.
++// Raw (0), CopyRect (1), Hextile (5), Tight (7) with filter types 0-4 only,
++// DesktopSize (-223), ExtendedDesktopSize (-308), Fence (-312).
++export const OWNMESH_ALLOWED_ENCODINGS = Object.freeze([0, 1, 5, 7, -223, -308, -312]);
++// noVNC's existing extended clipboard pseudo-encoding (0xc0a1e5ce), offered ONLY when the
++// session grants remote=control && clipboard=true.
++export const OWNMESH_EXTENDED_CLIPBOARD = 0xc0a1e5ce | 0;
++export const OWNMESH_CONTINUOUS_UPDATES = -313;
++// Requested update cadence per quality preset (incremental FramebufferUpdateRequest/s).
++export const OWNMESH_REQUEST_PACING = Object.freeze({
++    smooth: 60,
++    balanced: 30,
++    low: 15,
++});
++
++/**
++ * Exact 20-byte canonical SetPixelFormat client message (RFB 3.8):
++ * type 0, three zero padding bytes, 32 bpp, depth 24, little-endian (0), true-colour (1),
++ * red/green/blue maxima 255, shifts 16/8/0, three zero padding bytes.
++ */
++export function canonicalSetPixelFormatBytes() {
++    return new Uint8Array([
++        0, 0, 0, 0,             // message-type 0 + 3 zero padding bytes
++        32, 24, 0, 1,           // bpp, depth, little-endian, true-colour
++        0, 255, 0, 255, 0, 255, // red-max, green-max, blue-max
++        16, 8, 0,               // red-shift 16, green-shift 8, blue-shift 0
++        0, 0, 0,                // PIXEL_FORMAT padding
++    ]);
++}
++
++export function sendSetPixelFormat(sock) {
++    sock.sQpushBytes(canonicalSetPixelFormatBytes());
++    sock.flush();
++}
++
++export function allowedEncodings({ clipboardGranted = false } = {}) {
++    const encs = OWNMESH_ALLOWED_ENCODINGS.slice();
++    if (clipboardGranted) {
++        encs.push(OWNMESH_EXTENDED_CLIPBOARD);
++    }
++    return encs;
++}
++
++export function isAllowedEncoding(encoding, { clipboardGranted = false } = {}) {
++    return OWNMESH_ALLOWED_ENCODINGS.includes(encoding) ||
++        (clipboardGranted && encoding === OWNMESH_EXTENDED_CLIPBOARD);
++}
++
++export function sendSetEncodings(sock, { clipboardGranted = false } = {}) {
++    const encs = allowedEncodings({ clipboardGranted });
++    sock.sQpush8(2); // message-type
++    sock.sQpush8(0); // padding
++    sock.sQpush16(encs.length);
++    for (const enc of encs) {
++        sock.sQpush32(enc);
++    }
++    sock.flush();
++    return encs;
++}
++
++// Canonical wire pixels for the fixed format are little-endian 32-bit values with red at
++// shift 16, green at 8, and blue at 0, i.e. memory bytes [B, G, R, X]. noVNC's decoders
++// produce memory-order channels; Display applies canonicalizePixelBytesInPlace at its
++// single blit/fill choke points so every lossless decoder renders RGB correctly.
++export function decodeCanonicalPixelBytes(bytes) {
++    return [bytes[2], bytes[1], bytes[0], 255];
++}
++
++export function rgbFromCanonicalPixel(pixelU32) {
++    return {
++        red: (pixelU32 >>> 16) & 0xff,
++        green: (pixelU32 >>> 8) & 0xff,
++        blue: pixelU32 & 0xff,
++    };
++}
++
++export function canonicalPixelFromRgb(red, green, blue) {
++    return (((red & 0xff) << 16) | ((green & 0xff) << 8) | (blue & 0xff)) >>> 0;
++}
++
++/**
++ * Convert canonical wire-order pixel bytes (in a 4-byte-per-pixel RGBA-style buffer) to
++ * real RGBA in place: swap red and blue, force alpha opaque.
++ */
++export function canonicalizePixelBytesInPlace(data, offset, pixelCount) {
++    for (let i = 0; i < pixelCount; i++) {
++        const p = offset + i * 4;
++        const b = data[p];
++        data[p] = data[p + 2];
++        data[p + 2] = b;
++        data[p + 3] = 255;
++    }
++    return data;
++}
++
++export function normalizePacingPreset(preset) {
++    const key = String(preset).toLowerCase();
++    if (!(key in OWNMESH_REQUEST_PACING)) {
++        throw new Error("Unknown OwnMesh pacing preset: " + preset);
++    }
++    return key;
++}
++
++export function pacingRate(preset) {
++    return OWNMESH_REQUEST_PACING[normalizePacingPreset(preset)];
++}
++
++export function pacingIntervalMs(preset) {
++    return 1000 / pacingRate(preset);
++}
++
++/** Redact single-use bridge tokens from URLs before logging. */
++export function redactUrl(url) {
++    if (typeof url !== "string") {
++        return "";
++    }
++    return url.replace(/([?&]token=)[^&#\s]*/g, "$1[REDACTED]");
++}
+diff --git a/core/rfb.js b/core/rfb.js
+index 80011e4..559fdd3 100644
+--- a/core/rfb.js
++++ b/core/rfb.js
+@@ -1,3 +1,6 @@
++// Modified by OwnMesh (narrow RFB policy patch: canonical SetPixelFormat/decoding,
++// allowlisted SetEncodings, Continuous Updates suppression, request pacing).
++// See apps/desktop/third_party/novnc/README.md and patches/0001-ownmesh-strict-rfb.patch.
+ /*
+  * noVNC: HTML5 VNC client
+  * Copyright (C) 2020 The noVNC authors
+@@ -26,6 +29,7 @@ import XtScancode from "./input/xtscancodes.js";
+ import { encodings } from "./encodings.js";
+ import RSAAESAuthenticationState from "./ra2.js";
+ import legacyCrypto from "./crypto/crypto.js";
++import * as OwnMesh from "./ownmesh.js";
+ 
+ import RawDecoder from "./decoders/raw.js";
+ import CopyRectDecoder from "./decoders/copyrect.js";
+@@ -116,7 +120,12 @@ export default class RFB extends EventTargetMixin {
+         // Connection details
+         options = options || {};
+         this._rfbCredentials = options.credentials || {};
+-        this._shared = 'shared' in options ? !!options.shared : true;
++        // OwnMesh patch: exclusive sessions (shared=0) are the default for the Rust bridge.
++        this._shared = 'shared' in options ? !!options.shared : false;
++        // OwnMesh patch: clipboard text extension is offered only when the signed session
++        // grants remote=control && clipboard=true; pacing preset selects 60/30/15 req/s.
++        this._ownmeshClipboardGranted = !!options.ownmeshClipboardGranted;
++        this._ownmeshPacingPreset = OwnMesh.normalizePacingPreset(options.ownmeshPacingPreset || 'smooth');
+         this._repeaterID = options.repeaterID || '';
+         this._wsProtocols = options.wsProtocols || [];
+ 
+@@ -172,6 +181,8 @@ export default class RFB extends EventTargetMixin {
+         this._disconnTimer = null;      // disconnection timer
+         this._resizeTimeout = null;     // resize rate limiting
+         this._mouseMoveTimer = null;
++        this._ownmeshPacingTimer = null;       // OwnMesh request pacing timer
++        this._ownmeshNextFburAllowed = 0;      // OwnMesh monotonic-ish next send time (ms)
+ 
+         // Decoder states
+         this._decoders = {};
+@@ -497,8 +508,41 @@ export default class RFB extends EventTargetMixin {
+         this._canvas.blur();
+     }
+ 
++    /** OwnMesh: enable/disable clipboard text sharing (control + clipboard grant). */
++    setClipboardGranted(granted) {
++        granted = !!granted;
++        if (this._ownmeshClipboardGranted === granted) { return; }
++        this._ownmeshClipboardGranted = granted;
++        if (!granted) {
++            this._clipboardServerCapabilitiesActions = {};
++            this._clipboardServerCapabilitiesFormats = {};
++        }
++        if (this._rfbConnectionState === 'connected') {
++            this._sendEncodings();
++        }
++    }
++
++    get clipboardGranted() {
++        return this._ownmeshClipboardGranted;
++    }
++
++    /** OwnMesh: request cadence preset ('smooth'=60/s, 'balanced'=30/s, 'low'=15/s). */
++    setRequestPacing(preset) {
++        this._ownmeshPacingPreset = OwnMesh.normalizePacingPreset(preset);
++    }
++
++    get requestPacingPreset() {
++        return this._ownmeshPacingPreset;
++    }
++
++    get requestedUpdatesPerSecond() {
++        return OwnMesh.pacingRate(this._ownmeshPacingPreset);
++    }
++
+     clipboardPasteFrom(text) {
+         if (this._rfbConnectionState !== 'connected' || this._viewOnly) { return; }
++        // OwnMesh patch: clipboard sharing is gated by the signed session grant.
++        if (!this._ownmeshClipboardGranted) { return; }
+ 
+         if (this._clipboardServerCapabilitiesFormats[extendedClipboardFormatText] &&
+             this._clipboardServerCapabilitiesActions[extendedClipboardActionNotify]) {
+@@ -551,8 +595,12 @@ export default class RFB extends EventTargetMixin {
+         Log.Debug(">> RFB.connect");
+ 
+         if (this._url) {
+-            Log.Info(`connecting to ${this._url}`);
++            // OwnMesh patch: never log the single-use bridge token.
++            Log.Info(`connecting to ${OwnMesh.redactUrl(this._url)}`);
+             this._sock.open(this._url, this._wsProtocols);
++            this._ownmeshNextFburAllowed = 0;
++            clearTimeout(this._ownmeshPacingTimer);
++            this._ownmeshPacingTimer = null;
+         } else {
+             Log.Info(`attaching ${this._rawChannel} to Websock`);
+             this._sock.attach(this._rawChannel);
+@@ -635,6 +683,9 @@ export default class RFB extends EventTargetMixin {
+         }
+         clearTimeout(this._resizeTimeout);
+         clearTimeout(this._mouseMoveTimer);
++        // OwnMesh patch: cancel any pending incremental-update timer on disconnect.
++        clearTimeout(this._ownmeshPacingTimer);
++        this._ownmeshPacingTimer = null;
+         Log.Debug("<< RFB.disconnect");
+     }
+ 
+@@ -2210,63 +2261,56 @@ export default class RFB extends EventTargetMixin {
+ 
+         if (!this._viewOnly) { this._keyboard.grab(); }
+ 
++        // OwnMesh patch: fixed canonical format (32bpp/depth24/LE/true-colour/maxima 255,
++        // shifts 16/8/0). No low-colour AMT mode. Order: SetPixelFormat, SetEncodings, then
++        // the first full FramebufferUpdateRequest.
+         this._fbDepth = 24;
+-
+-        if (this._fbName === "Intel(r) AMT KVM") {
+-            Log.Warn("Intel AMT KVM only supports 8/16 bit depths. Using low color mode.");
+-            this._fbDepth = 8;
+-        }
+-
+-        RFB.messages.pixelFormat(this._sock, this._fbDepth, true);
++        OwnMesh.sendSetPixelFormat(this._sock);
+         this._sendEncodings();
+-        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
++        this._ownmeshNextFburAllowed = 0;
++        clearTimeout(this._ownmeshPacingTimer);
++        this._ownmeshPacingTimer = null;
++        this._sendFramebufferUpdateRequest(false);
+ 
+         this._updateConnectionState('connected');
+         return true;
+     }
+ 
+     _sendEncodings() {
+-        const encs = [];
+-
+-        // In preference order
+-        encs.push(encodings.encodingCopyRect);
+-        // Only supported with full depth support
+-        if (this._fbDepth == 24) {
+-            if (supportsWebCodecsH264Decode) {
+-                encs.push(encodings.encodingH264);
+-            }
+-            encs.push(encodings.encodingTight);
+-            encs.push(encodings.encodingTightPNG);
+-            encs.push(encodings.encodingZRLE);
+-            encs.push(encodings.encodingJPEG);
+-            encs.push(encodings.encodingHextile);
+-            encs.push(encodings.encodingRRE);
+-            encs.push(encodings.encodingZlib);
+-        }
+-        encs.push(encodings.encodingRaw);
+-
+-        // Psuedo-encoding settings
+-        encs.push(encodings.pseudoEncodingQualityLevel0 + this._qualityLevel);
+-        encs.push(encodings.pseudoEncodingCompressLevel0 + this._compressionLevel);
++        // OwnMesh patch: offer only Raw/CopyRect/Hextile/Tight + DesktopSize (-223) +
++        // ExtendedDesktopSize (-308) + Fence (-312), plus the clipboard text extension only
++        // when granted. Never offer Continuous Updates (-313), ZRLE/TRLE, Tight JPEG/PNG,
++        // QualityLevel/CompressLevel, H.264, RRE/Zlib, JPEG, cursor or other encodings.
++        OwnMesh.sendSetEncodings(this._sock, {
++            clipboardGranted: this._ownmeshClipboardGranted,
++        });
++    }
+ 
+-        encs.push(encodings.pseudoEncodingDesktopSize);
+-        encs.push(encodings.pseudoEncodingLastRect);
+-        encs.push(encodings.pseudoEncodingQEMUExtendedKeyEvent);
+-        encs.push(encodings.pseudoEncodingQEMULedEvent);
+-        encs.push(encodings.pseudoEncodingExtendedDesktopSize);
+-        encs.push(encodings.pseudoEncodingXvp);
+-        encs.push(encodings.pseudoEncodingFence);
+-        encs.push(encodings.pseudoEncodingContinuousUpdates);
+-        encs.push(encodings.pseudoEncodingDesktopName);
+-        encs.push(encodings.pseudoEncodingExtendedClipboard);
+-        encs.push(encodings.pseudoEncodingExtendedMouseButtons);
++    _sendFramebufferUpdateRequest(incremental) {
++        if (this._rfbConnectionState !== 'connected') { return; }
++        RFB.messages.fbUpdateRequest(this._sock, !!incremental, 0, 0,
++                                     this._fbWidth, this._fbHeight);
++        this._ownmeshNextFburAllowed = Date.now() +
++            OwnMesh.pacingIntervalMs(this._ownmeshPacingPreset);
++    }
+ 
+-        if (this._fbDepth == 24) {
+-            encs.push(encodings.pseudoEncodingVMwareCursor);
+-            encs.push(encodings.pseudoEncodingCursor);
++    _scheduleIncrementalUpdateRequest() {
++        // OwnMesh patch: request-based pacing at 60/30/15 requested updates/s. 1.x never
++        // negotiates Continuous Updates; every update is pulled by an incremental request.
++        if (this._rfbConnectionState !== 'connected') { return; }
++        const now = Date.now();
++        const delay = Math.max(0, this._ownmeshNextFburAllowed - now);
++        if (delay === 0) {
++            this._sendFramebufferUpdateRequest(true);
++            return;
+         }
+-
+-        RFB.messages.clientEncodings(this._sock, encs);
++        if (this._ownmeshPacingTimer !== null) { return; }
++        this._ownmeshPacingTimer = setTimeout(() => {
++            this._ownmeshPacingTimer = null;
++            if (this._rfbConnectionState === 'connected') {
++                this._sendFramebufferUpdateRequest(true);
++            }
++        }, delay);
+     }
+ 
+     /* RFB protocol initialization states:
+@@ -2564,13 +2608,13 @@ export default class RFB extends EventTargetMixin {
+             msgType = this._sock.rQshift8();
+         }
+ 
+-        let first, ret;
++        let ret;
+         switch (msgType) {
+             case 0:  // FramebufferUpdate
+                 ret = this._framebufferUpdate();
+-                if (ret && !this._enabledContinuousUpdates) {
+-                    RFB.messages.fbUpdateRequest(this._sock, true, 0, 0,
+-                                                 this._fbWidth, this._fbHeight);
++                if (ret) {
++                    // OwnMesh patch: request-based pacing, never Continuous Updates.
++                    this._scheduleIncrementalUpdateRequest();
+                 }
+                 return ret;
+ 
+@@ -2588,17 +2632,8 @@ export default class RFB extends EventTargetMixin {
+                 return this._handleServerCutText();
+ 
+             case 150: // EndOfContinuousUpdates
+-                first = !this._supportsContinuousUpdates;
+-                this._supportsContinuousUpdates = true;
+-                this._enabledContinuousUpdates = false;
+-                if (first) {
+-                    this._enabledContinuousUpdates = true;
+-                    this._updateContinuousUpdates();
+-                    Log.Info("Enabling continuous updates.");
+-                } else {
+-                    // FIXME: We need to send a framebufferupdaterequest here
+-                    // if we add support for turning off continuous updates
+-                }
++                // OwnMesh patch: never enable or send Continuous Updates (1.x policy).
++                Log.Debug("Ignoring EndOfContinuousUpdates; OwnMesh uses request-based updates");
+                 return true;
+ 
+             case 248: // ServerFence
+@@ -2992,13 +3027,6 @@ export default class RFB extends EventTargetMixin {
+         }
+     }
+ 
+-    _updateContinuousUpdates() {
+-        if (!this._enabledContinuousUpdates) { return; }
+-
+-        RFB.messages.enableContinuousUpdates(this._sock, true, 0, 0,
+-                                             this._fbWidth, this._fbHeight);
+-    }
+-
+     // Handle resize-messages from the server
+     _resize(width, height) {
+         this._fbWidth = width;
+@@ -3010,8 +3038,6 @@ export default class RFB extends EventTargetMixin {
+         this._updateClip();
+         this._updateScale();
+ 
+-        this._updateContinuousUpdates();
+-
+         // Keep this size until browser client size changes
+         this._saveExpectedClientSize();
+     }
+@@ -3297,56 +3323,10 @@ RFB.messages = {
+         sock.flush();
+     },
+ 
+-    enableContinuousUpdates(sock, enable, x, y, width, height) {
+-        sock.sQpush8(150); // msg-type
+-
+-        sock.sQpush8(enable);
+-
+-        sock.sQpush16(x);
+-        sock.sQpush16(y);
+-        sock.sQpush16(width);
+-        sock.sQpush16(height);
+-
+-        sock.flush();
+-    },
+-
+-    pixelFormat(sock, depth, trueColor) {
+-        let bpp;
+-
+-        if (depth > 16) {
+-            bpp = 32;
+-        } else if (depth > 8) {
+-            bpp = 16;
+-        } else {
+-            bpp = 8;
+-        }
+-
+-        const bits = Math.floor(depth/3);
+-
+-        sock.sQpush8(0); // msg-type
+-
+-        sock.sQpush8(0); // padding
+-        sock.sQpush8(0); // padding
+-        sock.sQpush8(0); // padding
+-
+-        sock.sQpush8(bpp);
+-        sock.sQpush8(depth);
+-        sock.sQpush8(0); // little-endian
+-        sock.sQpush8(trueColor ? 1 : 0);
+-
+-        sock.sQpush16((1 << bits) - 1); // red-max
+-        sock.sQpush16((1 << bits) - 1); // green-max
+-        sock.sQpush16((1 << bits) - 1); // blue-max
+-
+-        sock.sQpush8(bits * 0); // red-shift
+-        sock.sQpush8(bits * 1); // green-shift
+-        sock.sQpush8(bits * 2); // blue-shift
+-
+-        sock.sQpush8(0); // padding
+-        sock.sQpush8(0); // padding
+-        sock.sQpush8(0); // padding
+-
+-        sock.flush();
++    pixelFormat(sock, _depth, _trueColor) {
++        // OwnMesh patch: fixed canonical guard format only. Upstream's depth-dependent
++        // builder emitted shifts 0/8/16 (red/blue swapped) and is intentionally replaced.
++        OwnMesh.sendSetPixelFormat(sock);
+     },
+ 
+     clientEncodings(sock, encodings) {

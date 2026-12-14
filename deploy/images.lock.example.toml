@@ -1,0 +1,44 @@
+# OwnMesh image lock — EXAMPLE / UNRESOLVED (synthetic digests).
+# The digests below are SHA-256 of the label strings and are NOT built image digests.
+# They exist so rendering and Compose generation produce syntactically digest-pinned
+# references during M0 scaffolding. Replace with real digests from the signed release
+# manifest before any deployment (`meshctl config validate --strict --image-lock <lock>`).
+schema = 1
+status = "synthetic-example-unresolved"
+resolved = false
+
+[images.control]
+ref = "ownmesh/control-plane"
+digest = "sha256:d095fdbd77309f14baef596b83a6a9c71078cadbf3ee4f12c3e3196e1d4c1b79"
+
+[images.egress]
+ref = "ownmesh/egress"
+digest = "sha256:fe62270382c0e68639a34c82e4316a9a519c8cb604abdcbb1314f17fd5b3c1b1"
+
+[images.caddy]
+ref = "ownmesh/caddy"
+digest = "sha256:1e6eb36802687924a4316dcf0008f24bc076da9bed0d0159f8a19375be159377"
+
+[images.headscale]
+ref = "ghcr.io/juanfont/headscale"
+digest = "sha256:f067be91fa5327f603f39a2b6a15aaffd9daa7d208a3213144b04b2bc4f6e65d"
+
+[images.overlay]
+ref = "ghcr.io/tailscale/tailscale"
+digest = "sha256:5dec704a5d596a1d9a165bea53345b9c69a8db08d03549208129db8b460cd4fc"
+
+[images.python_base]
+ref = "python:3.12-slim-bookworm"
+digest = "sha256:ddf08b626ecec4022e45bbefb28a484894be062830abcd6ca69186b3aee51dda"
+
+[images.caddy_builder]
+ref = "caddy:2.10.2-builder"
+digest = "sha256:1377a5ffc71065390aa2be4bd8f59dbff58cdac0a9e4ddcdfbb669fea09d4aad"
+
+[images.caddy_upstream]
+ref = "caddy:2.10.2"
+digest = "sha256:477441888314d6b1cb0bc53e146d9d7cfe81788a0d038bfba2270e7a1126727b"
+
+[images.egress_base]
+ref = "debian:bookworm-slim"
+digest = "sha256:8acfbd12f89b6ce81007adf1ade566124e33d765dadca42061edc9e52d781474"

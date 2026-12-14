@@ -1,0 +1,8 @@
+{
+  "name": "libownmeshremote.so",
+  "version": "1.0.0",
+  "description": "NAPI type contract for the shared Go remote-go engine (NOT linked in this build).",
+  "types": "./Index.d.ts",
+  "author": "OwnMesh",
+  "license": "GPL-3.0-or-later"
+}

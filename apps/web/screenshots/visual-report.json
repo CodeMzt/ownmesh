@@ -1,0 +1,188 @@
+{
+  "generatedAt": "2026-12-14T17:32:54.101Z",
+  "baseUrl": "http://127.0.0.1:51911",
+  "screenshots": [
+    {
+      "name": "desktop-light-login",
+      "heading": "Your private mesh, owned by you.",
+      "file": "screenshots/desktop-light-login.png"
+    },
+    {
+      "name": "desktop-light-overview",
+      "heading": "Overview",
+      "file": "screenshots/desktop-light-overview.png"
+    },
+    {
+      "name": "desktop-light-devices",
+      "heading": "Devices",
+      "file": "screenshots/desktop-light-devices.png"
+    },
+    {
+      "name": "desktop-light-devices-detail",
+      "heading": "Devices",
+      "file": "screenshots/desktop-light-devices-detail.png"
+    },
+    {
+      "name": "desktop-light-permissions",
+      "heading": "Permissions",
+      "file": "screenshots/desktop-light-permissions.png"
+    },
+    {
+      "name": "desktop-light-traffic",
+      "heading": "Traffic",
+      "file": "screenshots/desktop-light-traffic.png"
+    },
+    {
+      "name": "desktop-light-security",
+      "heading": "Security",
+      "file": "screenshots/desktop-light-security.png"
+    },
+    {
+      "name": "desktop-light-security-trusted",
+      "heading": "Security",
+      "file": "screenshots/desktop-light-security-trusted.png"
+    },
+    {
+      "name": "desktop-light-security-account",
+      "heading": "Security",
+      "file": "screenshots/desktop-light-security-account.png"
+    },
+    {
+      "name": "desktop-light-settings",
+      "heading": "Settings",
+      "file": "screenshots/desktop-light-settings.png"
+    },
+    {
+      "name": "desktop-light-settings-about",
+      "heading": "Settings",
+      "file": "screenshots/desktop-light-settings-about.png"
+    },
+    {
+      "name": "desktop-light-onboarding",
+      "heading": "Setup guide",
+      "file": "screenshots/desktop-light-onboarding.png"
+    },
+    {
+      "name": "desktop-dark-login",
+      "heading": "Your private mesh, owned by you.",
+      "file": "screenshots/desktop-dark-login.png"
+    },
+    {
+      "name": "desktop-dark-overview",
+      "heading": "Overview",
+      "file": "screenshots/desktop-dark-overview.png"
+    },
+    {
+      "name": "desktop-dark-devices",
+      "heading": "Devices",
+      "file": "screenshots/desktop-dark-devices.png"
+    },
+    {
+      "name": "desktop-dark-permissions",
+      "heading": "Permissions",
+      "file": "screenshots/desktop-dark-permissions.png"
+    },
+    {
+      "name": "desktop-dark-traffic",
+      "heading": "Traffic",
+      "file": "screenshots/desktop-dark-traffic.png"
+    },
+    {
+      "name": "desktop-dark-security",
+      "heading": "Security",
+      "file": "screenshots/desktop-dark-security.png"
+    },
+    {
+      "name": "desktop-dark-onboarding",
+      "heading": "Setup guide",
+      "file": "screenshots/desktop-dark-onboarding.png"
+    },
+    {
+      "name": "desktop-dark-settings",
+      "heading": "Settings",
+      "file": "screenshots/desktop-dark-settings.png"
+    },
+    {
+      "name": "desktop-zh-login",
+      "heading": "你的私有组网，由你掌控。",
+      "file": "screenshots/desktop-zh-login.png"
+    },
+    {
+      "name": "desktop-zh-overview",
+      "heading": "概览",
+      "file": "screenshots/desktop-zh-overview.png"
+    },
+    {
+      "name": "desktop-zh-devices",
+      "heading": "设备",
+      "file": "screenshots/desktop-zh-devices.png"
+    },
+    {
+      "name": "desktop-zh-traffic",
+      "heading": "流量",
+      "file": "screenshots/desktop-zh-traffic.png"
+    },
+    {
+      "name": "compact-light-login",
+      "heading": "Your private mesh, owned by you.",
+      "file": "screenshots/compact-light-login.png"
+    },
+    {
+      "name": "compact-light-overview",
+      "heading": "Overview",
+      "file": "screenshots/compact-light-overview.png"
+    },
+    {
+      "name": "compact-light-devices",
+      "heading": "Devices",
+      "file": "screenshots/compact-light-devices.png"
+    },
+    {
+      "name": "compact-light-devices-detail",
+      "heading": "Devices",
+      "file": "screenshots/compact-light-devices-detail.png"
+    },
+    {
+      "name": "compact-light-permissions",
+      "heading": "Permissions",
+      "file": "screenshots/compact-light-permissions.png"
+    },
+    {
+      "name": "compact-light-traffic",
+      "heading": "Traffic",
+      "file": "screenshots/compact-light-traffic.png"
+    },
+    {
+      "name": "compact-light-security",
+      "heading": "Security",
+      "file": "screenshots/compact-light-security.png"
+    },
+    {
+      "name": "compact-light-onboarding",
+      "heading": "Setup guide",
+      "file": "screenshots/compact-light-onboarding.png"
+    },
+    {
+      "name": "compact-light-settings",
+      "heading": "Settings",
+      "file": "screenshots/compact-light-settings.png"
+    },
+    {
+      "name": "compact-dark-login",
+      "heading": "Your private mesh, owned by you.",
+      "file": "screenshots/compact-dark-login.png"
+    },
+    {
+      "name": "compact-dark-overview",
+      "heading": "Overview",
+      "file": "screenshots/compact-dark-overview.png"
+    },
+    {
+      "name": "compact-dark-traffic",
+      "heading": "Traffic",
+      "file": "screenshots/compact-dark-traffic.png"
+    }
+  ],
+  "issues": [],
+  "overflow": []
+}

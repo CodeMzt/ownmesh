@@ -1,0 +1,44 @@
+{
+  "schema": 1,
+  "product": "OwnMesh",
+  "status": "pre-release",
+  "published_anchors": {
+    "release_key_pub": false,
+    "pgp_key_asc": false
+  },
+  "keys": [],
+  "rotation_rules": {
+    "algorithm": "Ed25519",
+    "announce_before_first_use_days": 90,
+    "dual_sign_first_release": true,
+    "retired_marked_after_overlap": true,
+    "min_client_pinned_keys": 2,
+    "rotation_triggers": [
+      "annual",
+      "role change",
+      "suspected or confirmed compromise"
+    ],
+    "rotation_statement_signing": "A new release key is cross-signed by the old key while the old key is still available; a key-rotation statement is signed by the old key (when still trusted) and the new key. Revoked keys are marked retired with a published advisory and never reused."
+  },
+  "custody": {
+    "launch": "Single maintainer operates the offline release-signing hardware token; no release record may claim two-person custody while only one maintainer exists.",
+    "after_second_maintainer": "Two-person custody is mandatory for the release key and platform signing keys (one operates, one witnesses and records).",
+    "private_key_location": "Offline release-signing environment (air-gapped workstation or organization HSM/hardware token) with encrypted offline backups in two separate locations; never in this repository, general CI, GitHub secrets, workflow variables, build runners, or developer laptops.",
+    "signing_environment": "Two-stage handoff: CI build jobs produce unsigned artifacts, SHA-256 hashes, CycloneDX SBOM, and provenance from the tag; the offline/HSM environment signs the release manifest and platform packages; the protected CI release job only verifies signatures/checksums/provenance and publishes."
+  },
+  "verification": {
+    "fingerprint_algorithm": "SHA-256 of the DER-encoded SubjectPublicKeyInfo of the Ed25519 public key, rendered as lowercase hex (and as colon-separated uppercase pairs for display).",
+    "independent_channel_check": true,
+    "commands": [
+      "sha256sum security/release-key.pub  # compare with the fingerprint announced through an independent channel",
+      "openssl pkeyutl -verify -pubin -inkey release-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig",
+      "meshctl --version  # confirms the embedded release anchor set"
+    ]
+  },
+  "notes": [
+    "keys is intentionally empty at M0: no release signing key exists yet and none may be fabricated in this repository.",
+    "Before the first public release the release manager generates the offline key, runs the ceremony in 13 §6, publishes security/release-key.pub, appends the public key entry here, and replaces placeholder contacts in SECURITY.md and security/disclosure.md.",
+    "Clients and meshctl pin at least two keys so rotation never strands a supported version; entries are public keys, fingerprints, validity windows, custody notes, and signed rotation statements only.",
+    "The verification commands above are the documented clean-host flow; SHA-256 fingerprint comparison through an independent channel MUST happen before trusting security/release-key.pub."
+  ]
+}

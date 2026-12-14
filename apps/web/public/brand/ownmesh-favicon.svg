@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none" role="img" aria-label="OwnMesh">
+  <!-- OwnMesh favicon — simplified small-size mark on a 32-unit viewport.
+       Heavier ring (R 9.3, stroke 3.3), larger node (r 3.7) and wider 84° aperture (Δ 42°) so the
+       form survives at 16 px. Colours follow prefers-color-scheme when used as an SVG favicon. -->
+  <style>
+    .om-fav-ring { stroke: #141413; }
+    .om-fav-node { fill: #0066CC; }
+    @media (prefers-color-scheme: dark) {
+      .om-fav-ring { stroke: #F4F3EF; }
+      .om-fav-node { fill: #4DA3FF; }
+    }
+  </style>
+  <path class="om-fav-ring" d="M25.294 15.675A9.3 9.3 0 1 1 16.649 6.723" stroke-width="3.3" stroke-linecap="round"/>
+  <circle class="om-fav-node" cx="22.69" cy="9.54" r="3.7"/>
+</svg>

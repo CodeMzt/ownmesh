@@ -1,0 +1,1092 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=1440">
+<title>OwnMesh · Brand identity sheet</title>
+<meta name="description" content="OwnMesh (自有组网) brand identity: Orbit mark, outlined wordmark, colour, typography, voice, glossary and components.">
+<style>
+/* =====================================================================
+   OwnMesh brand sheet — self-contained. System fonts only, no network.
+   Canvas 1440 px. Print: exact colour, fixed width, unbroken cards.
+   ===================================================================== */
+:root{
+  --canvas:#FAF9F6; --surface:#FFFFFF; --subtle:#F2F0EB; --hover:#F6F5F1;
+  --ink:#141413; --ink-2:#575651; --ink-3:#75726B; --ink-4:#A9A6A0;
+  --border:rgba(20,20,19,.085); --border-strong:rgba(20,20,19,.16);
+  --accent:#0066CC; --accent-soft:rgba(0,102,204,.09);
+  --ok:#167647; --ok-dot:#28A745; --ok-soft:#EFF9F3;
+  --warn:#B45309; --warn-soft:#FEF7EC; --danger:#D92D20; --danger-soft:#FEF2F2;
+  --d-canvas:#0F0F10; --d-surface:#18181A; --d-subtle:#242428; --d-ink:#F4F3EF;
+  --d-ink-2:#A3A29D; --d-ink-3:#8C8B86; --d-border:rgba(255,255,255,.08);
+  --d-border-strong:rgba(255,255,255,.16); --d-accent:#4DA3FF;
+  --sans:-apple-system,BlinkMacSystemFont,"SF Pro Text","Segoe UI Variable","Segoe UI","PingFang SC","Noto Sans SC","Microsoft YaHei UI","Noto Sans CJK SC","Noto Sans",sans-serif;
+  --mono:ui-monospace,"SF Mono","Cascadia Mono","Cascadia Code","Roboto Mono",Consolas,monospace;
+}
+*{box-sizing:border-box}
+html{color-scheme:light;-webkit-text-size-adjust:100%}
+body{margin:0;background:var(--canvas);color:var(--ink);font:400 15px/1.6 var(--sans);-webkit-font-smoothing:antialiased;text-rendering:optimizeLegibility}
+img{display:block}
+.page{width:1440px;margin:0 auto;background:var(--canvas);position:relative}
+.wrap{padding-left:88px;padding-right:88px}
+.mono{font-family:var(--mono);font-size:12px;letter-spacing:0;font-variant-numeric:tabular-nums}
+.eyebrow{font:600 12px/1.3 var(--sans);letter-spacing:.11em;text-transform:uppercase;color:var(--ink-3)}
+.eyebrow--dark{color:var(--d-ink-3)}
+.ico{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:1.5;stroke-linecap:round;stroke-linejoin:round;flex:none}
+
+/* ---------- top bar ---------- */
+.topbar{border-bottom:1px solid var(--border)}
+.topbar-in{height:68px;display:flex;align-items:center;justify-content:space-between}
+.tb-left,.tb-right{display:flex;align-items:center;gap:12px}
+.tb-name{font:600 15.5px/1 var(--sans);letter-spacing:-.01em}
+.tb-sep{width:3px;height:3px;border-radius:50%;background:var(--ink-4)}
+.tb-muted{font:500 13px/1 var(--sans);color:var(--ink-3)}
+.tb-right .mono{color:var(--ink-3);font-size:12px}
+
+/* ---------- hero ---------- */
+.hero{padding-top:66px}
+.hero-grid{display:grid;grid-template-columns:minmax(0,1fr) 500px;gap:64px;align-items:center}
+.hero-lockup{width:604px;height:auto;margin:24px 0 0 -4px}
+.hero-tag{font:650 42px/1.1 var(--sans);letter-spacing:-.028em;margin:26px 0 0}
+.hero-zh{font:500 20px/1.5 var(--sans);letter-spacing:.01em;color:var(--ink-2);margin:8px 0 0}
+.hero-lede{font:400 15.5px/1.65 var(--sans);color:var(--ink-2);max-width:53ch;margin:22px 0 0}
+.hero-lede--zh{font-size:14.5px;margin-top:10px;color:var(--ink-3)}
+.hero-stage{position:relative}
+.stage{position:relative;height:486px;border-radius:28px;border:1px solid var(--border);overflow:hidden;
+  background:
+    radial-gradient(circle at 50% 52%, #FFFFFF 0%, rgba(255,255,255,.86) 26%, rgba(255,255,255,0) 58%),
+    radial-gradient(rgba(20,20,19,.12) 1px, transparent 1.3px) 0 0/20px 20px,
+    linear-gradient(180deg,#FBFAF7,#F7F5F0)}
+.stage-svg{position:absolute;inset:0;width:100%;height:100%}
+.stage-mark{position:absolute;left:50%;top:52.6%;width:192px;height:192px;transform:translate(-50%,-50%);filter:drop-shadow(0 14px 26px rgba(20,20,19,.08))}
+.stage-chip{position:absolute;width:46px;height:46px;border-radius:13px;background:#FFFFFF;border:1px solid var(--border);box-shadow:0 1px 3px rgba(20,20,19,.05),0 8px 20px rgba(20,20,19,.06);display:grid;place-items:center;color:var(--ink)}
+.stage-chip .ico{width:20px;height:20px}
+.stage-chip i{position:absolute;top:-4px;right:-4px;width:11px;height:11px;border-radius:50%;background:var(--ok-dot);border:2.5px solid var(--canvas)}
+.stage-meta{display:flex;justify-content:space-between;align-items:center;padding:14px 4px 0;color:var(--ink-3)}
+.stage-meta .mono{font-size:11.5px}
+.facts{display:grid;grid-template-columns:repeat(4,1fr);gap:24px;margin-top:56px;border-top:1px solid var(--border);padding-top:20px}
+.facts dt{font:500 12px/1.4 var(--sans);color:var(--ink-3)}
+.facts dd{margin:5px 0 0;font:600 16.5px/1.35 var(--sans);letter-spacing:-.01em}
+.facts dd span{display:block;font:400 12.5px/1.45 var(--sans);color:var(--ink-3);margin-top:4px;letter-spacing:0}
+
+/* ---------- section shells ---------- */
+.sec{padding-top:100px}
+.sec-head{display:grid;grid-template-columns:minmax(0,1fr) 430px;gap:48px;align-items:end;border-bottom:1px solid var(--border);padding-bottom:30px;margin-bottom:44px}
+.sec-title{font:700 44px/1.08 var(--sans);letter-spacing:-.028em;margin:14px 0 0;max-width:15ch}
+.sec-lede{font:400 15px/1.65 var(--sans);color:var(--ink-2);margin:0 0 4px}
+.grid{display:grid;gap:24px}
+.g2{grid-template-columns:repeat(2,minmax(0,1fr))}
+.g3{grid-template-columns:repeat(3,minmax(0,1fr))}
+.g4{grid-template-columns:repeat(4,minmax(0,1fr))}
+.panel{background:var(--surface);border:1px solid var(--border);border-radius:24px}
+.label{font:500 12.5px/1.4 var(--sans);color:var(--ink-3)}
+.cap{font:400 12.5px/1.55 var(--sans);color:var(--ink-3)}
+.sub{font:600 12px/1.3 var(--sans);letter-spacing:.08em;text-transform:uppercase;color:var(--ink-3)}
+
+/* ---------- 01 positioning ---------- */
+.pos-grid{display:grid;grid-template-columns:430px minmax(0,1fr);gap:72px;align-items:start}
+.pos-lead{font:600 25px/1.32 var(--sans);letter-spacing:-.02em;margin:0}
+.pos-lead em{font-style:normal;color:var(--accent)}
+.pos-body{font:400 15px/1.7 var(--sans);color:var(--ink-2);margin:18px 0 0}
+.pos-body--zh{font-size:14px;color:var(--ink-3);margin-top:10px}
+.pos-not{font:400 12.5px/1.6 var(--sans);color:var(--ink-3);border-top:1px solid var(--border);margin-top:26px;padding-top:16px}
+.pos-not b{font-weight:600;color:var(--ink-2)}
+.pillar{display:grid;grid-template-columns:168px minmax(0,1fr);gap:28px;padding:19px 0;border-top:1px solid var(--border);align-items:baseline}
+.pillar:first-child{border-top:0;padding-top:2px}
+.pillar-name{font:650 19px/1.3 var(--sans);letter-spacing:-.015em}
+.pillar-name span{display:inline-block;font:500 12.5px/1 var(--sans);color:var(--ink-3);margin-left:8px;letter-spacing:.02em}
+.pillar p{margin:0;font:400 14.5px/1.6 var(--sans);color:var(--ink-2)}
+.pillar p b{color:var(--ink);font-weight:600}
+
+/* ---------- 02 logo ---------- */
+.logo-panel{border-radius:24px;padding:26px 30px 24px;display:flex;flex-direction:column;min-height:306px;position:relative;overflow:hidden}
+.logo-panel--light{background:var(--surface);border:1px solid var(--border)}
+.logo-panel--dark{background:var(--d-canvas);border:1px solid rgba(255,255,255,.07);color:var(--d-ink)}
+.lp-top{display:flex;justify-content:space-between;align-items:center;position:relative;z-index:1}
+.logo-panel--light .lp-top .label{color:var(--ink-3)}
+.logo-panel--dark .lp-top .label{color:var(--d-ink-3)}
+.logo-panel--dark .lp-top .mono{color:var(--d-ink-3)}
+.lp-stage{flex:1;display:flex;align-items:center;justify-content:center;padding:20px 0 14px;position:relative;z-index:1}
+.lp-stage img{width:404px;height:auto}
+.lp-foot{display:flex;justify-content:space-between;align-items:center;font:400 12.5px/1.4 var(--sans);color:var(--ink-3);position:relative;z-index:1}
+.logo-panel--dark .lp-foot{color:var(--d-ink-3)}
+.logo-panel--dark .lp-foot .mono{color:var(--d-ink-3)}
+.logo-panel--light .lp-foot .mono{color:var(--ink-3)}
+.dots-bg{position:absolute;inset:0;pointer-events:none}
+
+.logo-detail{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px;margin-top:24px}
+.card{background:var(--surface);border:1px solid var(--border);border-radius:24px;padding:26px 28px 24px;display:flex;flex-direction:column;min-height:452px}
+.card-head{display:flex;justify-content:space-between;align-items:center;gap:12px}
+.card-head h3{font:600 16px/1.3 var(--sans);letter-spacing:-.012em;margin:0}
+.card-head .mono{color:var(--ink-3);font-size:11.5px}
+.card-note{font:400 12.5px/1.55 var(--sans);color:var(--ink-3);margin:12px 0 0}
+.construction{flex:1;display:grid;place-items:center;padding:10px 0 4px}
+.construction svg{width:296px;height:296px;display:block}
+.spec-list{display:grid;grid-template-columns:1fr 1fr;gap:8px 16px;margin-top:14px;padding-top:14px;border-top:1px solid var(--border)}
+.spec-list div{display:flex;flex-direction:column;gap:2px}
+.spec-list dt{font:500 11px/1.3 var(--sans);color:var(--ink-3);letter-spacing:.01em}
+.spec-list dd{margin:0;font:500 12.5px/1.35 var(--mono);font-variant-numeric:tabular-nums}
+
+.size-block{padding:16px 18px;border-radius:16px;display:flex;align-items:center;justify-content:space-between;gap:10px;margin-top:14px}
+.size-block--light{background:var(--canvas);border:1px solid var(--border)}
+.size-block--dark{background:var(--d-canvas);border:1px solid rgba(255,255,255,.07)}
+.size-item{display:flex;flex-direction:column;align-items:center;gap:8px}
+.size-item .mono{font-size:10.5px;color:var(--ink-3)}
+.size-block--dark .size-item .mono{color:var(--d-ink-3)}
+.size-div{width:1px;height:52px;background:var(--border)}
+.size-block--dark .size-div{background:rgba(255,255,255,.08)}
+.app-row{display:flex;gap:18px;align-items:flex-end;justify-content:center;padding:18px 0 6px}
+.app-pair{display:flex;flex-direction:column;align-items:center;gap:8px}
+.app-pair img{border-radius:22.5%;width:128px;height:128px}
+.app-pair .mono{font-size:10.5px;color:var(--ink-3)}
+.app-mini{display:flex;align-items:flex-end;gap:14px;margin-top:16px}
+.app-mini img{border-radius:22.5%}
+.tabstrip{margin-top:16px;border-radius:12px;padding:8px 8px 0;display:flex;align-items:flex-end;gap:6px;height:46px}
+.tabstrip--light{background:#ECE9E2}
+.tabstrip--dark{background:#19191C;border:1px solid rgba(255,255,255,.06)}
+.tab{display:flex;align-items:center;gap:8px;height:36px;padding:0 12px;border-radius:10px 10px 0 0;font:500 12.5px/1 var(--sans);white-space:nowrap}
+.tabstrip--light .tab{background:#FFFFFF;color:var(--ink);box-shadow:0 -1px 2px rgba(20,20,19,.03)}
+.tabstrip--dark .tab{background:#26262B;color:var(--d-ink)}
+.tab .x{margin-left:auto;opacity:.4;font-size:14px;line-height:1}
+.tab-plus{padding:0 8px 10px;font:400 16px/1 var(--sans);opacity:.45}
+
+.wordmark-panel{margin-top:24px;padding:34px 36px 32px;display:grid;grid-template-columns:1.08fr .92fr;gap:48px;align-items:center}
+.wm-show{display:flex;flex-direction:column;gap:18px}
+.wm-light{background:var(--canvas);border:1px solid var(--border);border-radius:18px;padding:34px 36px 30px;display:flex;align-items:center;justify-content:center}
+.wm-light img{width:100%;max-width:520px;height:auto}
+.wm-bilingual{display:flex;align-items:center;gap:14px;padding:14px 22px;border-radius:16px;background:var(--subtle)}
+.wm-bilingual img{height:40px;width:auto}
+.wm-bilingual .bar{width:1px;height:22px;background:var(--border-strong);flex:none}
+.wm-bilingual .zh{font:500 20px/1 var(--sans);letter-spacing:.04em;white-space:nowrap;flex:none}
+.wm-bilingual .tag{margin-left:auto;font:400 12px/1.35 var(--sans);color:var(--ink-3);text-align:right;max-width:150px}
+.wm-specs h3{font:650 22px/1.25 var(--sans);letter-spacing:-.02em;margin:0 0 8px}
+.wm-specs p{font:400 14px/1.62 var(--sans);color:var(--ink-2);margin:0}
+.wm-specs ul{list-style:none;margin:16px 0 0;padding:0;display:flex;flex-direction:column;gap:10px}
+.wm-specs li{display:grid;grid-template-columns:104px minmax(0,1fr);gap:14px;font:400 13.5px/1.55 var(--sans);color:var(--ink-2);padding-top:10px;border-top:1px solid var(--border)}
+.wm-specs li b{font:600 12px/1.6 var(--sans);color:var(--ink);letter-spacing:.02em}
+
+.rules{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;margin-top:24px}
+.rule{background:var(--surface);border:1px solid var(--border);border-radius:22px;padding:22px 24px 22px;display:flex;flex-direction:column;min-height:238px}
+.rule h4{font:600 14.5px/1.3 var(--sans);letter-spacing:-.01em;margin:0 0 4px}
+.rule p{font:400 12.5px/1.58 var(--sans);color:var(--ink-2);margin:0}
+.rule .viz{margin-top:12px;flex:1;display:flex;align-items:center;justify-content:center;min-height:96px}
+.cs-box{position:relative;width:100%;height:96px;border:1px dashed var(--border-strong);border-radius:14px;display:grid;place-items:center}
+.cs-box img{width:58px;height:58px}
+.cs-box span{position:absolute;font:500 10px/1 var(--mono);color:var(--ink-3);background:var(--surface);padding:0 4px}
+.cs-box .t{top:-6px;left:50%;transform:translateX(-50%)}
+.cs-box .b{bottom:-6px;left:50%;transform:translateX(-50%)}
+.cs-box .l{left:-5px;top:50%;transform:translateY(-50%)}
+.cs-box .r{right:-5px;top:50%;transform:translateY(-50%)}
+.mini-sizes{display:flex;align-items:flex-end;gap:16px}
+.mini-sizes .ms{display:flex;flex-direction:column;align-items:center;gap:6px}
+.mini-sizes .ms span{font:500 10px/1 var(--mono);color:var(--ink-3)}
+.mini-wm{display:flex;flex-direction:column;gap:8px;align-items:center;width:100%}
+.mini-wm img{height:auto}
+.mini-wm span{font:500 10px/1 var(--mono);color:var(--ink-3)}
+.colour-viz{display:flex;gap:10px;width:100%}
+.colour-viz .cv{flex:1;border-radius:12px;padding:12px 12px 11px;display:flex;flex-direction:column;gap:9px}
+.colour-viz .cv .dots{display:flex;align-items:center;gap:8px}
+.colour-viz .cv i{display:block;width:22px;height:22px;border-radius:50%;flex:none}
+.colour-viz .cv span{font:500 10px/1.35 var(--mono);display:block}
+.colour-viz .cv--l{background:var(--canvas);border:1px solid var(--border);color:var(--ink-3)}
+.colour-viz .cv--d{background:var(--d-canvas);color:var(--d-ink-3)}
+
+/* ---------- 03 colour ---------- */
+.swatch-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:24px}
+.swatch{background:var(--surface);border:1px solid var(--border);border-radius:22px;overflow:hidden}
+.swatch-chip{height:142px;padding:18px 22px;display:flex;flex-direction:column;justify-content:flex-end;position:relative}
+.swatch-chip .hex{font:500 13px/1 var(--mono);letter-spacing:.01em}
+.swatch-chip .pair{position:absolute;top:18px;right:20px;font:500 11px/1 var(--mono);opacity:.55}
+.swatch-meta{padding:16px 22px 18px;display:flex;align-items:flex-start;justify-content:space-between;gap:16px}
+.swatch-meta h4{font:600 16px/1.3 var(--sans);letter-spacing:-.012em;margin:0}
+.swatch-meta p{font:400 12.5px/1.5 var(--sans);color:var(--ink-2);margin:4px 0 0}
+.swatch-meta .token{font:500 11px/1.5 var(--mono);color:var(--ink-3);white-space:nowrap;text-align:right}
+.swatch-meta .token b{display:block;font-weight:500;color:var(--ink-2)}
+.sw--alabaster{background:#FAF9F6;color:#141413;border-bottom:1px solid var(--border);box-shadow:inset 0 0 0 1px var(--border)}
+.sw--obsidian{background:#0F0F10;color:#F4F3EF}
+.sw--ink{background:#141413;color:#F4F3EF}
+.sw--paper{background:#F4F3EF;color:#141413;border-bottom:1px solid var(--border)}
+.sw--signal{background:#0066CC;color:#FFFFFF}
+.sw--sky{background:#4DA3FF;color:#0F0F10}
+
+.table-panel{margin-top:24px;padding:8px 30px 10px}
+.trow{display:grid;align-items:center;gap:20px;padding:15px 0;border-top:1px solid var(--border)}
+.trow:first-child{border-top:0}
+.thead{font:500 12px/1.3 var(--sans);color:var(--ink-3);padding:10px 0 8px;border-top:0}
+.t-pairs{grid-template-columns:200px 1fr 1fr 1.15fr}
+.t-pairs .tok{font:500 12.5px/1.4 var(--mono)}
+.hair{display:flex;align-items:center;gap:10px;font:400 12.5px/1.3 var(--mono);color:var(--ink-2)}
+.hair i{width:30px;height:18px;border-radius:6px;display:block;flex:none}
+.hair--l i{background:#FAF9F6;box-shadow:inset 0 0 0 1px rgba(20,20,19,.14)}
+.hair--m i{background:#F2F0EB;box-shadow:inset 0 0 0 1px rgba(20,20,19,.10)}
+.hair--w i{background:#FFFFFF;box-shadow:inset 0 0 0 1px rgba(20,20,19,.14)}
+.hair--ink i{background:#575651}
+.hair--bd i{background:transparent;box-shadow:inset 0 0 0 1px rgba(20,20,19,.22)}
+.hair--d i{width:30px;height:18px;border-radius:6px}
+.hair--d1 i{background:#18181A;box-shadow:inset 0 0 0 1px rgba(255,255,255,.14)}
+.hair--d2 i{background:#242428;box-shadow:inset 0 0 0 1px rgba(255,255,255,.08)}
+.hair--dink i{background:#A3A29D}
+.hair--dbd i{background:transparent;box-shadow:inset 0 0 0 1px rgba(255,255,255,.24)}
+.t-use{font:400 13px/1.45 var(--sans);color:var(--ink-2)}
+
+.status-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:24px;margin-top:24px}
+.status-pair{border-radius:20px;border:1px solid var(--border);background:var(--surface);overflow:hidden}
+.sp-halves{display:grid;grid-template-columns:1fr 1fr}
+.sp-half{height:66px;display:flex;align-items:center;justify-content:center;font:600 12.5px/1 var(--sans);letter-spacing:.01em}
+.sp-meta{padding:13px 18px 15px}
+.sp-meta h4{font:600 14px/1.3 var(--sans);margin:0}
+.sp-meta p{font:500 11px/1.5 var(--mono);color:var(--ink-3);margin:3px 0 0}
+.color-notes{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:24px;padding-top:20px;border-top:1px solid var(--border)}
+.color-notes p{margin:0;font:400 13px/1.6 var(--sans);color:var(--ink-2)}
+.color-notes b{display:block;font:600 12px/1.4 var(--sans);color:var(--ink);letter-spacing:.01em;margin-bottom:2px}
+
+/* ---------- 04 typography ---------- */
+.type-top{display:grid;grid-template-columns:1.12fr .88fr;gap:24px}
+.specimen{padding:38px 40px 34px;display:flex;flex-direction:column;justify-content:space-between;min-height:294px}
+.specimen .big{font:650 60px/1.06 var(--sans);letter-spacing:-.03em;margin:0}
+.specimen .mid{font:400 21px/1.4 var(--sans);color:var(--ink-2);margin:14px 0 0;letter-spacing:-.008em}
+.specimen .zh{font:400 17px/1.6 var(--sans);color:var(--ink-2);margin:6px 0 0}
+.specimen .foot{display:flex;gap:22px;margin-top:22px;padding-top:14px;border-top:1px solid var(--border);font:400 12px/1.4 var(--sans);color:var(--ink-3)}
+.stack-card{padding:30px 32px 28px;background:var(--d-canvas);border:1px solid rgba(255,255,255,.07);border-radius:24px;color:var(--d-ink);display:flex;flex-direction:column}
+.stack-card .sub{color:var(--d-ink-3)}
+.stack-card h3{font:600 18px/1.3 var(--sans);letter-spacing:-.015em;margin:10px 0 0}
+.stack-card .stack{font:400 12px/1.65 var(--mono);color:var(--d-ink-2);margin:16px 0 0;padding:14px 16px;border-radius:12px;background:#17171A;border:1px solid rgba(255,255,255,.06);word-break:break-word}
+.stack-rows{margin-top:14px;display:flex;flex-direction:column}
+.stack-rows div{display:grid;grid-template-columns:82px 1fr;gap:14px;padding:10px 0;border-top:1px solid rgba(255,255,255,.08);font:400 13px/1.45 var(--sans);color:var(--d-ink-2)}
+.stack-rows b{font:500 12px/1.5 var(--sans);color:var(--d-ink)}
+.stack-note{margin-top:auto;padding-top:14px;font:400 12.5px/1.55 var(--sans);color:var(--d-ink-3)}
+.scale-panel{margin-top:24px;padding:8px 30px 8px}
+.scale-row{display:grid;grid-template-columns:150px minmax(0,1fr) 236px;gap:24px;align-items:center;padding:15px 0;border-top:1px solid var(--border);min-height:62px}
+.scale-row:first-child{border-top:0}
+.scale-role b{display:block;font:600 13px/1.4 var(--sans)}
+.scale-role span{font:400 12px/1.4 var(--sans);color:var(--ink-3)}
+.scale-spec{font:500 11.5px/1.5 var(--mono);color:var(--ink-3);text-align:right}
+.s-display{font:700 34px/1.1 var(--sans);letter-spacing:-.025em}
+.s-title{font:700 28px/1.15 var(--sans);letter-spacing:-.02em}
+.s-head{font:600 15px/1.3 var(--sans);letter-spacing:-.01em}
+.s-body{font:400 15px/1.5 var(--sans)}
+.s-cap{font:400 12px/1.4 var(--sans);color:var(--ink-2)}
+.s-metric{font:650 30px/1.1 var(--sans);letter-spacing:-.02em;font-variant-numeric:tabular-nums}
+.s-mono{font:400 12.5px/1.4 var(--mono);color:var(--ink-2)}
+.type-rules{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:24px}
+.type-rule{padding:20px 24px;border-radius:20px;background:var(--surface);border:1px solid var(--border)}
+.type-rule h4{font:600 14px/1.3 var(--sans);margin:0 0 4px}
+.type-rule p{margin:0;font:400 12.5px/1.6 var(--sans);color:var(--ink-2)}
+
+/* ---------- 05 voice ---------- */
+.voice-grid{display:grid;grid-template-columns:428px minmax(0,1fr);gap:60px;align-items:start}
+.voice-statement{font:600 24px/1.36 var(--sans);letter-spacing:-.02em;margin:0}
+.voice-statement span{color:var(--ink-3)}
+.principles{list-style:none;margin:26px 0 0;padding:0;display:flex;flex-direction:column}
+.principles li{display:grid;grid-template-columns:34px 1fr;gap:12px;padding:15px 0;border-top:1px solid var(--border)}
+.principles .num{font:500 12px/1.9 var(--mono);color:var(--ink-4)}
+.principles b{display:block;font:600 14.5px/1.4 var(--sans);letter-spacing:-.005em}
+.principles p{margin:3px 0 0;font:400 13px/1.6 var(--sans);color:var(--ink-2)}
+.dd-panel{padding:6px 30px 10px}
+.dd-head,.dd-row{display:grid;grid-template-columns:1fr 1fr;gap:26px}
+.dd-head{padding:14px 0 10px;font:600 12px/1.3 var(--sans);letter-spacing:.06em;text-transform:uppercase}
+.dd-head .h-dont{color:var(--ink-3)}
+.dd-head .h-do{color:var(--ok)}
+.dd-row{padding:15px 0;border-top:1px solid var(--border);align-items:start}
+.dd-item{display:grid;grid-template-columns:22px 1fr;gap:10px;font:400 13.5px/1.58 var(--sans)}
+.dd-item .badge{width:20px;height:20px;border-radius:50%;display:grid;place-items:center;margin-top:1px}
+.dd-item .badge svg{width:11px;height:11px;stroke-width:2.2}
+.dd-dont{color:var(--ink-3)}
+.dd-dont .badge{background:var(--subtle);color:var(--ink-3)}
+.dd-do{color:var(--ink)}
+.dd-do .badge{background:var(--ok-soft);color:var(--ok)}
+.dd-zh{display:block;margin-top:4px;font-size:12.5px;color:var(--ink-3)}
+.banned{display:grid;grid-template-columns:190px minmax(0,1fr);gap:24px;align-items:center;margin-top:24px;padding:18px 26px;border-radius:20px;background:var(--subtle)}
+.banned .bl{font:600 12px/1.4 var(--sans);letter-spacing:.06em;text-transform:uppercase;color:var(--ink-3)}
+.banned .chips{display:flex;flex-wrap:wrap;gap:8px}
+.banned .chips span{font:500 12.5px/1 var(--sans);color:var(--ink-3);text-decoration:line-through;text-decoration-color:rgba(20,20,19,.32);background:var(--surface);border:1px solid var(--border);padding:7px 12px;border-radius:999px}
+
+/* ---------- 06 glossary ---------- */
+.gloss{padding:6px 30px 8px}
+.grow{display:grid;grid-template-columns:250px 210px minmax(0,1fr);gap:20px;padding:14px 0;border-top:1px solid var(--border);align-items:baseline}
+.grow:first-child{border-top:0}
+.grow--head{padding:12px 0 10px;font:600 11.5px/1.3 var(--sans);letter-spacing:.07em;text-transform:uppercase;color:var(--ink-3)}
+.grow .en{font:600 14.5px/1.4 var(--sans);letter-spacing:-.005em}
+.grow .zh{font:500 14.5px/1.4 var(--sans)}
+.grow .note{font:400 13px/1.55 var(--sans);color:var(--ink-2)}
+.gloss-note{margin-top:20px;display:flex;justify-content:space-between;gap:24px;font:400 12.5px/1.6 var(--sans);color:var(--ink-3)}
+.gloss-note .mono{color:var(--ink-3);font-size:11.5px}
+
+/* ---------- 07 components ---------- */
+.ui-panel{border-radius:24px;padding:26px 30px 30px;border:1px solid var(--border);background:var(--surface)}
+.ui{--bg:#FAF9F6;--card:#FFFFFF;--sub:#F2F0EB;--ink:#141413;--ink2:#575651;--ink3:#75726B;--bd:rgba(20,20,19,.085);--bd2:rgba(20,20,19,.16);--inv:#141413;--invink:#FAF9F6;--acc:#0066CC;--accsoft:rgba(0,102,204,.09);--ok:#167647;--okdot:#28A745;--oksoft:#EFF9F3;--warn:#B45309;--warnsoft:#FEF7EC;--warndot:#F5B041;--danger:#D92D20;--accdot:#0066CC;--shadow:0 1px 3px rgba(20,20,19,.04),0 8px 24px rgba(20,20,19,.03)}
+.ui--dark{--card:#18181A;--sub:#242428;--ink:#F4F3EF;--ink2:#A3A29D;--ink3:#8C8B86;--bd:rgba(255,255,255,.08);--bd2:rgba(255,255,255,.16);--inv:#F2F0EA;--invink:#141413;--acc:#4DA3FF;--accsoft:rgba(77,163,255,.14);--ok:#44D082;--okdot:#34C759;--oksoft:#132A1F;--warn:#F5B041;--warnsoft:#2B2214;--warndot:#F5B041;--danger:#FF6961;--accdot:#4DA3FF;--shadow:0 1px 2px rgba(0,0,0,.36),0 8px 24px rgba(0,0,0,.22)}
+.ui-panel--light{background:var(--canvas)}
+.ui-panel--dark{background:var(--d-canvas);border-color:rgba(255,255,255,.07);color:var(--d-ink)}
+.ui-head{display:flex;align-items:center;justify-content:space-between;margin-bottom:20px}
+.ui-head h3{font:600 15px/1.3 var(--sans);letter-spacing:-.01em;margin:0}
+.ui-head .mono{font-size:11.5px;color:var(--ink-3)}
+.ui-panel--dark .ui-head .mono{color:var(--d-ink-3)}
+.ui-block{padding-top:20px;margin-top:20px;border-top:1px solid var(--bd)}
+.ui-block:first-of-type{padding-top:0;margin-top:0;border-top:0}
+.ui-block-label{font:500 12px/1.4 var(--sans);color:var(--ink3);margin-bottom:12px}
+.ui-row{display:flex;flex-wrap:wrap;align-items:center;gap:10px}
+.btn{display:inline-flex;align-items:center;justify-content:center;gap:8px;height:40px;padding:0 20px;border-radius:999px;font:600 14px/1 var(--sans);border:1px solid transparent;white-space:nowrap;letter-spacing:-.005em}
+.btn--primary{background:var(--inv);color:var(--invink)}
+.btn--secondary{background:var(--card);color:var(--ink);border-color:var(--bd2);border-radius:10px}
+.btn--ghost{color:var(--ink2);padding:0 10px}
+.btn--danger{color:var(--danger);padding:0 8px;font-weight:500}
+.btn .ico{width:15px;height:15px}
+.pill{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 11px;border-radius:999px;font:500 12.5px/1 var(--sans);white-space:nowrap;letter-spacing:.005em}
+.pill .dot{width:6px;height:6px;border-radius:50%;background:currentColor;flex:none}
+.pill--ok{background:var(--oksoft);color:var(--ok)}
+.pill--ok .dot{background:var(--okdot)}
+.pill--warn{background:var(--warnsoft);color:var(--warn)}
+.pill--warn .dot{background:var(--warndot)}
+.pill--off{background:var(--sub);color:var(--ink2)}
+.pill--off .dot{background:transparent;border:1.5px solid var(--ink3);width:7px;height:7px}
+.pill--info{background:var(--accsoft);color:var(--acc)}
+.pill--info .dot{background:transparent;border:1.5px solid var(--acc);width:7px;height:7px}
+.seg{display:inline-flex;padding:3px;gap:2px;border-radius:10px;background:var(--sub);height:36px}
+.seg span{display:inline-flex;align-items:center;padding:0 14px;border-radius:8px;font:500 12.5px/1 var(--sans);color:var(--ink2);white-space:nowrap}
+.seg .on{background:var(--card);color:var(--ink);font-weight:600;box-shadow:0 1px 2px rgba(0,0,0,.1)}
+.dev{background:var(--card);border:1px solid var(--bd);border-radius:14px;padding:15px 17px 13px;box-shadow:var(--shadow)}
+.dev-top{display:flex;align-items:center;gap:12px}
+.dev-glyph{width:42px;height:42px;border-radius:12px;background:var(--sub);display:grid;place-items:center;color:var(--ink);flex:none}
+.dev-glyph .ico{width:22px;height:22px}
+.dev-name{font:600 15px/1.3 var(--sans);letter-spacing:-.005em}
+.dev-sub{font:400 12.5px/1.4 var(--sans);color:var(--ink2);margin-top:2px}
+.dev-sub .mono{font-size:12px}
+.dev-top .pill{margin-left:auto}
+.dev-div{height:1px;background:var(--bd);margin:12px 0 10px}
+.dev-rates{display:flex;align-items:center;gap:16px}
+.rate{display:inline-flex;align-items:baseline;gap:4px;font:600 13.5px/1 var(--sans);font-variant-numeric:tabular-nums;letter-spacing:-.005em}
+.rate small{font:500 11.5px/1 var(--sans);color:var(--ink3);letter-spacing:0}
+.rate--dn{color:var(--acc)}
+.rate--up{color:var(--ok)}
+.spark{margin-left:auto;width:92px;height:26px;display:block}
+.ui-notes{display:grid;grid-template-columns:repeat(3,1fr);gap:24px;margin-top:22px;padding-top:18px;border-top:1px solid var(--border)}
+.ui-notes p{margin:0;font:400 13px/1.6 var(--sans);color:var(--ink-2)}
+.ui-notes b{display:block;font:600 12px/1.4 var(--sans);color:var(--ink);margin-bottom:2px}
+
+/* ---------- 08 closing ---------- */
+.closing{margin-top:104px;background:var(--d-canvas);color:var(--d-ink);padding:86px 0 44px;position:relative;overflow:hidden}
+.closing::before{content:"";position:absolute;inset:0;background:radial-gradient(circle at 78% 8%, rgba(77,163,255,.10), rgba(77,163,255,0) 46%);pointer-events:none}
+.closing .wrap{position:relative}
+.closing-top{display:grid;grid-template-columns:minmax(0,1fr) 590px;gap:64px;align-items:center}
+.closing h2{font:650 46px/1.1 var(--sans);letter-spacing:-.028em;margin:14px 0 0;color:var(--d-ink)}
+.closing-copy p{font:400 15px/1.7 var(--sans);color:var(--d-ink-2);margin:20px 0 0;max-width:46ch}
+.closing-facts{list-style:none;margin:26px 0 0;padding:0;display:flex;flex-direction:column;gap:0}
+.closing-facts li{display:flex;align-items:baseline;gap:14px;padding:11px 0;border-top:1px solid rgba(255,255,255,.08);font:400 13.5px/1.4 var(--sans);color:var(--d-ink-2)}
+.closing-facts li .mono{width:96px;flex:none;color:var(--d-ink);font-size:12px}
+.closing-shot img{width:100%;height:auto;border-radius:20px;border:1px solid rgba(255,255,255,.09);box-shadow:0 30px 70px rgba(0,0,0,.5)}
+.closing-sign{display:flex;justify-content:center;padding:86px 0 78px}
+.closing-sign img{width:560px;height:auto}
+.closing-foot{display:grid;grid-template-columns:1.05fr 1.1fr 1.15fr;gap:24px;padding-top:20px;border-top:1px solid rgba(255,255,255,.1);font:400 12.5px/1.6 var(--sans);color:var(--d-ink-3)}
+.closing-foot strong{color:var(--d-ink);font-weight:600}
+.closing-foot .mono{font-size:11.5px;color:var(--d-ink-2)}
+
+/* ---------- print ---------- */
+@page{size:1440px auto;margin:0}
+@media print{
+  html,body{background:var(--canvas);-webkit-print-color-adjust:exact;print-color-adjust:exact}
+  .page{width:1440px}
+  .sec,.hero,.closing{break-inside:auto}
+  .panel,.card,.rule,.swatch,.status-pair,.logo-panel,.ui-panel,.scale-row,.closing-top{break-inside:avoid}
+}
+</style>
+</head>
+<body>
+<svg width="0" height="0" style="position:absolute" aria-hidden="true" focusable="false">
+  <defs>
+    <symbol id="i-monitor" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="12.5" rx="2.2"/><path d="M9 20h6M12 16.5V20"/></symbol>
+    <symbol id="i-phone" viewBox="0 0 24 24"><rect x="7" y="2.5" width="10" height="19" rx="2.6"/><path d="M11 18.2h2"/></symbol>
+    <symbol id="i-server" viewBox="0 0 24 24"><rect x="3" y="3.5" width="18" height="7" rx="2"/><rect x="3" y="13.5" width="18" height="7" rx="2"/><path d="M7 7h.01M7 17h.01"/></symbol>
+    <symbol id="i-arrow" viewBox="0 0 24 24"><path d="M5 12h14M13 6l6 6-6 6"/></symbol>
+    <symbol id="i-check" viewBox="0 0 24 24"><path d="M20 6 9 17l-5-5"/></symbol>
+    <symbol id="i-x" viewBox="0 0 24 24"><path d="M18 6 6 18M6 6l12 12"/></symbol>
+    <symbol id="i-clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+    <symbol id="i-shield" viewBox="0 0 24 24"><path d="M12 3 5 6v5c0 4.4 2.9 8.2 7 10 4.1-1.8 7-5.6 7-10V6l-7-3Z"/><path d="m9 12 2 2 4-4"/></symbol>
+    <symbol id="i-refresh" viewBox="0 0 24 24"><path d="M20 11a8 8 0 0 0-14.9-3M4 4v4h4M4 13a8 8 0 0 0 14.9 3M20 20v-4h-4"/></symbol>
+    <symbol id="i-wifi" viewBox="0 0 24 24"><path d="M2.5 8.8a15 15 0 0 1 19 0M6 12.4a9.5 9.5 0 0 1 12 0M9.5 16a4.6 4.6 0 0 1 5 0"/><circle cx="12" cy="19.2" r=".9" fill="currentColor" stroke="none"/></symbol>
+    <symbol id="i-search" viewBox="0 0 24 24"><circle cx="11" cy="11" r="7"/><path d="m20 20-3.5-3.5"/></symbol>
+    <symbol id="i-chev" viewBox="0 0 24 24"><path d="m6 9 6 6 6-6"/></symbol>
+    <symbol id="i-copy" viewBox="0 0 24 24"><rect x="8" y="8" width="12" height="12" rx="2.2"/><path d="M16 8V6.2A2.2 2.2 0 0 0 13.8 4H6.2A2.2 2.2 0 0 0 4 6.2v7.6A2.2 2.2 0 0 0 6.2 16H8"/></symbol>
+  </defs>
+</svg>
+
+<div class="page">
+
+  <!-- ============================ TOP BAR ============================ -->
+  <header class="topbar">
+    <div class="wrap topbar-in">
+      <div class="tb-left">
+        <img src="ownmesh-mark.svg" width="22" height="22" alt="">
+        <span class="tb-name">OwnMesh</span>
+        <span class="tb-sep"></span>
+        <span class="tb-muted">Brand identity</span>
+      </div>
+      <div class="tb-right">
+        <span class="tb-muted">品牌视觉规范 · Version 1.0</span>
+        <span class="tb-sep"></span>
+        <span class="mono">design/brand</span>
+      </div>
+    </div>
+  </header>
+
+  <!-- ============================ HERO ============================ -->
+  <section class="hero">
+    <div class="wrap hero-grid">
+      <div class="hero-copy">
+        <div class="eyebrow">OwnMesh · 自有组网 · Brand sheet</div>
+        <img class="hero-lockup" src="ownmesh-wordmark.svg" width="660" height="120" alt="OwnMesh">
+        <p class="hero-tag">Own your mesh.</p>
+        <p class="hero-zh">自有组网 · 自己的网络，自己掌握。</p>
+        <p class="hero-lede">OwnMesh connects your computers, phones, and servers into one private network you host yourself, with quiet, native tools to reach and work on them.</p>
+        <p class="hero-lede hero-lede--zh">OwnMesh 把你的电脑、手机和服务器连成一张自己托管的私有网络，并用安静、原生的工具让你随时访问和工作。</p>
+      </div>
+      <div class="hero-stage">
+        <div class="stage">
+          <svg class="stage-svg" viewBox="0 0 500 486" fill="none" aria-hidden="true">
+            <circle cx="250" cy="256" r="186" stroke="rgba(20,20,19,.16)" stroke-width="1.2" stroke-dasharray="2 8" stroke-linecap="round"/>
+            <circle cx="250" cy="256" r="132" stroke="rgba(20,20,19,.10)" stroke-width="1"/>
+            <path d="M250 40v432M34 256h432" stroke="rgba(20,20,19,.055)" stroke-width="1"/>
+            <path d="M250 256 326.2 96" stroke="rgba(0,102,204,.28)" stroke-width="1.2" stroke-dasharray="3 5"/>
+            <path d="M250 256 422.6 296" stroke="rgba(20,20,19,.14)" stroke-width="1.2" stroke-dasharray="3 5"/>
+            <path d="M250 256 183.5 422" stroke="rgba(20,20,19,.14)" stroke-width="1.2" stroke-dasharray="3 5"/>
+          </svg>
+          <img class="stage-mark" src="ownmesh-mark.svg" width="192" height="192" alt="OwnMesh Orbit mark">
+          <div class="stage-chip" style="left:303px;top:69px"><svg class="ico"><use href="#i-monitor"/></svg><i></i></div>
+          <div class="stage-chip" style="left:399.5px;top:279px"><svg class="ico"><use href="#i-phone"/></svg><i></i></div>
+          <div class="stage-chip" style="left:148.5px;top:407.5px"><svg class="ico"><use href="#i-server"/></svg><i></i></div>
+        </div>
+        <div class="stage-meta">
+          <span>OwnMesh Orbit · ring, aperture, node</span>
+          <span class="mono">32 grid · R 9.1 · node r 3.0</span>
+        </div>
+      </div>
+    </div>
+    <div class="wrap">
+      <dl class="facts">
+        <div><dt>Name 名称</dt><dd>OwnMesh <span>One word, capital O and M — never “Own Mesh” or “Ownmesh”.</span></dd></div>
+        <div><dt>Descriptor 中文定位</dt><dd>自有组网 <span>A descriptive subtitle or running-text pair: OwnMesh 自有组网.</span></dd></div>
+        <div><dt>Pronunciation 读音</dt><dd>/oʊnˈmɛʃ/ <span>“own mesh”. English tagline: Own your mesh.</span></dd></div>
+        <div><dt>License 授权</dt><dd>GPL-3.0-or-later <span>Brand assets ship with the repository; trademark handled in TRADEMARK.md.</span></dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <!-- ============================ 01 POSITIONING ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">01 — Positioning · 品牌定位</div>
+        <h2 class="sec-title">Your devices, one quiet network.</h2>
+      </div>
+      <p class="sec-lede">The name makes the promise literal — <b>Own</b> + <b>Mesh</b>. A private network that belongs to you, hosted on a server you control, governed by rules you write, and reached through software that stays out of the way.</p>
+    </div>
+    <div class="pos-grid">
+      <div>
+        <p class="pos-lead">You already own the devices. OwnMesh makes them feel like <em>one</em> thing.</p>
+        <p class="pos-body">The visual system expresses that with a single orbital mark: a quiet ring holding a node, the way your devices sit inside a network that is yours. We do not sell “unlimited freedom” or “enterprise-grade power”; we promise calm control, clear states, and no surprises.</p>
+        <p class="pos-body pos-body--zh">一张属于你自己的私有网络：托管在你掌控的服务器上，遵循你写下的规则，通过不打扰你的软件抵达。视觉上只保留一个轨道标识——安静的环，环上的一颗节点。</p>
+        <p class="pos-not"><b>What we are not.</b> Not a VPN subscription, not a public cloud, not a multi-tenant team suite, not a remote-access SaaS. No claims of anonymity or bypassing lawful controls.</p>
+      </div>
+      <div class="pillars">
+        <div class="pillar"><div class="pillar-name">Owned<span>自有</span></div><p>Speak in <b>“your network”</b>, “your devices”, “you decide”. Self-hosted control plane, local data, explicit trust anchors, no telemetry.</p></div>
+        <div class="pillar"><div class="pillar-name">Calm<span>克制</span></div><p>Warm alabaster and deep obsidian, hairline borders, generous whitespace. One clear next step per screen; motion only when it explains.</p></div>
+        <div class="pillar"><div class="pillar-name">Precise<span>精确</span></div><p>Exact numbers, exact states, honest gaps and limits. Tabular numerals, crisp 1 px dividers, restrained 2 px focus rings.</p></div>
+        <div class="pillar"><div class="pillar-name">Native<span>原生</span></div><p>Platform conventions first: system fonts, platform sheets and sidebars, touch-safe sizes, nothing that looks like a website on mobile.</p></div>
+        <div class="pillar"><div class="pillar-name">Open<span>开放</span></div><p>GPL-3.0-or-later, public docs, reproducible builds, no lock-in, no hidden features behind logos, accessible contrast and motion choices.</p></div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ 02 LOGO ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">02 — Logo system · 标识系统</div>
+        <h2 class="sec-title">One ring, one node, one mark.</h2>
+      </div>
+      <p class="sec-lede">The OwnMesh Orbit is a 289° ring with a 71° aperture at the upper right, holding one solid node. The opening lets the shape breathe; the node is a device — and you — inside a network that is yours.</p>
+    </div>
+
+    <div class="grid g2">
+      <div class="logo-panel logo-panel--light">
+        <div class="lp-top"><span class="label">Primary lockup · 主锁排</span><span class="mono">660 × 120 · light</span></div>
+        <div class="lp-stage"><img src="ownmesh-wordmark.svg" width="660" height="120" alt="OwnMesh light horizontal lockup"></div>
+        <div class="lp-foot"><span>On warm alabaster</span><span class="mono">#141413 · node #0066CC</span></div>
+      </div>
+      <div class="logo-panel logo-panel--dark">
+        <div class="lp-top"><span class="label">Primary lockup · 深色锁排</span><span class="mono">660 × 120 · dark</span></div>
+        <div class="lp-stage"><img src="ownmesh-wordmark-dark.svg" width="660" height="120" alt="OwnMesh dark horizontal lockup"></div>
+        <div class="lp-foot"><span>On deep obsidian</span><span class="mono">#F4F3EF · node #4DA3FF</span></div>
+      </div>
+    </div>
+
+    <div class="logo-detail">
+      <!-- construction -->
+      <div class="card">
+        <div class="card-head"><h3>Construction</h3><span class="mono">32 × 32 grid</span></div>
+        <div class="construction">
+          <svg viewBox="0 0 320 320" fill="none" aria-label="Orbit mark construction">
+            <defs>
+              <pattern id="cgrid" width="20" height="20" patternUnits="userSpaceOnUse"><circle cx="1" cy="1" r="1" fill="rgba(20,20,19,.12)"/></pattern>
+            </defs>
+            <rect x="24" y="24" width="272" height="272" rx="20" fill="rgba(250,249,246,.7)"/>
+            <rect x="24" y="24" width="272" height="272" rx="20" fill="url(#cgrid)"/>
+            <!-- guides -->
+            <path d="M160 38v244M38 160h244" stroke="rgba(20,20,19,.10)" stroke-width="1"/>
+            <circle cx="160" cy="160" r="65.1" stroke="rgba(20,20,19,.18)" stroke-width="1" stroke-dasharray="2 5"/>
+            <circle cx="160" cy="160" r="56.42" stroke="rgba(0,102,204,.34)" stroke-width="1" stroke-dasharray="2 4"/>
+            <!-- aperture rays -->
+            <path d="M160 160 200.59 120.81" stroke="rgba(0,102,204,.4)" stroke-width="1" stroke-dasharray="3 4"/>
+            <path d="M160 160 215.8 151.66" stroke="rgba(20,20,19,.22)" stroke-width="1" stroke-dasharray="2 4"/>
+            <path d="M160 160 170.28 104.52" stroke="rgba(20,20,19,.22)" stroke-width="1" stroke-dasharray="2 4"/>
+            <!-- aperture arc r=82 from -79.5 to -8.5 -->
+            <path d="M174.95 79.37A82 82 0 0 1 241.1 147.88" stroke="rgba(20,20,19,.34)" stroke-width="1"/>
+            <text x="222" y="97" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#75726B" text-anchor="start">71°</text>
+            <text x="160" y="192" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#75726B" text-anchor="middle">R 9.1</text>
+            <text x="160" y="52" font-family="ui-monospace,Consolas,monospace" font-size="10" fill="#A9A6A0" text-anchor="middle">OWNMESH ORBIT</text>
+            <!-- mark: centre 160,160 k=6.2 -->
+            <path d="M215.8 151.66A56.42 56.42 0 1 1 170.28 104.52" stroke="#141413" stroke-width="17.36" stroke-linecap="round"/>
+            <circle cx="200.59" cy="120.81" r="18.6" fill="#0066CC"/>
+          </svg>
+        </div>
+        <div class="spec-list">
+          <div><dt>Ring radius · stroke</dt><dd>R 9.1 · 2.8</dd></div>
+          <div><dt>Aperture</dt><dd>71° at −44°</dd></div>
+          <div><dt>Node radius · gaps</dt><dd>r 3.0 · 1.15</dd></div>
+          <div><dt>Visible bounding box</dt><dd>21 × 21 · centred</dd></div>
+        </div>
+      </div>
+
+      <!-- sizes -->
+      <div class="card">
+        <div class="card-head"><h3>Mark &amp; small sizes</h3><span class="mono">16 → 64 px</span></div>
+        <div class="size-block size-block--light">
+          <div class="size-item"><img src="ownmesh-mark.svg" width="64" height="64" alt=""><span class="mono">64</span></div>
+          <div class="size-item"><img src="ownmesh-mark.svg" width="40" height="40" alt=""><span class="mono">40</span></div>
+          <div class="size-item"><img src="ownmesh-mark.svg" width="32" height="32" alt=""><span class="mono">32</span></div>
+          <div class="size-item"><img src="ownmesh-mark.svg" width="24" height="24" alt=""><span class="mono">24</span></div>
+          <div class="size-item"><img src="ownmesh-mark.svg" width="16" height="16" alt=""><span class="mono">16</span></div>
+        </div>
+        <div class="size-block size-block--dark">
+          <div class="size-item"><img src="ownmesh-mark-dark.svg" width="64" height="64" alt=""><span class="mono">64</span></div>
+          <div class="size-item"><img src="ownmesh-mark-dark.svg" width="40" height="40" alt=""><span class="mono">40</span></div>
+          <div class="size-item"><img src="ownmesh-mark-dark.svg" width="32" height="32" alt=""><span class="mono">32</span></div>
+          <div class="size-item"><img src="ownmesh-mark-dark.svg" width="24" height="24" alt=""><span class="mono">24</span></div>
+          <div class="size-item"><img src="ownmesh-mark-dark.svg" width="16" height="16" alt=""><span class="mono">16</span></div>
+        </div>
+        <div class="tabstrip tabstrip--light" aria-hidden="true">
+          <div class="tab"><img src="ownmesh-favicon.svg" width="16" height="16" alt=""><span>OwnMesh · Overview</span><span class="x">×</span></div>
+          <span class="tab-plus">+</span>
+        </div>
+        <p class="card-note">At 16 px the ring, aperture and node still read as one shape. Below 24 px use the simplified favicon geometry: heavier ring (3.3), larger node (r 3.7), wider 84° aperture.</p>
+      </div>
+
+      <!-- app icon -->
+      <div class="card">
+        <div class="card-head"><h3>App icon &amp; favicon</h3><span class="mono">1024 × 1024</span></div>
+        <div class="app-row">
+          <div class="app-pair"><img src="ownmesh-app-icon.svg" width="128" height="128" alt="OwnMesh app icon light"><span class="mono">Alabaster</span></div>
+          <div class="app-pair"><img src="ownmesh-app-icon-dark.svg" width="128" height="128" alt="OwnMesh app icon dark"><span class="mono">Obsidian</span></div>
+        </div>
+        <div class="app-mini">
+          <img src="ownmesh-app-icon.svg" width="64" height="64" alt="">
+          <img src="ownmesh-app-icon.svg" width="40" height="40" alt="">
+          <img src="ownmesh-app-icon.svg" width="32" height="32" alt="">
+          <img src="ownmesh-app-icon.svg" width="24" height="24" alt="">
+          <img src="ownmesh-favicon.svg" width="32" height="32" alt="">
+          <img src="ownmesh-favicon.svg" width="16" height="16" alt="">
+        </div>
+        <div class="tabstrip tabstrip--dark" aria-hidden="true">
+          <div class="tab">
+            <svg width="16" height="16" viewBox="0 0 32 32" fill="none"><path d="M25.294 15.675A9.3 9.3 0 1 1 16.649 6.723" stroke="#F4F3EF" stroke-width="3.3" stroke-linecap="round"/><circle cx="22.69" cy="9.54" r="3.7" fill="#4DA3FF"/></svg>
+            <span>OwnMesh · 概览</span><span class="x">×</span>
+          </div>
+          <span class="tab-plus">+</span>
+        </div>
+        <p class="card-note">Rounded tile radius 230 (22.5 %), subtle top highlight and hairline rim. The mark spans 59.6 % of the tile — inside the 66 % adaptive-icon safe zone for HarmonyOS and Android.</p>
+      </div>
+    </div>
+
+    <!-- wordmark panel -->
+    <div class="panel wordmark-panel">
+      <div class="wm-show">
+        <div class="wm-light"><img src="ownmesh-wordmark.svg" width="660" height="120" alt="OwnMesh wordmark"></div>
+        <div class="wm-bilingual">
+          <img src="ownmesh-wordmark-only.svg" alt="OwnMesh">
+          <span class="bar"></span>
+          <span class="zh">自有组网</span>
+          <span class="tag">Bilingual lockup · descriptor set in the UI system font</span>
+        </div>
+      </div>
+      <div class="wm-specs">
+        <h3>Wordmark · 自绘字标</h3>
+        <p>“Own” and “Mesh” share one SemiBold weight and one rhythm. The O is redrawn as a true circle so it echoes the orbit ring; everything else keeps humanist skeletons and open counters.</p>
+        <ul>
+          <li><b>Outlines</b><span>Inter SemiBold (SIL OFL 1.1) converted to paths; custom circle O, optical pair corrections (O–w, n–M, M–e, s–h), tracking −0.02em. No <code>&lt;text&gt;</code>, no embedded fonts.</span></li>
+          <li><b>Lockup</b><span>Mark 96 px tall beside an 80 px cap height, 34 px gap, 660.31 × 120 canvas. Minimum wordmark width 96 px.</span></li>
+          <li><b>Bilingual</b><span>Keep the wordmark outlined; add 自有组网 in the system font, never redraw the Latin letters in another typeface.</span></li>
+        </ul>
+      </div>
+    </div>
+
+    <!-- rules -->
+    <div class="rules">
+      <div class="rule">
+        <h4>Clear space</h4>
+        <p>Keep one inner-hole diameter free on every side: 1× = 15.4 units on the 32 grid ≈ 0.73 × ring ⌀.</p>
+        <div class="viz">
+          <div class="cs-box"><span class="t">1×</span><span class="b">1×</span><span class="l">1×</span><span class="r">1×</span><img src="ownmesh-mark.svg" width="58" height="58" alt=""></div>
+        </div>
+      </div>
+      <div class="rule">
+        <h4>Minimum sizes</h4>
+        <p>Mark 16 px favicon, 24 px app header, 32 px app icon. Wordmark from 96 px wide; below that, mark only.</p>
+        <div class="viz" style="flex-direction:column;gap:12px">
+          <div class="mini-sizes">
+            <div class="ms"><img src="ownmesh-mark.svg" width="32" height="32" alt=""><span>32</span></div>
+            <div class="ms"><img src="ownmesh-mark.svg" width="24" height="24" alt=""><span>24</span></div>
+            <div class="ms"><img src="ownmesh-mark.svg" width="16" height="16" alt=""><span>16</span></div>
+          </div>
+          <div class="mini-wm">
+            <img src="ownmesh-wordmark-only.svg" style="width:142px" alt="OwnMesh wordmark">
+            <span>wordmark · min 96 px wide</span>
+          </div>
+        </div>
+      </div>
+      <div class="rule">
+        <h4>Colour</h4>
+        <p>Ink ring, accent node — nothing else. No gradients, bevels, shadows, extra colours or enclosing circles inside the mark.</p>
+        <div class="viz">
+          <div class="colour-viz">
+            <div class="cv cv--l"><div class="dots"><i style="background:#141413"></i><i style="background:#0066CC"></i></div><span>#141413 ring<br>#0066CC node</span></div>
+            <div class="cv cv--d"><div class="dots"><i style="background:#F4F3EF"></i><i style="background:#4DA3FF"></i></div><span>#F4F3EF ring<br>#4DA3FF node</span></div>
+          </div>
+        </div>
+      </div>
+      <div class="rule">
+        <h4>Motion &amp; misuse</h4>
+        <p>Only a 600 ms orbit draw-in on splash or first launch; static under reduced motion. Never loop the logo. Never rotate, stretch, recolour or crowd it.</p>
+        <div class="viz">
+          <svg width="212" height="86" viewBox="0 0 212 86" fill="none" aria-hidden="true">
+            <rect x="1" y="1" width="210" height="84" rx="14" fill="#FAF9F6" stroke="rgba(20,20,19,.085)"/>
+            <path d="M29 43a18 18 0 1 1 18 18" stroke="#141413" stroke-width="5.6" stroke-linecap="round"/>
+            <circle cx="52.5" cy="30.5" r="6" fill="#0066CC"/>
+            <text x="76" y="40" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#575651">600 ms draw-in</text>
+            <text x="76" y="55" font-family="ui-monospace,Consolas,monospace" font-size="10.5" fill="#75726B">once, then static</text>
+          </svg>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ 03 COLOR ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">03 — Color · 色彩</div>
+        <h2 class="sec-title">Warm paper, deep obsidian, one signal blue.</h2>
+      </div>
+      <p class="sec-lede">Two canvases, two inks, two accents. Warm alabaster and deep obsidian carry every surface; the accent is reserved for selection, links, focus and the node — never for decorative floods.</p>
+    </div>
+
+    <div class="swatch-grid">
+      <div class="swatch">
+        <div class="swatch-chip sw--alabaster"><span class="pair">LIGHT CANVAS</span><span class="hex">#FAF9F6</span></div>
+        <div class="swatch-meta"><div><h4>Warm Alabaster 暖白</h4><p>Warm paper base for every light screen.</p></div><div class="token"><b>surface.canvas</b>light</div></div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-chip sw--obsidian"><span class="pair">DARK CANVAS</span><span class="hex">#0F0F10</span></div>
+        <div class="swatch-meta"><div><h4>Obsidian 深色</h4><p>Deep neutral base — never pure black.</p></div><div class="token"><b>surface.canvas</b>dark</div></div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-chip sw--ink"><span class="pair">PRIMARY INK</span><span class="hex">#141413</span></div>
+        <div class="swatch-meta"><div><h4>Ink 主墨色</h4><p>Headlines, body and the ring on light.</p></div><div class="token"><b>ink.primary</b>light</div></div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-chip sw--paper"><span class="pair">PRIMARY INK</span><span class="hex">#F4F3EF</span></div>
+        <div class="swatch-meta"><div><h4>Paper 暖白墨色</h4><p>Warm off-white text and ring on obsidian.</p></div><div class="token"><b>ink.primary</b>dark</div></div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-chip sw--signal"><span class="pair">ACCENT · NODE</span><span class="hex">#0066CC</span></div>
+        <div class="swatch-meta"><div><h4>Signal Blue 信号蓝</h4><p>Selection, links, focus and the node on light.</p></div><div class="token"><b>accent</b>light</div></div>
+      </div>
+      <div class="swatch">
+        <div class="swatch-chip sw--sky"><span class="pair">ACCENT · NODE</span><span class="hex">#4DA3FF</span></div>
+        <div class="swatch-meta"><div><h4>Sky Blue 天青蓝</h4><p>Brightened accent for obsidian contrast.</p></div><div class="token"><b>accent</b>dark</div></div>
+      </div>
+    </div>
+
+    <div class="panel table-panel">
+      <div class="trow thead t-pairs"><span>Supporting token</span><span>Light</span><span>Dark</span><span>Use</span></div>
+      <div class="trow t-pairs">
+        <span class="tok">surface.card</span>
+        <span class="hair hair--l"><i></i>#FFFFFF</span>
+        <span class="hair hair--d hair--d1"><i></i>#18181A</span>
+        <span class="t-use">Cards, grouped lists, sheets, popovers, tab bars</span>
+      </div>
+      <div class="trow t-pairs">
+        <span class="tok">surface.subtle</span>
+        <span class="hair hair--l"><i style="background:#F2F0EB"></i>#F2F0EB</span>
+        <span class="hair hair--d hair--d2"><i></i>#242428</span>
+        <span class="t-use">Insets, table headers, selected rows, field wells</span>
+      </div>
+      <div class="trow t-pairs">
+        <span class="tok">ink.secondary</span>
+        <span class="hair hair--l"><i style="background:#575651"></i>#575651</span>
+        <span class="hair hair--d hair--dink"><i></i>#A3A29D</span>
+        <span class="t-use">Supporting copy, metadata, sublines</span>
+      </div>
+      <div class="trow t-pairs">
+        <span class="tok">border.subtle</span>
+        <span class="hair hair--l"><i style="background:rgba(20,20,19,.085)"></i>rgba(20,20,19,.085)</span>
+        <span class="hair hair--d hair--d1"><i style="background:rgba(255,255,255,.08)"></i>rgba(255,255,255,.08)</span>
+        <span class="t-use">Hairlines, card borders, dividers</span>
+      </div>
+    </div>
+
+    <div class="status-grid">
+      <div class="status-pair">
+        <div class="sp-halves">
+          <div class="sp-half" style="background:#EFF9F3;color:#167647"><span class="pill-dot" style="width:6px;height:6px;border-radius:50%;background:#28A745;display:inline-block;margin-right:6px"></span>Connected</div>
+          <div class="sp-half" style="background:#132A1F;color:#44D082"><span style="width:6px;height:6px;border-radius:50%;background:#34C759;display:inline-block;margin-right:6px"></span>Connected</div>
+        </div>
+        <div class="sp-meta"><h4>Positive 正常</h4><p>#167647 / #44D082 · dot #28A745 / #34C759</p></div>
+      </div>
+      <div class="status-pair">
+        <div class="sp-halves">
+          <div class="sp-half" style="background:#FEF7EC;color:#B45309"><span style="width:6px;height:6px;border-radius:50%;background:#F5B041;display:inline-block;margin-right:6px"></span>Stale · 2 min</div>
+          <div class="sp-half" style="background:#2B2214;color:#F5B041"><span style="width:6px;height:6px;border-radius:50%;background:#F5B041;display:inline-block;margin-right:6px"></span>Stale · 2 min</div>
+        </div>
+        <div class="sp-meta"><h4>Warning 注意</h4><p>#B45309 / #F5B041 · soft #FEF7EC / #2B2214</p></div>
+      </div>
+      <div class="status-pair">
+        <div class="sp-halves">
+          <div class="sp-half" style="background:#FEF2F2;color:#D92D20"><span style="width:6px;height:6px;border-radius:50%;background:#D92D20;display:inline-block;margin-right:6px"></span>Can’t reach</div>
+          <div class="sp-half" style="background:#2E1A1B;color:#FF6961"><span style="width:6px;height:6px;border-radius:50%;background:#FF6961;display:inline-block;margin-right:6px"></span>Can’t reach</div>
+        </div>
+        <div class="sp-meta"><h4>Danger 危险</h4><p>#D92D20 / #FF6961 · soft #FEF2F2 / #2E1A1B</p></div>
+      </div>
+      <div class="status-pair">
+        <div class="sp-halves">
+          <div class="sp-half" style="background:#EEF6FF;color:#0066CC"><span style="width:6px;height:6px;border-radius:50%;background:#0066CC;display:inline-block;margin-right:6px"></span>Proxy only</div>
+          <div class="sp-half" style="background:#14263B;color:#4DA3FF"><span style="width:6px;height:6px;border-radius:50%;background:#4DA3FF;display:inline-block;margin-right:6px"></span>Proxy only</div>
+        </div>
+        <div class="sp-meta"><h4>Info 信息</h4><p>#0066CC / #4DA3FF · soft #EEF6FF / #14263B</p></div>
+      </div>
+    </div>
+
+    <div class="color-notes">
+      <p><b>Contrast</b>Body and UI text ≥ 4.5:1; icons, state indicators and focus rings ≥ 3:1. Tertiary ink is tested on both canvas and card.</p>
+      <p><b>Blue earns its place</b>Accent blue marks selection, links, focus and the node. Primary buttons are inverse ink on paper — never large blue fills.</p>
+      <p><b>Never colour alone</b>Every status pairs colour with a dot or icon and a label. Stale is warning, not offline; offline uses a hollow dot.</p>
+    </div>
+  </section>
+
+  <!-- ============================ 04 TYPOGRAPHY ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">04 — Typography · 字体与字标</div>
+        <h2 class="sec-title">System type, drawn to feel native.</h2>
+      </div>
+      <p class="sec-lede">No web-font downloads, no font-loading latency. Interfaces use the platform’s system sans and monospace; only the wordmark is drawn, and it ships as outlines so it looks identical everywhere.</p>
+    </div>
+
+    <div class="type-top">
+      <div class="panel specimen">
+        <div>
+          <p class="big">Own your mesh.</p>
+          <p class="mid">Reach your computers from your phone or laptop.</p>
+          <p class="zh">把你的电脑、手机和服务器连成一张自己托管的私有网络。</p>
+        </div>
+        <div class="foot"><span>Display · 60 / 650 / −0.03em</span><span>Body · 15 / 400 / 1.55</span><span>System sans</span></div>
+      </div>
+      <div class="stack-card">
+        <div class="sub">Type stack</div>
+        <h3>Platform-native, zero download</h3>
+        <div class="stack">-apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans SC", "Noto Sans CJK SC", "Noto Sans", sans-serif</div>
+        <div class="stack-rows">
+          <div><b>Wordmark</b><span>Outlined paths · Inter SemiBold 600 with a custom circle O</span></div>
+          <div><b>Data &amp; code</b><span>System mono · tabular numerals for rates, bytes, ports and timestamps</span></div>
+          <div><b>Chinese</b><span>Native phrasing; full-width punctuation; spaces only between CJK and Latin or numbers</span></div>
+        </div>
+        <div class="stack-note">No webfonts · no external assets · full offline support.</div>
+      </div>
+    </div>
+
+    <div class="panel scale-panel">
+      <div class="scale-row">
+        <div class="scale-role"><b>Display</b><span>Onboarding, large titles</span></div>
+        <div class="s-display">Overview</div>
+        <div class="scale-spec">34 px · 700 · 1.15 · −0.025em</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Title</b><span>Page and section titles</span></div>
+        <div class="s-title">Devices</div>
+        <div class="scale-spec">28 px · 700 · 1.2 · −0.02em</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Headline</b><span>Row and card titles</span></div>
+        <div class="s-head">Home VPS</div>
+        <div class="scale-spec">15 px · 600 · 1.35 · −0.01em</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Body</b><span>Default copy and labels</span></div>
+        <div class="s-body">Connected through Home VPS.</div>
+        <div class="scale-spec">15 px · 400 · 1.55</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Caption</b><span>Helper text, timestamps</span></div>
+        <div class="s-cap">Stale · last update 2 min ago</div>
+        <div class="scale-spec">12 px · 400 · 1.35</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Metric</b><span>Rates, usage, quota</span></div>
+        <div class="s-metric">184 KB/s</div>
+        <div class="scale-spec">28–32 px · 650 · tabular-nums</div>
+      </div>
+      <div class="scale-row">
+        <div class="scale-role"><b>Mono</b><span>Addresses, codes, logs</span></div>
+        <div class="s-mono">100.64.0.12 · mesh.internal · 2 min ago</div>
+        <div class="scale-spec">12.5 px · system monospace</div>
+      </div>
+    </div>
+
+    <div class="type-rules">
+      <div class="type-rule"><h4>Weight &amp; casing</h4><p>Headlines 650–700, labels and row titles 600, body 400. Sentence case for headings, labels, buttons and menu items; short overlines are the only uppercase.</p></div>
+      <div class="type-rule"><h4>Tracking &amp; rhythm</h4><p>Display tracking −0.02 to −0.03em; text never below 11 px. Body 14–15 px desktop and 15–16 px mobile at 1.55 line-height; prose lines stay under 72ch.</p></div>
+      <div class="type-rule"><h4>Numerals &amp; units</h4><p>Rates, byte counts, percentages, ports and timestamps use tabular figures. 24-hour time in both languages; keep units readable with their value (KB/s, MB).</p></div>
+    </div>
+  </section>
+
+  <!-- ============================ 05 VOICE ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">05 — Voice &amp; tone · 品牌语气</div>
+        <h2 class="sec-title">Calm, competent, exact.</h2>
+      </div>
+      <p class="sec-lede">Think of a calm, competent friend who happens to run infrastructure: warm, not cute; confident, not boastful; precise, not clinical; helpful, not needy.</p>
+    </div>
+
+    <div class="voice-grid">
+      <div>
+        <p class="voice-statement">Short sentences. Direct verbs. <span>No urgency theater, no exclamation marks, no “Oops!”.</span></p>
+        <ol class="principles">
+          <li><span class="num">01</span><div><b>Lead with the outcome, then the condition.</b><p>“Connected through Home VPS” — not “VPS connection established successfully.”</p></div></li>
+          <li><span class="num">02</span><div><b>Say what the user can do next.</b><p>Errors and empty states end with one concrete action: retry, check network, copy diagnostics, open settings.</p></div></li>
+          <li><span class="num">03</span><div><b>Be exact about uncertainty.</b><p>“Stale · last update 2 min ago” and “Not measured” instead of pretending data is live or showing 0 B/s.</p></div></li>
+          <li><span class="num">04</span><div><b>Respect attention.</b><p>No exclamation marks, no scare copy, no fake urgency, no anthropomorphized “I” from the software.</p></div></li>
+          <li><span class="num">05</span><div><b>Stay human in both languages.</b><p>Chinese is written natively, not translated word for word. English avoids corporate filler; buttons are verb + object.</p></div></li>
+        </ol>
+      </div>
+      <div class="panel dd-panel">
+        <div class="dd-head"><span class="h-dont">Don't</span><span class="h-do">Do</span></div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“Oops! Something went wrong 😅”</span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“Couldn't reach the control plane. Check your connection and try again.”<span class="dd-zh">无法连接控制面。请确认组网已连接，然后重试。</span></span></div>
+        </div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“Seamlessly unlock enterprise-grade remote access”</span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“Reach your computers from your phone or laptop.”<span class="dd-zh">从手机或笔记本访问你的电脑。</span></span></div>
+        </div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“操作成功”<span class="dd-zh">A generic success message with no result.</span></span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“Permission saved” · 已保存权限<span class="dd-zh">State what changed: “Device renamed to Workstation”, “Address copied”.</span></span></div>
+        </div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“确定要执行此危险操作吗？”<span class="dd-zh">Vague, anxious, no consequence.</span></span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“撤销‘Workstation’？它将立即失去组网访问、远程桌面和文件权限。”<span class="dd-zh">Revoke Workstation? It will lose network access and all permissions immediately.</span></span></div>
+        </div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“通行密钥”<span class="dd-zh">The device key is not a FIDO passkey.</span></span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“Sign in with this device” · 用本机密钥登录<span class="dd-zh">Feature name: Device key / 设备密钥.</span></span></div>
+        </div>
+        <div class="dd-row">
+          <div class="dd-item dd-dont"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round"><use href="#i-x"/></svg></span><span>“Invalid input”</span></div>
+          <div class="dd-item dd-do"><span class="badge"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-linecap="round" stroke-linejoin="round"><use href="#i-check"/></svg></span><span>“Enter a device name between 2 and 32 characters.”<span class="dd-zh">设备名称长度需为 2–32 个字符。</span></span></div>
+        </div>
+      </div>
+    </div>
+
+    <div class="banned">
+      <span class="bl">Never say</span>
+      <div class="chips">
+        <span>seamless</span><span>revolutionary</span><span>unlimited</span><span>military-grade</span><span>enterprise-grade</span><span>zero-config</span><span>零配置</span><span>永久免费</span><span>全能</span><span>秒连</span>
+      </div>
+    </div>
+  </section>
+
+  <!-- ============================ 06 GLOSSARY ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">06 — Terminology · 术语精选</div>
+        <h2 class="sec-title">Say it the same way everywhere.</h2>
+      </div>
+      <p class="sec-lede">New user-facing strings reuse these terms. English is canonical and Chinese is written natively — never a word-for-word mirror. Brand and protocol names are never translated.</p>
+    </div>
+    <div class="panel gloss">
+      <div class="grow grow--head"><span>English</span><span>简体中文</span><span>Note</span></div>
+      <div class="grow"><span class="en">OwnMesh</span><span class="zh">OwnMesh 自有组网</span><span class="note">The brand stays untranslated. 自有组网 is the descriptor, used in about pages and marketing.</span></div>
+      <div class="grow"><span class="en">Overview</span><span class="zh">概览</span><span class="note">Page name — not 总览 or 首页.</span></div>
+      <div class="grow"><span class="en">Devices</span><span class="zh">设备</span><span class="note">Page, list and count label. A single item is a device.</span></div>
+      <div class="grow"><span class="en">Egress</span><span class="zh">出口</span><span class="note">Nodes are 出口节点 / 控制节点. Avoid cloud-vendor names as product terms.</span></div>
+      <div class="grow"><span class="en">Device key</span><span class="zh">设备密钥</span><span class="note">Never 通行密钥 or “passkey” — it is not a FIDO passkey. Action: Sign in with this device.</span></div>
+      <div class="grow"><span class="en">Trusted devices</span><span class="zh">可信设备</span><span class="note">Devices allowed to sign in without re-entering the admin password.</span></div>
+      <div class="grow"><span class="en">Remote desktop</span><span class="zh">远程桌面</span><span class="note">Modes: view only / can control = 仅查看 / 可控制. Clipboard sharing only with control.</span></div>
+      <div class="grow"><span class="en">Stale</span><span class="zh">数据已过期</span><span class="note">Never call stale data “offline”. “Not current” is also acceptable; show the last update time.</span></div>
+      <div class="grow"><span class="en">Permission</span><span class="zh">权限</span><span class="note">“Save permissions” / 保存权限. Avoid “grant” in primary UI.</span></div>
+      <div class="grow"><span class="en">Revoke</span><span class="zh">撤销</span><span class="note">Name the consequence in the dialog title and body; confirmation uses an ink CTA, not a red fill.</span></div>
+    </div>
+    <div class="gloss-note">
+      <span>Authoritative source: <span class="mono">contracts/i18n/glossary.json</span> — machine-readable and enforced by key-parity checks.</span>
+      <span class="mono">10 of 34 terms shown</span>
+    </div>
+  </section>
+
+  <!-- ============================ 07 COMPONENTS ============================ -->
+  <section class="sec wrap">
+    <div class="sec-head">
+      <div>
+        <div class="eyebrow">07 — Components · 组件风格</div>
+        <h2 class="sec-title">Quiet surfaces, clear states.</h2>
+      </div>
+      <p class="sec-lede">Same anatomy in both themes and both languages: inverse ink for the primary action, hairline borders, solid cards, and status that always pairs a dot with a label. Glass is punctuation — reserved for floating navigation.</p>
+    </div>
+
+    <div class="grid g2">
+      <!-- light panel -->
+      <div class="ui-panel ui-panel--light">
+        <div class="ui-head"><h3>Light · English</h3><span class="mono">Warm Alabaster · #141413 CTA</span></div>
+        <div class="ui">
+          <div class="ui-block">
+            <div class="ui-block-label">Buttons</div>
+            <div class="ui-row">
+              <button class="btn btn--primary" type="button">Connect</button>
+              <button class="btn btn--secondary" type="button">Save changes</button>
+              <button class="btn btn--ghost" type="button">Cancel</button>
+              <button class="btn btn--danger" type="button">Revoke device</button>
+            </div>
+          </div>
+          <div class="ui-block">
+            <div class="ui-block-label">Segmented control &amp; status pills</div>
+            <div class="ui-row" style="margin-bottom:14px">
+              <div class="seg"><span>5 min</span><span class="on">24 h</span><span>7 d</span><span>30 d</span></div>
+            </div>
+            <div class="ui-row">
+              <span class="pill pill--ok"><span class="dot"></span>Connected</span>
+              <span class="pill pill--warn"><span class="dot"></span>Stale · 2 min ago</span>
+              <span class="pill pill--off"><span class="dot"></span>Offline</span>
+              <span class="pill pill--info"><span class="dot"></span>Proxy only</span>
+            </div>
+          </div>
+          <div class="ui-block">
+            <div class="ui-block-label">Device card</div>
+            <div class="dev">
+              <div class="dev-top">
+                <div class="dev-glyph"><svg class="ico"><use href="#i-monitor"/></svg></div>
+                <div>
+                  <div class="dev-name">Workstation</div>
+                  <div class="dev-sub">Windows 11 · <span class="mono">100.64.0.12</span></div>
+                </div>
+                <span class="pill pill--ok"><span class="dot"></span>Connected</span>
+              </div>
+              <div class="dev-div"></div>
+              <div class="dev-rates">
+                <span class="rate rate--dn">↓ 184 <small>KB/s</small></span>
+                <span class="rate rate--up">↑ 42 <small>KB/s</small></span>
+                <svg class="spark" viewBox="0 0 92 26" fill="none" aria-hidden="true"><path d="M2 20C9 19 12 13 19 15S29 10 36 12 46 6 54 9 66 4 74 6 84 3 90 4" stroke="#0066CC" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".8"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- dark panel -->
+      <div class="ui-panel ui-panel--dark">
+        <div class="ui-head"><h3>Dark · 简体中文</h3><span class="mono">Obsidian · #F2F0EA CTA</span></div>
+        <div class="ui ui--dark">
+          <div class="ui-block">
+            <div class="ui-block-label">按钮 Buttons</div>
+            <div class="ui-row">
+              <button class="btn btn--primary" type="button">连接</button>
+              <button class="btn btn--secondary" type="button">保存更改</button>
+              <button class="btn btn--ghost" type="button">取消</button>
+              <button class="btn btn--danger" type="button">撤销设备</button>
+            </div>
+          </div>
+          <div class="ui-block">
+            <div class="ui-block-label">分段控件与状态胶囊 Segmented &amp; pills</div>
+            <div class="ui-row" style="margin-bottom:14px">
+              <div class="seg"><span>5 分钟</span><span class="on">24 小时</span><span>7 天</span><span>30 天</span></div>
+            </div>
+            <div class="ui-row">
+              <span class="pill pill--ok"><span class="dot"></span>已连接</span>
+              <span class="pill pill--warn"><span class="dot"></span>数据已过期 · 2 分钟前</span>
+              <span class="pill pill--off"><span class="dot"></span>离线</span>
+              <span class="pill pill--info"><span class="dot"></span>仅代理</span>
+            </div>
+          </div>
+          <div class="ui-block">
+            <div class="ui-block-label">设备卡片 Device card</div>
+            <div class="dev">
+              <div class="dev-top">
+                <div class="dev-glyph"><svg class="ico"><use href="#i-monitor"/></svg></div>
+                <div>
+                  <div class="dev-name">工位电脑</div>
+                  <div class="dev-sub">Windows 11 · <span class="mono">100.64.0.12</span></div>
+                </div>
+                <span class="pill pill--ok"><span class="dot"></span>已连接</span>
+              </div>
+              <div class="dev-div"></div>
+              <div class="dev-rates">
+                <span class="rate rate--dn">↓ 184 <small>KB/s</small></span>
+                <span class="rate rate--up">↑ 42 <small>KB/s</small></span>
+                <svg class="spark" viewBox="0 0 92 26" fill="none" aria-hidden="true"><path d="M2 20C9 19 12 13 19 15S29 10 36 12 46 6 54 9 66 4 74 6 84 3 90 4" stroke="#4DA3FF" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" opacity=".8"/></svg>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+
+    <div class="ui-notes">
+      <p><b>Inverse ink CTA</b>Primary buttons are ink on paper, paper on ink. Accent blue stays on selection, links and focus rings — never on large fills.</p>
+      <p><b>Status is never colour-only</b>Every pill pairs a dot with a label; offline is a hollow dot, stale keeps the warning tone and shows its age.</p>
+      <p><b>Radii &amp; targets</b>Pills 999 · cards 14 · fields and segments 10. Pointer targets ≥ 32 px on desktop; touch targets ≥ 44 px on mobile.</p>
+    </div>
+  </section>
+
+  <!-- ============================ 08 IN USE / CLOSING ============================ -->
+  <section class="closing">
+    <div class="wrap">
+      <div class="closing-top">
+        <div class="closing-copy">
+          <div class="eyebrow eyebrow--dark">08 — In use · 应用示例</div>
+          <h2>Quiet by default.<br>Precise when it matters.</h2>
+          <p>One social card carries the whole identity: an obsidian canvas, the outlined tagline in warm white, the Orbit mark and three device nodes. No photography, no gradients behind content, no domains or IPs.</p>
+          <ul class="closing-facts">
+            <li><span class="mono">1200 × 630</span><span>ownmesh-social.svg — GitHub &amp; docs social preview</span></li>
+            <li><span class="mono">Outlines</span><span>Tagline, lockup and CJK descriptor all shipped as paths</span></li>
+            <li><span class="mono">#0F0F10</span><span>Obsidian · #F4F3EF text · #4DA3FF node · #44D082 online dots</span></li>
+          </ul>
+        </div>
+        <div class="closing-shot">
+          <img src="ownmesh-social.svg" width="1200" height="630" alt="OwnMesh social preview — Own your mesh.">
+        </div>
+      </div>
+      <div class="closing-sign">
+        <img src="ownmesh-wordmark-dark.svg" width="660" height="120" alt="OwnMesh">
+      </div>
+      <footer class="closing-foot">
+        <div><strong>OwnMesh</strong> 自有组网 · Brand identity v1.0</div>
+        <div>Assets in <span class="mono">design/brand/</span> · SVG sources · GPL-3.0-or-later</div>
+        <div>Trademark and domain availability to be verified before public launch.</div>
+      </footer>
+    </div>
+  </section>
+
+</div>
+</body>
+</html>

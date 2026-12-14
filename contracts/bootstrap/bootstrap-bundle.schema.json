@@ -1,0 +1,490 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/bootstrap/bootstrap-bundle.schema.json",
+  "title": "OwnMesh bootstrap bundle v1 (signed)",
+  "description": "Signed bootstrap bundle carried by locator fetch, manual paste/file import, or GET /api/v1/bootstrap/{bootstrap_id}. Owned by 02 §7.2 and 04 §4.1. Complete signed bundle JSON is <= 8192 bytes. Signing input is canonical JSON of the bundle excluding `signature` (Ed25519, no prefix). The full fingerprint is SHA-256(UTF8('OwnMesh bootstrap v1\\n') || canonical JSON of the complete signed bundle including `signature`). Semantic constraints that JSON Schema cannot express (distinct origins, subscription_url/token binding, expires > issued_at with lifetime <= 900 s, required active/retiring signer, canonical base64url, 8 KiB cap) are enforced by clients, meshctl, and tools/check_contracts.py.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "purpose",
+    "instance_id",
+    "origin",
+    "portal_origin",
+    "internal_origin",
+    "subscription_url",
+    "token",
+    "device",
+    "authority_keys",
+    "host_policy_keys",
+    "password_ticket_keys",
+    "bootstrap_id",
+    "issued_at",
+    "expires",
+    "signature"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "purpose": {
+      "enum": [
+        "enroll",
+        "reauth"
+      ]
+    },
+    "instance_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+    },
+    "origin": {
+      "$ref": "#/$defs/canonicalOrigin",
+      "description": "Overlay-only admin origin, e.g. https://admin.example.test."
+    },
+    "portal_origin": {
+      "$ref": "#/$defs/canonicalOrigin",
+      "description": "Public portal origin; must equal the origin of subscription_url."
+    },
+    "internal_origin": {
+      "$ref": "#/$defs/canonicalOrigin",
+      "description": "Overlay-only origin for host policy and split egress auth."
+    },
+    "headscale_url": {
+      "$ref": "#/$defs/canonicalOrigin",
+      "description": "Required for overlay kinds (client, target, infrastructure); absent for proxy_only. Public Headscale node-control/Noise/DERP origin."
+    },
+    "subscription_url": {
+      "oneOf": [
+        {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?/sub/[A-Za-z0-9_-]{43}$"
+        },
+        {
+          "type": "string",
+          "maxLength": 512,
+          "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?/sub/[A-Za-z0-9_-]{43}$"
+        }
+      ],
+      "description": "Canonical URL on portal_origin ending exactly in /sub/{43-char token}; the token equals `token`."
+    },
+    "token": {
+      "$ref": "#/$defs/base64url43"
+    },
+    "membership_key": {
+      "type": "string",
+      "minLength": 8,
+      "maxLength": 256,
+      "pattern": "^[!-~]{8,256}$",
+      "description": "One-time Headscale preauth key. Required for overlay enroll bundles; absent for purpose=reauth and for proxy_only."
+    },
+    "device": {
+      "$ref": "#/$defs/device"
+    },
+    "authority_keys": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/authorityKey"
+      },
+      "description": "Non-empty array of status-bearing target-authority key objects. Duplicate kids are rejected semantically; the bundle signature must verify under an included active or retiring key."
+    },
+    "host_policy_keys": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/hostPolicyKey"
+      },
+      "description": "Canonical host-policy key objects without a signer-status field. Required for managed hosts (kind=target or an active targets row); emitted for completeness on other bundles."
+    },
+    "password_ticket_keys": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 16,
+      "items": {
+        "$ref": "#/$defs/passwordTicketKey"
+      },
+      "description": "Canonical password-ticket key objects without a signer-status field. Required for managed hosts; emitted for completeness on other bundles."
+    },
+    "dns_rules": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 32,
+      "items": {
+        "$ref": "#/$defs/dnsRule"
+      },
+      "description": "Optional before address adoption. When present, maps only overlay-only management names in the deployment domain to adopted control-node addresses."
+    },
+    "control_ca": {
+      "type": "string",
+      "minLength": 16,
+      "maxLength": 4096,
+      "pattern": "^[A-Za-z0-9_-]+$",
+      "description": "Unpadded base64url DER of the deployment internal CA. Required only when tls.provider=internal-ca."
+    },
+    "bootstrap_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "128-bit capability encoded as exactly 32 lowercase hex characters; also the X-OwnMesh-Bootstrap header value and locator b parameter."
+    },
+    "issued_at": {
+      "$ref": "#/$defs/utcTimestamp"
+    },
+    "expires": {
+      "$ref": "#/$defs/utcTimestamp",
+      "description": "At most 15 minutes after issued_at (900 s)."
+    },
+    "signature": {
+      "$ref": "#/$defs/base64urlSig",
+      "description": "Ed25519 signature by an included authority key whose included status is active or retiring, over canonical JSON of the bundle excluding `signature` (no prefix)."
+    },
+    "metadata": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "min_client_version": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$"
+        },
+        "features": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        },
+        "gates": {
+          "type": "object",
+          "maxProperties": 64,
+          "additionalProperties": {
+            "type": "boolean"
+          }
+        }
+      },
+      "description": "Optional display/capability guidance only. Must never set anchors, origins, tokens, or DNS rules; unknown metadata types reject the bundle."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "device": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "client",
+                  "target",
+                  "infrastructure"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "device"
+        ]
+      },
+      "then": {
+        "required": [
+          "headscale_url"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "device": {
+            "properties": {
+              "kind": {
+                "const": "proxy_only"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "device"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "headscale_url"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "purpose": {
+            "const": "reauth"
+          }
+        },
+        "required": [
+          "purpose"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "membership_key"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "purpose": {
+            "const": "enroll"
+          },
+          "device": {
+            "properties": {
+              "kind": {
+                "enum": [
+                  "client",
+                  "target",
+                  "infrastructure"
+                ]
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "purpose",
+          "device"
+        ]
+      },
+      "then": {
+        "required": [
+          "membership_key"
+        ]
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "purpose": {
+            "const": "enroll"
+          },
+          "device": {
+            "properties": {
+              "kind": {
+                "const": "proxy_only"
+              }
+            },
+            "required": [
+              "kind"
+            ]
+          }
+        },
+        "required": [
+          "purpose",
+          "device"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "membership_key"
+          ]
+        }
+      }
+    }
+  ],
+  "$defs": {
+    "utcTimestamp": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+    },
+    "canonicalOrigin": {
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$"
+        },
+        {
+          "type": "string",
+          "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?$"
+        }
+      ]
+    },
+    "base64url43": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "base64urlSig": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{86}$"
+    },
+    "kid": {
+      "type": "string",
+      "pattern": "^[a-z0-9_-]{1,32}$"
+    },
+    "publicKey": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{43}$"
+    },
+    "device": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "name",
+        "kind"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$"
+        },
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9][a-z0-9-]{1,31}$"
+        },
+        "kind": {
+          "enum": [
+            "client",
+            "target",
+            "infrastructure",
+            "proxy_only"
+          ]
+        }
+      }
+    },
+    "authorityKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kid",
+        "purpose",
+        "public_key",
+        "not_before",
+        "not_after",
+        "status"
+      ],
+      "properties": {
+        "kid": {
+          "$ref": "#/$defs/kid"
+        },
+        "purpose": {
+          "const": "target-authority"
+        },
+        "public_key": {
+          "$ref": "#/$defs/publicKey"
+        },
+        "not_before": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "not_after": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "status": {
+          "enum": [
+            "active",
+            "next",
+            "retiring",
+            "verify_only",
+            "retired"
+          ]
+        }
+      }
+    },
+    "hostPolicyKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kid",
+        "purpose",
+        "public_key",
+        "not_before",
+        "not_after"
+      ],
+      "properties": {
+        "kid": {
+          "$ref": "#/$defs/kid"
+        },
+        "purpose": {
+          "const": "host-policy"
+        },
+        "public_key": {
+          "$ref": "#/$defs/publicKey"
+        },
+        "not_before": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "not_after": {
+          "$ref": "#/$defs/utcTimestamp"
+        }
+      }
+    },
+    "passwordTicketKey": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kid",
+        "purpose",
+        "public_key",
+        "not_before",
+        "not_after"
+      ],
+      "properties": {
+        "kid": {
+          "$ref": "#/$defs/kid"
+        },
+        "purpose": {
+          "const": "password-ticket"
+        },
+        "public_key": {
+          "$ref": "#/$defs/publicKey"
+        },
+        "not_before": {
+          "$ref": "#/$defs/utcTimestamp"
+        },
+        "not_after": {
+          "$ref": "#/$defs/utcTimestamp"
+        }
+      }
+    },
+    "dnsRule": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "address"
+      ],
+      "properties": {
+        "name": {
+          "type": "string",
+          "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+          "maxLength": 253
+        },
+        "address": {
+          "oneOf": [
+            {
+              "type": "string",
+              "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$"
+            },
+            {
+              "type": "string",
+              "pattern": "^[0-9a-f:]+$",
+              "minLength": 2,
+              "maxLength": 39
+            }
+          ]
+        }
+      }
+    }
+  }
+}

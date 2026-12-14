@@ -1,0 +1,28 @@
+#!/bin/sh
+# Container health probe helper for the egress services (placeholder semantics until real binaries land).
+#   egress-health proxy : process can bind/authenticate sockets and its control.sock is present
+#   egress-health ctl   : provider sockets + metrics TLS material exist and metrics port is listening on the adopted overlay address
+# No admin/metrics token is read by this script and nothing is exposed publicly.
+set -eu
+mode="${1:-}"
+case "${mode}" in
+  proxy)
+    # control.sock is created by the proxy in its own provider subdirectory (G4-01: /run/ownmesh/egress/proxy,
+    # 0750 10002:ownmesh-egress). auth.sock is provided by egress-ctl in the parent dir.
+    [ -S /run/ownmesh/egress/auth.sock ] || { echo "egress-health(proxy): auth.sock not ready" >&2; exit 1; }
+    [ -S /run/ownmesh/egress/proxy/control.sock ] || { echo "egress-health(proxy): proxy/control.sock not ready" >&2; exit 1; }
+    [ -f /var/lib/ownmesh/egress-tls/hy2/egress-tls.crt ] || { echo "egress-health(proxy): HY2 certificate missing" >&2; exit 1; }
+    exit 0
+    ;;
+  ctl)
+    [ -S /run/ownmesh/egress/auth.sock ] || { echo "egress-health(ctl): auth.sock not ready" >&2; exit 1; }
+    [ -S /run/ownmesh/egress/gost-auth.sock ] || { echo "egress-health(ctl): gost-auth.sock not ready" >&2; exit 1; }
+    [ -f /var/lib/ownmesh/egress-tls/metrics/egress-tls.crt ] || { echo "egress-health(ctl): metrics certificate missing" >&2; exit 1; }
+    [ -f /var/lib/ownmesh/egress-tls/metrics/egress-tls.key ] || { echo "egress-health(ctl): metrics key missing" >&2; exit 1; }
+    exit 0
+    ;;
+  *)
+    echo "usage: egress-health proxy|ctl" >&2
+    exit 2
+    ;;
+esac

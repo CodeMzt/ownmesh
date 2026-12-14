@@ -1,0 +1,11 @@
+{
+  "name": "ownmesh-harmony-tests",
+  "private": true,
+  "type": "module",
+  "license": "GPL-3.0-or-later",
+  "description": "Node-hosted tests for the pure ArkTS core logic and project consistency checks.",
+  "scripts": {
+    "test": "node --import ./tests/register.mjs --test tests/core.test.mjs",
+    "check": "node tests/check-project.mjs && node tools/gen-i18n.mjs --check && node tools/gen-tokens.mjs --check"
+  }
+}

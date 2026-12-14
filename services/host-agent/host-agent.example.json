@@ -1,0 +1,47 @@
+{
+  "listen": "100.64.0.1:22380",
+  "host_key_path": "state/host_key",
+  "state_dir": "state",
+  "policy_keys_file": "state/policy-keys.json",
+  "internal_origin": "https://internal.mesh.example",
+  "target_id": "dev_work_pc",
+  "target_name": "work-pc",
+  "vnc_backend": "tcp://127.0.0.1:5900",
+  "files_root": "shared",
+  "files_account": "alice",
+  "audit_file": "state/audit.jsonl",
+  "poll_interval": "15s",
+  "max_policy_ttl": "120s",
+  "wall_skew": "5m",
+  "max_connections": 8,
+  "handshake_timeout": "10s",
+  "idle_timeout": "3m",
+  "max_session_duration": "8h",
+  "max_transfer_bytes": 68719476736,
+  "transfer_ttl": "24h",
+  "max_active_transfers": 2,
+  "max_clipboard_bytes": 65536,
+  "max_sftp_read_bytes": 1048576,
+  "max_policy_body_bytes": 1048576,
+  "policy_http_timeout": "15s",
+  "initial_pins": {
+    "host_policy_keys": [
+      {
+        "kid": "hp_example_replace_me",
+        "purpose": "host-policy",
+        "public_key": "9CIjQ_kDaSpQdzffpb_AYQv_D5fdeI7OX0-8q6KQyRM",
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2028-01-01T00:00:00Z"
+      }
+    ],
+    "password_ticket_keys": [
+      {
+        "kid": "pt_example_replace_me",
+        "purpose": "password-ticket",
+        "public_key": "U8pprLL5N0Ef_OIixU8VdJVB0ETm_gf2scK7-fWkIzo",
+        "not_before": "2026-01-01T00:00:00Z",
+        "not_after": "2028-01-01T00:00:00Z"
+      }
+    ]
+  }
+}

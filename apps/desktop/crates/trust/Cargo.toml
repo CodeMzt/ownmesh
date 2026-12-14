@@ -1,0 +1,22 @@
+[package]
+name = "ownmesh-trust"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "OwnMesh desktop trusted core: canonical JSON, signed trust documents, inventory/target-certificate/host-policy verification, durable host key pins, monotonic lease."
+
+[dependencies]
+base64.workspace = true
+ed25519-dalek.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+subtle.workspace = true
+thiserror.workspace = true
+getrandom.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows-sys.workspace = true
+
+[target.'cfg(target_os = "linux")'.dependencies]
+libc.workspace = true

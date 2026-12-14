@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Least-privilege capability for the single OwnMesh main window. Only Tauri core defaults are granted; there are no shell, HTTP, filesystem, dialog, process or updater plugins. All privileged behaviour is exposed exclusively through the application's own validated commands in src-tauri/src.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

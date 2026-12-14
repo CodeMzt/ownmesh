@@ -1,0 +1,2372 @@
+{
+  "string": [
+    {
+      "name": "auth_codeLabel",
+      "value": "验证码"
+    },
+    {
+      "name": "auth_codePlaceholder",
+      "value": "6 位验证码"
+    },
+    {
+      "name": "auth_codeRequired",
+      "value": "请输入验证码。"
+    },
+    {
+      "name": "auth_deviceKeyHint",
+      "value": "使用在此设备上注册的密钥。"
+    },
+    {
+      "name": "auth_deviceKeyLabel",
+      "value": "设备密钥"
+    },
+    {
+      "name": "auth_deviceKeySignIn",
+      "value": "用本机密钥登录"
+    },
+    {
+      "name": "auth_deviceKeyUnavailable",
+      "value": "设备密钥登录需要原生 P-256 签名器（HUKS），此构建尚未接入。"
+    },
+    {
+      "name": "auth_or",
+      "value": "或"
+    },
+    {
+      "name": "auth_passwordLabel",
+      "value": "管理密码"
+    },
+    {
+      "name": "auth_passwordPlaceholder",
+      "value": "输入管理密码"
+    },
+    {
+      "name": "auth_passwordRequired",
+      "value": "请输入管理密码。"
+    },
+    {
+      "name": "auth_previewNote",
+      "value": "预览：任意非空密码均可在本机登录，不会发送任何内容。"
+    },
+    {
+      "name": "auth_registerKey",
+      "value": "注册本机密钥"
+    },
+    {
+      "name": "auth_registerKeyUnavailable",
+      "value": "注册配对密钥需要原生 HUKS 签名器，此构建尚未接入。"
+    },
+    {
+      "name": "auth_sessionEnded",
+      "value": "登录会话已结束，请重新登录。"
+    },
+    {
+      "name": "auth_signIn",
+      "value": "登录"
+    },
+    {
+      "name": "auth_signingIn",
+      "value": "正在登录…"
+    },
+    {
+      "name": "auth_signingOut",
+      "value": "正在退出…"
+    },
+    {
+      "name": "auth_subtitle",
+      "value": "登录你的 OwnMesh 控制台。"
+    },
+    {
+      "name": "auth_title",
+      "value": "登录"
+    },
+    {
+      "name": "auth_totpHint",
+      "value": "来自身份验证器的 6 位验证码"
+    },
+    {
+      "name": "auth_usePassword",
+      "value": "使用管理密码"
+    },
+    {
+      "name": "brand_descriptor",
+      "value": "自己的私有组网"
+    },
+    {
+      "name": "brand_oneLiner",
+      "value": "OwnMesh 把你的电脑、手机和服务器连成一张自己托管的私有网络。"
+    },
+    {
+      "name": "brand_tagline",
+      "value": "自己的网络，自己掌握。"
+    },
+    {
+      "name": "bundle_compareConfirm",
+      "value": "代码一致"
+    },
+    {
+      "name": "bundle_consumed",
+      "value": "已使用"
+    },
+    {
+      "name": "bundle_copyFingerprint",
+      "value": "复制完整指纹"
+    },
+    {
+      "name": "bundle_copyJson",
+      "value": "复制 bundle JSON"
+    },
+    {
+      "name": "bundle_copyLocator",
+      "value": "复制链接"
+    },
+    {
+      "name": "bundle_created",
+      "value": "bundle 已创建"
+    },
+    {
+      "name": "bundle_downloadJson",
+      "value": "下载 bundle"
+    },
+    {
+      "name": "bundle_expired",
+      "value": "已过期"
+    },
+    {
+      "name": "bundle_expiresAt",
+      "value": "过期时间 %s"
+    },
+    {
+      "name": "bundle_fetchBundle",
+      "value": "获取 bundle"
+    },
+    {
+      "name": "bundle_fetchConfirmBody",
+      "value": "继续后，OwnMesh 将连接 %s。"
+    },
+    {
+      "name": "bundle_fetchConfirmTitle",
+      "value": "获取此 bundle？"
+    },
+    {
+      "name": "bundle_fetching",
+      "value": "正在获取 bundle…"
+    },
+    {
+      "name": "bundle_fingerprintCompare",
+      "value": "请将此代码与控制台显示的代码进行比对。如果不一致，请取消。"
+    },
+    {
+      "name": "bundle_fingerprintTitle",
+      "value": "bundle 指纹"
+    },
+    {
+      "name": "bundle_importFile",
+      "value": "选择 bundle 文件"
+    },
+    {
+      "name": "bundle_invalid",
+      "value": "此 bundle 无效。"
+    },
+    {
+      "name": "bundle_manualImportTitle",
+      "value": "手动导入 bundle"
+    },
+    {
+      "name": "bundle_pasteJson",
+      "value": "粘贴 bundle JSON"
+    },
+    {
+      "name": "bundle_regenerate",
+      "value": "创建新 bundle"
+    },
+    {
+      "name": "bundle_revoked",
+      "value": "已撤销"
+    },
+    {
+      "name": "bundle_scanQr",
+      "value": "在设备上扫描此二维码"
+    },
+    {
+      "name": "bundle_subtitle",
+      "value": "此设备的一次性设置材料。"
+    },
+    {
+      "name": "bundle_superseded",
+      "value": "已被新的 bundle 取代"
+    },
+    {
+      "name": "bundle_title",
+      "value": "设备 bundle"
+    },
+    {
+      "name": "common_back",
+      "value": "返回"
+    },
+    {
+      "name": "common_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "common_clearSearch",
+      "value": "清除搜索"
+    },
+    {
+      "name": "common_close",
+      "value": "关闭"
+    },
+    {
+      "name": "common_confirm",
+      "value": "确认"
+    },
+    {
+      "name": "common_connected",
+      "value": "已连接"
+    },
+    {
+      "name": "common_connectedNotification",
+      "value": "OwnMesh 正在运行 · %s 已连接"
+    },
+    {
+      "name": "common_copied",
+      "value": "已复制"
+    },
+    {
+      "name": "common_copy",
+      "value": "复制"
+    },
+    {
+      "name": "common_copyDiagnostics",
+      "value": "复制诊断信息"
+    },
+    {
+      "name": "common_details",
+      "value": "详情"
+    },
+    {
+      "name": "common_disconnect",
+      "value": "断开连接"
+    },
+    {
+      "name": "common_done",
+      "value": "完成"
+    },
+    {
+      "name": "common_loadingNetwork",
+      "value": "正在加载你的网络…"
+    },
+    {
+      "name": "common_preview",
+      "value": "预览"
+    },
+    {
+      "name": "common_refresh",
+      "value": "刷新"
+    },
+    {
+      "name": "common_remove",
+      "value": "移除"
+    },
+    {
+      "name": "common_retry",
+      "value": "重试"
+    },
+    {
+      "name": "common_save",
+      "value": "保存"
+    },
+    {
+      "name": "common_tryAgain",
+      "value": "重试"
+    },
+    {
+      "name": "common_working",
+      "value": "处理中…"
+    },
+    {
+      "name": "common_you",
+      "value": "你"
+    },
+    {
+      "name": "devices_actionDone",
+      "value": "操作已完成"
+    },
+    {
+      "name": "devices_actions",
+      "value": "操作"
+    },
+    {
+      "name": "devices_add",
+      "value": "添加设备"
+    },
+    {
+      "name": "devices_addBody",
+      "value": "为设备命名并选择类型。"
+    },
+    {
+      "name": "devices_addressCopied",
+      "value": "地址已复制"
+    },
+    {
+      "name": "devices_addresses",
+      "value": "已采纳地址"
+    },
+    {
+      "name": "devices_addressPending",
+      "value": "地址待采纳"
+    },
+    {
+      "name": "devices_addressQuarantined",
+      "value": "地址冲突——等待运维处理"
+    },
+    {
+      "name": "devices_addTitle",
+      "value": "添加设备"
+    },
+    {
+      "name": "devices_bundleExpires",
+      "value": "过期时间 %s"
+    },
+    {
+      "name": "devices_bundleJsonLabel",
+      "value": "bundle JSON"
+    },
+    {
+      "name": "devices_bundleOnce",
+      "value": "仅显示一次。它只保存在内存中，关闭本面板后即清除。"
+    },
+    {
+      "name": "devices_bundleWarn",
+      "value": "bundle 含一次性凭据，请仅通过可信渠道传递。"
+    },
+    {
+      "name": "devices_copyAddress",
+      "value": "复制地址"
+    },
+    {
+      "name": "devices_create",
+      "value": "创建设备"
+    },
+    {
+      "name": "devices_details",
+      "value": "设备详情"
+    },
+    {
+      "name": "devices_deviceId",
+      "value": "设备 ID"
+    },
+    {
+      "name": "devices_deviceName",
+      "value": "名称"
+    },
+    {
+      "name": "devices_disable",
+      "value": "停用"
+    },
+    {
+      "name": "devices_displayTitleLabel",
+      "value": "显示名称"
+    },
+    {
+      "name": "devices_emptyBody",
+      "value": "添加第一台设备后，它会显示在这里。"
+    },
+    {
+      "name": "devices_emptyTitle",
+      "value": "还没有设备。"
+    },
+    {
+      "name": "devices_enable",
+      "value": "启用"
+    },
+    {
+      "name": "devices_enableResetNote",
+      "value": "此组网设备在 Headscale 上没有有效节点，无法直接启用；请重置注册并签发新的 bundle。"
+    },
+    {
+      "name": "devices_enroll",
+      "value": "注册"
+    },
+    {
+      "name": "devices_enrollResetHint",
+      "value": "设备已恢复为待激活，下一步请签发注册 bundle。"
+    },
+    {
+      "name": "devices_freshHint",
+      "value": "此操作需要 Fresh 会话，需要确认管理密码。"
+    },
+    {
+      "name": "devices_groupManaged",
+      "value": "受管主机"
+    },
+    {
+      "name": "devices_groupOther",
+      "value": "其他设备"
+    },
+    {
+      "name": "devices_groupSources",
+      "value": "源与客户端"
+    },
+    {
+      "name": "devices_identity",
+      "value": "身份"
+    },
+    {
+      "name": "devices_issueBundle",
+      "value": "签发 bundle"
+    },
+    {
+      "name": "devices_kindClient",
+      "value": "客户端"
+    },
+    {
+      "name": "devices_kindInfrastructure",
+      "value": "基础设施"
+    },
+    {
+      "name": "devices_kindLabel",
+      "value": "类型"
+    },
+    {
+      "name": "devices_kindLabelShort",
+      "value": "类型"
+    },
+    {
+      "name": "devices_kindProxyOnly",
+      "value": "仅代理"
+    },
+    {
+      "name": "devices_kindTarget",
+      "value": "目标主机"
+    },
+    {
+      "name": "devices_lastSeen",
+      "value": "上次在线 %s"
+    },
+    {
+      "name": "devices_locatorLabel",
+      "value": "加入链接"
+    },
+    {
+      "name": "devices_manage",
+      "value": "管理"
+    },
+    {
+      "name": "devices_nameHint",
+      "value": "小写字母、数字和连字符（2–32 个字符）。"
+    },
+    {
+      "name": "devices_nameLabel",
+      "value": "设备名称"
+    },
+    {
+      "name": "devices_needSession",
+      "value": "登录后才能管理设备。"
+    },
+    {
+      "name": "devices_noAddress",
+      "value": "无组网地址"
+    },
+    {
+      "name": "devices_offlineLastSeen",
+      "value": "离线 · 上次在线 %s"
+    },
+    {
+      "name": "devices_pendingNoBundle",
+      "value": "没有可用的 bundle，请在操作中签发。"
+    },
+    {
+      "name": "devices_platformLabel",
+      "value": "平台"
+    },
+    {
+      "name": "devices_previewWrite",
+      "value": "预览：更改仅作用于本机合成数据。"
+    },
+    {
+      "name": "devices_readOnlyPreview",
+      "value": "只读预览——启用预览数据或连接后才能管理设备。"
+    },
+    {
+      "name": "devices_recheck",
+      "value": "重新检查"
+    },
+    {
+      "name": "devices_rename",
+      "value": "改名"
+    },
+    {
+      "name": "devices_renamePlaceholder",
+      "value": "新的显示名称"
+    },
+    {
+      "name": "devices_renameTitle",
+      "value": "设备改名"
+    },
+    {
+      "name": "devices_resetBody",
+      "value": "这将撤销凭据、密钥、证书与授权，清除已固定地址，并将设备恢复为待激活。之后可签发新的注册 bundle。"
+    },
+    {
+      "name": "devices_resetEnrollment",
+      "value": "重置注册"
+    },
+    {
+      "name": "devices_resetTitle",
+      "value": "重置注册"
+    },
+    {
+      "name": "devices_resetToPendingDone",
+      "value": "注册已重置，设备回到待激活状态。"
+    },
+    {
+      "name": "devices_revoke",
+      "value": "撤销设备"
+    },
+    {
+      "name": "devices_revokeBody",
+      "value": "它将立即失去组网访问、远程桌面和文件权限。输入设备名称以确认。"
+    },
+    {
+      "name": "devices_revokeConfirmPlaceholder",
+      "value": "输入设备名称以确认"
+    },
+    {
+      "name": "devices_revokeTitle",
+      "value": "撤销“%s”？"
+    },
+    {
+      "name": "devices_revokeTypeToConfirm",
+      "value": "输入 %s 以确认"
+    },
+    {
+      "name": "devices_rotateCredential",
+      "value": "轮换凭据"
+    },
+    {
+      "name": "devices_rotateCredentialBody",
+      "value": "这将轮换出口凭据纪元。设备会使用现有令牌刷新配置。"
+    },
+    {
+      "name": "devices_rotateToken",
+      "value": "轮换令牌"
+    },
+    {
+      "name": "devices_rotateTokenBody",
+      "value": "这将立即撤销当前订阅令牌，并返回一次性重新授权 bundle。现有会话在新 bundle 被消费前仍可使用。"
+    },
+    {
+      "name": "devices_save",
+      "value": "保存更改"
+    },
+    {
+      "name": "devices_searchNoResults",
+      "value": "没有与“%s”匹配的设备。"
+    },
+    {
+      "name": "devices_searchPlaceholder",
+      "value": "搜索设备"
+    },
+    {
+      "name": "devices_staleBadge",
+      "value": "已过期"
+    },
+    {
+      "name": "devices_staleLastUpdate",
+      "value": "数据已过期 · 上次更新于 %s"
+    },
+    {
+      "name": "devices_statusDisabled",
+      "value": "已停用"
+    },
+    {
+      "name": "devices_statusOffline",
+      "value": "离线"
+    },
+    {
+      "name": "devices_statusOnline",
+      "value": "在线"
+    },
+    {
+      "name": "devices_statusPending",
+      "value": "待激活"
+    },
+    {
+      "name": "devices_statusRevoked",
+      "value": "已撤销"
+    },
+    {
+      "name": "devices_statusStale",
+      "value": "数据已过期"
+    },
+    {
+      "name": "devices_subtitle",
+      "value": "管理这张网络中的设备。"
+    },
+    {
+      "name": "devices_thisDevice",
+      "value": "本机"
+    },
+    {
+      "name": "devices_title",
+      "value": "设备"
+    },
+    {
+      "name": "EntryAbility_desc",
+      "value": "OwnMesh 私有组网客户端"
+    },
+    {
+      "name": "EntryAbility_label",
+      "value": "OwnMesh"
+    },
+    {
+      "name": "errors_actionNotAllowed",
+      "value": "此设备当前状态不允许该操作。"
+    },
+    {
+      "name": "errors_bootstrapConsumed",
+      "value": "bundle 已被使用——请向运维索取新的 bundle。"
+    },
+    {
+      "name": "errors_bootstrapInvalid",
+      "value": "此 bundle 无效，未保存任何内容。"
+    },
+    {
+      "name": "errors_bootstrapRequired",
+      "value": "此 bundle 需由设备获取订阅时消费。"
+    },
+    {
+      "name": "errors_bundleFetchFailed",
+      "value": "无法获取 bundle。请检查连接后重试。"
+    },
+    {
+      "name": "errors_bundleUnavailable",
+      "value": "此 bundle 不可用，可能已过期或已被使用。"
+    },
+    {
+      "name": "errors_conflict",
+      "value": "与其他更改冲突，请刷新后重试。"
+    },
+    {
+      "name": "errors_csrfFailed",
+      "value": "安全令牌已过期，请刷新后重试。"
+    },
+    {
+      "name": "errors_deviceStateInvalid",
+      "value": "设备状态不允许此操作，请刷新后重试。"
+    },
+    {
+      "name": "errors_egressUnavailable",
+      "value": "出口服务不可用。"
+    },
+    {
+      "name": "errors_engineNotLinked",
+      "value": "此构建未接入远程引擎。"
+    },
+    {
+      "name": "errors_fingerprintMismatch",
+      "value": "指纹不一致——请勿继续。"
+    },
+    {
+      "name": "errors_forbidden",
+      "value": "你没有执行此操作的权限。"
+    },
+    {
+      "name": "errors_freshLoginRequired",
+      "value": "请确认管理密码和验证码以继续。"
+    },
+    {
+      "name": "errors_generic",
+      "value": "出了点问题，请重试。"
+    },
+    {
+      "name": "errors_headscaleUnavailable",
+      "value": "组网协调器（Headscale）暂不可用，请稍后重试。"
+    },
+    {
+      "name": "errors_hostKeyMismatch",
+      "value": "这台电脑的身份与已核验记录不一致，连接已停止。"
+    },
+    {
+      "name": "errors_idempotencyInProgress",
+      "value": "上一次请求仍在处理中，请稍候。"
+    },
+    {
+      "name": "errors_invalidCode",
+      "value": "验证码不正确。请核对本机时间，并输入最新的验证码。"
+    },
+    {
+      "name": "errors_invalidCredentials",
+      "value": "密码或验证码不正确，请重试。"
+    },
+    {
+      "name": "errors_invalidRequest",
+      "value": "请求无效，请检查填写内容后重试。"
+    },
+    {
+      "name": "errors_maintenanceInProgress",
+      "value": "正在维护，请稍后重试。"
+    },
+    {
+      "name": "errors_nameTaken",
+      "value": "该名称已被使用。"
+    },
+    {
+      "name": "errors_networkUnreachable",
+      "value": "无法连接控制面。请确认组网已连接，然后重试。"
+    },
+    {
+      "name": "errors_notFound",
+      "value": "未找到该项目，它可能已被移除。"
+    },
+    {
+      "name": "errors_originMismatch",
+      "value": "请求来源不受信任，已被拒绝。"
+    },
+    {
+      "name": "errors_permissionConflict",
+      "value": "权限已在其他设备上更改。请核对最新规则后再保存。"
+    },
+    {
+      "name": "errors_preconditionFailed",
+      "value": "内容已在其他地方更改，请刷新后重试。"
+    },
+    {
+      "name": "errors_rateLimited",
+      "value": "尝试次数过多。请稍候再试。"
+    },
+    {
+      "name": "errors_restoreQuarantined",
+      "value": "此实例处于恢复隔离状态。完成核对前无法更改。"
+    },
+    {
+      "name": "errors_restoreQuarantineTitle",
+      "value": "恢复隔离"
+    },
+    {
+      "name": "errors_secureStoreFailed",
+      "value": "安全存储当前不可用。请解锁设备后重试。"
+    },
+    {
+      "name": "errors_sessionExpired",
+      "value": "登录会话已结束，请重新登录。"
+    },
+    {
+      "name": "errors_sessionInvalid",
+      "value": "登录会话已结束，请重新登录。"
+    },
+    {
+      "name": "errors_sourceNotEnrolled",
+      "value": "此设备尚未注册到管理源，请先连接隧道。"
+    },
+    {
+      "name": "errors_stepUpFailed",
+      "value": "密码或验证码不正确，请重试。"
+    },
+    {
+      "name": "errors_trustAnchorMismatch",
+      "value": "此 bundle 与此实例的已核验身份不一致，未做任何更改。"
+    },
+    {
+      "name": "errors_unauthenticated",
+      "value": "请登录后继续。"
+    },
+    {
+      "name": "errors_unavailable",
+      "value": "控制面当前不可用，请稍后重试。"
+    },
+    {
+      "name": "errors_unknown",
+      "value": "出了点问题，请重试。"
+    },
+    {
+      "name": "errors_usageStale",
+      "value": "用量数据已过期。最后一次有效采样在 %s。"
+    },
+    {
+      "name": "errors_validationFailed",
+      "value": "部分字段需要修改。"
+    },
+    {
+      "name": "errors_verifierUpgradeFailed",
+      "value": "无法保存更新后的登录记录，请重试。"
+    },
+    {
+      "name": "errors_vpnNotLinked",
+      "value": "此构建未接入 VPN 内核。"
+    },
+    {
+      "name": "errors_wrongPassword",
+      "value": "密码不正确，请重试。"
+    },
+    {
+      "name": "files_chooseFolder",
+      "value": "选择文件夹"
+    },
+    {
+      "name": "files_conflictBody",
+      "value": "OwnMesh 永不覆盖现有文件。请重命名新文件、跳过或取消此次传输。"
+    },
+    {
+      "name": "files_conflictRename",
+      "value": "重命名"
+    },
+    {
+      "name": "files_conflictRenameLabel",
+      "value": "新文件名"
+    },
+    {
+      "name": "files_conflictSkip",
+      "value": "跳过"
+    },
+    {
+      "name": "files_conflictTitle",
+      "value": "已存在同名文件"
+    },
+    {
+      "name": "files_conflictWaiting",
+      "value": "等待你的处理"
+    },
+    {
+      "name": "files_download",
+      "value": "下载"
+    },
+    {
+      "name": "files_engineNotLinked",
+      "value": "传输引擎未接入"
+    },
+    {
+      "name": "files_engineNotLinkedBody",
+      "value": "浏览与传输需要 Go remote-go 文件模块及主机 ownmesh-transfer 子系统。此构建仅展示队列与策略状态，不会传输任何数据。"
+    },
+    {
+      "name": "files_folderChosen",
+      "value": "已选择本机文件夹（根 %s）"
+    },
+    {
+      "name": "files_folderPickFailed",
+      "value": "无法使用该文件夹。"
+    },
+    {
+      "name": "files_hostSemantics",
+      "value": "上传使用主机 ownmesh-transfer（begin / resume / write / commit / abort / status）。主机分配不透明的传输 ID；应用不会发送或显示主机临时路径。"
+    },
+    {
+      "name": "files_local",
+      "value": "本机"
+    },
+    {
+      "name": "files_needsRoot",
+      "value": "请先选择本机文件夹。"
+    },
+    {
+      "name": "files_noFolder",
+      "value": "尚未选择本机文件夹"
+    },
+    {
+      "name": "files_noTargetBody",
+      "value": "当签名清单授予对在线受管主机的文件访问权限后，目标会显示在这里。"
+    },
+    {
+      "name": "files_noTargetTitle",
+      "value": "没有可访问的文件目标"
+    },
+    {
+      "name": "files_path",
+      "value": "路径"
+    },
+    {
+      "name": "files_pauseAll",
+      "value": "全部暂停"
+    },
+    {
+      "name": "files_permissionDenied",
+      "value": "你的授权不允许访问此目标的文件。"
+    },
+    {
+      "name": "files_permissionReadOnly",
+      "value": "只读访问：上传与写入已禁用。"
+    },
+    {
+      "name": "files_previewSimulated",
+      "value": "预览：在本机合成数据中模拟传输。"
+    },
+    {
+      "name": "files_queue",
+      "value": "传输队列"
+    },
+    {
+      "name": "files_queueDepth",
+      "value": "队列上限 %s 项（同时仅一个上传和一个下载）。"
+    },
+    {
+      "name": "files_queueEmpty",
+      "value": "还没有传输任务"
+    },
+    {
+      "name": "files_rateLimit",
+      "value": "速率限制"
+    },
+    {
+      "name": "files_rateUnlimited",
+      "value": "不限速"
+    },
+    {
+      "name": "files_remote",
+      "value": "远程"
+    },
+    {
+      "name": "files_remotePathUnavailable",
+      "value": "引擎接入前无法浏览远程目录。"
+    },
+    {
+      "name": "files_remove",
+      "value": "移除"
+    },
+    {
+      "name": "files_reselect",
+      "value": "重新选择"
+    },
+    {
+      "name": "files_reselectBody",
+      "value": "此文件夹的授权已缺失或过期。在你重新选择根目录之前，传输元数据不会显示已保存的路径。"
+    },
+    {
+      "name": "files_reselectCancelled",
+      "value": "在你重新选择前，传输将保持暂停。"
+    },
+    {
+      "name": "files_reselectFileBody",
+      "value": "请重新选择源文件以继续。"
+    },
+    {
+      "name": "files_reselectTitle",
+      "value": "请重新选择文件夹"
+    },
+    {
+      "name": "files_resumeAll",
+      "value": "全部继续"
+    },
+    {
+      "name": "files_resumedFrom",
+      "value": "已从 %s% 继续"
+    },
+    {
+      "name": "files_resumeFrom",
+      "value": "已从 %s% 继续"
+    },
+    {
+      "name": "files_retry",
+      "value": "重试"
+    },
+    {
+      "name": "files_sampleFolder",
+      "value": "文档"
+    },
+    {
+      "name": "files_sampleSubfolder",
+      "value": "项目"
+    },
+    {
+      "name": "files_stateCanceled",
+      "value": "已取消"
+    },
+    {
+      "name": "files_stateCompleted",
+      "value": "已完成"
+    },
+    {
+      "name": "files_stateFailed",
+      "value": "失败"
+    },
+    {
+      "name": "files_stateNeedsReselect",
+      "value": "需要重新选择"
+    },
+    {
+      "name": "files_statePaused",
+      "value": "已暂停"
+    },
+    {
+      "name": "files_stateQueued",
+      "value": "排队中"
+    },
+    {
+      "name": "files_stateTransferring",
+      "value": "传输中"
+    },
+    {
+      "name": "files_stateVerifying",
+      "value": "校验中…"
+    },
+    {
+      "name": "files_subtitle",
+      "value": "通过 host-agent 浏览与传输文件。"
+    },
+    {
+      "name": "files_target",
+      "value": "目标"
+    },
+    {
+      "name": "files_title",
+      "value": "文件"
+    },
+    {
+      "name": "files_upload",
+      "value": "上传"
+    },
+    {
+      "name": "module_desc",
+      "value": "OwnMesh 私有组网客户端"
+    },
+    {
+      "name": "nav_devices",
+      "value": "设备"
+    },
+    {
+      "name": "nav_files",
+      "value": "文件"
+    },
+    {
+      "name": "nav_overview",
+      "value": "概览"
+    },
+    {
+      "name": "nav_remote",
+      "value": "远程"
+    },
+    {
+      "name": "nav_security",
+      "value": "安全"
+    },
+    {
+      "name": "nav_settings",
+      "value": "设置"
+    },
+    {
+      "name": "nav_signOut",
+      "value": "退出登录"
+    },
+    {
+      "name": "nav_traffic",
+      "value": "流量"
+    },
+    {
+      "name": "onboarding_applyTitle",
+      "value": "正在加入组网"
+    },
+    {
+      "name": "onboarding_applyUnavailable",
+      "value": "VPN 内核未接入"
+    },
+    {
+      "name": "onboarding_applyUnavailableBody",
+      "value": "隧道步骤需要 sing-box VPN 扩展内核，此构建尚未接入。未更改任何配置或 VPN 状态。"
+    },
+    {
+      "name": "onboarding_cancelSetup",
+      "value": "取消设置"
+    },
+    {
+      "name": "onboarding_checkBinding",
+      "value": "与链接一致"
+    },
+    {
+      "name": "onboarding_checkFingerprint",
+      "value": "指纹一致"
+    },
+    {
+      "name": "onboarding_checkSignature",
+      "value": "签名已验证"
+    },
+    {
+      "name": "onboarding_checkSignatureNative",
+      "value": "需要原生信任模块"
+    },
+    {
+      "name": "onboarding_checkSignaturePreview",
+      "value": "预览模式下模拟"
+    },
+    {
+      "name": "onboarding_checkSize",
+      "value": "大小不超过 8 KiB"
+    },
+    {
+      "name": "onboarding_checksTitle",
+      "value": "校验"
+    },
+    {
+      "name": "onboarding_chooseNameTitle",
+      "value": "选择网络名称"
+    },
+    {
+      "name": "onboarding_compareBeforeFetch",
+      "value": "请将此代码与管理控制台显示的代码进行比对。如果不一致，请取消。"
+    },
+    {
+      "name": "onboarding_compareTitle",
+      "value": "将此代码与控制台比对"
+    },
+    {
+      "name": "onboarding_confirmBody",
+      "value": "继续前，请将此代码与控制台显示的代码进行比对。"
+    },
+    {
+      "name": "onboarding_confirmTitle",
+      "value": "确认此 bundle"
+    },
+    {
+      "name": "onboarding_consumedBody",
+      "value": "bundle 已被使用——请向运维索取新的 bundle。"
+    },
+    {
+      "name": "onboarding_consumedTitle",
+      "value": "bundle 已使用"
+    },
+    {
+      "name": "onboarding_continueLabel",
+      "value": "继续"
+    },
+    {
+      "name": "onboarding_disabledBody",
+      "value": "请运维启用此设备并签发重新授权 bundle。"
+    },
+    {
+      "name": "onboarding_disabledTitle",
+      "value": "此设备已停用"
+    },
+    {
+      "name": "onboarding_doneAction",
+      "value": "打开概览"
+    },
+    {
+      "name": "onboarding_doneBody",
+      "value": "已登录并就绪，可在概览中查看设备。"
+    },
+    {
+      "name": "onboarding_doneTitle",
+      "value": "已连接"
+    },
+    {
+      "name": "onboarding_emptyInput",
+      "value": "请先粘贴加入链接或 bundle JSON。"
+    },
+    {
+      "name": "onboarding_entryBody",
+      "value": "扫描管理控制台中的二维码、粘贴加入链接，或导入运维提供给你的 bundle JSON。"
+    },
+    {
+      "name": "onboarding_evidence",
+      "value": "隧道建立后，将注册设备密钥并在 %s 登录。"
+    },
+    {
+      "name": "onboarding_fetchFailedBody",
+      "value": "请检查连接后重试。未保存任何信任信息。"
+    },
+    {
+      "name": "onboarding_fetchFailedTitle",
+      "value": "无法获取 bundle"
+    },
+    {
+      "name": "onboarding_fetchingHint",
+      "value": "正在获取并校验 bundle…"
+    },
+    {
+      "name": "onboarding_fetchNote",
+      "value": "继续后，OwnMesh 只会连接 %s 获取 bundle；现在尚未发出任何请求。"
+    },
+    {
+      "name": "onboarding_fieldAdminOrigin",
+      "value": "管理源"
+    },
+    {
+      "name": "onboarding_fieldDevice",
+      "value": "设备"
+    },
+    {
+      "name": "onboarding_fieldExpiry",
+      "value": "过期时间"
+    },
+    {
+      "name": "onboarding_fieldHeadscale",
+      "value": "Headscale"
+    },
+    {
+      "name": "onboarding_fieldInstance",
+      "value": "实例"
+    },
+    {
+      "name": "onboarding_fieldInternalOrigin",
+      "value": "内部源"
+    },
+    {
+      "name": "onboarding_fieldKeys",
+      "value": "信任锚"
+    },
+    {
+      "name": "onboarding_fieldPortal",
+      "value": "门户"
+    },
+    {
+      "name": "onboarding_fieldPurpose",
+      "value": "用途"
+    },
+    {
+      "name": "onboarding_fingerprintSummary",
+      "value": "指纹摘要"
+    },
+    {
+      "name": "onboarding_invalidLocator",
+      "value": "加入链接无效。请确认已复制完整链接后重试。"
+    },
+    {
+      "name": "onboarding_locatorPlaceholder",
+      "value": "ownmesh://join/v1?s=…&b=…&f=…"
+    },
+    {
+      "name": "onboarding_locatorTooLarge",
+      "value": "加入链接不得超过 512 字节。"
+    },
+    {
+      "name": "onboarding_manualBody",
+      "value": "粘贴 bundle JSON（最大 8 KiB）或选择 bundle 文件。手动导入不会访问任何服务器。"
+    },
+    {
+      "name": "onboarding_manualContinue",
+      "value": "校验 bundle"
+    },
+    {
+      "name": "onboarding_manualTitle",
+      "value": "手动导入 bundle"
+    },
+    {
+      "name": "onboarding_nativeTrustMissing",
+      "value": "签名验证需要 packages/remote-go 的原生信任模块，此构建尚未接入。不会保存任何内容。"
+    },
+    {
+      "name": "onboarding_pasteLocator",
+      "value": "加入链接"
+    },
+    {
+      "name": "onboarding_pendingBody",
+      "value": "网络尚未接纳此设备。请保持应用打开或再次检查——bundle 已被消费，不会重复使用。"
+    },
+    {
+      "name": "onboarding_pendingTitle",
+      "value": "待激活"
+    },
+    {
+      "name": "onboarding_permissionDenied",
+      "value": "请在系统设置中允许 VPN 权限，然后重试。"
+    },
+    {
+      "name": "onboarding_portalHost",
+      "value": "门户主机"
+    },
+    {
+      "name": "onboarding_previewSimNote",
+      "value": "预览模拟：步骤将在短暂延迟后于本机推进，不会产生任何 VPN 或网络活动。"
+    },
+    {
+      "name": "onboarding_previewSimulate",
+      "value": "预览：模拟已验证的 bundle"
+    },
+    {
+      "name": "onboarding_progressTitle",
+      "value": "进度"
+    },
+    {
+      "name": "onboarding_proxyOnlyNote",
+      "value": "此设备使用仅代理流程：最终配置一次性下发。"
+    },
+    {
+      "name": "onboarding_purposeEnroll",
+      "value": "新设备"
+    },
+    {
+      "name": "onboarding_purposeReauth",
+      "value": "重新授权此设备"
+    },
+    {
+      "name": "onboarding_reauthNote",
+      "value": "重新授权会替换订阅令牌并刷新现有配置，不会重新注册设备。"
+    },
+    {
+      "name": "onboarding_rebootstrapWarning",
+      "value": "此设备已有注册信息。继续将替换现有凭据与信任锚，但不会重新注册设备。"
+    },
+    {
+      "name": "onboarding_retryFetch",
+      "value": "重新获取"
+    },
+    {
+      "name": "onboarding_retryPoll",
+      "value": "再次检查"
+    },
+    {
+      "name": "onboarding_reviewLocator",
+      "value": "核对链接"
+    },
+    {
+      "name": "onboarding_reviewTitle",
+      "value": "先核对此链接"
+    },
+    {
+      "name": "onboarding_scanCancelled",
+      "value": "已取消扫描。"
+    },
+    {
+      "name": "onboarding_scanQr",
+      "value": "扫描二维码"
+    },
+    {
+      "name": "onboarding_scanUnavailable",
+      "value": "此设备无法使用二维码扫描，请粘贴加入链接。"
+    },
+    {
+      "name": "onboarding_stepFinal",
+      "value": "切换到最终配置"
+    },
+    {
+      "name": "onboarding_stepJoin",
+      "value": "使用一次性密钥加入"
+    },
+    {
+      "name": "onboarding_stepPoll",
+      "value": "等待网络接纳此设备"
+    },
+    {
+      "name": "onboarding_stepRestartVpn",
+      "value": "使用最终配置重启隧道"
+    },
+    {
+      "name": "onboarding_stepSignIn",
+      "value": "在管理源登录"
+    },
+    {
+      "name": "onboarding_stepVpn",
+      "value": "启动私有隧道"
+    },
+    {
+      "name": "onboarding_title",
+      "value": "设置此设备"
+    },
+    {
+      "name": "onboarding_tooLarge",
+      "value": "bundle 不得超过 8 KiB。"
+    },
+    {
+      "name": "onboarding_unavailableBody",
+      "value": "bundle 不可用——它可能已过期、已被使用或已被替换。请向运维索取新的 bundle。"
+    },
+    {
+      "name": "onboarding_unavailableTitle",
+      "value": "bundle 不可用"
+    },
+    {
+      "name": "onboarding_vpnPermissionBody",
+      "value": "OwnMesh 需要添加 VPN 配置，将此设备连接到你的私有组网。它不会通过我们的服务器转发流量。"
+    },
+    {
+      "name": "overview_devicesEmpty",
+      "value": "还没有设备"
+    },
+    {
+      "name": "overview_devicesTitle",
+      "value": "设备"
+    },
+    {
+      "name": "overview_egressActive",
+      "value": "出口已就绪"
+    },
+    {
+      "name": "overview_egressDegraded",
+      "value": "出口受限"
+    },
+    {
+      "name": "overview_egressNone",
+      "value": "无出口"
+    },
+    {
+      "name": "overview_egressPending",
+      "value": "出口待就绪"
+    },
+    {
+      "name": "overview_egressTitle",
+      "value": "出口"
+    },
+    {
+      "name": "overview_fetchedAt",
+      "value": "更新于 %s"
+    },
+    {
+      "name": "overview_islandHint",
+      "value": "在“设备”页管理所有设备。"
+    },
+    {
+      "name": "overview_islandTitle",
+      "value": "设备轨道"
+    },
+    {
+      "name": "overview_kicker",
+      "value": "本机"
+    },
+    {
+      "name": "overview_onboarding",
+      "value": "设置或重新授权"
+    },
+    {
+      "name": "overview_onlineSummary",
+      "value": "%s 在线 · 共 %s 台"
+    },
+    {
+      "name": "overview_openSecurity",
+      "value": "打开安全设置"
+    },
+    {
+      "name": "overview_previewNote",
+      "value": "预览数据为合成内容。"
+    },
+    {
+      "name": "overview_quickActions",
+      "value": "快捷操作"
+    },
+    {
+      "name": "overview_securityFresh",
+      "value": "会话已验证"
+    },
+    {
+      "name": "overview_securityNotFresh",
+      "value": "会话非 Fresh"
+    },
+    {
+      "name": "overview_securitySignedOut",
+      "value": "未登录"
+    },
+    {
+      "name": "overview_securityTitle",
+      "value": "安全"
+    },
+    {
+      "name": "overview_self",
+      "value": "本机"
+    },
+    {
+      "name": "overview_setupAction",
+      "value": "开始设置"
+    },
+    {
+      "name": "overview_setupBody",
+      "value": "从管理控制台导入一次性 bundle，加入你的私有组网。"
+    },
+    {
+      "name": "overview_setupTitle",
+      "value": "设置此设备"
+    },
+    {
+      "name": "overview_stale",
+      "value": "已过期"
+    },
+    {
+      "name": "overview_staleAsOf",
+      "value": "数据已过期 · 获取于 %s"
+    },
+    {
+      "name": "overview_title",
+      "value": "概览"
+    },
+    {
+      "name": "overview_trafficTitle",
+      "value": "流量"
+    },
+    {
+      "name": "overview_trafficUnavailable",
+      "value": "尚无采样"
+    },
+    {
+      "name": "overview_vpnConnected",
+      "value": "已连接"
+    },
+    {
+      "name": "overview_vpnEgressPending",
+      "value": "出口仍在准备中"
+    },
+    {
+      "name": "overview_vpnFailed",
+      "value": "隧道因错误停止"
+    },
+    {
+      "name": "overview_vpnJoin",
+      "value": "正在加入组网…"
+    },
+    {
+      "name": "overview_vpnNotLinked",
+      "value": "此构建未接入 VPN 内核"
+    },
+    {
+      "name": "overview_vpnOverlayOnly",
+      "value": "已连接 · 仅组网"
+    },
+    {
+      "name": "overview_vpnPolling",
+      "value": "正在等待网络接纳此设备"
+    },
+    {
+      "name": "overview_vpnReclaimed",
+      "value": "连接已中断——重新连接以继续"
+    },
+    {
+      "name": "overview_vpnStopped",
+      "value": "未连接"
+    },
+    {
+      "name": "overview_vpnTitle",
+      "value": "私有隧道"
+    },
+    {
+      "name": "permission_camera_reason",
+      "value": "扫描管理控制台中显示的 OwnMesh 加入二维码。"
+    },
+    {
+      "name": "permissions_canControl",
+      "value": "可控制"
+    },
+    {
+      "name": "permissions_changedElsewhere",
+      "value": "权限已在其他设备上更改。请核对最新规则后再保存。"
+    },
+    {
+      "name": "permissions_clipboardHint",
+      "value": "仅在可控制时可用。"
+    },
+    {
+      "name": "permissions_clipboardSharing",
+      "value": "剪贴板共享"
+    },
+    {
+      "name": "permissions_deny",
+      "value": "拒绝"
+    },
+    {
+      "name": "permissions_emptyBody",
+      "value": "在两台已激活设备之间添加权限。"
+    },
+    {
+      "name": "permissions_emptyTitle",
+      "value": "还没有权限。"
+    },
+    {
+      "name": "permissions_files",
+      "value": "文件权限"
+    },
+    {
+      "name": "permissions_readOnly",
+      "value": "只读"
+    },
+    {
+      "name": "permissions_readWrite",
+      "value": "读写"
+    },
+    {
+      "name": "permissions_remoteDesktop",
+      "value": "远程桌面"
+    },
+    {
+      "name": "permissions_remoteDesktopHint",
+      "value": "仅查看或允许控制。"
+    },
+    {
+      "name": "permissions_save",
+      "value": "保存权限"
+    },
+    {
+      "name": "permissions_saved",
+      "value": "权限已保存"
+    },
+    {
+      "name": "permissions_subtitle",
+      "value": "选择每台设备可以访问的内容。"
+    },
+    {
+      "name": "permissions_title",
+      "value": "权限"
+    },
+    {
+      "name": "permissions_viewOnly",
+      "value": "仅查看"
+    },
+    {
+      "name": "quarantine_actionDisabled",
+      "value": "恢复期间不可用"
+    },
+    {
+      "name": "quarantine_body",
+      "value": "此实例处于恢复隔离状态。核对期间已停用写入。"
+    },
+    {
+      "name": "quarantine_checking",
+      "value": "正在检查…"
+    },
+    {
+      "name": "quarantine_retryStatus",
+      "value": "检查状态"
+    },
+    {
+      "name": "quarantine_title",
+      "value": "恢复隔离"
+    },
+    {
+      "name": "remote_achievedFps",
+      "value": "实际 %s fps"
+    },
+    {
+      "name": "remote_achievedNote",
+      "value": "档位仅控制增量更新请求的节奏；实际帧率可能更低，不作保证。"
+    },
+    {
+      "name": "remote_achievedUnknown",
+      "value": "实际帧率——未测量"
+    },
+    {
+      "name": "remote_cadence",
+      "value": "更新节奏"
+    },
+    {
+      "name": "remote_cadenceAuto",
+      "value": "自动"
+    },
+    {
+      "name": "remote_cadenceBalanced",
+      "value": "均衡"
+    },
+    {
+      "name": "remote_cadenceLow",
+      "value": "低带宽"
+    },
+    {
+      "name": "remote_cadenceSmooth",
+      "value": "流畅"
+    },
+    {
+      "name": "remote_clipboard",
+      "value": "剪贴板"
+    },
+    {
+      "name": "remote_clipboardCopied",
+      "value": "已从远程复制"
+    },
+    {
+      "name": "remote_clipboardCopy",
+      "value": "从远程复制"
+    },
+    {
+      "name": "remote_clipboardEmpty",
+      "value": "本机剪贴板没有文本。"
+    },
+    {
+      "name": "remote_clipboardPaste",
+      "value": "粘贴到远程"
+    },
+    {
+      "name": "remote_clipboardSent",
+      "value": "剪贴板文本已发送"
+    },
+    {
+      "name": "remote_clipboardTooLarge",
+      "value": "剪贴板文本不得超过 64 KiB，且不能包含 NUL 字符。"
+    },
+    {
+      "name": "remote_clipboardUnavailable",
+      "value": "剪贴板需要控制权限及剪贴板授权。"
+    },
+    {
+      "name": "remote_connect",
+      "value": "连接"
+    },
+    {
+      "name": "remote_connected",
+      "value": "已连接"
+    },
+    {
+      "name": "remote_connecting",
+      "value": "正在连接 %s…"
+    },
+    {
+      "name": "remote_controlling",
+      "value": "控制中"
+    },
+    {
+      "name": "remote_controlRequired",
+      "value": "输入与剪贴板需要控制权限。"
+    },
+    {
+      "name": "remote_display",
+      "value": "显示器"
+    },
+    {
+      "name": "remote_displayOne",
+      "value": "显示器 %s"
+    },
+    {
+      "name": "remote_endSession",
+      "value": "结束会话"
+    },
+    {
+      "name": "remote_engineNotLinked",
+      "value": "远程引擎未接入"
+    },
+    {
+      "name": "remote_engineNotLinkedBody",
+      "value": "这里是真实的会话界面，但画面与输入需要 Go remote-go 引擎（通过 NAPI 的 libownmeshremote.so），此构建尚未接入。不会显示或声称任何真实远控画面。"
+    },
+    {
+      "name": "remote_errLeaseExpired",
+      "value": "主机策略租约已过期，请重新连接。"
+    },
+    {
+      "name": "remote_errorTitle",
+      "value": "连接已停止"
+    },
+    {
+      "name": "remote_errPasswordRequired",
+      "value": "此桌面需要密码，请输入后继续。"
+    },
+    {
+      "name": "remote_errPolicyDenied",
+      "value": "主机策略拒绝了此次会话。"
+    },
+    {
+      "name": "remote_errTransportLost",
+      "value": "与 host-agent 的连接已中断。"
+    },
+    {
+      "name": "remote_errUnsupportedPixelFormat",
+      "value": "服务器不支持所需的 32-bpp 像素格式。"
+    },
+    {
+      "name": "remote_errVncAuthFailed",
+      "value": "桌面密码不正确。"
+    },
+    {
+      "name": "remote_grantDenied",
+      "value": "你的授权不允许远程访问此目标。"
+    },
+    {
+      "name": "remote_grantViewOnly",
+      "value": "你对此目标的授权为仅查看。"
+    },
+    {
+      "name": "remote_inputNotSent",
+      "value": "输入未发送：远程引擎尚未接入。"
+    },
+    {
+      "name": "remote_keyBackspace",
+      "value": "Backspace"
+    },
+    {
+      "name": "remote_keyboard",
+      "value": "按键"
+    },
+    {
+      "name": "remote_keyCtrlAltDel",
+      "value": "Ctrl+Alt+Del"
+    },
+    {
+      "name": "remote_keyEnter",
+      "value": "Enter"
+    },
+    {
+      "name": "remote_keyEsc",
+      "value": "Esc"
+    },
+    {
+      "name": "remote_keyTab",
+      "value": "Tab"
+    },
+    {
+      "name": "remote_noTargetsBody",
+      "value": "当签名清单授予对在线受管主机的远程访问权限后，目标会显示在这里。"
+    },
+    {
+      "name": "remote_noTargetsTitle",
+      "value": "没有可连接的目标"
+    },
+    {
+      "name": "remote_passwordHint",
+      "value": "%s 要求输入。仅在你选择保存时才会保存。"
+    },
+    {
+      "name": "remote_passwordLabel",
+      "value": "桌面密码"
+    },
+    {
+      "name": "remote_passwordTitle",
+      "value": "桌面密码"
+    },
+    {
+      "name": "remote_placeholderBody",
+      "value": "RFB 画布占位 · 规范 32-bpp 像素格式 · 引擎接入前无画面"
+    },
+    {
+      "name": "remote_reconnect",
+      "value": "重新连接"
+    },
+    {
+      "name": "remote_reconnectHint",
+      "value": "传输中断后重连会重新核对签名清单，并要求你重新接管控制。"
+    },
+    {
+      "name": "remote_releaseControl",
+      "value": "释放控制"
+    },
+    {
+      "name": "remote_requestedCadence",
+      "value": "请求 %s/s"
+    },
+    {
+      "name": "remote_retryConnect",
+      "value": "再次连接"
+    },
+    {
+      "name": "remote_selectTarget",
+      "value": "目标"
+    },
+    {
+      "name": "remote_sessionEnded",
+      "value": "会话已结束"
+    },
+    {
+      "name": "remote_stateAuthenticating",
+      "value": "正在登录桌面"
+    },
+    {
+      "name": "remote_stateConnected",
+      "value": "已连接"
+    },
+    {
+      "name": "remote_stateConnecting",
+      "value": "正在连接"
+    },
+    {
+      "name": "remote_stateError",
+      "value": "已停止"
+    },
+    {
+      "name": "remote_stateIdle",
+      "value": "未连接"
+    },
+    {
+      "name": "remote_subtitle",
+      "value": "通过受管主机的 host-agent 建立远程桌面。"
+    },
+    {
+      "name": "remote_surfaceTitle",
+      "value": "远程画面"
+    },
+    {
+      "name": "remote_takeControl",
+      "value": "接管控制"
+    },
+    {
+      "name": "remote_title",
+      "value": "远程桌面"
+    },
+    {
+      "name": "remote_touchpad",
+      "value": "触控板"
+    },
+    {
+      "name": "remote_touchpadDisabled",
+      "value": "接管控制后才能发送输入。"
+    },
+    {
+      "name": "remote_touchpadHint",
+      "value": "单指移动 · 轻点点击 · 双指滚动"
+    },
+    {
+      "name": "remote_viewOnly",
+      "value": "仅查看"
+    },
+    {
+      "name": "remote_waitingFrame",
+      "value": "正在等待桌面画面…"
+    },
+    {
+      "name": "remote_waitingTitle",
+      "value": "连接后将在此显示画面"
+    },
+    {
+      "name": "security_activeSessions",
+      "value": "登录会话"
+    },
+    {
+      "name": "security_added",
+      "value": "添加于 %s"
+    },
+    {
+      "name": "security_allSystemsNormal",
+      "value": "服务正常"
+    },
+    {
+      "name": "security_currentSession",
+      "value": "当前会话"
+    },
+    {
+      "name": "security_degraded",
+      "value": "服务受限"
+    },
+    {
+      "name": "security_deny",
+      "value": "拒绝"
+    },
+    {
+      "name": "security_draftKept",
+      "value": "保存规则后才会生效。敏感更改会要求确认密码。"
+    },
+    {
+      "name": "security_freshUntil",
+      "value": "Fresh 有效期至 %s"
+    },
+    {
+      "name": "security_grantHint",
+      "value": "授权是有方向的，剪贴板仅在可控制时可用。"
+    },
+    {
+      "name": "security_keyId",
+      "value": "密钥 %s"
+    },
+    {
+      "name": "security_keyTypeDevice",
+      "value": "设备密钥"
+    },
+    {
+      "name": "security_lastUsed",
+      "value": "上次使用 %s"
+    },
+    {
+      "name": "security_noAccessBody",
+      "value": "访问规则来自控制面。连接到管理源后即可查看。"
+    },
+    {
+      "name": "security_noAccessRules",
+      "value": "尚未加载访问规则"
+    },
+    {
+      "name": "security_noOwnGrants",
+      "value": "还没有授权。请运维允许此设备访问其他设备。"
+    },
+    {
+      "name": "security_noSessions",
+      "value": "没有列出活动会话。"
+    },
+    {
+      "name": "security_notFresh",
+      "value": "非 Fresh——敏感操作将要求验证。"
+    },
+    {
+      "name": "security_noTrustedDevices",
+      "value": "还没有可信设备。"
+    },
+    {
+      "name": "security_ownGrants",
+      "value": "你的授权"
+    },
+    {
+      "name": "security_policyRevision",
+      "value": "策略修订 %s"
+    },
+    {
+      "name": "security_revoke",
+      "value": "撤销"
+    },
+    {
+      "name": "security_revokeKeyBody",
+      "value": "该密钥及绑定到它的所有会话将立即失效。"
+    },
+    {
+      "name": "security_revokeKeyTitle",
+      "value": "撤销可信设备？"
+    },
+    {
+      "name": "security_revokeSessionBody",
+      "value": "该会话将立即结束。"
+    },
+    {
+      "name": "security_revokeSessionTitle",
+      "value": "下线此会话？"
+    },
+    {
+      "name": "security_ruleSummary",
+      "value": "%s → %s"
+    },
+    {
+      "name": "security_saveNeedsLogin",
+      "value": "登录后才能编辑访问规则。"
+    },
+    {
+      "name": "security_serviceStatus",
+      "value": "服务状态"
+    },
+    {
+      "name": "security_sessionsSubtitle",
+      "value": "此账户的登录会话。会话 Cookie 仅保存在内存中。"
+    },
+    {
+      "name": "security_signOutSession",
+      "value": "下线此会话"
+    },
+    {
+      "name": "security_source",
+      "value": "源"
+    },
+    {
+      "name": "security_subtitle",
+      "value": "权限、可信设备与登录会话。"
+    },
+    {
+      "name": "security_target",
+      "value": "目标"
+    },
+    {
+      "name": "security_targetOffline",
+      "value": "离线"
+    },
+    {
+      "name": "security_title",
+      "value": "安全"
+    },
+    {
+      "name": "security_trustedDevices",
+      "value": "可信设备"
+    },
+    {
+      "name": "security_trustedKeysSubtitle",
+      "value": "允许登录此账户的密钥。"
+    },
+    {
+      "name": "security_unsignedBuild",
+      "value": "未签名版本"
+    },
+    {
+      "name": "settings_about",
+      "value": "关于"
+    },
+    {
+      "name": "settings_account",
+      "value": "账户"
+    },
+    {
+      "name": "settings_accountSignedIn",
+      "value": "已登录为 %s"
+    },
+    {
+      "name": "settings_accountSignedOut",
+      "value": "未登录"
+    },
+    {
+      "name": "settings_adminOrigin",
+      "value": "管理源"
+    },
+    {
+      "name": "settings_appearance",
+      "value": "外观"
+    },
+    {
+      "name": "settings_device",
+      "value": "本机设备"
+    },
+    {
+      "name": "settings_deviceName",
+      "value": "设备名称"
+    },
+    {
+      "name": "settings_deviceToken",
+      "value": "订阅令牌"
+    },
+    {
+      "name": "settings_deviceTokenMissing",
+      "value": "未保存令牌"
+    },
+    {
+      "name": "settings_deviceTokenStored",
+      "value": "保存在安全存储中（永不显示）"
+    },
+    {
+      "name": "settings_engine",
+      "value": "引擎"
+    },
+    {
+      "name": "settings_headscaleUrl",
+      "value": "Headscale URL"
+    },
+    {
+      "name": "settings_instance",
+      "value": "此实例"
+    },
+    {
+      "name": "settings_instanceId",
+      "value": "实例 ID"
+    },
+    {
+      "name": "settings_internalOrigin",
+      "value": "内部源"
+    },
+    {
+      "name": "settings_langSystem",
+      "value": "跟随系统"
+    },
+    {
+      "name": "settings_language",
+      "value": "语言"
+    },
+    {
+      "name": "settings_legal",
+      "value": "OwnMesh 是 GNU GPL v3 或更高版本下的自由软件。品牌资产遵循 design/brand。"
+    },
+    {
+      "name": "settings_license",
+      "value": "许可"
+    },
+    {
+      "name": "settings_licenseValue",
+      "value": "GPL-3.0-or-later"
+    },
+    {
+      "name": "settings_nativeRemote",
+      "value": "remote-go（信任、远控、文件）"
+    },
+    {
+      "name": "settings_nativeStatus",
+      "value": "原生引擎"
+    },
+    {
+      "name": "settings_nativeVpn",
+      "value": "sing-box VPN 内核"
+    },
+    {
+      "name": "settings_notAvailable",
+      "value": "不可用"
+    },
+    {
+      "name": "settings_notLinked",
+      "value": "未接入"
+    },
+    {
+      "name": "settings_notOnboarded",
+      "value": "尚未设置"
+    },
+    {
+      "name": "settings_portalOrigin",
+      "value": "门户源"
+    },
+    {
+      "name": "settings_preview",
+      "value": "预览数据"
+    },
+    {
+      "name": "settings_previewBody",
+      "value": "设计评审模式：显示合成的设备、流量与访问规则。不会发出控制面请求、建立 VPN、远控或传输文件；引导步骤在本机模拟并明确标注。"
+    },
+    {
+      "name": "settings_previewReset",
+      "value": "预览数据已重置"
+    },
+    {
+      "name": "settings_resetDone",
+      "value": "本机网络数据已移除"
+    },
+    {
+      "name": "settings_resetLocal",
+      "value": "在本机忘记此网络"
+    },
+    {
+      "name": "settings_resetLocalBody",
+      "value": "从本机移除已保存的信任锚、令牌与固定密钥。重新连接需要运维签发新的 bundle。"
+    },
+    {
+      "name": "settings_securityLink",
+      "value": "权限与安全"
+    },
+    {
+      "name": "settings_sessionFresh",
+      "value": "Fresh 会话"
+    },
+    {
+      "name": "settings_sessionNotFresh",
+      "value": "非 Fresh"
+    },
+    {
+      "name": "settings_signOut",
+      "value": "退出登录"
+    },
+    {
+      "name": "settings_signOutBody",
+      "value": "退出登录将在控制面结束此会话，并清除内存中的 Cookie。"
+    },
+    {
+      "name": "settings_subtitle",
+      "value": "外观、语言、此实例与关于。"
+    },
+    {
+      "name": "settings_theme",
+      "value": "主题"
+    },
+    {
+      "name": "settings_themeDark",
+      "value": "深色"
+    },
+    {
+      "name": "settings_themeLight",
+      "value": "浅色"
+    },
+    {
+      "name": "settings_themeSystem",
+      "value": "跟随系统"
+    },
+    {
+      "name": "settings_title",
+      "value": "设置"
+    },
+    {
+      "name": "settings_unsignedBody",
+      "value": "此安装包未经发布签名构建。正式 HAP 在受保护的签名环境中离线签名；每个发布标签都必须有 HAP 构建，缺少该证据即为 BLOCKED。"
+    },
+    {
+      "name": "settings_unsignedTitle",
+      "value": "未签名版本"
+    },
+    {
+      "name": "settings_version",
+      "value": "版本"
+    },
+    {
+      "name": "settings_vpn",
+      "value": "VPN"
+    },
+    {
+      "name": "settings_vpnClear",
+      "value": "清理 VPN 状态"
+    },
+    {
+      "name": "settings_vpnClearBody",
+      "value": "若隧道正在运行则停止它，并清除本机 VPN 快照与配置文件。之后需要重新连接。"
+    },
+    {
+      "name": "settings_vpnCleared",
+      "value": "VPN 状态已清理"
+    },
+    {
+      "name": "shell_notLinked",
+      "value": "此构建未接入"
+    },
+    {
+      "name": "shell_previewBanner",
+      "value": "预览数据 · 未连接控制面"
+    },
+    {
+      "name": "shell_previewHint",
+      "value": "用于设计评审的合成数据，不会发出请求、建立 VPN、远控或传输文件。"
+    },
+    {
+      "name": "stepUp_body",
+      "value": "请输入管理密码和验证码以继续，当前填写内容会保留。"
+    },
+    {
+      "name": "stepUp_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "stepUp_codeLabel",
+      "value": "验证码"
+    },
+    {
+      "name": "stepUp_passwordLabel",
+      "value": "管理密码"
+    },
+    {
+      "name": "stepUp_submit",
+      "value": "继续"
+    },
+    {
+      "name": "stepUp_title",
+      "value": "确认是你本人"
+    },
+    {
+      "name": "stepUp_working",
+      "value": "处理中…"
+    },
+    {
+      "name": "traffic_download",
+      "value": "下载"
+    },
+    {
+      "name": "traffic_live",
+      "value": "实时"
+    },
+    {
+      "name": "traffic_noSamples",
+      "value": "还没有流量记录。采样到达后会显示速率。"
+    },
+    {
+      "name": "traffic_quotaCycle",
+      "value": "配额周期"
+    },
+    {
+      "name": "traffic_range24h",
+      "value": "24 小时"
+    },
+    {
+      "name": "traffic_range30d",
+      "value": "30 天"
+    },
+    {
+      "name": "traffic_range5m",
+      "value": "5 分钟"
+    },
+    {
+      "name": "traffic_range7d",
+      "value": "7 天"
+    },
+    {
+      "name": "traffic_staleData",
+      "value": "数据已过期 · 上次更新于 %s"
+    },
+    {
+      "name": "traffic_subtitle",
+      "value": "这张网络的实时速率与用量。"
+    },
+    {
+      "name": "traffic_title",
+      "value": "流量"
+    },
+    {
+      "name": "traffic_upload",
+      "value": "上传"
+    },
+    {
+      "name": "traffic_usage",
+      "value": "用量"
+    },
+    {
+      "name": "transfer_cancel",
+      "value": "取消"
+    },
+    {
+      "name": "transfer_pause",
+      "value": "暂停"
+    },
+    {
+      "name": "transfer_pausedAt",
+      "value": "已暂停，完成 %s%"
+    },
+    {
+      "name": "transfer_resume",
+      "value": "继续"
+    },
+    {
+      "name": "vpn_ability_desc",
+      "value": "OwnMesh VPN 隧道（此构建未接入内核）"
+    }
+  ]
+}

@@ -1,0 +1,202 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/protocol/transfer-journal.schema.json",
+  "title": "OwnMesh transfer resume journal v1",
+  "description": "Single resume-journal schema shared by desktop Rust, mobile Go, and tests (03 §7.3). Journals live in app-private storage at transfers-v1/<journal_id>.json and never contain plaintext path components. JSON is parsed strictly (unknown fields rejected) and written atomically with fsync at least every 4 MiB of progress. updated_at is integer Unix seconds UTC; *_enc values are app-local AEAD ciphertexts (unpadded base64url) whose AAD binds journal id, root id, and field. chunk_ranges are contiguous committed/verified [start, end) byte ranges.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "v",
+    "journal_id",
+    "binding_hash",
+    "peer_id",
+    "account",
+    "host_key_fingerprint",
+    "direction",
+    "local_root_id",
+    "local_rel_path_enc",
+    "remote_root_id",
+    "remote_rel_path_enc",
+    "chunk_size",
+    "total_size",
+    "source_mtime_ns",
+    "source_size",
+    "bytes_committed",
+    "chunk_ranges",
+    "prefix_sha256",
+    "state",
+    "updated_at"
+  ],
+  "properties": {
+    "v": {
+      "const": 1
+    },
+    "journal_id": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Equal to binding_hash = SHA-256(RFC 8785 canonical binding)."
+    },
+    "binding_hash": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$"
+    },
+    "peer_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "account": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 256
+    },
+    "host_key_fingerprint": {
+      "type": "string",
+      "pattern": "^SHA256:[A-Za-z0-9+/]+={0,2}$",
+      "maxLength": 128
+    },
+    "direction": {
+      "enum": [
+        "upload",
+        "download"
+      ]
+    },
+    "local_root_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "local_rel_path_enc": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16,4096}$",
+      "description": "App-local AEAD ciphertext of the local relative path; never plaintext."
+    },
+    "remote_root_id": {
+      "type": "string",
+      "minLength": 1,
+      "maxLength": 128
+    },
+    "remote_rel_path_enc": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16,4096}$",
+      "description": "App-local AEAD ciphertext of the remote relative path; never plaintext."
+    },
+    "transfer_id": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9_-]{16,64}$",
+      "description": "Opaque host-issued upload identifier returned by ownmesh-transfer.begin; never a host temp path. Absent for downloads."
+    },
+    "local_temp_name": {
+      "type": "string",
+      "pattern": "^[A-Za-z0-9._-]{1,128}$",
+      "description": "Client-local download temp basename only; absent for uploads."
+    },
+    "chunk_size": {
+      "const": 65536
+    },
+    "total_size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "source_mtime_ns": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9223372036854775807,
+      "description": "Source modification time in nanoseconds. Nanosecond epoch values exceed 2^53-1, so this field is an int64 in the unsigned journal, not a canonical-JSON signed integer."
+    },
+    "source_size": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "bytes_committed": {
+      "type": "integer",
+      "minimum": 0,
+      "maximum": 9007199254740991
+    },
+    "chunk_ranges": {
+      "type": "array",
+      "maxItems": 65536,
+      "items": {
+        "type": "array",
+        "minItems": 2,
+        "maxItems": 2,
+        "prefixItems": [
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          },
+          {
+            "type": "integer",
+            "minimum": 0,
+            "maximum": 9007199254740991
+          }
+        ],
+        "items": false,
+        "description": "Contiguous committed/verified byte range [start, end)."
+      }
+    },
+    "prefix_sha256": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "SHA-256 of the verified prefix at bytes_committed."
+    },
+    "state": {
+      "enum": [
+        "active",
+        "verifying",
+        "needs_reselect"
+      ]
+    },
+    "updated_at": {
+      "type": "integer",
+      "minimum": 0,
+      "description": "Unix seconds UTC."
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "direction": {
+            "const": "upload"
+          }
+        },
+        "required": [
+          "direction"
+        ]
+      },
+      "then": {
+        "required": [
+          "transfer_id"
+        ],
+        "not": {
+          "required": [
+            "local_temp_name"
+          ]
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "direction": {
+            "const": "download"
+          }
+        },
+        "required": [
+          "direction"
+        ]
+      },
+      "then": {
+        "not": {
+          "required": [
+            "transfer_id"
+          ]
+        }
+      }
+    }
+  ]
+}

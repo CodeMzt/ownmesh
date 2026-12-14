@@ -1,0 +1,17 @@
+.hvigor/
+**/.cxx/
+**/build/
+**/oh_modules/
+node_modules/
+local.properties
+tests/.cache/
+*.p12
+*.cer
+*.p7b
+*.csr
+*.jks
+*.hap
+*.app
+.idea/
+.DS_Store
+

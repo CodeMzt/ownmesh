@@ -1,0 +1,34 @@
+{
+  "schema": 1,
+  "name": "noVNC",
+  "version": "1.7.0",
+  "tag": "v1.7.0",
+  "commit": "63107bd06d9e1f6136ff21aeda8cd62cbf0d433e",
+  "license": "MPL-2.0",
+  "upstream_url": "https://github.com/novnc/noVNC",
+  "source_archive_url": "https://github.com/novnc/noVNC/archive/refs/tags/v1.7.0.tar.gz",
+  "source_archive": "upstream/novnc-1.7.0-github.tar.gz",
+  "source_archive_sha256": "b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6",
+  "source_archive_root": "noVNC-1.7.0",
+  "npm_tarball": "https://registry.npmjs.org/@novnc/novnc/-/novnc-1.7.0.tgz",
+  "npm_integrity": "sha512-ucEJOx4T2avIRCleodk7YobZj5O2Ga2AeLfQ69A/yjG9HHba2+PDgwSkN3FttrmG+70ZGx21sElNFouK13RzyA==",
+  "npm_shasum": "7f832cf07c66475a81a25708b8e5299a5c4efec5",
+  "patch_files": [
+    "patches/0001-ownmesh-strict-rfb.patch"
+  ],
+  "patched_source_dir": "patched/noVNC-1.7.0",
+  "dist_dir": "dist/novnc",
+  "upstream_tree_sha256": "a3a2b7023352babf72cb4fd1c0552e835cc2e22897f38a617cab42ccd3dc97ca",
+  "patched_tree_sha256": "a0e9f2bf7b781f277c7c81f1d94436bf5e0447d5aaa0a5e9382671bc81caccb9",
+  "patch_sha256": "01e8cbdd08e9d1739b5c551802819043bc2810fc652ec59ef756ff9549816798",
+  "dist_tree_sha256": "38186c0d01a34bea9fddd70f799455d5a8515bf7a272866a2cc69592cd65a7be",
+  "patch_scope": [
+    "SetPixelFormat: fixed canonical 32bpp/depth24/little-endian/true-colour/maxima 255/shifts 16,8,0 with zero padding",
+    "Display decoding: red/blue swap for canonical shifts 16/8/0 at blitImage and _setFillColor choke points",
+    "SetEncodings: Raw(0), CopyRect(1), Hextile(5), Tight(7), DesktopSize(-223), ExtendedDesktopSize(-308), Fence(-312); clipboard text extension only when granted",
+    "Continuous Updates (-313 / EnableContinuousUpdates): never offered, never sent, EndOfContinuousUpdates ignored",
+    "Request pacing: incremental FramebufferUpdateRequest cadence 60/30/15 for smooth/balanced/low",
+    "Session defaults: shared=0; bridge URL token redacted from logs; clipboard gated by signed grant"
+  ],
+  "modifications_notice": "Dec 2026, OwnMesh: narrow RFB pixel-format/color, encoding allowlist, Continuous Updates suppression, request pacing, clipboard gating, token redaction. Licensed under MPL-2.0. Source available in this directory and the release source bundle."
+}

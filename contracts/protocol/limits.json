@@ -1,0 +1,213 @@
+{
+  "schema": 1,
+  "protocol": "ownmesh-limits-v1",
+  "source": "docs/design/02,03,04,12; contracts/config/control.schema.json holds configurable defaults",
+  "canonical_json": {
+    "id": "rfc8785-style-v1",
+    "max_safe_integer": 9007199254740991,
+    "min_safe_integer": -9007199254740991,
+    "floats": "rejected",
+    "object_key_order": "unicode_code_point",
+    "whitespace": "none",
+    "escape_style": "minimal"
+  },
+  "ids": {
+    "bootstrap_id_hex_chars": 32,
+    "device_id_pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+    "device_name_pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+    "kid_pattern": "^[a-z0-9_-]{1,32}$",
+    "nonce_hex_chars": 32,
+    "certificate_id_hex_chars": 32,
+    "transfer_id": "opaque 128-bit random value issued by the host agent; encoding is host-defined (for example 32 lowercase hex), never a filesystem path"
+  },
+  "bootstrap": {
+    "signed_bundle_max_bytes": 8192,
+    "locator_max_bytes": 512,
+    "bootstrap_id_hex_chars": 32,
+    "token_base64url_chars": 43,
+    "fingerprint_hex_chars": 64,
+    "fingerprint_display_bytes": 16,
+    "fingerprint_display_groups": 8,
+    "lifetime_max_s": 900,
+    "client_validation_window_s": 1200,
+    "future_issued_skew_s": 300,
+    "qr_error_correction_levels": [
+      "Q",
+      "H"
+    ],
+    "qr_purposes": [
+      "enroll"
+    ],
+    "sealed_store_aead": "aes-256-gcm",
+    "sealed_store_nonce_bytes": 12
+  },
+  "inventory": {
+    "version": 1,
+    "ttl_s": 900,
+    "refresh_s": 15,
+    "future_issued_skew_s": 300,
+    "validation_window_s": 1200,
+    "sequence_min": 1,
+    "revision_min": 0,
+    "signature_prefix": "OwnMesh inventory v1\n",
+    "signature_list": "witness list only; order is not semantically significant",
+    "target_certificate": {
+      "prefix": "OwnMesh target-certificate v1\n",
+      "validity_days": 180,
+      "reissue_before_days": 30,
+      "revoked_retention_days": 90,
+      "transports": [
+        "exchange",
+        "linux-ssh"
+      ]
+    },
+    "authority_overlap_days": 30,
+    "authority_statuses": [
+      "active",
+      "next",
+      "retiring",
+      "verify_only",
+      "retired"
+    ],
+    "inventory_signing_statuses": [
+      "active",
+      "retiring"
+    ],
+    "certificate_verification_statuses": [
+      "active",
+      "retiring",
+      "verify_only"
+    ]
+  },
+  "host_policy": {
+    "version": 1,
+    "signature_prefix": "OwnMesh host policy v1\n",
+    "ttl_default_s": 120,
+    "ttl_min_s": 60,
+    "ttl_max_s": 300,
+    "poll_s": 15,
+    "poll_max_s": 30,
+    "future_issued_skew_s": 300,
+    "nonce_hex_chars": 32,
+    "key_overlap_days": 7,
+    "overlap_min_poll_intervals": 2,
+    "drain_window_max_s": 300,
+    "lease_clock_linux": "CLOCK_BOOTTIME",
+    "lease_clock_windows": "GetTickCount64 (suspend-inclusive; QueryUnbiasedInterruptTime is rejected)"
+  },
+  "desktop_password": {
+    "version": 1,
+    "signature_prefix": "OwnMesh desktop password v1\n",
+    "ticket_ttl_default_s": 45,
+    "ticket_ttl_min_s": 30,
+    "ticket_ttl_max_s": 120,
+    "challenge_hex_chars": 64,
+    "credential_bytes": 8,
+    "pbkdf2_hmac": "sha256",
+    "pbkdf2_iterations": 600000,
+    "pbkdf2_dklen": 6,
+    "derivation_label": "ownmesh/desktop/v1/{peer_id}",
+    "key_overlap_days": 7
+  },
+  "pairing": {
+    "version": 1,
+    "signature_prefix": "OwnMesh v1\n",
+    "challenge_ttl_default_s": 90,
+    "challenge_ttl_min_s": 30,
+    "challenge_ttl_max_s": 300,
+    "max_trusted_keys_per_device": 8,
+    "purposes": [
+      "register",
+      "login",
+      "desktop-password"
+    ],
+    "p256_point_bytes": 65,
+    "p256_signature_bytes": 64
+  },
+  "guard_recovery": {
+    "version": 1,
+    "signature_prefix": "OwnMesh guard recovery v1\n",
+    "validity_max_s": 300,
+    "single_use": true
+  },
+  "http": {
+    "json_body_default_max_bytes": 32768,
+    "auth_json_write_max_bytes": 4096,
+    "request_timeout_s": 15,
+    "shutdown_grace_s": 12,
+    "idempotency_key_min_chars": 8,
+    "idempotency_key_max_chars": 128,
+    "idempotency_ttl_hours": 24,
+    "sse_heartbeat_s": 15,
+    "sse_retry_ms": 3000
+  },
+  "transfer": {
+    "version": 1,
+    "subsystem": "ownmesh-transfer",
+    "frame_header_bytes": 8,
+    "control_json_max_bytes": 16384,
+    "data_max_bytes": 65536,
+    "chunk_size_bytes": 65536,
+    "path_max_bytes": 2048,
+    "path_segment_max_bytes": 240,
+    "queue_default_depth": 32,
+    "max_active_per_device": 2,
+    "journal_ttl_days": 7,
+    "host_temp_prefix": ".ownmesh-part-",
+    "host_trash_dir": ".ownmesh-trash",
+    "clipboard_max_bytes": 65536
+  },
+  "rfb": {
+    "version": 1,
+    "bridge_redemption_s": 30,
+    "bridge_token_bits": 256,
+    "pixel_format_message_bytes": 20,
+    "set_pixel_format": {
+      "bits_per_pixel": 32,
+      "depth": 24,
+      "big_endian": false,
+      "true_colour": true,
+      "red_max": 255,
+      "green_max": 255,
+      "blue_max": 255,
+      "red_shift": 16,
+      "green_shift": 8,
+      "blue_shift": 0
+    },
+    "allowed_encodings": [
+      0,
+      1,
+      5,
+      7,
+      -223,
+      -308,
+      -312
+    ],
+    "tight_filter_types": [
+      0,
+      1,
+      2,
+      3,
+      4
+    ],
+    "forbidden_encoding": -313,
+    "continuous_updates": false,
+    "request_pacing_updates_per_s": {
+      "smooth": 60,
+      "balanced": 30,
+      "low": 15
+    }
+  },
+  "egress": {
+    "hy2_default_udp": "0.0.0.0:443",
+    "socks_tcp_default": 21080,
+    "socks_udp_range_default": "21100-21199",
+    "metrics_tcp_default": 9100,
+    "blocked_ports_default": [
+      25,
+      465,
+      587
+    ],
+    "auth_timeout_s": 1
+  }
+}

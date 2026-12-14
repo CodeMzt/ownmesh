@@ -1,0 +1,17 @@
+OwnMesh patched noVNC 1.7.0
+
+This directory is the patched noVNC bundle consumed by the OwnMesh desktop application.
+It is built deterministically by apps/desktop/third_party/novnc/build.mjs from the pinned
+upstream noVNC v1.7.0 archive plus patches/0001-ownmesh-strict-rfb.patch. The complete
+patched source tree is committed in apps/desktop/third_party/novnc/patched/noVNC-1.7.0.
+
+License: MPL-2.0 (see LICENSE.txt and AUTHORS from upstream; vendor/pako retains its own
+license in vendor/pako/LICENSE). Modifications by OwnMesh, Dec 2026:
+  * core/ownmesh.js (new first-party helper module)
+  * core/rfb.js (canonical SetPixelFormat, allowlisted SetEncodings, Continuous Updates
+    suppression, request pacing, shared=0 default, clipboard gating, token redaction)
+  * core/display.js (canonical wire pixel decoding: red/blue swap for shifts 16/8/0)
+
+Source for these modifications: apps/desktop/third_party/novnc/patched/noVNC-1.7.0 and
+patches/0001-ownmesh-strict-rfb.patch in the OwnMesh repository / release source bundle.
+No unmodified upstream noVNC is packaged by OwnMesh.

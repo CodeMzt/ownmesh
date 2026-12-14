@@ -1,0 +1,113 @@
+# OwnMesh control.toml — synthetic example rendered from deploy/deployment.example.toml.
+# Validated against contracts/config/control.schema.json before container start.
+# Non-secret runtime configuration only; secrets live under secrets.dir and secrets.state_dir.
+# Precedence: MESH__<SECTION>__<KEY> environment > TOML > default. Unknown keys fail startup.
+
+[server]
+public_origin = "https://admin.example.test"
+portal_origin = "https://mesh.example.test"
+internal_origin = "https://internal.example.test"
+headscale_url = "https://hs.example.test"
+socket_path = "/run/ownmesh/control/app.sock"
+egress_auth_bind = "127.0.0.1:8002"
+ops_bind = "127.0.0.1:8003"
+max_body_bytes = 32768
+request_timeout_s = 15
+shutdown_grace_s = 12
+
+[secrets]
+dir = "/run/secrets"
+state_dir = "/var/lib/ownmesh/secrets"
+
+[db]
+path = "/var/lib/ownmesh/control.db"
+busy_timeout_ms = 5000
+readers = 4
+wal_autocheckpoint = 1000
+backup_dir = "/var/lib/ownmesh/backups"
+backup_keep = 7
+auto_migrate = false
+
+[security]
+session_ttl_s = 28800
+session_idle_s = 7200
+session_fresh_s = 300
+max_sessions = 128
+max_challenges_per_device = 12
+max_trusted_keys = 8
+challenge_ttl_s = 90
+host_policy_ttl_s = 120
+password_ticket_ttl_s = 45
+
+[mesh]
+cidrs = ["100.64.0.0/16", "fd7a:115c:a1e0::/48"]
+inventory_refresh_s = 15
+inventory_stale_s = 45
+health_probe_interval_s = 30
+health_timeout_s = 3
+
+[headscale]
+base_url = "http://127.0.0.1:8080"
+timeout_s = 2.0
+retries = 1
+circuit_open_s = 15
+
+[egress]
+enabled = true
+# Clean start with egress pending: metrics_url and spki_sha256 stay empty until authenticated registration.
+metrics_url = ""
+spki_sha256 = ""
+timeout_s = 1.5
+stale_after_s = 8
+kick_timeout_s = 2.0
+max_backfill = 8
+
+[traffic]
+collector_interval_s = 2
+cleanup_interval_s = 300
+retention_raw_s = 900
+retention_minute_s = 90000
+retention_hour_s = 2678400
+min_bucket_coverage = 0.90
+max_streams = 12
+heartbeat_s = 15
+stream_queue = 4
+
+[subscription]
+templates_dir = "/etc/ownmesh/profiles"
+cache_entries = 256
+cache_ttl_s = 86400
+warm_on_start = true
+refresh_interval_s = 3600
+
+[rate_limit]
+window_s = 60
+login_failures_per_source = 6
+login_failures_total = 30
+pairing_creations_per_device = 20
+api_per_session = 600
+actions_per_session = 60
+portal_per_ip = 60
+portal_per_token = 120
+bootstrap_per_ip = 60
+internal_auth_per_service = 1200
+
+[retention]
+audit_days = 180
+revoked_device_days = 30
+idempotency_hours = 24
+outbox_days = 14
+
+[logging]
+level = "info"
+format = "json"
+access_log = true
+
+[metrics]
+enabled = true
+
+[development]
+insecure_http = false
+dev_bind = ""
+fake_headscale = false
+seed_demo = false

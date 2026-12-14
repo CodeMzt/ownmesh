@@ -1,0 +1,218 @@
+{
+  "schema": 1,
+  "product": "OwnMesh",
+  "version": "1.0.0",
+  "version_source": "VERSION",
+  "api_version": "v1",
+  "design_tokens_version": "1.0.0",
+  "contracts_version": "1.0.0",
+  "status": "m0-contracts",
+  "notes": [
+    "`version` is a mirror of the repository-root VERSION file (single source of truth). tools/check_contracts.py fails on drift.",
+    "`protocols.*.version` values are wire/schema versions. A breaking change requires a new version and a new prefix where a prefix is defined; additive optional fields are allowed only where the owning design document permits them.",
+    "Upstream `version`/`tag` values are the M0 working pins. `lock` states where the immutable digest/commit/SHA-256 is recorded before any release artifact is built; mutable tags such as `latest` are never used by build, deploy, or install scripts."
+  ],
+  "protocols": {
+    "inventory": {
+      "version": "v1",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "canonical_json": "rfc8785-style-v1",
+      "envelope": "{payload:<object>,signatures:[{kid,signature}]}",
+      "signature": "Ed25519 over ASCII(prefix) || canonical_json(payload); no trailing newline",
+      "content_digest": "SHA-256(canonical_json(payload without sequence, issued_at, expires))"
+    },
+    "target_certificate": {
+      "version": "v1",
+      "signing_prefix": "OwnMesh target-certificate v1\n",
+      "canonical_json": "rfc8785-style-v1"
+    },
+    "host_policy": {
+      "version": "v1",
+      "signing_prefix": "OwnMesh host policy v1\n",
+      "canonical_json": "rfc8785-style-v1",
+      "envelope": "{payload:<object>,signatures:[{kid,signature}]}",
+      "payload_has_kid": false
+    },
+    "desktop_password": {
+      "version": "v1",
+      "signing_prefix": "OwnMesh desktop password v1\n",
+      "canonical_json": "rfc8785-style-v1",
+      "envelope": "{ticket:{payload:<object>,signatures:[{kid,signature}]},expires_at}"
+    },
+    "bootstrap": {
+      "version": "v1",
+      "signing_prefix": null,
+      "signature": "Ed25519 over canonical_json(bundle without signature); no prefix",
+      "fingerprint_prefix": "OwnMesh bootstrap v1\n",
+      "fingerprint": "SHA-256(UTF8(prefix) || canonical_json(complete signed bundle including signature))",
+      "locator": "ownmesh://join/v1?s=...&b=...&f=...",
+      "canonical_json": "rfc8785-style-v1"
+    },
+    "bootstrap_store": {
+      "version": "v1",
+      "aead": "aes-256-gcm",
+      "nonce_bytes": 12,
+      "hkdf": "HKDF-SHA256(ikm=master.key, salt=UTF8('OwnMesh bootstrap-store v1'), info=UTF8(instance_id || '\\n' || bootstrap_id), L=32)",
+      "aad": "UTF8('OwnMesh bootstrap-store v1\\n' || instance_id || '\\n' || bootstrap_id || '\\n' || device_id || '\\n' || purpose || '\\n' || expires_at || '\\n' || bundle_sha256_hex)"
+    },
+    "pairing": {
+      "version": "v1",
+      "message_prefix": "OwnMesh v1\n",
+      "purposes": [
+        "register",
+        "login",
+        "desktop-password"
+      ]
+    },
+    "guard_recovery": {
+      "version": "v1",
+      "signing_prefix": "OwnMesh guard recovery v1\n",
+      "canonical_json": "rfc8785-style-v1",
+      "max_validity_s": 300
+    },
+    "release": {
+      "version": "v1",
+      "prefix": "OwnMesh release v1\n"
+    },
+    "hkdf": {
+      "version": "v1",
+      "salt_label": "OwnMesh hkdf v1",
+      "infos": [
+        "egress-credential-v1",
+        "csrf-v1"
+      ]
+    },
+    "desktop_password_derivation": {
+      "version": "v1",
+      "label": "ownmesh/desktop/v1/{peer_id}",
+      "pbkdf2_iterations": 600000,
+      "dklen": 6
+    },
+    "rfb_policy": {
+      "version": "v1",
+      "canonical_pixel_format": {
+        "bits_per_pixel": 32,
+        "depth": 24,
+        "big_endian": false,
+        "true_colour": true,
+        "red_max": 255,
+        "green_max": 255,
+        "blue_max": 255,
+        "red_shift": 16,
+        "green_shift": 8,
+        "blue_shift": 0
+      },
+      "continuous_updates": false,
+      "request_pacing_updates_per_s": {
+        "smooth": 60,
+        "balanced": 30,
+        "low": 15
+      }
+    },
+    "ownmesh_transfer": {
+      "version": "v1",
+      "ssh_subsystem": "ownmesh-transfer",
+      "framing": "contracts/protocol/transfer-framing.md",
+      "operations": [
+        "begin",
+        "resume",
+        "write",
+        "commit",
+        "abort",
+        "status"
+      ]
+    },
+    "transfer_journal": {
+      "version": "v1",
+      "schema": "contracts/protocol/transfer-journal.schema.json"
+    }
+  },
+  "schemas": {
+    "version": 1,
+    "bootstrap_bundle": "1.0.0",
+    "bootstrap_locator": "1.0.0",
+    "deployment": 1,
+    "control": 1,
+    "guard_policy": 1,
+    "transfer_journal": 1,
+    "release_keys": 1
+  },
+  "compatibility": {
+    "min_client_version": "1.0.0",
+    "min_meshctl_version": "1.0.0",
+    "api_major": 1,
+    "config_schema": 1,
+    "canonical_json": "rfc8785-style-v1"
+  },
+  "upstream": {
+    "pin_policy": "Every pin below is binding for M0 and implementation. Before a release, the exact image digest, source commit, or artifact SHA-256 is recorded in the signed release manifest and lockfiles; installers and images reference digests, never mutable tags.",
+    "headscale": {
+      "version": "0.27.0",
+      "tag": "v0.27.0",
+      "lock": "release manifest records the pinned image digest",
+      "notes": "Single address allocator using sequential allocation from the configured prefixes; the hs.<domain> Caddy allowlist is generated and tested for this exact version."
+    },
+    "sing_box": {
+      "version": "1.14.3",
+      "tag": "v1.14.3",
+      "lock": "release manifest and lockfiles record the tag commit and checksums",
+      "notes": "Used for generated overlay/subscription profiles and as the source of libbox; 1.13+ is required for the Tailscale endpoint's system_interface mode used by native overlay hosts."
+    },
+    "sing_box_android": {
+      "source_version": "1.14.3",
+      "source_tag": "v1.14.3",
+      "artifact": "libbox (built from pinned sing-box source via gomobile; no assumed prebuilt AAR)",
+      "lock": "CI records source commit, Go/NDK/gomobile toolchain versions, and artifact SHA-256 in the SBOM and release manifest"
+    },
+    "singbox_harmony": {
+      "base_version": "1.14.3",
+      "base_tag": "v1.14.3",
+      "fork": "singbox_harmony",
+      "patch_series": "required for memory limit, stats aggregation, memory trim",
+      "lock": "release manifest records the exact fork/patch-series commit; patch series stays reproducible"
+    },
+    "hysteria": {
+      "version": "2.14.0",
+      "tag": "app/v2.14.0",
+      "lock": "release manifest records the pinned egress image digest",
+      "notes": "Hysteria 2 server runs only in egress-proxy."
+    },
+    "gost": {
+      "version": "3.3.3",
+      "tag": "v3.3.3",
+      "lock": "release manifest records the pinned egress image digest",
+      "notes": "GOST provides only the SOCKS5/relay listener in egress-proxy."
+    },
+    "caddy": {
+      "version": "2.10.2",
+      "tag": "v2.10.2",
+      "dns_provider_module": "github.com/caddy-dns/rfc2136",
+      "dns_provider_lock": "module version and image digest recorded in deploy image lock at release; DNS provider must be compiled into the selected image",
+      "lock": "release manifest records the pinned caddy image digest"
+    },
+    "novnc": {
+      "version": "1.7.0",
+      "tag": "v1.7.0",
+      "license": "MPL-2.0",
+      "patch_tree": "apps/desktop/third_party/novnc/",
+      "lock": "release manifest records the upstream source archive SHA-256 and deterministic patch output",
+      "notes": "Pinned upstream release plus the first-party narrow patch; unmodified upstream noVNC is never shipped."
+    },
+    "tailscale": {
+      "version": "1.88.1",
+      "tag": "v1.88.1",
+      "lock": "release manifest records the pinned overlay-client image digest",
+      "notes": "Config-managed overlay client only; no node name, address, or key is compiled into images."
+    }
+  },
+  "toolchains": {
+    "python": "3.12",
+    "go": "1.24.5",
+    "node": "22",
+    "rust": "stable (lockfile-pinned at release)",
+    "android_ndk": "r28 (recorded in release manifest when the Android job is enabled)",
+    "harmony_dev_eco": "26.0.1.450 (SDK 26.0.1.130) per CONTRIBUTING.md",
+    "docker_engine": "27+",
+    "compose": "v2.29+"
+  }
+}

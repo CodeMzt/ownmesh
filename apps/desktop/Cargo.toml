@@ -1,0 +1,48 @@
+[workspace]
+resolver = "2"
+members = [
+    "crates/trust",
+    "crates/rfb",
+    "crates/ssh",
+    "crates/journal",
+    "src-tauri",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.80"
+publish = false
+
+[workspace.dependencies]
+ownmesh-trust = { path = "crates/trust" }
+
+base64 = "0.22"
+ed25519-dalek = { version = "2.2", features = ["rand_core"] }
+sha2 = "0.10"
+hmac = "0.12"
+zeroize = { version = "1.8", features = ["derive"] }
+subtle = "2.6"
+getrandom = "0.2"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "net", "io-util", "sync", "time", "fs", "signal"] }
+futures-util = "0.3"
+tokio-tungstenite = { version = "0.24", features = ["connect", "handshake"] }
+des = "0.8"
+aes-gcm = "0.10"
+p256 = { version = "0.13", features = ["ecdsa", "std"] }
+russh = { version = "0.54", default-features = false, features = ["ring"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+windows-sys = { version = "0.61", features = ["Win32_System_SystemInformation"] }
+libc = "0.2"
+
+# Pure-Rust crypto in debug builds is unusably slow for 600k PBKDF2 iterations and
+# Ed25519 vector checks; compile dependencies optimised while keeping workspace
+# crates debuggable. This mirrors what release builds ship.
+[profile.dev.package."*"]
+opt-level = 2
+
+[profile.release]
+opt-level = 3
+lto = "thin"
+codegen-units = 1

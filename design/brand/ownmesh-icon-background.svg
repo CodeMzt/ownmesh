@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" role="img" aria-label="OwnMesh adaptive background">
+  <!-- OwnMesh adaptive-icon background layer (full-bleed, square, no transparency). Pair with the foreground layer. -->
+  <defs>
+    <linearGradient id="om-bg-depth" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".7"/><stop offset=".4" stop-color="#FFFFFF" stop-opacity="0"/><stop offset="1" stop-color="#141413" stop-opacity=".05"/>
+    </linearGradient>
+  </defs>
+  <rect width="1024" height="1024" fill="#FAF9F6"/>
+  <rect width="1024" height="1024" fill="url(#om-bg-depth)"/>
+</svg>

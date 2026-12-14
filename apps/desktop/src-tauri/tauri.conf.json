@@ -1,0 +1,66 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "OwnMesh",
+  "version": "1.0.0",
+  "identifier": "app.ownmesh.desktop",
+  "build": {
+    "frontendDist": "../../web/dist",
+    "devUrl": "http://localhost:5173",
+    "beforeDevCommand": "",
+    "beforeBuildCommand": ""
+  },
+  "app": {
+    "withGlobalTauri": false,
+    "windows": [
+      {
+        "label": "main",
+        "title": "OwnMesh · 自有组网",
+        "width": 1280,
+        "height": 820,
+        "minWidth": 840,
+        "minHeight": 580,
+        "center": true,
+        "resizable": true,
+        "maximizable": true,
+        "minimizable": true,
+        "closable": true,
+        "fullscreen": false,
+        "focus": true,
+        "visible": true,
+        "decorations": true,
+        "backgroundColor": "#0F0F10",
+        "dragDropEnabled": false,
+        "onNewWindow": { "action": "deny" }
+      }
+    ],
+    "security": {
+      "csp": "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:*; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "devCsp": "default-src 'self' http://localhost:5173; script-src 'self' 'unsafe-inline' http://localhost:5173; style-src 'self' 'unsafe-inline' http://localhost:5173; img-src 'self' data: blob: http://localhost:5173; font-src 'self' data: http://localhost:5173; connect-src 'self' ipc: http://ipc.localhost ws://127.0.0.1:* http://localhost:5173 ws://localhost:5173; object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'",
+      "freezePrototype": true,
+      "dangerousDisableAssetCspModification": false,
+      "assetProtocol": {
+        "enable": false,
+        "scope": []
+      },
+      "capabilities": ["default"]
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "createUpdaterArtifacts": false,
+    "publisher": "OwnMesh",
+    "homepage": "https://ownmesh.example",
+    "license": "GPL-3.0-or-later",
+    "category": "Utility",
+    "shortDescription": "OwnMesh desktop console and remote access client",
+    "longDescription": "OwnMesh (自有组网) desktop app: trusted Rust core, signed trust documents, in-process SSH, Rust-terminated VncAuth and a loopback-only WebSocket RFB bridge for the bundled patched noVNC.",
+    "icon": [
+      "icons/32x32.png",
+      "icons/128x128.png",
+      "icons/128x128@2x.png",
+      "icons/icon.ico",
+      "icons/icon.png"
+    ]
+  }
+}

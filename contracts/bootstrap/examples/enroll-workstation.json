@@ -1,0 +1,67 @@
+{
+  "authority_keys": [
+    {
+      "kid": "ta_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+      "purpose": "target-authority",
+      "status": "active"
+    },
+    {
+      "kid": "ta_k1",
+      "not_after": "2028-01-01T00:00:00Z",
+      "not_before": "2026-01-01T00:00:00Z",
+      "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "purpose": "target-authority",
+      "status": "next"
+    }
+  ],
+  "bootstrap_id": "3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e",
+  "device": {
+    "id": "dev_example_workstation",
+    "kind": "target",
+    "name": "workstation-1"
+  },
+  "dns_rules": [
+    {
+      "address": "100.64.0.3",
+      "name": "admin.example.test"
+    },
+    {
+      "address": "100.64.0.3",
+      "name": "internal.example.test"
+    }
+  ],
+  "expires": "2026-01-01T00:15:00Z",
+  "headscale_url": "https://hs.example.test",
+  "host_policy_keys": [
+    {
+      "kid": "hp_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+      "purpose": "host-policy"
+    }
+  ],
+  "instance_id": "inst_example",
+  "internal_origin": "https://internal.example.test",
+  "issued_at": "2026-01-01T00:00:00Z",
+  "membership_key": "hskey-auth-example-test-only-0001",
+  "origin": "https://admin.example.test",
+  "password_ticket_keys": [
+    {
+      "kid": "pt_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+      "purpose": "password-ticket"
+    }
+  ],
+  "portal_origin": "https://mesh.example.test",
+  "purpose": "enroll",
+  "signature": "dxv5gOoNucQhzrVElkycSQpT9Yzc6BUphwocQpIFtTfIEzx9015CPFJaNb8muwTsf5l84ZS9AexoBLJ6dQXUDA",
+  "subscription_url": "https://mesh.example.test/sub/TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig",
+  "token": "TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig",
+  "v": 1
+}

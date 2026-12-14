@@ -1,0 +1,160 @@
+{
+  "schema": 1,
+  "protocol": "ownmesh-actions-v1",
+  "source": "docs/design/02-control-plane-data-api.md §7.2, §4.1",
+  "endpoint": "POST /api/v1/devices/{device}/actions",
+  "auth_classes": {
+    "fresh": "Write plus a session with fresh_until > now; 403 fresh_login_required otherwise.",
+    "write": "Session plus Origin, CSRF token, and JSON Content-Type."
+  },
+  "one_time_bundle_actions": [
+    "enroll",
+    "rotate-token"
+  ],
+  "actions": {
+    "enroll": {
+      "allowed_from": [
+        "pending"
+      ],
+      "auth": "fresh",
+      "kinds": [
+        "client",
+        "target",
+        "infrastructure",
+        "proxy_only"
+      ],
+      "effect": "Create one-time preauth key (overlay kinds only), unactivated subscription token, and one enroll bundle sealed into bootstrap_bundles in the same durable transaction; returns the bundle/locator once with Cache-Control: no-store."
+    },
+    "recheck": {
+      "allowed_from": [
+        "pending",
+        "active",
+        "disabled"
+      ],
+      "auth": "write",
+      "effect": "Force an inventory refresh and return the observed state; no credential changes."
+    },
+    "set-egress": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "write",
+      "kinds": [
+        "client",
+        "target",
+        "infrastructure"
+      ],
+      "effect": "Set egress_pref to hy2 or mesh-socks when an egress endpoint is registered; rejected while egress is pending or for proxy_only; bumps subscription_rev."
+    },
+    "rename": {
+      "allowed_from": [
+        "pending",
+        "active",
+        "disabled"
+      ],
+      "auth": "write",
+      "effect": "Set display_title (1-48 printable characters after trimming) only; immutable name, identity, paths, and signed documents are unchanged."
+    },
+    "disable": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "fresh",
+      "effect": "Move to disabled, revoke sessions, bump policy/inventory/subscription revisions, enqueue egress_kick and host_revoke; keeps Headscale node, tokens, keys, targets, certificates, grants. Does not erase issued bootstrap blobs and does not expire the Headscale node."
+    },
+    "enable": {
+      "allowed_from": [
+        "disabled"
+      ],
+      "auth": "fresh",
+      "effect": "proxy_only and overlay devices with a valid existing Headscale node/addresses return to active; an overlay device with a missing/invalid node returns 409 device_state_invalid with recovery=reset-enrollment and stays disabled."
+    },
+    "reset-enrollment": {
+      "allowed_from": [
+        "disabled"
+      ],
+      "auth": "fresh",
+      "kinds": [
+        "client",
+        "target",
+        "infrastructure"
+      ],
+      "forbidden_from": [
+        "revoked"
+      ],
+      "precondition": "Overlay device (never proxy_only, never revoked) whose Headscale node/address is missing or invalid.",
+      "effect": "Revoke tokens, credentials, device keys, target certificates, grants, and sessions; supersede/erase open bundles; clear adopted addresses and Headscale metadata; enqueue headscale_delete_node, egress_kick, host_revoke; set status=pending with the same id and name; return metadata only (no bundle/token)."
+    },
+    "rotate-token": {
+      "allowed_from": [
+        "active",
+        "disabled"
+      ],
+      "auth": "fresh",
+      "one_time_response": true,
+      "effect": "Revoke the current subscription token and insert a new unactivated one atomically (no overlap); supersede/erase open bundles; create one reauth bundle (no membership_key; headscale_url included for overlay kinds); bump subscription_rev."
+    },
+    "rotate-credential": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "fresh",
+      "effect": "Insert the next HKDF epoch, retire the previous one, bump subscription_rev, evict renders, enqueue egress_kick; returns only credential_epoch and subscription_rev (no bundle/token)."
+    },
+    "revoke": {
+      "allowed_from": [
+        "pending",
+        "active",
+        "disabled"
+      ],
+      "auth": "fresh",
+      "effect": "Soft-revoke: body confirmation must equal the immutable device name; revoke sessions, grants, credentials, certificates, and open bundles; enqueue headscale_delete_node (headscale_expire fallback), egress_kick, cert_revoke, host_revoke; revoked is terminal."
+    },
+    "issue-certificate": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "fresh",
+      "kinds": [
+        "client",
+        "target"
+      ],
+      "precondition": "Active targets row with pinned SSH host key and adopted addresses.",
+      "effect": "Sign the canonical target certificate with the active target-authority key, revoke the previous active certificate, increment per-target certificate revision, bump target_rev and inventory_rev."
+    },
+    "enroll-target": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "fresh",
+      "kinds": [
+        "client",
+        "target"
+      ],
+      "effect": "Upsert the targets row with the operator-verified SSH host fingerprint and transport (exchange|linux-ssh), issue a target certificate, bump target_rev, policy_rev, inventory_rev."
+    },
+    "rotate-host-key": {
+      "allowed_from": [
+        "active"
+      ],
+      "auth": "fresh",
+      "kinds": [
+        "client",
+        "target"
+      ],
+      "precondition": "Active targets row.",
+      "effect": "Revoke the active target certificate, replace the pinned host key, issue a new certificate with the next revision, bump target_rev, inventory_rev, policy_rev; enqueue host_revoke/cert_revoke."
+    }
+  },
+  "idempotency": {
+    "header": "Idempotency-Key",
+    "required_for": [
+      "POST /api/v1/devices",
+      "device actions",
+      "DELETE /api/v1/devices/{device}"
+    ],
+    "format": "^[A-Za-z0-9_-]{8,128}$",
+    "ttl_hours": 24,
+    "one_time_secret_replay": "Replay returns 200 with the non-secret outcome and replay_secret_omitted=true; one-time secrets are never stored."
+  }
+}

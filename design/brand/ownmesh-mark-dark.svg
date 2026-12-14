@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32" width="32" height="32" fill="none" role="img" aria-labelledby="om-mark-title">
+  <title id="om-mark-title">OwnMesh — dark</title>
+  <!-- OwnMesh Orbit mark. 32-unit grid, 21×21 optical bounding box, centred at 16,16.
+       Ring: centre 16,16 · radius 9.1 · stroke 2.8 · round caps · 289° arc (71° aperture at -44°).
+       Node: radius 3.0 at 44° upper right, seated on the ring line; gaps 1.15 units each side.
+       Colour: ink #F4F3EF on the ring, accent #4DA3FF on the node. No gradients, no text. -->
+  <g id="om-mark">
+    <path class="om-ring" d="M25 14.655A9.1 9.1 0 1 1 17.658 7.052" stroke="#F4F3EF" stroke-width="2.8" stroke-linecap="round"/><circle class="om-node" cx="22.546" cy="9.679" r="3" fill="#4DA3FF"/>
+  </g>
+</svg>

@@ -1,0 +1,232 @@
+/* Security page: sessions, trusted devices, admin & audit. */
+
+.sec-panel {
+  outline: none;
+}
+
+.sec-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-5);
+  min-width: 0;
+}
+
+.sec-status-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--om-space-5);
+}
+
+.sec-status-item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--om-space-3);
+  font-size: var(--om-text-callout-size);
+}
+
+.sec-status-label {
+  color: var(--om-ink-secondary);
+}
+
+.sec-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sec-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--om-space-4);
+  padding: var(--om-space-4) 0;
+  border-top: 1px solid var(--om-border-subtle);
+}
+
+.sec-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.sec-row.is-current {
+  margin: 0 calc(var(--om-space-3) * -1);
+  padding-left: var(--om-space-3);
+  padding-right: var(--om-space-3);
+  border-radius: var(--om-radius-sm);
+  background: var(--om-row-selected-bg);
+  border-top-color: transparent;
+}
+
+.sec-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 38px;
+  height: 38px;
+  border-radius: var(--om-radius-md);
+  background: var(--om-surface-subtle);
+  border: 1px solid var(--om-border-subtle);
+  color: var(--om-ink-secondary);
+}
+
+.sec-row__main {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-2);
+}
+
+.sec-row__title-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--om-space-2);
+}
+
+.sec-row__title {
+  font-size: var(--om-text-body-size);
+  font-weight: 600;
+  color: var(--om-ink-primary);
+}
+
+.sec-row__meta {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--om-space-2) var(--om-space-5);
+  margin: 0;
+  font-size: var(--om-text-caption-size);
+}
+
+.sec-row__meta > div {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.sec-row__meta dt {
+  color: var(--om-ink-tertiary);
+}
+
+.sec-row__meta dd {
+  margin: 0;
+  color: var(--om-ink-secondary);
+  overflow-wrap: anywhere;
+}
+
+.sec-row__actions {
+  flex: none;
+  display: flex;
+  align-items: center;
+  gap: var(--om-space-2);
+}
+
+.sec-hint {
+  font-size: var(--om-text-caption-size);
+  line-height: 1.5;
+  color: var(--om-ink-tertiary);
+}
+
+.sec-register-form {
+  max-width: 480px;
+}
+
+.sec-register-form__actions {
+  display: flex;
+  gap: var(--om-space-3);
+}
+
+.sec-audit-source {
+  margin-bottom: var(--om-space-2);
+}
+
+.sec-audit-list {
+  display: flex;
+  flex-direction: column;
+}
+
+.sec-audit-row {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--om-space-3);
+  padding: var(--om-space-3) 0;
+  border-top: 1px solid var(--om-border-subtle);
+}
+
+.sec-audit-row:first-child {
+  border-top: 0;
+  padding-top: 0;
+}
+
+.sec-audit-row__icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  background: var(--om-surface-subtle);
+  color: var(--om-ink-tertiary);
+}
+
+.sec-audit-row__main {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sec-audit-row__title {
+  font-size: var(--om-text-callout-size);
+  font-weight: 500;
+  color: var(--om-ink-primary);
+}
+
+.sec-audit-row__meta {
+  font-size: var(--om-text-caption-size);
+  color: var(--om-ink-tertiary);
+  overflow-wrap: anywhere;
+}
+
+.sec-perm-link {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--om-space-4);
+}
+
+.sec-perm-link .om-card__subtitle {
+  margin-bottom: 0;
+}
+
+@media (max-width: 839px) {
+  .sec-row {
+    flex-wrap: wrap;
+  }
+
+  .sec-row__actions {
+    width: 100%;
+    padding-left: calc(38px + var(--om-space-4));
+  }
+
+  .sec-row__actions .om-btn {
+    width: auto;
+  }
+}
+
+@media (max-width: 599px) {
+  .sec-row__actions {
+    padding-left: 0;
+  }
+
+  .sec-row__actions .om-btn {
+    width: 100%;
+  }
+
+  .sec-perm-link .om-btn {
+    width: 100%;
+  }
+}

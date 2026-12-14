@@ -1,0 +1,269 @@
+name: CI
+
+# Implemented M0 contract checks and M0.5 component test jobs. Every job runs the
+# real commands against the sources in this repository; nothing is simulated and
+# no job is marked passing when its toolchain or runtime is missing.
+#
+# Not defined here (tracked in docs/reviews/release-readiness-m0.5.md):
+#   * android: Gradle `testDebugUnitTest` / `assembleDebug` needs the Android SDK
+#     (command and last recorded result are in apps/android/README.md); add a job
+#     only after a CI run with the SDK is verified.
+#   * desktop-tauri: the Tauri 2 shell (apps/desktop/src-tauri/README.md) has its
+#     own tests but needs a packaging runner and a built apps/web/dist; the
+#     `desktop-rust` job runs the four core crates plus the pinned noVNC checks.
+#   * harmony-build: the mandatory unsigned HAP release-tag gate lives in
+#     harmony-hap.yml on the self-hosted Windows build machine (tag-only, never
+#     simulated on a hosted runner).
+#   * Compose/Headscale/egress runtime, Docker images, soak-short/soak-24h,
+#     release signing: require real images and runners that do not exist yet.
+#
+# Least privilege: read-only contents at workflow and job level; no secrets, no
+# release/signing/publish steps, no pull_request_target. Third-party actions are
+# pinned to full commit SHAs.
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  contracts:
+    name: Contracts and repository hygiene
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install contract tooling (pinned)
+        run: |
+          python -m venv .venv
+          .venv/bin/python -m pip install --disable-pip-version-check --no-input -r tools/requirements.txt
+      - name: Verify vectors and bootstrap examples are fresh
+        run: .venv/bin/python tools/vectors/build_vectors.py --check
+      - name: Validate contracts
+        run: .venv/bin/python tools/check_contracts.py
+      - name: Repository hygiene
+        run: .venv/bin/python tools/check_repo.py
+
+  python-control-plane:
+    name: Control plane (pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/control-plane
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install dev requirements
+        run: python -m pip install --disable-pip-version-check --no-input -r requirements-dev.txt
+      - name: Run control-plane tests
+        run: python -m pytest
+
+  python-meshctl:
+    name: meshctl (pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: tools/meshctl
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install pinned requirements
+        run: python -m pip install --disable-pip-version-check --no-input -r requirements.txt
+      - name: Run meshctl tests
+        run: python -m pytest
+
+  python-guards:
+    name: Guards unit tests (pytest)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: packages/guards
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Python 3.12
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: "3.12"
+      - name: Install guards with dev extras
+        run: python -m pip install --disable-pip-version-check --no-input -e ".[dev]"
+      - name: Run guards unit tests (kernel/WFP enforcement is NOT tested here)
+        run: python -m pytest -q
+
+  go-host-agent:
+    name: Host agent (Go ${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-24.04, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/host-agent
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go 1.24.5
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: services/host-agent/go.sum
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./... -count=1
+
+  go-egress-agent:
+    name: Egress agent (Go, Linux)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: services/egress-agent
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go 1.24.5
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: services/egress-agent/go.sum
+      - name: go vet
+        run: go vet ./...
+      - name: go test (fake children and loopback sockets only; no real HY2/GOST/firewall)
+        run: go test ./... -count=1
+
+  go-remote-go:
+    name: Shared Go engine (remote-go)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: packages/remote-go
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Go 1.24.5
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: packages/remote-go/go.sum
+      - name: go vet
+        run: go vet ./...
+      - name: go test
+        run: go test ./... -count=1
+
+  web:
+    name: Web console (Node 22 test + build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    defaults:
+      run:
+        working-directory: apps/web
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: apps/web/package-lock.json
+      - name: Install dependencies from lockfile
+        run: npm ci
+      - name: Run Vitest suite (mock backend fixtures)
+        run: npm test
+      - name: Production build with bundle budget check
+        run: npm run build
+
+  desktop-rust:
+    name: Desktop core crates + pinned noVNC
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Run Rust core crate tests (src-tauri shell is not built in this job)
+        working-directory: apps/desktop
+        run: cargo test --locked -p ownmesh-trust -p ownmesh-rfb -p ownmesh-ssh -p ownmesh-journal
+      - name: Set up Node 22 for noVNC pin checks
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Verify pinned noVNC archive/patch/patched-tree/dist hashes
+        working-directory: apps/desktop/third_party/novnc
+        run: node build.mjs --check
+      - name: Run patched noVNC behaviour tests
+        working-directory: apps/desktop/third_party/novnc
+        run: node --test tests/novnc-rfb.test.mjs
+
+  harmony-static:
+    name: HarmonyOS static checks (Node 22, no DevEco build)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    defaults:
+      run:
+        working-directory: apps/harmony
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
+      - name: Pure logic tests against frozen vectors
+        run: node --import ./tests/register.mjs --test tests/core.test.mjs
+      - name: Static project consistency checks
+        run: node tests/check-project.mjs
+      - name: i18n catalog drift check
+        run: node tools/gen-i18n.mjs --check
+      - name: Design token drift check
+        run: node tools/gen-tokens.mjs --check

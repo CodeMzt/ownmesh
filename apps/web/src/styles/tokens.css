@@ -1,0 +1,271 @@
+/* ==========================================================================
+ * OwnMesh design tokens — GENERATED FILE, DO NOT EDIT.
+ * Source: contracts/design/tokens.json (design tokens v1.0.0)
+ * Regenerate: npm run generate:tokens (apps/web/scripts/generate-tokens.mjs)
+ * Layers: contracts/design/tokens.json -> CSS custom properties (--om-*).
+ * Feature CSS must consume these variables only (no raw hex, no px font sizes).
+ * ========================================================================== */
+
+:root {
+  color-scheme: light;
+
+  /* ---- color.semantic (light; first theme in tokens.json.themes) ---- */
+  --om-surface-canvas: #FAF9F6;
+  --om-surface-card: #FFFFFF;
+  --om-surface-elevated: #FFFFFF;
+  --om-surface-subtle: #F2F0EB;
+  --om-surface-hover: #F6F5F1;
+  --om-surface-inverse: #141413;
+  --om-ink-inverse: #FAF9F6;
+  --om-ink-primary: #141413;
+  --om-ink-secondary: #575651;
+  --om-ink-tertiary: #75726B;
+  --om-ink-disabled: #A9A6A0;
+  --om-border-subtle: rgba(20,20,19,.085);
+  --om-border-strong: rgba(20,20,19,.16);
+  --om-scrim: rgba(20,20,19,.28);
+  --om-skeleton-base: #EAE8E2;
+  --om-skeleton-highlight: #DEDBD3;
+  --om-accent: #0066CC;
+  --om-accent-hover: #005BBF;
+  --om-accent-soft: rgba(0,102,204,.09);
+  --om-focus-ring: rgba(0,102,204,.28);
+  --om-data-download: #0066CC;
+  --om-data-upload: #167647;
+  --om-data-neutral: #7B8A99;
+  --om-status-ok: #167647;
+  --om-status-ok-dot: #28A745;
+  --om-status-ok-soft: #EFF9F3;
+  --om-status-warn: #B45309;
+  --om-status-warn-soft: #FEF7EC;
+  --om-status-danger: #D92D20;
+  --om-status-danger-soft: #FEF2F2;
+  --om-status-info: #0066CC;
+  --om-status-info-soft: #EEF6FF;
+
+  /* ---- color.component (references semantic tokens) ---- */
+  --om-button-primary-bg: var(--om-surface-inverse);
+  --om-button-primary-fg: var(--om-ink-inverse);
+  --om-button-destructive-fg: var(--om-status-danger);
+  --om-button-focus-ring: var(--om-focus-ring);
+  --om-row-selected-bg: var(--om-accent-soft);
+  --om-badge-ok-bg: var(--om-status-ok-soft);
+  --om-badge-warn-bg: var(--om-status-warn-soft);
+  --om-badge-danger-bg: var(--om-status-danger-soft);
+  --om-badge-info-bg: var(--om-status-info-soft);
+  --om-chart-download: var(--om-data-download);
+  --om-chart-upload: var(--om-data-upload);
+  --om-chart-neutral: var(--om-data-neutral);
+
+  /* ---- glass (light) ---- */
+  --om-glass-nav-bg: rgba(255,255,255,.78);
+  --om-glass-nav-blur: 20px;
+  --om-glass-nav-saturate: 180%;
+  --om-glass-float-bg: rgba(255,255,255,.88);
+  --om-glass-float-blur: 24px;
+  --om-glass-edge-bg: rgba(255,255,255,.86);
+  --om-glass-edge-inset: 1px;
+
+  /* ---- shadow (light) ---- */
+  --om-shadow-card: 0 1px 3px rgba(20,20,19,.04), 0 8px 24px rgba(20,20,19,.03);
+  --om-shadow-float: 0 12px 36px rgba(20,20,19,.10), 0 2px 8px rgba(20,20,19,.05);
+  --om-shadow-hover: 0 10px 28px rgba(20,20,19,.09);
+
+  /* ---- typography ---- */
+  --om-font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Segoe UI Variable", "Segoe UI", "PingFang SC", "Microsoft YaHei UI", "Noto Sans CJK SC", "Noto Sans", sans-serif;
+  --om-font-mono: ui-monospace, "SF Mono", "Cascadia Mono", "Roboto Mono", "Noto Sans Mono", monospace;
+  --om-text-display-size: 34px;
+  --om-text-display-weight: 700;
+  --om-text-display-line-height: 1.15;
+  --om-text-display-tracking: -0.025em;
+  --om-text-title1-size: 28px;
+  --om-text-title1-weight: 700;
+  --om-text-title1-line-height: 1.2;
+  --om-text-title1-tracking: -0.02em;
+  --om-text-title2-size: 22px;
+  --om-text-title2-weight: 650;
+  --om-text-title2-line-height: 1.25;
+  --om-text-title2-tracking: -0.02em;
+  --om-text-title3-size: 18px;
+  --om-text-title3-weight: 600;
+  --om-text-title3-line-height: 1.3;
+  --om-text-title3-tracking: -0.015em;
+  --om-text-headline-size: 15px;
+  --om-text-headline-weight: 600;
+  --om-text-headline-line-height: 1.35;
+  --om-text-headline-tracking: -0.01em;
+  --om-text-body-size: 14px;
+  --om-text-body-weight: 400;
+  --om-text-body-line-height: 1.55;
+  --om-text-body-tracking: 0;
+  --om-text-callout-size: 13px;
+  --om-text-callout-weight: 400;
+  --om-text-callout-line-height: 1.5;
+  --om-text-callout-tracking: 0;
+  --om-text-subhead-size: 12.5px;
+  --om-text-subhead-weight: 500;
+  --om-text-subhead-line-height: 1.4;
+  --om-text-subhead-tracking: 0;
+  --om-text-caption-size: 12px;
+  --om-text-caption-weight: 400;
+  --om-text-caption-line-height: 1.35;
+  --om-text-caption-tracking: 0;
+  --om-text-micro-size: 11px;
+  --om-text-micro-weight: 500;
+  --om-text-micro-line-height: 1.3;
+  --om-text-micro-tracking: 0.01em;
+  --om-text-metric-size: 30px;
+  --om-text-metric-weight: 650;
+  --om-text-metric-line-height: 1.1;
+  --om-text-metric-tracking: -0.02em;
+  --om-text-mono-size: 12.5px;
+  --om-text-mono-weight: 400;
+  --om-text-mono-line-height: 1.45;
+  --om-text-mono-tracking: 0;
+
+  /* ---- spacing (4 px base) ---- */
+  --om-space-0: 0px;
+  --om-space-1: 2px;
+  --om-space-2: 4px;
+  --om-space-3: 8px;
+  --om-space-4: 12px;
+  --om-space-5: 16px;
+  --om-space-6: 20px;
+  --om-space-7: 24px;
+  --om-space-8: 32px;
+  --om-space-9: 40px;
+  --om-space-10: 48px;
+  --om-space-11: 64px;
+
+  /* ---- radius ---- */
+  --om-radius-xs: 6px;
+  --om-radius-sm: 10px;
+  --om-radius-md: 14px;
+  --om-radius-lg: 18px;
+  --om-radius-pill: 999px;
+
+  /* ---- sizing.controls / touch / focus / navigation ---- */
+  --om-control-compact: 32px;
+  --om-control-tool: 36px;
+  --om-control-field: 42px;
+  --om-control-button-min: 72px;
+  --om-segmented-h: 32px;
+  --om-switch-w: 44px;
+  --om-switch-h: 26px;
+  --om-switch-thumb: 20px;
+  --om-touch-min: 44px;
+  --om-row-min: 52px;
+  --om-tabbar-item-h: 56px;
+  --om-focus-width: 2px;
+  --om-focus-offset: 2px;
+  --om-focus-halo: 4px;
+  --om-nav-height: 60px;
+  --om-status-pill-h: 24px;
+  --om-notice-radius: 12px;
+  --om-dialog-radius: 12px;
+  --om-dialog-max-w: 480px;
+  --om-content-max-w: 1280px;
+  --om-icon-chip: 40px;
+
+  /* ---- motion ---- */
+  --om-motion-instant: 70ms;
+  --om-motion-fast: 140ms;
+  --om-motion-base: 210ms;
+  --om-motion-slow: 290ms;
+  --om-ease-fast: cubic-bezier(0.2, 0.8, 0.2, 1);
+  --om-ease-base: cubic-bezier(0.22, 0.8, 0.28, 1);
+  --om-ease-slow: cubic-bezier(0.22, 1, 0.36, 1);
+
+  /* ---- stacking order (feature CSS must use these, never raw z-index) ---- */
+  --om-z-base: 0;
+  --om-z-sticky: 10;
+  --om-z-nav: 30;
+  --om-z-overlay: 50;
+  --om-z-dialog: 70;
+  --om-z-stepup: 90;
+  --om-z-toast: 110;
+  --om-z-skip: 120;
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --om-surface-canvas: #0F0F10;
+  --om-surface-card: #18181A;
+  --om-surface-elevated: #202023;
+  --om-surface-subtle: #242428;
+  --om-surface-hover: #202024;
+  --om-surface-inverse: #F2F0EA;
+  --om-ink-inverse: #141413;
+  --om-ink-primary: #F4F3EF;
+  --om-ink-secondary: #A3A29D;
+  --om-ink-tertiary: #8C8B86;
+  --om-ink-disabled: #5C5B57;
+  --om-border-subtle: rgba(255,255,255,.08);
+  --om-border-strong: rgba(255,255,255,.16);
+  --om-scrim: rgba(0,0,0,.56);
+  --om-skeleton-base: #232327;
+  --om-skeleton-highlight: #2C2C31;
+  --om-accent: #4DA3FF;
+  --om-accent-hover: #74B8FF;
+  --om-accent-soft: rgba(77,163,255,.14);
+  --om-focus-ring: rgba(77,163,255,.30);
+  --om-data-download: #4DA3FF;
+  --om-data-upload: #44D082;
+  --om-data-neutral: #8A99AD;
+  --om-status-ok: #44D082;
+  --om-status-ok-dot: #34C759;
+  --om-status-ok-soft: #132A1F;
+  --om-status-warn: #F5B041;
+  --om-status-warn-soft: #2B2214;
+  --om-status-danger: #FF6961;
+  --om-status-danger-soft: #2E1A1B;
+  --om-status-info: #4DA3FF;
+  --om-status-info-soft: #14263B;
+  --om-glass-nav-bg: rgba(26,26,29,.76);
+  --om-glass-nav-blur: 20px;
+  --om-glass-nav-saturate: 160%;
+  --om-glass-float-bg: rgba(32,32,36,.88);
+  --om-glass-float-blur: 24px;
+  --om-glass-edge-bg: rgba(255,255,255,.11);
+  --om-glass-edge-inset: 1px;
+  --om-shadow-card: 0 1px 2px rgba(0,0,0,.36), 0 8px 24px rgba(0,0,0,.22);
+  --om-shadow-float: 0 16px 48px rgba(0,0,0,.54), 0 2px 10px rgba(0,0,0,.30);
+  --om-shadow-hover: 0 12px 32px rgba(0,0,0,.44);
+}
+
+@media (max-width: 599px) {
+  :root {
+    --om-text-display-size: 32px;
+    --om-text-title1-size: 26px;
+    --om-text-title2-size: 22px;
+    --om-text-title3-size: 19px;
+    --om-text-headline-size: 17px;
+    --om-text-body-size: 16px;
+    --om-text-callout-size: 14px;
+    --om-text-subhead-size: 13px;
+    --om-text-caption-size: 12px;
+    --om-text-micro-size: 11px;
+    --om-text-metric-size: 28px;
+    --om-text-mono-size: 13px;
+    --om-control-field: 48-52px;
+    --om-segmented-h: 38px;
+  }
+}
+
+/* Glass falls back to solid surfaces when blur is unsupported or transparency is reduced. */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root, :root[data-theme="dark"] {
+    --om-glass-nav-bg: var(--om-surface-card);
+    --om-glass-float-bg: var(--om-surface-card);
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root, :root[data-theme="dark"] {
+    --om-glass-nav-bg: var(--om-surface-card);
+    --om-glass-float-bg: var(--om-surface-elevated);
+  }
+}
+:root[data-reduced-transparency="true"] {
+  --om-glass-nav-bg: var(--om-surface-card);
+  --om-glass-float-bg: var(--om-surface-elevated);
+}

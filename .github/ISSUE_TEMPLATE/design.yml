@@ -1,0 +1,64 @@
+name: Design / ADR proposal
+description: Propose a change to architecture, trust model, wire contract, deployment, or UX direction.
+title: "[Design] "
+labels:
+  - design
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Use this for changes that affect security, trust anchors, signed documents, API/wire contracts, deployment topology, data model, or the visual/interaction direction. Small implementation details should use the feature template instead.
+  - type: input
+    id: design-refs
+    attributes:
+      label: Affected design sections / ADRs
+      description: e.g. 02 §4.6, 04 §3.3, ADR-0011.
+      placeholder: "docs/design/.. §.. / ADR-...."
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context and problem
+      description: Current behavior or design gap, constraints, threat/operational drivers, and what happens if nothing changes.
+    validations:
+      required: true
+  - type: textarea
+    id: decision
+    attributes:
+      label: Proposed decision
+      description: State the concrete rule or design change. Include exact formats, prefixes, states, defaults, and boundaries where applicable.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives and tradeoffs
+      description: Options considered, why they were rejected, and migration/compatibility impact.
+    validations:
+      required: true
+  - type: textarea
+    id: security
+    attributes:
+      label: Security and trust impact
+      description: Trust boundaries, keys, freshness, fail-closed behavior, downgrade/tombstone rules, disclosure or release impact.
+    validations:
+      required: true
+  - type: textarea
+    id: impact
+    attributes:
+      label: Contract, test, docs, and rollout impact
+      description: Vectors/contracts to add, client platforms affected, bilingual docs/ADR mirror, roadmap milestone, performance budgets, rollback.
+    validations:
+      required: true
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I read the relevant design sections and recent review decisions (docs/reviews/).
+          required: true
+        - label: I identified whether this requires a new ADR, a design amendment, or only contract/vector updates.
+          required: true
+        - label: I described fail-closed behavior and any client-honesty or no-trust-anyway implications.
+          required: true

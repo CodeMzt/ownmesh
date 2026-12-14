@@ -1,0 +1,16 @@
+#!/bin/sh
+# One-shot database migration entrypoint (exits non-zero on failure).
+set -eu
+CONFIG=/etc/ownmesh/control.toml
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --config) CONFIG="$2"; shift 2 ;;
+    --config=*) CONFIG="${1#--config=}"; shift ;;
+    *) echo "ownmesh-migrate: unsupported argument: $1" >&2; exit 2 ;;
+  esac
+done
+if [ ! -f /app/app/app.py ]; then
+  echo "ownmesh-migrate: control-plane app not found under /app/app" >&2
+  exit 70
+fi
+exec python -m app.cli --config "$CONFIG" db upgrade

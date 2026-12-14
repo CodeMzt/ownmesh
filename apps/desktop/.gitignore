@@ -1,0 +1,4 @@
+target/
+*.log
+third_party/novnc/tools/.tmp*/
+

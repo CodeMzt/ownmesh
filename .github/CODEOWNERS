@@ -1,0 +1,44 @@
+# OwnMesh CODEOWNERS
+# Launch bootstrap: one maintainer (@CodeMzt) owns review as described in
+# docs/design/13-open-source-governance.md §2-§3. Additional area owners and the
+# two-approval rule apply as maintainers join (see 13 §3).
+# Patterns follow the ownership table in 13 §2: release-sensitive paths, deployment
+# and trust code, protocol contracts and remote engine, clients, guards, and docs.
+
+*                                   @CodeMzt
+
+# Release, CI, security metadata, version and changelog (release managers)
+/.github/workflows/                 @CodeMzt
+/.github/                           @CodeMzt
+/tools/                             @CodeMzt
+/security/                          @CodeMzt
+/VERSION                            @CodeMzt
+/CHANGELOG.md                       @CodeMzt
+/SECURITY.md                        @CodeMzt
+/THIRD_PARTY_NOTICES.md             @CodeMzt
+/REUSE.toml                         @CodeMzt
+
+# Deployment and control/host trust code (control owners + security officer)
+/deploy/                            @CodeMzt
+/services/control-plane/            @CodeMzt
+/services/host-agent/               @CodeMzt
+/services/egress-proxy/             @CodeMzt
+/services/egress-ctl/               @CodeMzt
+
+# Protocol contracts, shared Go engine, and guards (protocol/security owners)
+/contracts/                         @CodeMzt
+/packages/remote-go/                @CodeMzt
+/packages/policy/                   @CodeMzt
+/packages/guards/                   @CodeMzt
+
+# Client platforms
+/apps/web/                          @CodeMzt
+/apps/desktop/                      @CodeMzt
+/apps/harmony/                      @CodeMzt
+/apps/android/                      @CodeMzt
+
+# Documentation, design set, ADRs, reviews, translations
+/docs/                              @CodeMzt
+/design/                            @CodeMzt
+/README.md                          @CodeMzt
+/README.zh-CN.md                    @CodeMzt

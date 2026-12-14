@@ -1,0 +1,64 @@
+name: Feature request
+description: Propose a user-visible capability or improvement for OwnMesh.
+title: "[Feature] "
+labels:
+  - enhancement
+body:
+  - type: markdown
+    attributes:
+      value: |
+        OwnMesh is design-led and scope-disciplined. Feature proposals should connect to `docs/design/00-product-scope.md` and existing ADRs; large or trust-affecting ideas may need a design issue and an ADR first.
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - control plane / API
+        - web console / desktop
+        - mobile (Android / HarmonyOS)
+        - networking / egress / subscriptions
+        - remote desktop / files
+        - traffic / usage
+        - security / trust / bootstrap
+        - deployment / meshctl
+        - contracts / docs / tooling
+        - guards
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: Problem or need
+      description: What user problem does this solve? Who is it for, and what happens today?
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: Describe the behavior, scope boundaries, and what stays out of scope.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives considered
+      description: Other approaches, including doing nothing or using an external tool.
+    validations:
+      required: false
+  - type: textarea
+    id: design-impact
+    attributes:
+      label: Design / contract / security impact
+      description: Affected design sections, ADRs, contracts (bootstrap, protocol, config, tokens, i18n), release or performance budgets. Does it change trust, Fresh auth, data at rest, or exposure?
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I checked the design documents and existing issues for related or rejected proposals.
+          required: true
+        - label: This request does not rely on billing, per-app split tunneling, HTTP/3, or other out-of-scope 1.x behavior described in the design set.
+          required: true

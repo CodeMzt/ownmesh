@@ -1,0 +1,92 @@
+/* One-time bundle panel (used by Devices and Onboarding). */
+
+.om-bundle__section {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-3);
+  min-width: 0;
+}
+
+.om-bundle__section-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--om-space-3);
+}
+
+.om-bundle__label {
+  font-size: var(--om-text-subhead-size);
+  font-weight: 600;
+  color: var(--om-ink-secondary);
+}
+
+.om-bundle__actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--om-space-3);
+}
+
+.om-bundle__hint {
+  font-size: var(--om-text-caption-size);
+  line-height: 1.55;
+  color: var(--om-ink-tertiary);
+}
+
+.om-bundle__hint--strong {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--om-ink-secondary);
+}
+
+.om-bundle__hint--strong svg {
+  flex: none;
+}
+
+.om-bundle__qr {
+  display: flex;
+  align-items: center;
+  gap: var(--om-space-5);
+  padding: var(--om-space-4);
+  border-radius: var(--om-radius-md);
+  background: var(--om-surface-subtle);
+  border: 1px solid var(--om-border-subtle);
+}
+
+.om-bundle__qr .om-qr {
+  width: 176px;
+  flex: none;
+  margin: 0;
+}
+
+.om-bundle__qr-text {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-2);
+  min-width: 0;
+}
+
+.om-bundle__qr-title {
+  font-size: var(--om-text-callout-size);
+  font-weight: 600;
+  color: var(--om-ink-primary);
+}
+
+.om-code--fingerprint {
+  letter-spacing: 0.06em;
+  font-weight: 500;
+}
+
+@media (max-width: 599px) {
+  .om-bundle__qr {
+    flex-direction: column;
+    align-items: stretch;
+  }
+
+  .om-bundle__qr .om-qr {
+    width: 200px;
+    max-width: 100%;
+    align-self: center;
+  }
+}

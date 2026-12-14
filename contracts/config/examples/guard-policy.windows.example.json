@@ -1,0 +1,19 @@
+{
+  "allow_loopback": true,
+  "device": "workstation-1",
+  "interfaces": [
+    "01234567-89ab-cdef-0123-456789abcdef"
+  ],
+  "mode": "block-except-allowed",
+  "platform": "windows",
+  "recovery_key": "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd",
+  "rescue": {
+    "ip": "100.64.0.10",
+    "port": 443,
+    "subject": "C:\\Program Files\\OwnMesh\\client.exe"
+  },
+  "subjects": [
+    "C:\\Program Files\\OwnMesh\\client.exe"
+  ],
+  "version": 1
+}

@@ -1,0 +1,219 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+package test.ownmesh.app.nativebridge
+
+import android.os.ParcelFileDescriptor
+import dev.ownmesh.remote.FrameListener
+import dev.ownmesh.remote.OwnMeshSession
+import dev.ownmesh.remote.SessionOpenResult
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
+import test.ownmesh.app.data.api.ApiJson
+import test.ownmesh.app.data.api.str
+import java.io.Closeable
+
+/**
+ * Android boundary to the shared Go remote engine (packages/remote-go, ADR-0006, 09 §6.1).
+ *
+ * Layering: Kotlin facade -> JNI shim (dev.ownmesh.remote.NativeEngine, ownmesh_jni.c) ->
+ * C ABI v1 (include/ownmesh.h) -> Go engine. The JNI library `libmeshremote.so` and the
+ * Android platform adapter registering remote ops are NOT built/wired in this snapshot, so
+ * [JniRemoteEngine] reports `native_unavailable` and the UI shows honest not-connected states.
+ *
+ * Implemented Go ops today: ping, version, fd.hash, notify. Remote desktop/files/clipboard ops
+ * listed in [RemoteProtocol] are the Android-side envelopes agreed with the C ABI shape; they
+ * must be matched by the platform adapter in packages/remote-go before the UI can enable them.
+ */
+sealed interface RemoteCallResult {
+    data class Ok(val result: JsonObject, val raw: String) : RemoteCallResult
+    data class Error(val code: String, val errorKey: String, val raw: String? = null) : RemoteCallResult
+}
+
+sealed interface RemoteOpenResult {
+    data class Opened(val session: RemoteSessionHandle) : RemoteOpenResult
+    data class Failed(val code: String, val errorKey: String) : RemoteOpenResult
+}
+
+interface RemoteSessionHandle : Closeable {
+    val sessionId: Long
+    fun call(requestJson: String): RemoteCallResult
+    /**
+     * Borrow a caller fd for one call: detach -> engine call (engine duplicates internally) ->
+     * close detached original in finally. The PFD must not be closed after detachFd().
+     */
+    fun callWithFd(pfd: ParcelFileDescriptor, requestJson: String): RemoteCallResult
+    fun setEventListener(listener: ((Long, String) -> Unit)?): RemoteCallResult
+    override fun close()
+}
+
+interface RemoteEngine {
+    val id: String
+    fun isAvailable(): Boolean
+    fun version(): String?
+    fun open(requestJson: String): RemoteOpenResult
+}
+
+/** Production JNI engine. Unavailable until libmeshremote.so is packaged with the app. */
+class JniRemoteEngine : RemoteEngine {
+    override val id: String = "jni"
+    override fun isAvailable(): Boolean = dev.ownmesh.remote.NativeEngine.ensureLoaded()
+    override fun version(): String? = OwnMeshSession.version()
+
+    override fun open(requestJson: String): RemoteOpenResult {
+        if (requestJson.toByteArray(Charsets.UTF_8).size > RemoteProtocol.MAX_REQUEST_JSON) {
+            return RemoteOpenResult.Failed("request_too_large", RemoteProtocol.errorKey("request_too_large"))
+        }
+        return when (val result = OwnMeshSession.open(requestJson)) {
+            is SessionOpenResult.Opened -> RemoteOpenResult.Opened(JniSessionHandle(result.session))
+            is SessionOpenResult.Failed -> RemoteOpenResult.Failed(result.code, RemoteProtocol.errorKey(result.code))
+        }
+    }
+
+    private class JniSessionHandle(private val session: OwnMeshSession) : RemoteSessionHandle {
+        override val sessionId: Long get() = session.handle
+
+        override fun call(requestJson: String): RemoteCallResult = RemoteProtocol.parse(session.call(requestJson))
+
+        override fun callWithFd(pfd: ParcelFileDescriptor, requestJson: String): RemoteCallResult =
+            try {
+                session.withBorrowedFd(pfd, requestJson) { raw -> RemoteProtocol.parse(raw) }
+            } catch (t: Throwable) {
+                RemoteCallResult.Error("native_unavailable", RemoteProtocol.errorKey("native_unavailable"))
+            }
+
+        override fun setEventListener(listener: ((Long, String) -> Unit)?): RemoteCallResult {
+            val result = if (listener == null) {
+                session.setListener(null)
+            } else {
+                session.setListener(FrameListener { id, json -> listener(id, json) })
+            }
+            return RemoteProtocol.parse(result)
+        }
+
+        override fun close() = session.close()
+    }
+}
+
+/** Always-unavailable engine used for previews/tests where no native library exists. */
+object UnavailableRemoteEngine : RemoteEngine {
+    override val id: String = "unavailable"
+    override fun isAvailable(): Boolean = false
+    override fun version(): String? = null
+    override fun open(requestJson: String): RemoteOpenResult =
+        RemoteOpenResult.Failed("native_unavailable", RemoteProtocol.errorKey("native_unavailable"))
+}
+
+/**
+ * Scripted engine for JVM tests and Compose previews only — never wired in production.
+ * It can return canned result envelopes to exercise UI error/state handling without a kernel.
+ */
+class FakeRemoteEngine(
+    private val openResponse: (String) -> RemoteCallResult = { RemoteCallResult.Ok(buildJsonObject { put("ok", true) }, "{\"ok\":true,\"v\":1}") },
+    private val callResponse: (String) -> RemoteCallResult = { request ->
+        if (request.contains("\"op\":\"ping\"")) {
+            RemoteCallResult.Ok(buildJsonObject { put("pong", true) }, "{\"code\":\"\",\"ok\":true,\"result\":{\"pong\":true},\"v\":1}")
+        } else {
+            RemoteCallResult.Error("op_not_registered", RemoteProtocol.errorKey("op_not_registered"))
+        }
+    },
+) : RemoteEngine {
+    override val id: String = "fake"
+    override fun isAvailable(): Boolean = true
+    override fun version(): String = "fake-remote/0"
+
+    override fun open(requestJson: String): RemoteOpenResult {
+        val session = object : RemoteSessionHandle {
+            override val sessionId: Long = 7L
+            var closed = false
+            override fun call(requestJson: String): RemoteCallResult = callResponse(requestJson)
+            override fun callWithFd(pfd: ParcelFileDescriptor, requestJson: String): RemoteCallResult {
+                // Mirrors the ownership contract: detach, call, close detached fd in finally.
+                val fd = pfd.detachFd()
+                return try {
+                    callResponse(requestJson)
+                } finally {
+                    runCatching { ParcelFileDescriptor.adoptFd(fd).close() }
+                }
+            }
+            override fun setEventListener(listener: ((Long, String) -> Unit)?): RemoteCallResult =
+                RemoteCallResult.Ok(buildJsonObject { put("callback", listener != null) }, "{\"ok\":true,\"v\":1}")
+            override fun close() { closed = true }
+        }
+        return RemoteOpenResult.Opened(session)
+    }
+}
+
+object RemoteProtocol {
+    const val ABI_VERSION = 1
+    const val MAX_REQUEST_JSON = 65536
+    const val MAX_SESSIONS = 4
+
+    // Built-in ops implemented by packages/remote-go/internal/transport today.
+    const val OP_PING = "ping"
+    const val OP_VERSION = "version"
+    const val OP_FD_HASH = "fd.hash"
+    const val OP_NOTIFY = "notify"
+
+    // Android-side op envelopes expected from the platform adapter (NOT yet registered in
+    // packages/remote-go). The UI must keep them disabled while the engine reports
+    // native_unavailable / op_not_registered.
+    const val OP_SSH_OPEN = "ssh.open"
+    const val OP_RFB_OPEN = "rfb.open"
+    const val OP_RFB_POINTER = "rfb.pointer"
+    const val OP_RFB_KEY = "rfb.key"
+    const val OP_RFB_CLIPBOARD_SEND = "rfb.clipboard.send"
+    const val OP_RFB_CLIPBOARD_FETCH = "rfb.clipboard.fetch"
+    const val OP_RFB_QUALITY = "rfb.quality"
+    const val OP_RFB_DISPLAY = "rfb.display"
+    const val OP_FILES_LIST = "files.list"
+    const val OP_FILES_UPLOAD_BEGIN = "files.upload.begin"
+    const val OP_FILES_UPLOAD_WRITE = "files.upload.write"
+    const val OP_FILES_UPLOAD_COMMIT = "files.upload.commit"
+    const val OP_FILES_DOWNLOAD_BEGIN = "files.download.begin"
+    const val OP_FILES_PAUSE = "files.pause"
+    const val OP_FILES_RESUME = "files.resume"
+    const val OP_FILES_CANCEL = "files.cancel"
+    const val OP_FILES_STATUS = "files.status"
+    const val OP_FILES_RESELECT = "files.reselect"
+
+    fun request(op: String, params: JsonObject = buildJsonObject { }): String = buildJsonObject {
+        put("v", ABI_VERSION)
+        put("op", op)
+        put("params", params)
+    }.toString()
+
+    fun parse(raw: String?): RemoteCallResult {
+        if (raw.isNullOrBlank()) return RemoteCallResult.Error("invalid_response", errorKey("invalid_response"))
+        val obj = try {
+            ApiJson.json.parseToJsonElement(raw) as? JsonObject
+        } catch (e: Exception) {
+            null
+        } ?: return RemoteCallResult.Error("invalid_response", errorKey("invalid_response"))
+        val okPrimitive = obj["ok"] as? JsonPrimitive
+        val ok = okPrimitive?.content == "true"
+        val code = obj.str("code").orEmpty()
+        if (ok) {
+            val result = obj["result"] as? JsonObject ?: buildJsonObject { }
+            return RemoteCallResult.Ok(result, raw)
+        }
+        val resolved = code.ifBlank { "internal_error" }
+        return RemoteCallResult.Error(resolved, errorKey(resolved), raw)
+    }
+
+    /** Stable codes -> i18n logical keys (never engine prose). */
+    fun errorKey(code: String): String = when (code) {
+        "native_unavailable" -> "errors.remoteNativeUnavailable"
+        "password_required" -> "remote.error.passwordRequired"
+        "vnc_auth_failed", "auth_failed" -> "remote.error.vncAuthFailed"
+        "policy_denied", "permission_denied" -> "remote.error.policyDenied"
+        "lease_expired" -> "remote.error.leaseExpired"
+        "unsupported_pixel_format" -> "remote.error.unsupportedPixelFormat"
+        "unsupported_encoding" -> "remote.error.unsupportedEncoding"
+        "op_not_registered", "unsupported" -> "errors.remoteNativeUnavailable"
+        "invalid_handle", "handle_stale", "engine_destroyed" -> "remote.error.sessionEnded"
+        "request_too_large", "invalid_request" -> "errors.generic"
+        "fd_unavailable" -> "files.error.fdUnavailable"
+        else -> "errors.generic"
+    }
+}

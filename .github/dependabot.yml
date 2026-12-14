@@ -1,0 +1,36 @@
+version: 2
+updates:
+  # GitHub Actions used by workflows (pinned commits are updated by Dependabot PRs).
+  - package-ecosystem: github-actions
+    directory: /
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - ci
+
+  # M0 contract tooling (cryptography, jsonschema, PyYAML).
+  - package-ecosystem: pip
+    directory: /tools
+    schedule:
+      interval: weekly
+    open-pull-requests-limit: 5
+    labels:
+      - dependencies
+      - contracts
+
+  # Further ecosystems are enabled when their source trees land (do not add
+  # directories that do not exist yet):
+  # - package-ecosystem: npm
+  #   directory: /apps/web
+  # - package-ecosystem: cargo
+  #   directory: /apps/desktop
+  # - package-ecosystem: gomod
+  #   directory: /packages/remote-go
+  # - package-ecosystem: gomod
+  #   directory: /services/host-agent
+  # - package-ecosystem: gradle
+  #   directory: /apps/android
+  # - package-ecosystem: docker
+  #   directory: /deploy/images

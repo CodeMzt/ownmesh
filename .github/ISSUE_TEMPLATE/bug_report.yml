@@ -1,0 +1,82 @@
+name: Bug report
+description: Report a reproducible defect in OwnMesh contracts, tooling, docs, or (when present) product code.
+title: "[Bug] "
+labels:
+  - bug
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for reporting a bug. **Do not report security vulnerabilities here**; use the private process in SECURITY.md (`security/disclosure.md`).
+        Redact tokens, passwords, subscription URLs, bootstrap headers/IDs, private keys, and operator data from all logs and screenshots.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      options:
+        - contracts (bootstrap / protocol / config / design / i18n)
+        - docs / translations
+        - tools / CI
+        - control plane
+        - web / desktop
+        - mobile (Android / HarmonyOS)
+        - host agent / remote engine
+        - egress / deployment
+        - guards
+        - other / not sure
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Version or commit
+      description: Output of `VERSION`, annotated tag, or commit SHA.
+      placeholder: "1.0.0 or commit SHA"
+    validations:
+      required: true
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened?
+      description: A clear and concise description of the defect and its user impact.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Minimal reproducible sequence. Include expected and actual behavior.
+      placeholder: |
+        1.
+        2.
+        3.
+        Expected:
+        Actual:
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: OS/version, browser or device, deployment profile (single-host/split/development), and relevant tool versions.
+    validations:
+      required: false
+  - type: textarea
+    id: logs
+    attributes:
+      label: Redacted logs or diagnostics
+      description: Paste only redacted output (remove tokens, cookies, bootstrap IDs, bundle JSON, locator links, subscription URLs, and personal data).
+      render: text
+    validations:
+      required: false
+  - type: checkboxes
+    id: checklist
+    attributes:
+      label: Checklist
+      options:
+        - label: I searched existing issues and did not find a duplicate.
+          required: true
+        - label: I removed secrets, tokens, and personal data from this report.
+          required: true
+        - label: This is not a security vulnerability (those follow SECURITY.md).
+          required: true

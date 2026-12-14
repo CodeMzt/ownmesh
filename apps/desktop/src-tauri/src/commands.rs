@@ -1,0 +1,450 @@
+//! Tauri command surface (08 搂9.3). Every command is a thin, non-blocking wrapper over
+//! [`AppCore`]; all validation, trust verification and HTTP/SSH/RFB work happens in Rust.
+//! Command arguments use snake_case (`rename_all = "snake_case"`).
+//!
+//! The WebView receives plain serializable results or a structured [`CommandError`]
+//! (`code`, `message`, `retryable`, optional `details`). No command accepts a URL to fetch
+//! (except locator->portal bootstrap lookup, which is bound to the locator's portal origin
+//! and fixed path), a file path to read/write, or an SSH command.
+
+use std::sync::Arc;
+
+use serde_json::{json, Value as JsonValue};
+use tauri::{Emitter, State};
+use zeroize::Zeroizing;
+
+use crate::core::{
+    ApiRequest, AppCore, BundleApplyOutcome, BundleSummary, ForgetPasswordOutcome, HostPolicyView,
+    InstanceView, InventoryView, JournalCleanupView, JournalResumeView, JournalScanView,
+    LogoutOutcome, PrepareOutcome, RootView, SessionSummaryView, TrustResetOutcome,
+    TrustStatusView,
+};
+use crate::error::CommandError;
+use crate::http::ApiOutcome;
+use crate::remote::{ConnectOutcome, DisconnectOutcome, QualityOutcome, StartRfbOutcome};
+
+pub struct AppState {
+    pub core: Arc<AppCore>,
+}
+
+fn core_of(state: &State<'_, AppState>) -> Arc<AppCore> {
+    state.core.clone()
+}
+
+// ---------------------------------------------------------------------------------------
+// Instance / session / trust status
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn instance_current(state: State<'_, AppState>) -> InstanceView {
+    state.core.instance_current()
+}
+
+#[tauri::command]
+pub fn session_state(state: State<'_, AppState>) -> SessionSummaryView {
+    state.core.session_state()
+}
+
+#[tauri::command]
+pub fn trust_status(state: State<'_, AppState>) -> TrustStatusView {
+    state.core.trust_status()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn trust_reset(state: State<'_, AppState>, confirm: bool) -> Result<TrustResetOutcome, CommandError> {
+    let core = core_of(&state);
+    core.trust_reset(confirm).await
+}
+
+// ---------------------------------------------------------------------------------------
+// Bootstrap bundle
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn bootstrap_inspect(
+    state: State<'_, AppState>,
+    bundle_json: String,
+    locator: Option<String>,
+) -> Result<BundleSummary, CommandError> {
+    state.core.bundle_inspect(&bundle_json, locator.as_deref())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn bootstrap_parse_locator(
+    state: State<'_, AppState>,
+    locator: String,
+) -> Result<JsonValue, CommandError> {
+    state.core.bootstrap_parse_locator(&locator)
+}
+
+/// Non-consuming locator lookup (`GET <s>/api/v1/bootstrap/<b>`) after explicit user action.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn bootstrap_lookup(
+    state: State<'_, AppState>,
+    locator: String,
+) -> Result<BundleSummary, CommandError> {
+    let core = core_of(&state);
+    core.bootstrap_lookup(&locator).await
+}
+
+/// Trust-seed step of bundle.apply (partial: no `/sub` consumption or network profile).
+#[tauri::command(rename_all = "snake_case")]
+pub async fn bundle_apply_trust(
+    state: State<'_, AppState>,
+    bundle_json: String,
+    confirm: bool,
+    locator: Option<String>,
+    replace_existing: Option<bool>,
+) -> Result<BundleApplyOutcome, CommandError> {
+    let core = core_of(&state);
+    core.bundle_apply_trust(
+        &bundle_json,
+        confirm,
+        locator.as_deref(),
+        replace_existing.unwrap_or(false),
+    )
+    .await
+}
+
+// ---------------------------------------------------------------------------------------
+// Inventory
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn inventory_fetch_verified(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<InventoryView, CommandError> {
+    let core = core_of(&state);
+    match core.inventory_fetch_verified().await {
+        Ok(view) => Ok(view),
+        Err(err) => {
+            // A 401 during the signed-inventory fetch clears the Rust session; tell the UI.
+            if err.code == "SESSION_INVALID" {
+                let _ = app.emit("auth-state-expired", json!({ "reason": "session_invalid" }));
+            }
+            Err(err)
+        }
+    }
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn inventory_verify(
+    state: State<'_, AppState>,
+    envelope_json: String,
+) -> Result<InventoryView, CommandError> {
+    let core = core_of(&state);
+    core.inventory_verify(&envelope_json).await
+}
+
+// ---------------------------------------------------------------------------------------
+// Host policy (desktop in managed-host role)
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn host_policy_verify(
+    state: State<'_, AppState>,
+    envelope_json: String,
+    expected_nonce: String,
+) -> Result<HostPolicyView, CommandError> {
+    state.core.host_policy_verify(&envelope_json, &expected_nonce)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn host_policy_fetch_verified(
+    state: State<'_, AppState>,
+    nonce: String,
+) -> Result<HostPolicyView, CommandError> {
+    let core = core_of(&state);
+    core.host_policy_fetch_verified(&nonce).await
+}
+
+#[tauri::command]
+pub fn host_policy_status(state: State<'_, AppState>) -> JsonValue {
+    state.core.host_policy_status()
+}
+
+// ---------------------------------------------------------------------------------------
+// Admin session + allowlisted API proxy
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn auth_login(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+    code: Option<String>,
+) -> Result<ApiOutcome, CommandError> {
+    let core = core_of(&state);
+    let password = Zeroizing::new(password);
+    let outcome = core.auth_login(&password, code.as_deref()).await?;
+    if outcome.session_expired {
+        let _ = app.emit("auth-state-expired", json!({ "reason": "session_invalid" }));
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn auth_step_up(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    password: String,
+    code: Option<String>,
+) -> Result<ApiOutcome, CommandError> {
+    let core = core_of(&state);
+    let password = Zeroizing::new(password);
+    let outcome = core.auth_step_up(&password, code.as_deref()).await?;
+    if outcome.session_expired {
+        let _ = app.emit("auth-state-expired", json!({ "reason": "session_invalid" }));
+    }
+    Ok(outcome)
+}
+
+#[tauri::command]
+pub async fn auth_logout(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+) -> Result<LogoutOutcome, CommandError> {
+    let core = core_of(&state);
+    let outcome = core.auth_logout().await?;
+    let _ = app.emit("auth-state-changed", json!({ "authenticated": false }));
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn api_request(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: ApiRequest,
+) -> Result<ApiOutcome, CommandError> {
+    let core = core_of(&state);
+    let outcome = core.api_request(request).await?;
+    if outcome.session_expired {
+        let _ = app.emit("auth-state-expired", json!({ "reason": "session_invalid" }));
+    }
+    Ok(outcome)
+}
+
+// ---------------------------------------------------------------------------------------
+// Remote desktop
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remote_prepare(
+    state: State<'_, AppState>,
+    target_id: String,
+    mode: String,
+) -> Result<PrepareOutcome, CommandError> {
+    state.core.remote_prepare(&target_id, &mode)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_connect(
+    state: State<'_, AppState>,
+    target_id: String,
+    mode: String,
+) -> Result<ConnectOutcome, CommandError> {
+    let core = core_of(&state);
+    core.remote_connect(&target_id, &mode).await
+}
+
+/// Starts the loopback RFB bridge after Rust terminates VncAuth. The returned `ws_url`
+/// embeds the single-use 256-bit bridge token; it must be handed only to the bundled
+/// patched noVNC and never logged.
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_start_rfb(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<StartRfbOutcome, CommandError> {
+    let core = core_of(&state);
+    core.remote_start_rfb(&session_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_disconnect(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<DisconnectOutcome, CommandError> {
+    let core = core_of(&state);
+    let outcome = core.remote_disconnect(&session_id).await?;
+    let _ = app.emit(
+        "remote-session-ended",
+        json!({ "session_id": outcome.session_id, "reason": "client_disconnect" }),
+    );
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remote_quality(
+    state: State<'_, AppState>,
+    session_id: String,
+    preset: String,
+) -> Result<QualityOutcome, CommandError> {
+    state.core.remote_quality(&session_id, &preset)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remote_forget_password(
+    state: State<'_, AppState>,
+    target_id: String,
+) -> Result<ForgetPasswordOutcome, CommandError> {
+    state.core.remote_forget_password(&target_id)
+}
+
+// ---------------------------------------------------------------------------------------
+// Local roots + encrypted transfer journal (implemented with ownmesh-journal)
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_register_root(state: State<'_, AppState>, path: String) -> Result<RootView, CommandError> {
+    state.core.files_register_root(&path)
+}
+
+#[tauri::command]
+pub fn files_list_roots(state: State<'_, AppState>) -> Result<Vec<RootView>, CommandError> {
+    state.core.files_list_roots()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_remove_root(state: State<'_, AppState>, root_id: String) -> Result<JsonValue, CommandError> {
+    state.core.files_remove_root(&root_id)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_reselect_root(
+    state: State<'_, AppState>,
+    root_id: String,
+    new_path: String,
+) -> Result<RootView, CommandError> {
+    state.core.files_reselect_root(&root_id, &new_path)
+}
+
+#[tauri::command]
+pub fn journal_scan(state: State<'_, AppState>) -> Result<JournalScanView, CommandError> {
+    state.core.journal_scan()
+}
+
+#[tauri::command]
+pub fn journal_cleanup(state: State<'_, AppState>) -> Result<JournalCleanupView, CommandError> {
+    state.core.journal_cleanup()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn journal_validate_for_resume(
+    state: State<'_, AppState>,
+    journal_id: String,
+) -> Result<JournalResumeView, CommandError> {
+    state.core.journal_validate_for_resume(&journal_id)
+}
+
+// ---------------------------------------------------------------------------------------
+// Declared-but-unimplemented interfaces: always return a structured NOT_IMPLEMENTED error
+// (never a fake success). Transfer payload protocols, the host clipboard relay, the
+// password-ticket rotation flow and native pickers are tracked M3 work.
+// ---------------------------------------------------------------------------------------
+
+macro_rules! not_implemented_command {
+    ($name:ident, $feature:literal $(, $arg:ident : $ty:ty )* $(,)?) => {
+        #[tauri::command(rename_all = "snake_case")]
+        #[allow(unused_variables)]
+        pub fn $name($($arg: $ty),*) -> Result<JsonValue, CommandError> {
+            Err(CommandError::not_implemented($feature))
+        }
+    };
+}
+
+not_implemented_command!(files_connect, "files.connect", target_id: String);
+not_implemented_command!(files_list, "files.list", session_id: String, root_id: String, path: String);
+not_implemented_command!(files_enqueue, "files.enqueue", request: JsonValue);
+not_implemented_command!(files_control, "files.control", transfer_id: String, action: String);
+not_implemented_command!(files_manage, "files.manage", action: String, payload: Option<JsonValue>);
+not_implemented_command!(files_set_rate_limit, "files.set_rate_limit", transfer_id: String, preset: String);
+not_implemented_command!(files_pick_local_folder, "files.pick_local_folder");
+not_implemented_command!(files_disconnect, "files.disconnect", session_id: String);
+not_implemented_command!(remote_send_clipboard, "remote.send_clipboard", session_id: String, text: String);
+not_implemented_command!(remote_read_clipboard, "remote.read_clipboard", session_id: String);
+not_implemented_command!(remote_reset_password, "remote.reset_password", target_id: String);
+not_implemented_command!(remote_set_capture, "remote.set_capture", session_id: String, captured: bool);
+not_implemented_command!(updater_check, "updater.check");
+not_implemented_command!(network_status, "network.status");
+not_implemented_command!(network_refresh, "network.refresh");
+
+// ---------------------------------------------------------------------------------------
+// Preferences / diagnostics / version
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub fn app_version(state: State<'_, AppState>) -> JsonValue {
+    state.core.app_version()
+}
+
+#[tauri::command]
+pub fn prefs_get(state: State<'_, AppState>) -> JsonValue {
+    state.core.prefs_get()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn prefs_set(state: State<'_, AppState>, prefs: JsonValue) -> Result<JsonValue, CommandError> {
+    state.core.prefs_set(prefs)
+}
+
+/// Redacted diagnostics text/JSON for support and copy-diagnostics actions.
+#[tauri::command]
+pub fn diagnostics_summary(state: State<'_, AppState>) -> JsonValue {
+    state.core.diagnostics_summary()
+}
+
+pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Send + Sync + 'static {
+    tauri::generate_handler![
+        instance_current,
+        session_state,
+        trust_status,
+        trust_reset,
+        bootstrap_inspect,
+        bootstrap_parse_locator,
+        bootstrap_lookup,
+        bundle_apply_trust,
+        inventory_fetch_verified,
+        inventory_verify,
+        host_policy_verify,
+        host_policy_fetch_verified,
+        host_policy_status,
+        auth_login,
+        auth_step_up,
+        auth_logout,
+        api_request,
+        remote_prepare,
+        remote_connect,
+        remote_start_rfb,
+        remote_disconnect,
+        remote_quality,
+        remote_forget_password,
+        files_register_root,
+        files_list_roots,
+        files_remove_root,
+        files_reselect_root,
+        journal_scan,
+        journal_cleanup,
+        journal_validate_for_resume,
+        files_connect,
+        files_list,
+        files_enqueue,
+        files_control,
+        files_manage,
+        files_set_rate_limit,
+        files_pick_local_folder,
+        files_disconnect,
+        remote_send_clipboard,
+        remote_read_clipboard,
+        remote_reset_password,
+        remote_set_capture,
+        updater_check,
+        network_status,
+        network_refresh,
+        app_version,
+        prefs_get,
+        prefs_set,
+        diagnostics_summary,
+    ]
+}

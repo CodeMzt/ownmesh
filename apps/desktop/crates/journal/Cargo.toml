@@ -1,0 +1,16 @@
+[package]
+name = "ownmesh-journal"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "OwnMesh desktop encrypted transfer journal locators and local root registry."
+
+[dependencies]
+ownmesh-trust.workspace = true
+aes-gcm.workspace = true
+sha2.workspace = true
+base64.workspace = true
+getrandom.workspace = true
+zeroize.workspace = true
+thiserror.workspace = true

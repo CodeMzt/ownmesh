@@ -1,0 +1,77 @@
+# OwnMesh egress reference Compose snippet (NOT authoritative).
+#
+# The authoritative Compose files are rendered/owned by the deployment
+# workstream (deploy/compose/compose.yaml + the `egress` overlay). This snippet
+# documents the two-service split required by docs/design/10 §1.1/§4.5
+# (G3-04, G4-01) and must be kept in sync with the rendered deployment:
+#
+#   * two services from the same digest-pinned ownmesh/egress image,
+#   * host networking, no bridge networks, no published ports,
+#   * distinct numeric users: egress-proxy 10002:10002, egress-ctl 10003:10003,
+#     both with supplementary group ownmesh-egress (GID allocated at install),
+#   * egress-proxy: read-only rootfs, no tokens, no writable state volume; only
+#     /run/ownmesh/egress (to reach its provider-created proxy/ subdir) and
+#     /tmp tmpfs are writable; reads egress-tls/hy2 read-only,
+#   * egress-ctl: read-only rootfs, owns egress-state + egress-tls, receives
+#     service/metrics/join tokens read-only, creates auth.sock, gost-auth.sock
+#     and proxy-stats.sock in /run/ownmesh/egress (0750 10003:ownmesh-egress),
+#   * bootstrap (meshctl) must create BEFORE start:
+#       /run/ownmesh/egress            0750 10003:ownmesh-egress
+#       /run/ownmesh/egress/proxy      0750 10002:ownmesh-egress
+#       egress-tls volume              0750 10003:ownmesh-egress
+#       egress-state volume            0700 10003:10003
+#   * the host firewall plan (firewall/*.conf) for UID 10002/10003 is installed
+#     by meshctl bootstrap/upgrade.
+
+services:
+  egress-proxy:
+    image: "${OWNMESH_EGRESS_IMAGE:?digest-pinned ownmesh/egress image}"
+    user: "10002:10002"
+    group_add: ["${OWNMESH_EGRESS_GID:?ownmesh-egress gid allocated at install}"]
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    volumes:
+      - "${OWNMESH_STATE_ROOT}/config/egress-proxy.toml:/etc/ownmesh/egress-proxy.toml:ro"
+      - "${OWNMESH_STATE_ROOT}/egress-tls:/var/lib/ownmesh/egress-tls:ro"
+      - "/run/ownmesh/egress:/run/ownmesh/egress:rw"
+    command: ["/usr/local/bin/egress-proxy", "--config", "/etc/ownmesh/egress-proxy.toml"]
+    restart: unless-stopped
+    healthcheck:
+      # Process-local probe: control.sock presence + running children are checked
+      # by meshctl/doctor; no network listener is exposed for healthchecks.
+      test: ["CMD-SHELL", "test -S /run/ownmesh/egress/proxy/control.sock"]
+      interval: 10s
+      timeout: 3s
+      retries: 3
+      start_period: 10s
+
+  egress-ctl:
+    image: "${OWNMESH_EGRESS_IMAGE:?same digest-pinned ownmesh/egress image}"
+    user: "10003:10003"
+    group_add: ["${OWNMESH_EGRESS_GID}"]
+    network_mode: host
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    tmpfs:
+      - /tmp:mode=1777,size=16m
+    volumes:
+      - "${OWNMESH_STATE_ROOT}/config/egress-ctl.toml:/etc/ownmesh/egress-ctl.toml:ro"
+      - "/run/ownmesh/egress:/run/ownmesh/egress:rw"
+      - "egress-state:/var/lib/ownmesh/egress-state"
+      - "egress-tls:/var/lib/ownmesh/egress-tls"
+      - "${OWNMESH_STATE_ROOT}/secrets/egress.service_token:/run/secrets/egress.service_token:ro"
+      - "${OWNMESH_STATE_ROOT}/secrets/egress.metrics_token:/run/secrets/egress.metrics_token:ro"
+      - "${OWNMESH_STATE_ROOT}/secrets/egress.join_token:/run/secrets/egress.join_token:ro"
+    command: ["/usr/local/bin/egress-ctl", "--config", "/etc/ownmesh/egress-ctl.toml"]
+    restart: unless-stopped
+    depends_on:
+      - egress-proxy
+
+volumes:
+  egress-state:
+  egress-tls:

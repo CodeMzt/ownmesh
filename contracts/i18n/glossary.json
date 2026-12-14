@@ -1,0 +1,263 @@
+{
+  "schema": 1,
+  "source": "docs/design/05-brand-identity-and-voice.md §4 (authoritative glossary)",
+  "product": "OwnMesh",
+  "usage": "New user-facing strings MUST reuse these terms. `forbidden` lists misleading alternatives to avoid. en/zh-CN values are authoritative; `notes` records the design's usage guidance.",
+  "terms": [
+    {
+      "concept": "Brand",
+      "en": "OwnMesh",
+      "zh-CN": "OwnMesh",
+      "notes": "Never translate the brand; the Chinese descriptor 自有组网 is allowed only in about/marketing copy.",
+      "forbidden": []
+    },
+    {
+      "concept": "Overview",
+      "en": "Overview",
+      "zh-CN": "概览",
+      "notes": "Not 总览/首页 for the page name.",
+      "forbidden": [
+        "总览",
+        "首页"
+      ]
+    },
+    {
+      "concept": "Devices",
+      "en": "Devices",
+      "zh-CN": "设备",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Traffic",
+      "en": "Traffic",
+      "zh-CN": "流量",
+      "notes": "For the section; \"rate\" is 速率.",
+      "forbidden": []
+    },
+    {
+      "concept": "Security",
+      "en": "Security",
+      "zh-CN": "安全",
+      "notes": "Not 安全设置 in navigation; \"Security\" is the page title.",
+      "forbidden": [
+        "安全设置"
+      ]
+    },
+    {
+      "concept": "Remote desktop",
+      "en": "Remote desktop",
+      "zh-CN": "远程桌面",
+      "notes": "Verb: Connect / 连接.",
+      "forbidden": []
+    },
+    {
+      "concept": "Files",
+      "en": "Files",
+      "zh-CN": "文件",
+      "notes": "Page/action \"Files\".",
+      "forbidden": []
+    },
+    {
+      "concept": "Device key sign-in",
+      "en": "Sign in with this device / Device key",
+      "zh-CN": "设备密钥登录 / 用本机密钥登录",
+      "notes": "Never use passkey terminology.",
+      "forbidden": [
+        "通行密钥",
+        "passkey"
+      ]
+    },
+    {
+      "concept": "Trusted devices",
+      "en": "Trusted devices",
+      "zh-CN": "可信设备",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Sign in / Sign out",
+      "en": "Sign in / Sign out",
+      "zh-CN": "登录 / 退出登录",
+      "notes": "Button: Sign in / 登录.",
+      "forbidden": []
+    },
+    {
+      "concept": "Password",
+      "en": "Admin password",
+      "zh-CN": "管理密码",
+      "notes": "Avoid 管理员口令 unless quoting legacy docs.",
+      "forbidden": [
+        "管理员口令"
+      ]
+    },
+    {
+      "concept": "Two-step code",
+      "en": "Verification code",
+      "zh-CN": "验证码",
+      "notes": "Not 动态口令 in primary UI unless the context is TOTP setup.",
+      "forbidden": [
+        "动态口令"
+      ]
+    },
+    {
+      "concept": "Sessions",
+      "en": "Active sessions",
+      "zh-CN": "登录会话",
+      "notes": "\"Sign out this session\" / 下线此会话.",
+      "forbidden": []
+    },
+    {
+      "concept": "Egress",
+      "en": "Egress",
+      "zh-CN": "出口",
+      "notes": "Not legacy personal names or generic 代理节点 as product terms.",
+      "forbidden": [
+        "代理节点"
+      ]
+    },
+    {
+      "concept": "Egress node / Control node",
+      "en": "Egress node / Control node",
+      "zh-CN": "出口节点 / 控制节点",
+      "notes": "Configurable display names only.",
+      "forbidden": []
+    },
+    {
+      "concept": "Managed host",
+      "en": "Managed host",
+      "zh-CN": "受管主机",
+      "notes": "Capability comes from an active targets row, not from kind alone.",
+      "forbidden": []
+    },
+    {
+      "concept": "Proxy-only",
+      "en": "Proxy only",
+      "zh-CN": "仅代理",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Device status",
+      "en": "Online / Offline / Stale",
+      "zh-CN": "在线 / 离线 / 数据已过期",
+      "notes": "Stale also reads \"Not current\"; never call stale data offline.",
+      "forbidden": []
+    },
+    {
+      "concept": "Grant / Permission",
+      "en": "Permission",
+      "zh-CN": "权限",
+      "notes": "\"Save permissions\" / 保存权限.",
+      "forbidden": []
+    },
+    {
+      "concept": "Remote access",
+      "en": "Remote desktop",
+      "zh-CN": "远程桌面",
+      "notes": "view only / can control = 仅查看 / 可控制.",
+      "forbidden": []
+    },
+    {
+      "concept": "Clipboard sharing",
+      "en": "Clipboard sharing",
+      "zh-CN": "剪贴板共享",
+      "notes": "Only available with control permission.",
+      "forbidden": []
+    },
+    {
+      "concept": "File access",
+      "en": "File access",
+      "zh-CN": "文件权限",
+      "notes": "Read only / Read and write = 只读 / 读写.",
+      "forbidden": []
+    },
+    {
+      "concept": "Revoke",
+      "en": "Revoke",
+      "zh-CN": "撤销",
+      "notes": "Destructive result explained in the dialog.",
+      "forbidden": []
+    },
+    {
+      "concept": "Rename",
+      "en": "Rename",
+      "zh-CN": "改名",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Copy address",
+      "en": "Copy address",
+      "zh-CN": "复制地址",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Refresh",
+      "en": "Refresh",
+      "zh-CN": "刷新",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Retry",
+      "en": "Try again / Retry",
+      "zh-CN": "重试",
+      "notes": "Prefer \"Try again\" in prose; \"Retry\" on compact buttons.",
+      "forbidden": []
+    },
+    {
+      "concept": "Service status",
+      "en": "Service status",
+      "zh-CN": "服务状态",
+      "notes": "All systems normal = 服务正常.",
+      "forbidden": []
+    },
+    {
+      "concept": "Degraded",
+      "en": "Degraded",
+      "zh-CN": "服务受限",
+      "notes": "Not \"error\" unless the service is actually failing.",
+      "forbidden": []
+    },
+    {
+      "concept": "Rate",
+      "en": "Download / Upload",
+      "zh-CN": "下载 / 上传",
+      "notes": "Units: KB/s, MB/s.",
+      "forbidden": []
+    },
+    {
+      "concept": "Usage",
+      "en": "Usage",
+      "zh-CN": "用量",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Quota cycle",
+      "en": "Quota cycle",
+      "zh-CN": "配额周期",
+      "notes": "Do not use billing/plan-cycle terms (1.x has no billing); configurable label, never hard-coded dates.",
+      "forbidden": [
+        "Billing cycle",
+        "套餐周期"
+      ]
+    },
+    {
+      "concept": "Resume / Pause / Cancel",
+      "en": "Resume / Pause / Cancel",
+      "zh-CN": "继续 / 暂停 / 取消",
+      "notes": "",
+      "forbidden": []
+    },
+    {
+      "concept": "Unsigned build",
+      "en": "Unsigned build",
+      "zh-CN": "未签名版本",
+      "notes": "Shown in About/release info when applicable.",
+      "forbidden": []
+    }
+  ]
+}

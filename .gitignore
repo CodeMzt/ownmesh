@@ -1,0 +1,103 @@
+# Secrets and operator-local state (never commit)
+.env
+.env.*
+!.env.example
+*.local.json
+*.local.yaml
+*.local.yml
+*.local.toml
+*.key
+*.pem
+*.p12
+*.pfx
+*.jks
+*.keystore
+*.age
+secrets/
+local/
+generated/
+operator/
+bundles/
+backups/
+
+# Build outputs and dependency caches
+node_modules/
+dist/
+build/
+target/
+out/
+coverage/
+*.tsbuildinfo
+.vite/
+__pycache__/
+*.pyc
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.venv/
+venv/
+*.egg-info/
+.gradle/
+.kotlin/
+apps/harmony/.hvigor/
+apps/harmony/**/.cxx/
+apps/harmony/**/build/
+apps/harmony/**/oh_modules/
+apps/harmony/entry/libs/
+apps/android/**/build/
+apps/android/.idea/
+apps/android/local.properties
+*.apk
+*.aab
+*.hap
+*.app
+*.ipa
+*.exe
+*.dll
+*.so
+*.dylib
+*.deb
+*.rpm
+*.msi
+*.zip
+
+# Tooling
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
+.codegraph/
+tools/__pycache__/
+design/demo/_src/shots/
+design/brand/shots/*.tmp
+
+# Evidence that must not ship
+docs/reviews/private/
+
+# M0 tooling, local environments, caches, and local state
+.venv*/
+venv*/
+.tox/
+.nox/
+.cache/
+.uv/
+.coverage
+.coverage.*
+htmlcov/
+*.sqlite
+*.sqlite3
+*.db
+*.db-journal
+*.db-wal
+*.db-shm
+local-state/
+*.log
+pip-wheel-metadata/
+.python-version.bak
+
+# Pinned noVNC source archive, pristine upstream tree, patched tree, and built
+# bundle are committed as-is so `node build.mjs --check` can verify the pin
+# offline (apps/desktop/third_party/novnc/README.md). This overrides the generic
+# dist/ and local/ rules above for that one directory only.
+!apps/desktop/third_party/novnc/
+!apps/desktop/third_party/novnc/**

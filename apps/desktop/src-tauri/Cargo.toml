@@ -1,0 +1,58 @@
+[package]
+name = "ownmesh-desktop"
+# Product version mirrored from the repository VERSION file / tauri.conf.json.
+version = "1.0.0"
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "OwnMesh desktop shell (Tauri 2) over the OwnMesh trusted core"
+license = "GPL-3.0-or-later"
+
+[lib]
+name = "ownmesh_desktop_lib"
+# Desktop-only build (Windows/Linux): an rlib is sufficient for the `ownmesh-desktop`
+# binary and tests. Mobile staticlib/cdylib artifacts are not produced in this milestone;
+# emitting them on the Windows GNU toolchain also breaks rlib resolution for bins/tests.
+crate-type = ["rlib"]
+
+[[bin]]
+name = "ownmesh-desktop"
+path = "src/main.rs"
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+
+ownmesh-trust = { workspace = true }
+ownmesh-rfb = { path = "../crates/rfb" }
+ownmesh-ssh = { path = "../crates/ssh" }
+ownmesh-journal = { path = "../crates/journal" }
+
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { workspace = true }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls-native-roots", "json"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rustls-native-certs = "0.8"
+sha2 = { workspace = true }
+base64 = { workspace = true }
+zeroize = { workspace = true }
+getrandom = { workspace = true }
+subtle = { workspace = true }
+thiserror = { workspace = true }
+futures-util = { workspace = true }
+tokio-tungstenite = { workspace = true }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation"] }
+
+[dev-dependencies]
+tempfile = "3"
+russh = { workspace = true }
+rcgen = "0.13"
+tokio-rustls = "0.26"
+rand_core = { workspace = true }

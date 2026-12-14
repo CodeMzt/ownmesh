@@ -1,0 +1,1384 @@
+{
+  "content_digest_rule": "SHA-256(canonical_json(payload without sequence, issued_at, expires)); lowercase hex",
+  "description": "Signed inventory envelope vectors (02 §4.6, 04 §3.3/§4.4, ADR-0011, G2-01/G2-03/G3-02). Test-only keys: see test-keys.json.",
+  "protocol": "ownmesh-inventory-v1",
+  "schema": 1,
+  "signing_prefix": "OwnMesh inventory v1\n",
+  "test_only_keys": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust.",
+  "vectors": [
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"expires\":\"2026-01-01T00:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"sequence\":42,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+      "description": "Initial inventory issuance (revision 128, sequence 42) signed by active ta_k0 with announced next ta_k1 and a target certificate under ta_k0.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T00:15:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:00:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 128,
+          "revoked_targets": [],
+          "sequence": 42,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "gquykf64MG76WAJZwn9FkzSwwamva8BPNvO_vpGikFOYcdjfZ8Nd-2QMjz9oR0TKrHyPm0Vy61b33rz7eYAHCw"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "ta_k0"
+        ],
+        "certificate_verified": {
+          "kid": "ta_k0",
+          "revision": 7,
+          "target_id": "dev_work_pc"
+        }
+      },
+      "id": "initial_issuance",
+      "signing_input_sha256_hex": "2be37cb0dea8b4970d0e8c6053c7b44fdedf5d5dcfbb110834aa2e4c1ed384b5",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"expires\":\"2026-01-01T00:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"sequence\":42,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": null,
+        "highest_revision": 127,
+        "highest_sequence": 41,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "next"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"expires\":\"2026-01-01T00:30:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:15:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"sequence\":43,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+      "description": "Expiry-only refresh: sequence/issued_at/expires change, revision and content_digest stay identical; an expiry-only refresh must not interrupt active sessions.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T00:30:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:15:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 128,
+          "revoked_targets": [],
+          "sequence": 43,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "Qq-FjsW4bLID7KVk_rkdT05ezsWz72XTWu1FDkQfwIqW3XqiToELbuUX4KMEps5R277Kzmjw8O9acE8xp4JRDg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "ta_k0"
+        ],
+        "changed_fields": [
+          "sequence",
+          "issued_at",
+          "expires"
+        ],
+        "content_digest_same_as": "initial_issuance",
+        "signature_bytes_changed_vs": "initial_issuance"
+      },
+      "id": "expiry_only_refresh",
+      "same_content_digest_as": "initial_issuance",
+      "signing_input_sha256_hex": "044a909e8bd4b737a246af64fb8cd69ee6a87eb72bfd48d38f2e3adf453435f1",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"expires\":\"2026-01-01T00:30:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:15:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"revision\":128,\"revoked_targets\":[],\"sequence\":43,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k0\",\"signature\":\"8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+        "highest_revision": 128,
+        "highest_sequence": 42,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "next"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "description": "Authority overlap: ta_k1 promoted next->active, ta_k0 active->retiring, target certificate reissued under ta_k1 (revision 8). The envelope carries mandatory signatures from both active and retiring keys.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "retiring"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T00:45:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:30:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 129,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "pei9Vd2leuRGcQXLC_spAjvG-3LjyTuHZ_06Ue3H2D-6vKXCn4O14CClGINLtn6YNno8aVFUab6hr1bq4s9WAQ"
+          },
+          {
+            "kid": "ta_k1",
+            "signature": "j4g5kp5PDxHuJAvCGfzL_mo5Rxfw8yqYWoe9zzRQ5nek1Kl_H07khtGLChOTDcuHxfZ13s3WMt_OOjF6x1uPAg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "ta_k0"
+        ],
+        "certificate_verified": {
+          "kid": "ta_k1",
+          "revision": 8,
+          "target_id": "dev_work_pc"
+        },
+        "ignored_witness_kids": [
+          "ta_k1"
+        ],
+        "key_transitions": [
+          {
+            "from": "active",
+            "kid": "ta_k0",
+            "to": "retiring"
+          },
+          {
+            "from": "next",
+            "kid": "ta_k1",
+            "to": "active"
+          }
+        ],
+        "required_server_signers": [
+          "ta_k0",
+          "ta_k1"
+        ]
+      },
+      "id": "overlap_dual_signed",
+      "signing_input_sha256_hex": "54dd5f57bed2522bb99446491f352e63a010028defbeae8f2f3282a5ad9b0da1",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+        "highest_revision": 128,
+        "highest_sequence": 43,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "next"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "description": "K0-only client that never saw the ta_k1 next announcement returns during overlap and accepts the dual-signed payload: pre-existing eligible signer ta_k0 authenticates the payload, which introduces unseen ta_k1 directly as active and reissues the certificate under ta_k1.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "retiring"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T00:45:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:30:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 129,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "pei9Vd2leuRGcQXLC_spAjvG-3LjyTuHZ_06Ue3H2D-6vKXCn4O14CClGINLtn6YNno8aVFUab6hr1bq4s9WAQ"
+          },
+          {
+            "kid": "ta_k1",
+            "signature": "j4g5kp5PDxHuJAvCGfzL_mo5Rxfw8yqYWoe9zzRQ5nek1Kl_H07khtGLChOTDcuHxfZ13s3WMt_OOjF6x1uPAg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "ta_k0"
+        ],
+        "certificate_verified": {
+          "kid": "ta_k1",
+          "revision": 8,
+          "target_id": "dev_work_pc"
+        },
+        "key_transitions": [
+          {
+            "from": "active",
+            "kid": "ta_k0",
+            "to": "retiring"
+          }
+        ],
+        "learned_keys": [
+          {
+            "kid": "ta_k1",
+            "status": "active",
+            "via": "authenticated catch-up from pre-existing eligible signer ta_k0"
+          }
+        ],
+        "required_server_signers": [
+          "ta_k0",
+          "ta_k1"
+        ],
+        "trust_fixture": "k0_only"
+      },
+      "id": "missed_successor_catch_up",
+      "same_content_digest_as": "overlap_dual_signed",
+      "same_payload_as": "overlap_dual_signed",
+      "signing_input_sha256_hex": "54dd5f57bed2522bb99446491f352e63a010028defbeae8f2f3282a5ad9b0da1",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+        "highest_revision": 128,
+        "highest_sequence": 42,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k2\",\"not_after\":\"2027-06-01T00:00:00Z\",\"not_before\":\"2025-06-01T00:00:00Z\",\"public_key\":\"IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE\",\"purpose\":\"target-authority\",\"status\":\"retired\"}],\"expires\":\"2026-01-01T01:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"sequence\":46,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "05998ceedfba3ee16a7faeb61cf44df0b8c532ca73faa471539b2c81bd4607aa",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k2\",\"not_after\":\"2027-06-01T00:00:00Z\",\"not_before\":\"2025-06-01T00:00:00Z\",\"public_key\":\"IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE\",\"purpose\":\"target-authority\",\"status\":\"retired\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "05998ceedfba3ee16a7faeb61cf44df0b8c532ca73faa471539b2c81bd4607aa",
+      "description": "Signed payload attempts retired ta_k0 -> active. Signatures verify under pre-existing eligible signer ta_k1, but tombstones are permanent; the client must reject with fail-closed equivocation reporting.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k2",
+              "not_after": "2027-06-01T00:00:00Z",
+              "not_before": "2025-06-01T00:00:00Z",
+              "public_key": "IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE",
+              "purpose": "target-authority",
+              "status": "retired"
+            }
+          ],
+          "expires": "2026-01-01T01:15:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:00:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 131,
+          "revoked_targets": [],
+          "sequence": 46,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "ivKARDAACHu6cHdacm0UP9Qlf8t8Jxn-Ismu_BEa9BXIWn3PywiWsbHPqpMeY2c5CarhDvLHX8dF-7IiSNiABQ"
+          },
+          {
+            "kid": "ta_k1",
+            "signature": "y7XdjjOcUDsDshiy8WYuh3PFr5mvVT10hDtZPASv34Sgfdwi7fnnKTPsk3_mG4SG0B5GWl5DtJbCYS9bz7DkBg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "detail": "retired -> active is forbidden; verify_only/retired are permanent tombstones and their kid/public-key bindings cannot be reused.",
+        "offending_kid": "ta_k0",
+        "reason": "key_status_resurrection"
+      },
+      "id": "verify_only_retired_tombstone_non_resurrection",
+      "signing_input_sha256_hex": "ae3a288d033276b440ae0e0b96c136b3ea095e0af6f039ba5769a1c6be2a3547",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k2\",\"not_after\":\"2027-06-01T00:00:00Z\",\"not_before\":\"2025-06-01T00:00:00Z\",\"public_key\":\"IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE\",\"purpose\":\"target-authority\",\"status\":\"retired\"}],\"expires\":\"2026-01-01T01:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"sequence\":46,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+        "highest_revision": 130,
+        "highest_sequence": 45,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "retired"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k2",
+            "not_after": "2027-06-01T00:00:00Z",
+            "not_before": "2025-06-01T00:00:00Z",
+            "public_key": "IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE",
+            "purpose": "target-authority",
+            "status": "verify_only"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"sequence\":46,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "5b6c68f5ef77dfb94b62ef4d6ad465f74425389528171aab53aebe6677c65b77",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "5b6c68f5ef77dfb94b62ef4d6ad465f74425389528171aab53aebe6677c65b77",
+      "description": "Signed payload attempts verify_only ta_k0 -> active. Signatures verify under pre-existing eligible signer ta_k1, but verify_only is a permanent tombstone; the client rejects the resurrection fail-closed.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T01:15:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:00:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 131,
+          "revoked_targets": [],
+          "sequence": 46,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "cZBfbWvxp8O6O2BZlZ6t2Hw102RKr3YdBXMUOmVMpItF3Bt7J12Nx7oIPuxyAn7dmkAsWojetMCe2dXMCHAgCA"
+          },
+          {
+            "kid": "ta_k1",
+            "signature": "rmOg9A-TxbzK_0BrV3IAYO1eg_k6h7mBOnVdDK2jSntQITINy9oCRo9jnxHxOQgQF9eZfF1q8IO1jGXnkxXdCA"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "detail": "verify_only -> active/next/retiring is forbidden; verify_only keys verify only unexpired certificates and are never inventory signers again.",
+        "offending_kid": "ta_k0",
+        "reason": "key_status_resurrection"
+      },
+      "id": "verify_only_active_resurrection_rejected",
+      "signing_input_sha256_hex": "dd0b1392068f920f58d2d690dc38746bf15bcb417bf19e134b62df9885e26ca5",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:00:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":131,\"revoked_targets\":[],\"sequence\":46,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+        "highest_revision": 130,
+        "highest_sequence": 45,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "verify_only"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "active"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+      "description": "Overlap envelope with two extra witness entries: a cryptographically valid signature under retired ta_k2 and an invalid 64-byte signature under verify_only ta_k3. Both bindings exist in the persisted trust state; both are ignored for authentication and eligibility.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "retiring"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T00:45:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:30:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 129,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "pei9Vd2leuRGcQXLC_spAjvG-3LjyTuHZ_06Ue3H2D-6vKXCn4O14CClGINLtn6YNno8aVFUab6hr1bq4s9WAQ"
+          },
+          {
+            "kid": "ta_k1",
+            "signature": "j4g5kp5PDxHuJAvCGfzL_mo5Rxfw8yqYWoe9zzRQ5nek1Kl_H07khtGLChOTDcuHxfZ13s3WMt_OOjF6x1uPAg"
+          },
+          {
+            "kid": "ta_k2",
+            "signature": "Cctl-4BsvPSrjtfH_dN1B6WPced1w-dGEWoJnp5i2Cw4L9qUzjl8_-lPQmF8BoGwp7Xgylt6llKSvEWYmLb1BA"
+          },
+          {
+            "kid": "ta_k3",
+            "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "ta_k0",
+          "ta_k1"
+        ],
+        "ignored_witness_kids": [
+          "ta_k2",
+          "ta_k3"
+        ],
+        "witness_details": [
+          {
+            "effect": "ignored",
+            "kid": "ta_k2",
+            "signature": "valid"
+          },
+          {
+            "effect": "ignored",
+            "kid": "ta_k3",
+            "signature": "invalid"
+          }
+        ]
+      },
+      "id": "appended_retired_witness_signatures_ignored",
+      "same_content_digest_as": "overlap_dual_signed",
+      "same_payload_as": "overlap_dual_signed",
+      "signature_order_semantics": "not significant",
+      "signing_input_sha256_hex": "54dd5f57bed2522bb99446491f352e63a010028defbeae8f2f3282a5ad9b0da1",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"retiring\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T00:45:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:30:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":129,\"revoked_targets\":[],\"sequence\":44,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "560f0079c4b74d7623f5455ac775ed86c3ffe66ed946b36433bf79265a576a9d",
+        "highest_revision": 128,
+        "highest_sequence": 43,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "retiring"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k2",
+            "not_after": "2027-06-01T00:00:00Z",
+            "not_before": "2025-06-01T00:00:00Z",
+            "public_key": "IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE",
+            "purpose": "target-authority",
+            "status": "retired"
+          },
+          {
+            "kid": "ta_k3",
+            "not_after": "2027-06-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "Zs1gi5KLiOUODv6qM_rxxDzv4HKUsLh-n-CrpqPPdjM",
+            "purpose": "target-authority",
+            "status": "verify_only"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k4\",\"not_after\":\"2028-06-01T00:00:00Z\",\"not_before\":\"2026-06-01T00:00:00Z\",\"public_key\":\"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:00:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:45:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":130,\"revoked_targets\":[],\"sequence\":45,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "008faa4a22ad12d114b93aab57a736b355630918cde93b855c5011af15eac026",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k4\",\"not_after\":\"2028-06-01T00:00:00Z\",\"not_before\":\"2026-06-01T00:00:00Z\",\"public_key\":\"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":130,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "008faa4a22ad12d114b93aab57a736b355630918cde93b855c5011af15eac026",
+      "description": "Payload introduces unseen ta_k4 directly as active but is signed only by ta_k4 itself. Although the signature verifies under the payload's own key binding, there is no pre-existing eligible signer; witnesses never derive or expand trust.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k4",
+              "not_after": "2028-06-01T00:00:00Z",
+              "not_before": "2026-06-01T00:00:00Z",
+              "public_key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T01:00:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:45:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 130,
+          "revoked_targets": [],
+          "sequence": 45,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k4",
+            "signature": "l-ur66ptNzVQk5AI8CELbN3Y9g0nHMdvWs7o4O9Dwl6Ivu6KwrEwNygBQg9uZta4ECyr8n1bwpAyI652oEXSBg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "detail": "An unseen kid declared active/retiring in a payload without a valid signature from a pre-existing active/retiring key is rejected before any key-state update.",
+        "introduced_kid": "ta_k4",
+        "reason": "no_pre_existing_eligible_signer"
+      },
+      "id": "witness_only_new_active_rejected",
+      "signing_input_sha256_hex": "6e86c881591bc7bfab198da97465e9a68ec1ed67921ff2e98dbbea9bfdbf53fd",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k4\",\"not_after\":\"2028-06-01T00:00:00Z\",\"not_before\":\"2026-06-01T00:00:00Z\",\"public_key\":\"IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:00:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:45:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":130,\"revoked_targets\":[],\"sequence\":45,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "a47087f62f8c48ef07466b996a67cb51de9fc9815eecdcbfa25c5fe2b2a6e1c9",
+        "highest_revision": 129,
+        "highest_sequence": 44,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "active"
+          }
+        ]
+      }
+    },
+    {
+      "canonical_payload": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"verify_only\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:30:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:15:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":132,\"revoked_targets\":[],\"sequence\":47,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest": "f0b845bb772f2374a1533810f98039e8e3cf13bf04a5a3349a4133cd4deaeeb8",
+      "content_digest_canonical_utf8": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"verify_only\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":132,\"revoked_targets\":[],\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "content_digest_sha256_input_hex": "f0b845bb772f2374a1533810f98039e8e3cf13bf04a5a3349a4133cd4deaeeb8",
+      "description": "After ta_k0 moves to verify_only, an envelope signed only by ta_k0 is rejected even though its signature verifies and it is listed verify_only in the payload; verify_only is never an inventory signer.",
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "verify_only"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "active"
+            }
+          ],
+          "expires": "2026-01-01T01:30:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:15:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 132,
+          "revoked_targets": [],
+          "sequence": 47,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k1",
+                "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "5ARKNwXgwl7eMBbQ11kneIZ7HCS_o4l1ktNzWZOx4wz2F1qV15_RvCM2kZPllVOlGjaCcKXPKhyDsn4V5eXEDQ"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "detail": "Only pre-existing active/retiring keys authenticate inventory; verify_only/retired/next signatures are ignored.",
+        "reason": "no_pre_existing_eligible_signer"
+      },
+      "id": "k0_only_after_verify_only_rejected",
+      "signing_input_sha256_hex": "f05dc03a926fbbd3e701d4749cc01540d2d3feac835183dc600cc25622b8212f",
+      "signing_input_utf8": "OwnMesh inventory v1\n{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"verify_only\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"active\"}],\"expires\":\"2026-01-01T01:30:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T01:15:00Z\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"revision\":132,\"revoked_targets\":[],\"sequence\":47,\"subject_device_id\":\"dev_phone_a\",\"targets\":[{\"addresses\":[\"100.64.0.10\"],\"certificate\":{\"document\":{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1},\"kid\":\"ta_k1\",\"signature\":\"2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA\"},\"grant\":{\"clipboard\":true,\"files\":\"read\",\"remote\":\"control\"},\"name\":\"work-pc\",\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\"}],\"v\":1}",
+      "signing_prefix": "OwnMesh inventory v1\n",
+      "trust_state": {
+        "content_digest": "05998ceedfba3ee16a7faeb61cf44df0b8c532ca73faa471539b2c81bd4607aa",
+        "highest_revision": 131,
+        "highest_sequence": 46,
+        "keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "verify_only"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "active"
+          }
+        ]
+      }
+    }
+  ]
+}

@@ -1,0 +1,31 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024" fill="none" role="img" aria-labelledby="om-appicon-title">
+  <title id="om-appicon-title">OwnMesh app icon</title>
+  <!-- OwnMesh app icon, 1024 × 1024. Warm alabaster rounded tile (radius 230), Orbit mark at 610 px (59.6 %),
+       optically centred. Restrained material: top highlight, bottom shade and a hairline inner rim only.
+       Adaptive-icon safe zone: mark ⌀ 610 px inside the 66 % (676 px) keyline circle. -->
+  <defs>
+    <clipPath id="om-tile"><rect width="1024" height="1024" rx="230"/></clipPath>
+    <linearGradient id="om-depth" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".72"/>
+      <stop offset=".34" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset=".72" stop-color="#141413" stop-opacity="0"/>
+      <stop offset="1" stop-color="#141413" stop-opacity=".055"/>
+    </linearGradient>
+    <linearGradient id="om-rim" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#FFFFFF" stop-opacity=".95"/>
+      <stop offset=".46" stop-color="#FFFFFF" stop-opacity="0"/>
+      <stop offset="1" stop-color="#141413" stop-opacity=".055"/>
+    </linearGradient>
+  </defs>
+  <g clip-path="url(#om-tile)">
+    <rect width="1024" height="1024" fill="#FAF9F6"/>
+    <rect width="1024" height="1024" fill="url(#om-depth)"/>
+    
+  </g>
+  <rect x="6" y="6" width="1012" height="1012" rx="224" stroke="rgba(20,20,19,.10)" stroke-width="6"/>
+  <rect x="22" y="22" width="980" height="980" rx="208" stroke="url(#om-rim)" stroke-width="4"/>
+  <g id="om-symbol">
+    <path class="om-ring" d="M769.43 476.93A264.33 264.33 0 1 1 556.17 256.09" stroke="#141413" stroke-width="81.33" stroke-linecap="round"/><circle class="om-node" cx="698.15" cy="332.38" r="87.14" fill="#0066CC"/>
+  </g>
+</svg>

@@ -1,0 +1,10 @@
+#!/bin/sh
+# egress-proxy entrypoint (UID 10002): runs HY2 + GOST SOCKS5 only, no control tokens.
+# STUB: real pinned binaries are not vendored (see deploy/images/egress/README.md).
+set -eu
+REAL_PROXY="/usr/local/libexec/ownmesh/egress-proxy"
+if [ ! -x "${REAL_PROXY}" ]; then
+  echo "ownmesh-egress-proxy: STUB image: pinned Hysteria 2 / GOST binaries and auth adapter are not vendored; see deploy/images/egress/README.md" >&2
+  exit 70
+fi
+exec "${REAL_PROXY}" "$@"

@@ -1,0 +1,20 @@
+{
+  "allow_loopback": true,
+  "device": "workstation-1",
+  "interfaces": [
+    "ownmesh0",
+    "tun0"
+  ],
+  "mode": "block-except-allowed",
+  "platform": "linux",
+  "recovery_key": "abababababababababababababababababababababababababababababababab",
+  "rescue": {
+    "ip": "100.64.0.10",
+    "port": 22,
+    "subject": 1000
+  },
+  "subjects": [
+    1000
+  ],
+  "version": 1
+}

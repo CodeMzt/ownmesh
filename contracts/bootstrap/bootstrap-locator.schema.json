@@ -1,0 +1,38 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/bootstrap/bootstrap-locator.schema.json",
+  "title": "OwnMesh bootstrap locator v1 (parsed form)",
+  "description": "Schema for the parsed parameters of a canonical OwnMesh bootstrap locator (04 §4.2). The wire form is ASCII, <= 512 bytes, and exactly `ownmesh://join/v1?s=<percent-encoded canonical portal_origin>&b=<32 lowercase hex>&f=<64 lowercase hex>` with query parameters s, b, f in that order. See locator.md for the ABNF grammar and rejection rules.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "s",
+    "b",
+    "f"
+  ],
+  "properties": {
+    "s": {
+      "description": "Canonical portal_origin after decoding the percent-encoded s parameter once. It must re-encode identically.",
+      "oneOf": [
+        {
+          "type": "string",
+          "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$"
+        },
+        {
+          "type": "string",
+          "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?$"
+        }
+      ]
+    },
+    "b": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{32}$",
+      "description": "Bootstrap bundle id (128-bit capability)."
+    },
+    "f": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Full OwnMesh bootstrap v1 fingerprint of the complete signed bundle including signature."
+    }
+  }
+}

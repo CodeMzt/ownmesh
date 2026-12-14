@@ -1,0 +1,80 @@
+name: HarmonyOS HAP (release tag gate)
+
+# Mandatory unsigned HAP build for release tags (design 12 §5.1/§5.2, G3-09).
+# Runs ONLY on the self-hosted Windows build machine labelled `harmony` that has
+# DevEco Studio 26.0.1 and the HarmonyOS SDK installed (DEVECO_STUDIO_HOME set).
+# A missing or misconfigured runner leaves the job queued or failed (BLOCKED);
+# it is never replaced by a hosted-runner simulation. Pull requests never run
+# this workflow; PR static checks live in ci.yml (`harmony-static`). Signing is
+# done offline in the release-signing environment (ADR-0010), never here.
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: harmony-hap-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  harmony-build:
+    name: Unsigned HAP build (release tag gate)
+    runs-on: [self-hosted, windows, harmony]
+    timeout-minutes: 90
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - name: Verify tag matches VERSION
+        shell: pwsh
+        run: |
+          $version = (Get-Content VERSION -Raw).Trim()
+          $tag = "${{ github.ref_name }}"
+          if ($tag -ne "v$version") { throw "Tag $tag does not match VERSION v$version" }
+      - name: Verify DevEco Studio toolchain on the runner
+        shell: pwsh
+        run: |
+          if ([string]::IsNullOrWhiteSpace($env:DEVECO_STUDIO_HOME) -or -not (Test-Path -LiteralPath $env:DEVECO_STUDIO_HOME)) {
+            throw "BLOCKED: DEVECO_STUDIO_HOME is not configured on this self-hosted Windows runner"
+          }
+          node --version
+          if ($LASTEXITCODE -ne 0) { throw "Node.js is required on the self-hosted build runner" }
+      - name: Run HarmonyOS static checks before packaging
+        shell: pwsh
+        working-directory: apps/harmony
+        run: |
+          node --import ./tests/register.mjs --test tests/core.test.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tests/check-project.mjs
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/gen-i18n.mjs --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          node tools/gen-tokens.mjs --check
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build unsigned HAP with tools/build-hap.ps1
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:GITHUB_WORKSPACE "dist\harmony-hap"
+          pwsh -NoLogo -NoProfile -File apps/harmony/tools/build-hap.ps1 -OutDir $outDir
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Verify unsigned HAP artifact and record SHA-256
+        shell: pwsh
+        run: |
+          $hap = Get-ChildItem -LiteralPath dist/harmony-hap -Filter *.hap -ErrorAction SilentlyContinue | Select-Object -First 1
+          if (-not $hap) { throw "No unsigned HAP was produced" }
+          $hash = (Get-FileHash -LiteralPath $hap.FullName -Algorithm SHA256).Hash.ToLowerInvariant()
+          $line = "$hash  $($hap.Name)  $($hap.Length) bytes  unsigned"
+          $line | Tee-Object -FilePath dist/harmony-hap/SHA256SUMS.txt -Append
+      - name: Upload unsigned HAP artifact for offline signing
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: ownmesh-unsigned-hap-${{ github.ref_name }}
+          path: dist/harmony-hap/
+          if-no-files-found: error
+          retention-days: 30

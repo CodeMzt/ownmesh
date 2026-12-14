@@ -1,0 +1,9 @@
+{
+  "modelVersion": "6.0.2",
+  "name": "ownmesh-harmony",
+  "version": "1.0.0",
+  "description": "OwnMesh HarmonyOS Stage-model client (ArkTS / ArkUI).",
+  "license": "GPL-3.0-or-later",
+  "dependencies": {}
+}
+

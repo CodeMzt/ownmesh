@@ -1,0 +1,38 @@
+* text=auto eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.ico binary
+*.webp binary
+*.woff2 binary
+*.so binary
+*.dll binary
+*.exe binary
+*.apk binary
+*.aab binary
+*.hap binary
+
+*.sh text eol=lf
+*.service text eol=lf
+*.py text eol=lf
+*.go text eol=lf
+*.rs text eol=lf
+*.ets text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.cpp text eol=lf
+*.h text eol=lf
+*.ps1 text eol=crlf
+*.bat text eol=crlf
+*.cmd text eol=crlf
+
+# Keep design docs, i18n catalogs, and lockfiles deterministic in diffs
+docs/**/*.md linguist-documentation
+contracts/** linguist-language=JSON
+*.lock linguist-generated
+package-lock.json linguist-generated
+Cargo.lock linguist-generated
+design/**/shots/** linguist-generated

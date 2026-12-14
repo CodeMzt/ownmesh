@@ -1,0 +1,18 @@
+[package]
+name = "ownmesh-ssh"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+description = "OwnMesh desktop in-process SSH client (russh) with pluggable P-256 Signer and fixed channel allowlist."
+
+[dependencies]
+ownmesh-trust.workspace = true
+russh.workspace = true
+p256.workspace = true
+sha2.workspace = true
+zeroize.workspace = true
+base64.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+rand_core.workspace = true

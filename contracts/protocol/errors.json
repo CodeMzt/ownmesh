@@ -1,0 +1,230 @@
+{
+  "schema": 1,
+  "protocol": "ownmesh-errors-v1",
+  "source": "docs/design/02-control-plane-data-api.md §4.4",
+  "problem_type_prefix": "urn:ownmesh:problem:",
+  "maintenance_error_code": "maintenance_in_progress",
+  "forbidden_api_maintenance_codes": [
+    "maintenance_freeze"
+  ],
+  "notes": [
+    "`maintenance_freeze` remains only the name of the database setting `settings.maintenance_freeze`; it is never an API error code.",
+    "Every machine code has exactly one HTTP status. `code` equals the machine token and `type` is `urn:ownmesh:problem:<code>`.",
+    "All error responses use Cache-Control: no-store.",
+    "Portal and public bootstrap lookup misses are always uniform 404 not_found; there is no 410 response."
+  ],
+  "codes": {
+    "invalid_request": {
+      "status": 400,
+      "retryable": false
+    },
+    "challenge_invalid": {
+      "status": 400,
+      "retryable": false
+    },
+    "unauthenticated": {
+      "status": 401,
+      "retryable": false
+    },
+    "session_expired": {
+      "status": 401,
+      "retryable": false
+    },
+    "session_invalid": {
+      "status": 401,
+      "retryable": false
+    },
+    "invalid_credentials": {
+      "status": 401,
+      "retryable": false
+    },
+    "service_auth_failed": {
+      "status": 401,
+      "retryable": false
+    },
+    "forbidden": {
+      "status": 403,
+      "retryable": false
+    },
+    "csrf_failed": {
+      "status": 403,
+      "retryable": false
+    },
+    "origin_mismatch": {
+      "status": 403,
+      "retryable": false
+    },
+    "source_not_enrolled": {
+      "status": 403,
+      "retryable": false
+    },
+    "untrusted_proxy": {
+      "status": 403,
+      "retryable": false
+    },
+    "fresh_login_required": {
+      "status": 403,
+      "retryable": true
+    },
+    "step_up_failed": {
+      "status": 403,
+      "retryable": true
+    },
+    "permission_denied": {
+      "status": 403,
+      "retryable": false
+    },
+    "action_not_allowed": {
+      "status": 403,
+      "retryable": false
+    },
+    "join_token_invalid": {
+      "status": 403,
+      "retryable": false
+    },
+    "bootstrap_required": {
+      "status": 403,
+      "retryable": false
+    },
+    "bootstrap_invalid": {
+      "status": 403,
+      "retryable": false
+    },
+    "not_found": {
+      "status": 404,
+      "retryable": false
+    },
+    "method_not_allowed": {
+      "status": 405,
+      "retryable": false
+    },
+    "payload_too_large": {
+      "status": 413,
+      "retryable": false
+    },
+    "unsupported_media_type": {
+      "status": 415,
+      "retryable": false
+    },
+    "name_taken": {
+      "status": 409,
+      "retryable": false
+    },
+    "device_state_invalid": {
+      "status": 409,
+      "retryable": false
+    },
+    "key_limit_reached": {
+      "status": 409,
+      "retryable": false
+    },
+    "duplicate_key": {
+      "status": 409,
+      "retryable": false
+    },
+    "conflict": {
+      "status": 409,
+      "retryable": false
+    },
+    "headscale_conflict": {
+      "status": 409,
+      "retryable": false
+    },
+    "challenge_used": {
+      "status": 409,
+      "retryable": false
+    },
+    "idempotency_conflict": {
+      "status": 409,
+      "retryable": false
+    },
+    "idempotency_in_progress": {
+      "status": 409,
+      "retryable": true
+    },
+    "bootstrap_consumed": {
+      "status": 409,
+      "retryable": false
+    },
+    "precondition_failed": {
+      "status": 412,
+      "retryable": true
+    },
+    "validation_failed": {
+      "status": 422,
+      "retryable": false
+    },
+    "rate_limited": {
+      "status": 429,
+      "retryable": true
+    },
+    "stream_limit_reached": {
+      "status": 429,
+      "retryable": true
+    },
+    "internal_error": {
+      "status": 500,
+      "retryable": true
+    },
+    "unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "not_ready": {
+      "status": 503,
+      "retryable": true
+    },
+    "database_busy": {
+      "status": 503,
+      "retryable": true
+    },
+    "database_full": {
+      "status": 503,
+      "retryable": true
+    },
+    "headscale_unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "egress_unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "traffic_unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "subscription_template_unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "signing_unavailable": {
+      "status": 503,
+      "retryable": true
+    },
+    "restore_quarantined": {
+      "status": 503,
+      "retryable": true
+    },
+    "verifier_upgrade_failed": {
+      "status": 503,
+      "retryable": true
+    },
+    "maintenance_in_progress": {
+      "status": 503,
+      "retryable": true
+    },
+    "headscale_timeout": {
+      "status": 504,
+      "retryable": true
+    },
+    "egress_timeout": {
+      "status": 504,
+      "retryable": true
+    }
+  },
+  "client_codes": {
+    "bootstrap_fetch_failed": "Locator fetch failed: network, TLS, redirect, non-200, 429, invalid content type, or body over 8 KiB.",
+    "trust_anchor_mismatch": "Trust anchor, origin, headscale_url, certificate, or SSH host key mismatch; no trust-anyway path exists."
+  }
+}

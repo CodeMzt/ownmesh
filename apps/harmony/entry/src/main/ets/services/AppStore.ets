@@ -1,0 +1,2541 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Application state container (ArkUI V2 @ObservedV2/@Trace). Components read
+// slices from this single store and call its methods; services own transport,
+// trust, VPN, and native boundaries. Nothing here logs secrets.
+
+import { common } from '@kit.AbilityKit';
+import {
+  SessionView, emptySession, DeviceRecord, OverviewRecord, AccessMatrixRecord, TrustedKeyRecord, SessionRecord,
+  BundlePayload, DeviceActionOutcome, ActionFields, emptyActionFields, CreateDeviceRequest, SessionsPayload,
+  TrustedKeysPayload, actionLabelKey, deviceDisplayName,
+} from './Models';
+import { ControlApi, HttpControlApi, SessionMemory, ApiResult } from './ApiClient';
+import { PreviewApi } from './PreviewApi';
+import { getNativeBridge } from './NativeBridge';
+import { VpnController, VpnSnapshot, UnlinkedVpnController, PreviewVpnController } from './VpnController';
+import { TrustService, trustService, TrustState, TrustVerdict, trustStateFromBundle } from './TrustService';
+import { fetchBootstrapBundle, fetchPortalProfile, BootstrapFetchResult, ProfileFetchResult } from './BootstrapService';
+import { secureStore, uiPreferences } from './SecureStore';
+import { StepUpState, ConfirmState, RemoteUiState, FilesUiState } from './OnboardingUi';
+import { LanguageMode, ResolvedLanguage, resolveLanguage, translate, translatePlural, TextParams } from './I18n';
+import { ThemeMode, themeModeOf, applyThemeMode } from './ThemeService';
+import * as Platform from './Platform';
+import {
+  BootstrapBundleView, BundleValidation, validateBundle, formatFingerprintDisplay, isValidDeviceName, BundleChecks,
+} from '../core/bundleRules';
+import { ParsedLocator, parseLocator } from '../core/bootstrapLocator';
+import {
+  OnboardingState, OnboardingEvent, emptyOnboarding, reduceOnboarding, isOnboardingFinished, OnboardingStage,
+} from '../core/onboardingMachine';
+import {
+  ProblemDetails, parseProblem, dispatchProblem, problemMessageKey, isFreshRequired, isSessionInvalid, ProblemEndpoint,
+} from '../core/problem';
+import {
+  Grant, denyGrant, normalizeGrant, withRemote, withFiles, withClipboard, canViewRemote, canControlRemote,
+  canReadFiles, canWriteFiles, inputGate, validateClipboardText, InputPermissions,
+} from '../core/grants';
+import {
+  DeviceAction, DeviceFacts, availableActions, actionAuthClass, needsTypedRevoke, revokeConfirmationMatches,
+  validateCreateDevice, validateDisplayTitle,
+} from '../core/devices';
+import {
+  CadenceController, CadenceTier, RemoteErrorCode, normalizeRemoteError, remoteErrorSpec, RFB_ALLOWED_ENCODINGS,
+  setPixelFormatMessage,
+} from '../core/remote';
+import {
+  TransferQueue, TransferItem, TransferMutation, MAX_QUEUE_DEPTH, RATE_LIMIT_OPTIONS_KIB, ConflictDecision,
+} from '../core/transfers';
+import { PollingCoordinator, LIVE_INTERVAL_MS, LIVE_STALE_AFTER_MS, INVENTORY_INTERVAL_MS, INVENTORY_STALE_AFTER_MS } from '../core/polling';
+import { utf8ByteLength } from '../core/sha256';
+import { formatClockTime, formatUtcTimestamp } from '../core/format';
+import { JsonObject, parseJsonObject, jsonStr, jsonObj } from './Json';
+
+export const GATE_LOADING: string = 'loading';
+export const GATE_ONBOARDING: string = 'onboarding';
+export const GATE_SIGNIN: string = 'signin';
+export const GATE_SHELL: string = 'shell';
+
+export const SHEET_NONE: string = 'none';
+export const SHEET_DEVICE: string = 'device';
+export const SHEET_CREATE: string = 'create';
+export const SHEET_BUNDLE: string = 'bundle';
+export const SHEET_CONFIRM: string = 'confirm';
+
+const ONBOARDING_PREVIEW_TICK_MS: number = 900;
+const FILES_PREVIEW_TICK_MS: number = 500;
+const TOAST_MS: number = 2600;
+
+const KEY_ESCAPE: number = 0xff1b;
+const KEY_TAB: number = 0xff09;
+const KEY_ENTER: number = 0xff0d;
+const KEY_BACKSPACE: number = 0xff08;
+const KEY_CONTROL_L: number = 0xffe3;
+const KEY_ALT_L: number = 0xffe9;
+const KEY_DELETE: number = 0xffff;
+
+interface RemoteOpenRequest {
+  target_id: string;
+  transport: string;
+  grant_remote: string;
+  grant_files: string;
+  grant_clipboard: boolean;
+  requested_updates_per_second: number;
+}
+
+@ObservedV2
+export class AppStore {
+  // Shell and preferences.
+  @Trace initialized: boolean = false;
+  @Trace gate: string = GATE_LOADING;
+  @Trace route: string = 'overview';
+  @Trace widthVp: number = 360;
+  @Trace sheet: string = SHEET_NONE;
+  @Trace toastKey: string = '';
+  @Trace toastIsError: boolean = false;
+  @Trace toastSerial: number = 0;
+  @Trace previewMode: boolean = false;
+  @Trace themeMode: ThemeMode = 'system';
+  @Trace languageMode: LanguageMode = 'system';
+  @Trace resolvedLanguage: ResolvedLanguage = 'en';
+  @Trace nowMs: number = Date.now();
+
+  // Session and trust.
+  @Trace session: SessionView = emptySession();
+  @Trace signedIn: boolean = false;
+  @Trace quarantined: boolean = false;
+  @Trace trust: TrustState | null = null;
+  @Trace gateVersion: number = 0;
+  @Trace signInPassword: string = '';
+  @Trace signInCode: string = '';
+  @Trace signInError: string = '';
+  @Trace signInBusy: boolean = false;
+
+  // Dialogs.
+  @Trace stepUp: StepUpState | null = null;
+  @Trace confirm: ConfirmState | null = null;
+
+  // Onboarding.
+  @Trace onboardingActive: boolean = false;
+  @Trace onboarding: OnboardingState = emptyOnboarding();
+  @Trace onboardingMode: string = 'entry';
+  @Trace onboardingLocatorInput: string = '';
+  @Trace onboardingManualInput: string = '';
+  @Trace onboardingError: string = '';
+  @Trace onboardingReason: string = '';
+  @Trace locatorReview: ParsedLocator | null = null;
+  @Trace pendingBundle: BundleValidation | null = null;
+  @Trace pendingTrust: TrustVerdict | null = null;
+  @Trace onboardingPreviewSim: boolean = false;
+
+  // Devices.
+  @Trace devices: DeviceRecord[] = [];
+  @Trace devicesLoaded: boolean = false;
+  @Trace devicesStale: boolean = false;
+  @Trace devicesFetchedAtMs: number = 0;
+  @Trace inventoryRevision: number = 0;
+  @Trace deviceSearch: string = '';
+  @Trace deviceDetailId: string = '';
+  @Trace renameDraft: string = '';
+  @Trace revokeDraft: string = '';
+  @Trace actionBusy: boolean = false;
+  @Trace actionError: string = '';
+  @Trace resetRecoveryDeviceId: string = '';
+  @Trace activeBundle: BundlePayload | null = null;
+  @Trace createName: string = '';
+  @Trace createKind: string = 'client';
+  @Trace createPlatform: string = 'harmonyos';
+  @Trace createError: string = '';
+
+  // Overview.
+  @Trace overview: OverviewRecord | null = null;
+  @Trace overviewFetchedAtMs: number = 0;
+
+  // Security.
+  @Trace access: AccessMatrixRecord = { rules: [], policyRevision: 0, loaded: false };
+  @Trace accessTargetId: string = '';
+  @Trace accessDraftRemote: string = 'deny';
+  @Trace accessDraftFiles: string = 'deny';
+  @Trace accessDraftClipboard: boolean = false;
+  @Trace accessDirty: boolean = false;
+  @Trace accessError: string = '';
+  @Trace trustedKeys: TrustedKeyRecord[] = [];
+  @Trace trustedKeysLimit: number = 0;
+  @Trace sessions: SessionRecord[] = [];
+  @Trace sessionsTotpEnabled: boolean = false;
+
+  // VPN snapshot and remote/files UI state.
+  @Trace vpn: VpnSnapshot = {
+    state: 'unavailable', kernelLinked: false, profilePhase: '', egressAvailable: false, addresses: [],
+    updatedAtMs: 0, generation: 0, message: '',
+  };
+  @Trace remote: RemoteUiState = new RemoteUiState();
+  @Trace files: FilesUiState = new FilesUiState();
+
+  // Non-observed collaborators and callbacks.
+  private sessionMemory: SessionMemory = new SessionMemory();
+  private httpApi: HttpControlApi = new HttpControlApi(this.sessionMemory);
+  private previewApi: PreviewApi = new PreviewApi();
+  private api: ControlApi = this.httpApi;
+  private unlinkedVpn: UnlinkedVpnController = new UnlinkedVpnController();
+  private previewVpn: PreviewVpnController = new PreviewVpnController();
+  private vpnController: VpnController = this.unlinkedVpn;
+  private queue: TransferQueue = new TransferQueue();
+  private cadence: CadenceController = new CadenceController('balanced');
+  private polling: PollingCoordinator = new PollingCoordinator();
+  private resumeAction: (() => Promise<void>) | null = null;
+  private onboardingTimer: number = -1;
+  private filesTimer: number = -1;
+  private tickTimer: number = -1;
+  private toastTimer: number = -1;
+  private appContext: common.UIAbilityContext | null = null;
+  private foreground: boolean = true;
+  private activeOnboardingBundle: BundleValidation | null = null;
+
+  constructor() {
+    this.polling.register({
+      key: 'overview', intervalMs: LIVE_INTERVAL_MS, staleAfterMs: LIVE_STALE_AFTER_MS, baseBackoffMs: 1000, scope: 'foreground',
+    });
+    this.polling.register({
+      key: 'devices', intervalMs: INVENTORY_INTERVAL_MS, staleAfterMs: INVENTORY_STALE_AFTER_MS, baseBackoffMs: 1000, scope: 'foreground',
+    });
+  }
+
+  // ---------- i18n ----------
+
+  t(key: string, params?: TextParams): string {
+    const lang: ResolvedLanguage = this.resolvedLanguage;
+    return translate(lang, key, params);
+  }
+
+  tp(baseKey: string, count: number, params?: TextParams): string {
+    const lang: ResolvedLanguage = this.resolvedLanguage;
+    return translatePlural(lang, baseKey, count, params);
+  }
+
+  private setLanguage(mode: LanguageMode): void {
+    this.languageMode = mode;
+    this.resolvedLanguage = resolveLanguage(mode);
+  }
+
+  // ---------- boot ----------
+
+  async init(context: common.UIAbilityContext): Promise<void> {
+    if (this.initialized) {
+      return;
+    }
+    this.appContext = context;
+    await uiPreferences.attach(context);
+    this.setLanguage(this.parseLanguage(uiPreferences.getString('language_mode', 'system')));
+    this.themeMode = themeModeOf(uiPreferences.getString('theme_mode', 'system'));
+    applyThemeMode(context, this.themeMode);
+    const previewPref = uiPreferences.getString('preview_mode', 'off') === 'on';
+    this.polling.pauseAll();
+    if (previewPref) {
+      await this.enterPreviewMode(false);
+    } else {
+      await this.enterRealMode(false);
+    }
+    this.startTickTimer();
+    this.initialized = true;
+  }
+
+  private parseLanguage(value: string): LanguageMode {
+    if (value === 'en' || value === 'zh-CN') {
+      return value;
+    }
+    return 'system';
+  }
+
+  private startTickTimer(): void {
+    if (this.tickTimer >= 0) {
+      return;
+    }
+    this.tickTimer = setInterval(() => {
+      this.onTick();
+    }, 1000);
+  }
+
+  private onTick(): void {
+    const now = Date.now();
+    this.nowMs = now;
+    if (this.stepUp !== null && this.session.fresh && this.session.freshUntilMs > 0 && this.session.freshUntilMs <= now) {
+      // Freshness expired: keep drafts, next sensitive action prompts again.
+      this.session.fresh = false;
+      this.session.freshUntilMs = 0;
+    }
+    if (!this.foreground || this.gate !== GATE_SHELL) {
+      return;
+    }
+    const due: string[] = this.polling.dueKeys(now, 'foreground');
+    for (let i = 0; i < due.length; i++) {
+      if (due[i] === 'overview') {
+        this.runOverviewPoll();
+      } else if (due[i] === 'devices') {
+        this.runDevicesPoll();
+      }
+    }
+  }
+
+  onForeground(): void {
+    this.foreground = true;
+    this.polling.resumeAll(Date.now());
+  }
+
+  onBackground(): void {
+    this.foreground = false;
+    this.polling.pauseAll();
+    if (this.remote.controlling) {
+      this.remote.controlling = false;
+    }
+    if (this.remote.sessionState !== 'idle') {
+      this.remote.sessionState = 'idle';
+      this.remote.errorKey = '';
+      this.remote.errorCode = '';
+    }
+    const paused = this.queue.pauseForBackground();
+    if (paused > 0) {
+      this.syncFiles();
+      this.files.noticeKey = 'files.reselectCancelled';
+    }
+  }
+
+  setWidth(widthVp: number): void {
+    this.widthVp = widthVp;
+  }
+
+  // ---------- theme / language / preview ----------
+
+  updateTheme(mode: ThemeMode): void {
+    this.themeMode = mode;
+    if (this.appContext !== null) {
+      applyThemeMode(this.appContext, mode);
+    }
+    uiPreferences.setString('theme_mode', mode);
+  }
+
+  updateLanguage(mode: LanguageMode): void {
+    this.setLanguage(mode);
+    uiPreferences.setString('language_mode', mode);
+  }
+
+  async updatePreviewMode(active: boolean): Promise<void> {
+    if (active === this.previewMode) {
+      return;
+    }
+    await uiPreferences.setString('preview_mode', active ? 'on' : 'off');
+    if (active) {
+      await this.enterPreviewMode(false);
+    } else {
+      await this.enterRealMode(true);
+    }
+  }
+
+  private async enterPreviewMode(persist: boolean): Promise<void> {
+    this.stopOnboardingTimer();
+    this.stopFilesTimer();
+    this.previewMode = true;
+    if (persist) {
+      await uiPreferences.setString('preview_mode', 'on');
+    }
+    this.sessionMemory.clear();
+    this.stepUp = null;
+    this.resumeAction = null;
+    this.confirm = null;
+    this.sheet = SHEET_NONE;
+    this.onboardingActive = false;
+    this.onboarding = emptyOnboarding();
+    this.trust = null;
+    this.quarantined = false;
+    this.api = this.previewApi;
+    this.previewApi.refreshFreshWindow();
+    this.vpnController = this.previewVpn;
+    this.api.getSession().then((result: ApiResult<SessionView>) => {
+      if (result.ok && result.value !== null) {
+        this.session = result.value;
+        this.signedIn = true;
+        this.resetProtectedUi();
+        this.refreshGate();
+        this.refreshAll();
+      }
+    });
+    const vpnResult = await this.previewVpn.startFinal('{"phase":"final"}', true);
+    this.vpn = this.previewVpn.snapshot();
+    this.remote = new RemoteUiState();
+    this.files = new FilesUiState();
+    this.queue = new TransferQueue();
+    this.ensureTargets();
+    this.refreshGate();
+  }
+
+  private async enterRealMode(persist: boolean): Promise<void> {
+    this.stopOnboardingTimer();
+    this.stopFilesTimer();
+    this.previewMode = false;
+    if (persist) {
+      await uiPreferences.setString('preview_mode', 'off');
+    }
+    this.sessionMemory.clear();
+    this.stepUp = null;
+    this.resumeAction = null;
+    this.confirm = null;
+    this.sheet = SHEET_NONE;
+    this.onboardingActive = false;
+    this.onboarding = emptyOnboarding();
+    this.api = this.httpApi;
+    this.vpnController = this.unlinkedVpn;
+    this.vpn = this.unlinkedVpn.snapshot();
+    this.resetProtectedUi();
+    const stored: TrustState | null = await trustService.loadTrustState();
+    this.trust = stored;
+    this.sessionMemory.origin = stored !== null ? stored.origin : '';
+    this.sessionMemory.deviceId = stored !== null ? stored.deviceId : '';
+    this.remote = new RemoteUiState();
+    this.files = new FilesUiState();
+    this.queue = new TransferQueue();
+    this.refreshGate();
+    if (this.trust !== null) {
+      this.tryRestoreSession();
+    }
+  }
+
+  private resetProtectedUi(): void {
+    this.signedIn = false;
+    this.session = emptySession();
+    this.devices = [];
+    this.devicesLoaded = false;
+    this.devicesStale = false;
+    this.devicesFetchedAtMs = 0;
+    this.overview = null;
+    this.overviewFetchedAtMs = 0;
+    this.access = { rules: [], policyRevision: 0, loaded: false };
+    this.accessTargetId = '';
+    this.accessDirty = false;
+    this.accessError = '';
+    this.trustedKeys = [];
+    this.sessions = [];
+    this.deviceDetailId = '';
+    this.activeBundle = null;
+    this.resetRecoveryDeviceId = '';
+    this.actionError = '';
+    this.remote = new RemoteUiState();
+    this.files = new FilesUiState();
+  }
+
+  refreshGate(): void {
+    if (this.previewMode) {
+      this.gate = GATE_SHELL;
+    } else if (this.onboardingActive || this.trust === null) {
+      this.gate = GATE_ONBOARDING;
+    } else if (this.signedIn) {
+      this.gate = GATE_SHELL;
+    } else {
+      this.gate = GATE_SIGNIN;
+    }
+    this.gateVersion = this.gateVersion + 1;
+    if (this.gate === GATE_SHELL) {
+      this.polling.resumeAll(Date.now());
+    } else {
+      this.polling.pauseAll();
+    }
+  }
+
+  // ---------- toast / navigation ----------
+
+  toast(key: string, isError: boolean): void {
+    this.toastKey = key;
+    this.toastIsError = isError;
+    this.toastSerial = this.toastSerial + 1;
+    const serial = this.toastSerial;
+    if (this.toastTimer >= 0) {
+      clearTimeout(this.toastTimer);
+    }
+    this.toastTimer = setTimeout(() => {
+      if (this.toastSerial === serial) {
+        this.toastKey = '';
+      }
+    }, TOAST_MS);
+  }
+
+  async copyToClipboard(text: string, toastKey: string): Promise<void> {
+    const ok = await Platform.copyText(text);
+    this.toast(ok ? toastKey : 'errors.generic', !ok);
+  }
+
+  navigate(route: string): void {
+    this.route = route;
+    this.sheet = SHEET_NONE;
+    this.deviceDetailId = '';
+    if (route === 'remote') {
+      this.ensureRemoteTarget();
+    } else if (route === 'files') {
+      this.ensureFilesTarget();
+    } else if (route === 'security') {
+      this.ensureAccessTarget();
+    }
+  }
+
+  // ---------- session ----------
+
+  private async tryRestoreSession(): Promise<void> {
+    const result = await this.api.getSession();
+    if (result.ok && result.value !== null) {
+      this.session = result.value;
+      if (result.value.authenticated) {
+        this.signedIn = true;
+        this.refreshGate();
+        await this.refreshAll();
+      }
+      return;
+    }
+    if (result.problem !== null && result.problem.code === 'restore_quarantined') {
+      this.quarantined = true;
+    }
+  }
+
+  private sessionExpired(): void {
+    this.sessionMemory.clear();
+    this.stepUp = null;
+    this.resumeAction = null;
+    this.confirm = null;
+    this.sheet = SHEET_NONE;
+    this.onboardingActive = false;
+    this.resetProtectedUi();
+    this.polling.pauseAll();
+    this.refreshGate();
+    this.toast('errors.sessionInvalid', true);
+  }
+
+  async retrySessionCheck(): Promise<void> {
+    if (this.trust === null && !this.previewMode) {
+      return;
+    }
+    const result = await this.api.getSession();
+    if (result.ok && result.value !== null) {
+      this.quarantined = false;
+      this.session = result.value;
+      if (result.value.authenticated) {
+        this.signedIn = true;
+        this.refreshGate();
+        await this.refreshAll();
+      }
+      return;
+    }
+    if (result.problem !== null && result.problem.code === 'restore_quarantined') {
+      this.quarantined = true;
+    }
+  }
+
+  async signIn(): Promise<void> {
+    if (this.signInBusy) {
+      return;
+    }
+    if (this.signInPassword.length === 0) {
+      this.signInError = 'auth.passwordRequired';
+      return;
+    }
+    this.signInBusy = true;
+    this.signInError = '';
+    const password = this.signInPassword;
+    const code = this.signInCode;
+    const result = await this.api.loginPassword(password, code);
+    this.signInBusy = false;
+    this.signInPassword = '';
+    this.signInCode = '';
+    if (result.ok && result.value !== null) {
+      this.session = result.value;
+      this.signedIn = true;
+      this.signInError = '';
+      this.refreshGate();
+      await this.refreshAll();
+      return;
+    }
+    const problem = result.problem;
+    if (problem === null) {
+      this.signInError = 'errors.generic';
+      return;
+    }
+    if (problem.code === 'restore_quarantined') {
+      this.quarantined = true;
+    }
+    if (problem.status === 401) {
+      this.signInError = 'errors.invalidCredentials';
+    } else {
+      this.signInError = problemMessageKey(problem.code);
+    }
+  }
+
+  requestSignOut(): void {
+    this.openConfirm('signout', 'settings.signOut', 'settings.signOutBody', 'nav.signOut', '', true);
+  }
+
+  private async performSignOut(): Promise<void> {
+    await this.api.logout();
+    this.sessionMemory.clear();
+    this.polling.pauseAll();
+    this.resetProtectedUi();
+    this.refreshGate();
+  }
+
+  // ---------- step-up dialog ----------
+
+  isFreshNow(): boolean {
+    return this.session.fresh && this.session.freshUntilMs > Date.now();
+  }
+
+  private requireStepUp(labelKey: string, retry: () => Promise<void>): void {
+    this.resumeAction = retry;
+    this.stepUp = new StepUpState(labelKey);
+  }
+
+  cancelStepUp(): void {
+    this.stepUp = null;
+    this.resumeAction = null;
+  }
+
+  async submitStepUp(): Promise<void> {
+    const st = this.stepUp;
+    if (st === null || st.busy) {
+      return;
+    }
+    if (st.password.length === 0) {
+      st.errorKey = 'auth.passwordRequired';
+      return;
+    }
+    if ((this.session.totpRequired || this.previewMode) && st.code.length === 0) {
+      st.errorKey = 'auth.codeRequired';
+      return;
+    }
+    st.busy = true;
+    st.errorKey = '';
+    const result = await this.api.stepUp(st.password, st.code);
+    st.password = '';
+    if (result.ok && result.value !== null) {
+      const base = this.session;
+      this.session = {
+        authenticated: base.authenticated,
+        csrf: base.csrf,
+        deviceName: base.deviceName,
+        deviceId: base.deviceId,
+        fresh: true,
+        freshUntilMs: result.value.freshUntilMs > 0 ? result.value.freshUntilMs : Date.now() + 300000,
+        sessionId: base.sessionId,
+        expiresAtMs: base.expiresAtMs,
+        totpRequired: base.totpRequired,
+        https: base.https,
+      };
+      if (this.previewMode) {
+        this.previewApi.refreshFreshWindow();
+      }
+      const resume = this.resumeAction;
+      this.resumeAction = null;
+      this.stepUp = null;
+      if (resume !== null) {
+        await resume();
+      }
+      return;
+    }
+    st.busy = false;
+    const problem = result.problem;
+    if (problem === null) {
+      st.errorKey = 'errors.generic';
+      return;
+    }
+    const dispatch = dispatchProblem(problem, 'step_up');
+    if (dispatch === 'session_expired') {
+      this.stepUp = null;
+      this.resumeAction = null;
+      this.sessionExpired();
+      return;
+    }
+    // 403 step_up_failed and 429 rate_limited stay inline; drafts and session are preserved.
+    st.errorKey = problemMessageKey(problem.code);
+  }
+
+  // ---------- generic confirm sheet ----------
+
+  openConfirm(actionId: string, titleKey: string, bodyKey: string, confirmLabelKey: string, targetId: string, danger: boolean): void {
+    this.confirm = new ConfirmState(actionId, titleKey, bodyKey, confirmLabelKey, targetId, danger);
+    this.sheet = SHEET_CONFIRM;
+  }
+
+  closeSheet(): void {
+    this.sheet = SHEET_NONE;
+    this.confirm = null;
+    this.deviceDetailId = '';
+    this.activeBundle = null;
+    this.actionError = '';
+    this.createError = '';
+    this.actionBusy = false;
+  }
+
+  async confirmProceed(): Promise<void> {
+    const c = this.confirm;
+    if (c === null || c.busy) {
+      return;
+    }
+    c.busy = true;
+    c.errorKey = '';
+    const actionId = c.actionId;
+    const targetId = c.targetId;
+    this.sheet = SHEET_NONE;
+    this.confirm = null;
+    if (actionId === 'signout') {
+      await this.performSignOut();
+    } else if (actionId === 'forget') {
+      await this.forgetNetwork();
+    } else if (actionId === 'clear-vpn') {
+      await this.performClearVpn();
+    } else if (actionId === 'revoke-key') {
+      this.revokeTrustedKeyRequest(targetId, true);
+    } else if (actionId === 'revoke-session') {
+      await this.revokeSessionInternal(targetId);
+    }
+  }
+
+  // ---------- polling and reads ----------
+
+  private isSignedInForData(): boolean {
+    return this.signedIn || this.previewMode;
+  }
+
+  async refreshAll(): Promise<void> {
+    if (!this.isSignedInForData()) {
+      return;
+    }
+    await this.refreshOverview();
+    await this.refreshDevices();
+    await this.refreshAccess();
+    await this.refreshSecurity();
+  }
+
+  private async loadOverview(): Promise<boolean> {
+    const result = await this.api.getOverview();
+    if (result.ok && result.value !== null) {
+      this.overview = result.value;
+      this.overviewFetchedAtMs = Date.now();
+      return true;
+    }
+    this.handleReadProblem(result.problem);
+    return false;
+  }
+
+  private async loadDevices(): Promise<boolean> {
+    const result = await this.api.getDevices();
+    if (result.ok && result.value !== null) {
+      this.devices = result.value.devices.slice();
+      this.devicesLoaded = true;
+      this.devicesStale = result.value.inventoryStale;
+      this.devicesFetchedAtMs = Date.now();
+      this.inventoryRevision = result.value.inventoryRevision;
+      this.ensureTargets();
+      this.ensureAccessTarget();
+      return true;
+    }
+    this.handleReadProblem(result.problem);
+    return false;
+  }
+
+  async refreshOverview(): Promise<void> {
+    if (!this.isSignedInForData()) {
+      return;
+    }
+    await this.loadOverview();
+  }
+
+  async refreshDevices(): Promise<void> {
+    if (!this.isSignedInForData()) {
+      return;
+    }
+    await this.loadDevices();
+  }
+
+  private async runOverviewPoll(): Promise<void> {
+    const started = Date.now();
+    const result = await this.api.getOverview();
+    const retryAfter = result.problem !== null && result.problem.retryAfterS > 0 ? result.problem.retryAfterS : null;
+    if (result.ok && result.value !== null) {
+      this.overview = result.value;
+      this.overviewFetchedAtMs = Date.now();
+      this.polling.finish('overview', true, started, null, Math.random());
+      return;
+    }
+    if (result.problem !== null && result.problem.status === 401) {
+      this.polling.finish('overview', false, started, null, Math.random());
+      this.sessionExpired();
+      return;
+    }
+    this.polling.finish('overview', false, started, retryAfter, Math.random());
+  }
+
+  private async runDevicesPoll(): Promise<void> {
+    const started = Date.now();
+    const result = await this.api.getDevices();
+    const retryAfter = result.problem !== null && result.problem.retryAfterS > 0 ? result.problem.retryAfterS : null;
+    if (result.ok && result.value !== null) {
+      this.devices = result.value.devices.slice();
+      this.devicesLoaded = true;
+      this.devicesStale = result.value.inventoryStale;
+      this.devicesFetchedAtMs = Date.now();
+      this.inventoryRevision = result.value.inventoryRevision;
+      this.ensureTargets();
+      this.polling.finish('devices', true, started, null, Math.random());
+      return;
+    }
+    if (result.problem !== null && result.problem.status === 401) {
+      this.polling.finish('devices', false, started, null, Math.random());
+      this.sessionExpired();
+      return;
+    }
+    this.polling.finish('devices', false, started, retryAfter, Math.random());
+  }
+
+  private handleReadProblem(problem: ProblemDetails | null): void {
+    if (problem === null) {
+      return;
+    }
+    if (problem.status === 401) {
+      this.sessionExpired();
+      return;
+    }
+    if (problem.code === 'restore_quarantined') {
+      this.quarantined = true;
+    }
+    this.toast(problemMessageKey(problem.code), true);
+  }
+
+  private async loadAccess(): Promise<void> {
+    const result = await this.api.getAccess();
+    if (result.ok && result.value !== null) {
+      this.access = result.value;
+      this.ensureAccessTarget();
+      return;
+    }
+    this.handleReadProblem(result.problem);
+  }
+
+  async refreshAccess(): Promise<void> {
+    if (!this.isSignedInForData()) {
+      return;
+    }
+    await this.loadAccess();
+  }
+
+  async refreshSecurity(): Promise<void> {
+    if (!this.isSignedInForData()) {
+      return;
+    }
+    const keys = await this.api.getTrustedDevices();
+    if (keys.ok && keys.value !== null) {
+      this.trustedKeys = keys.value.keys.slice();
+      this.trustedKeysLimit = keys.value.limit;
+    } else {
+      this.handleReadProblem(keys.problem);
+    }
+    const sessions = await this.api.getSessions();
+    if (sessions.ok && sessions.value !== null) {
+      this.sessions = sessions.value.sessions.slice();
+      this.sessionsTotpEnabled = sessions.value.totpEnabled;
+    } else {
+      this.handleReadProblem(sessions.problem);
+    }
+  }
+
+  // ---------- onboarding ----------
+
+  startOnboarding(): void {
+    this.stopOnboardingTimer();
+    this.onboardingActive = true;
+    this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
+    this.onboardingMode = 'entry';
+    this.onboardingLocatorInput = '';
+    this.onboardingManualInput = '';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    this.locatorReview = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+    this.onboardingPreviewSim = this.previewMode;
+    this.refreshGate();
+  }
+
+  closeOnboarding(): void {
+    this.stopOnboardingTimer();
+    this.onboardingActive = false;
+    this.onboarding = emptyOnboarding();
+    this.onboardingMode = 'entry';
+    this.onboardingLocatorInput = '';
+    this.onboardingManualInput = '';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    this.locatorReview = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+    this.refreshGate();
+  }
+
+  // Deep link ownmesh://join/v1?s=...&b=...&f=...: validated locally and shown for
+  // explicit review. No network request happens until the user confirms Fetch bundle.
+  onDeepLink(uri: string): void {
+    if (this.gate === GATE_LOADING) {
+      return;
+    }
+    this.startOnboarding();
+    this.onboardingLocatorInput = uri;
+    this.onboardingSubmitLocator();
+  }
+
+  onboardingSetMode(mode: string): void {
+    this.onboardingMode = mode;
+    this.onboardingError = '';
+    this.onboardingReason = '';
+  }
+
+  async onboardingScanQr(): Promise<void> {
+    if (this.appContext === null) {
+      this.onboardingError = 'onboarding.scanUnavailable';
+      return;
+    }
+    const outcome = await Platform.scanJoinQr(this.appContext);
+    if (!outcome.ok) {
+      this.onboardingError = outcome.reason === 'cancelled' ? 'onboarding.scanCancelled' : 'onboarding.scanUnavailable';
+      return;
+    }
+    this.onboardingLocatorInput = outcome.value;
+    this.onboardingSubmitLocator();
+  }
+
+  // Locally validates the locator and stops at review; NO network request happens here.
+  onboardingSubmitLocator(): void {
+    const text = this.onboardingLocatorInput.trim();
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    if (text.length === 0) {
+      this.onboardingError = 'onboarding.emptyInput';
+      return;
+    }
+    const parsed = parseLocator(text);
+    if (!parsed.valid || parsed.locator === null) {
+      this.onboardingError = parsed.error === 'too_large' ? 'onboarding.locatorTooLarge' : 'onboarding.invalidLocator';
+      this.onboardingReason = parsed.error;
+      return;
+    }
+    this.locatorReview = parsed.locator;
+    this.onboardingLocatorInput = '';
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'locator_ok' });
+    this.onboardingMode = 'review';
+  }
+
+  onboardingSubmitManual(): void {
+    const text = this.onboardingManualInput;
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    if (text.trim().length === 0) {
+      this.onboardingError = 'onboarding.emptyInput';
+      return;
+    }
+    if (utf8ByteLength(text) > 8192) {
+      this.onboardingError = 'onboarding.tooLarge';
+      this.onboardingReason = 'too_large';
+      return;
+    }
+    // Manual import never fetches: validate locally, then compute the fingerprint.
+    const validation = validateBundle(text, { mode: 'manual', locator: null, nowSec: Math.floor(Date.now() / 1000) });
+    if (!validation.ok) {
+      this.handleBundleReject(validation.reason);
+      return;
+    }
+    const verdict = trustService.verifyBundleForMode(validation, this.previewMode);
+    this.onboardingPreviewSim = verdict.preview;
+    if (!verdict.ok) {
+      // Signature verification is mandatory before any state is stored.
+      this.pendingBundle = validation;
+      this.queueBundleForConfirm(validation, verdict);
+      return;
+    }
+    this.queueBundleForConfirm(validation, verdict);
+  }
+
+  private handleBundleReject(reason: string): void {
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'bundle_reject', reason: reason, errorCode: 'bootstrap_invalid' });
+    this.onboardingMode = 'result';
+    this.onboardingReason = reason;
+    if (reason === 'expired') {
+      this.onboardingError = 'bundle.expired';
+    } else if (reason === 'fingerprint_mismatch' || reason === 'portal_origin_mismatch' || reason === 'bootstrap_id_mismatch') {
+      this.onboardingError = 'errors.fingerprintMismatch';
+    } else if (reason === 'too_large') {
+      this.onboardingError = 'onboarding.tooLarge';
+    } else {
+      this.onboardingError = 'errors.bootstrapInvalid';
+    }
+  }
+
+  async onboardingPickFile(): Promise<void> {
+    if (this.appContext === null) {
+      this.onboardingError = 'errors.generic';
+      return;
+    }
+    const picked = await Platform.pickTextFile(this.appContext, 8192, ['.json', '.txt', '.ownmesh']);
+    if (!picked.ok) {
+      if (picked.reason === 'too_large') {
+        this.onboardingError = 'onboarding.tooLarge';
+      } else if (picked.reason !== 'cancelled') {
+        this.onboardingError = 'errors.bootstrapInvalid';
+      }
+      return;
+    }
+    this.onboardingManualInput = picked.text;
+    this.onboardingSubmitManual();
+  }
+
+  private queueBundleForConfirm(validation: BundleValidation, verdict: TrustVerdict): void {
+    const view = validation.bundle;
+    if (view === null) {
+      this.handleBundleReject(validation.reason);
+      return;
+    }
+    this.pendingBundle = validation;
+    this.pendingTrust = verdict;
+    this.onboardingPreviewSim = verdict.preview;
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    this.onboarding = reduceOnboarding(this.onboarding, {
+      type: 'bundle_confirm', purpose: view.purpose, kind: view.deviceKind,
+      signatureOk: validation.ok && verdict.ok, preview: verdict.preview,
+    });
+    this.onboardingLocatorInput = '';
+    this.onboardingManualInput = '';
+    this.onboardingMode = 'confirm';
+  }
+
+  // Explicit "Fetch bundle" confirmation: only now does GET <s>/api/v1/bootstrap/<b> happen.
+  async confirmFetchBundle(): Promise<void> {
+    const review = this.locatorReview;
+    if (review === null || this.onboardingMode !== 'review') {
+      return;
+    }
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'fetch_start' });
+    this.onboardingMode = 'fetching';
+    this.onboardingError = '';
+    const result: BootstrapFetchResult = await fetchBootstrapBundle(review.s, review.b);
+    if (!result.ok) {
+      const reason = result.reason === 'unavailable' ? 'unavailable' : result.reason;
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'fetch_fail', reason: reason, errorCode: result.code });
+      this.onboardingMode = 'result';
+      this.onboardingReason = result.reason;
+      this.onboardingError = reason === 'unavailable' ? 'onboarding.unavailableBody' : 'onboarding.fetchFailedBody';
+      return;
+    }
+    const validation = validateBundle(result.rawJson, {
+      mode: 'locator',
+      locator: { s: review.s, b: review.b, f: review.f },
+      nowSec: Math.floor(Date.now() / 1000),
+    });
+    if (!validation.ok) {
+      this.handleBundleReject(validation.reason);
+      return;
+    }
+    const verdict = trustService.verifyBundleForMode(validation, this.previewMode);
+    this.queueBundleForConfirm(validation, verdict);
+  }
+
+  onboardingRetryFetch(): void {
+    // Retry is an explicit action that re-runs the confirmed fetch; no automatic loop.
+    this.locatorReview = this.locatorReview;
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'locator_ok' });
+    this.onboardingMode = 'review';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+  }
+
+  onboardingBackToEntry(): void {
+    this.stopOnboardingTimer();
+    this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
+    this.onboardingMode = 'entry';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    this.locatorReview = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+  }
+
+  // Preview data only: builds a synthetic bundle and runs it through the same
+  // structural validator + preview trust stand-in, then the normal state machine.
+  previewSimulateOnboarding(): void {
+    if (!this.previewMode) {
+      return;
+    }
+    const bundle = this.previewApi.previewBundleFor('dev_preview_lab', 'enroll');
+    if (bundle === null) {
+      return;
+    }
+    const validation = validateBundle(bundle.rawJson, { mode: 'manual', locator: null, nowSec: Math.floor(Date.now() / 1000) });
+    if (!validation.ok) {
+      this.handleBundleReject(validation.reason);
+      return;
+    }
+    const verdict = trustService.verifyBundleForMode(validation, true);
+    this.onboardingPreviewSim = true;
+    this.queueBundleForConfirm(validation, verdict);
+  }
+
+  async confirmApplyBundle(): Promise<void> {
+    const validation = this.pendingBundle;
+    const verdict = this.pendingTrust;
+    if (validation === null || validation.bundle === null || verdict === null || !verdict.ok) {
+      return;
+    }
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'confirm' });
+    if (this.onboarding.stage === 'failed') {
+      this.onboardingMode = 'result';
+      this.onboardingError = 'onboarding.nativeTrustMissing';
+      this.onboardingReason = this.onboarding.errorCode;
+      return;
+    }
+    this.activeOnboardingBundle = validation;
+    this.onboardingMode = 'applying';
+    if (this.onboarding.previewSimulation) {
+      this.startOnboardingPreviewSimulation(validation.bundle);
+      return;
+    }
+    await this.applyOnboardingReal(validation.bundle);
+  }
+
+  private startOnboardingPreviewSimulation(view: BootstrapBundleView): void {
+    this.stopOnboardingTimer();
+    this.onboardingTimer = setInterval(() => {
+      this.previewOnboardingTick(view);
+    }, ONBOARDING_PREVIEW_TICK_MS);
+  }
+
+  private previewOnboardingTick(view: BootstrapBundleView): void {
+    const stage: OnboardingStage = this.onboarding.stage;
+    const now = Date.now();
+    if (stage === 'joining') {
+      this.previewVpn.startJoin('{"phase":"join"}');
+    } else if (stage === 'polling_final') {
+      this.previewVpn.markJoinRunning();
+    } else if (stage === 'restarting_vpn') {
+      this.previewVpn.startFinal('{"phase":"final"}', this.onboarding.egressAvailable);
+    }
+    const next = reduceOnboarding(this.onboarding, { type: 'preview_tick', nowMs: now });
+    this.onboarding = next;
+    this.vpn = this.previewVpn.snapshot();
+    if (next.stage === 'polling_final' && next.pollCount === 0) {
+      // Real path would poll GET /sub/{token} until phase=final (target <= 60 s).
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'final', nowMs: now });
+    }
+    if (isOnboardingFinished(next.stage)) {
+      this.stopOnboardingTimer();
+      // Preview simulation keeps trust in memory only; the Asset Store is never touched.
+      this.trust = trustStateFromBundle(view, now);
+      this.signedIn = true;
+      this.onboardingMode = 'done';
+      this.session = this.previewApi.currentSession();
+      this.refreshGate();
+      this.refreshAll();
+      this.toast('onboarding.previewSimNote', false);
+    }
+  }
+
+  // Real apply path. It is gated on the linked VPN kernel; with the kernel absent it
+  // fails closed BEFORE any trust state is stored.
+  private async applyOnboardingReal(view: BootstrapBundleView): Promise<void> {
+    if (!this.vpn.kernelLinked) {
+      this.onboarding = reduceOnboarding(this.onboarding, {
+        type: 'apply_blocked', errorCode: 'vpn_not_linked', reason: 'vpn_kernel_not_linked',
+      });
+      this.onboardingMode = 'result';
+      this.onboardingError = 'onboarding.applyUnavailableBody';
+      this.onboardingReason = 'vpn_kernel_not_linked';
+      return;
+    }
+    // From here on the native VPN kernel and trust module are required (integration path).
+    const state = trustStateFromBundle(view, Date.now());
+    const saved = await trustService.saveTrustState(state, view.token);
+    if (!saved) {
+      this.onboarding = reduceOnboarding(this.onboarding, {
+        type: 'apply_blocked', errorCode: 'secure_store_failed', reason: 'secure_store_failed',
+      });
+      this.onboardingMode = 'result';
+      this.onboardingError = 'errors.secureStoreFailed';
+      return;
+    }
+    this.trust = state;
+    this.sessionMemory.origin = state.origin;
+    this.sessionMemory.deviceId = state.deviceId;
+    if (this.onboarding.mode === 'enroll_overlay') {
+      const join: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, view.bootstrapId, '');
+      if (!join.ok) {
+        this.handleApplyFailure(join.code);
+        return;
+      }
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'join_profile_fetched' });
+      this.onboardingMode = 'applying';
+      const started = await this.vpnController.startJoin(join.rawJson);
+      if (!started.ok) {
+        this.handleApplyFailure(started.code);
+        return;
+      }
+      const joined = await this.vpnController.markJoinRunning();
+      if (!joined.ok) {
+        this.handleApplyFailure(joined.code);
+        return;
+      }
+      this.vpn = this.vpnController.snapshot();
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_up', phase: 'join', nowMs: Date.now() });
+      this.startFinalProfilePolling(view);
+      return;
+    }
+    // reauth and proxy_only refresh the final profile directly.
+    const finalProfile: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, '', '');
+    if (!finalProfile.ok) {
+      this.handleApplyFailure(finalProfile.code);
+      return;
+    }
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'final_profile_fetched' });
+    await this.switchToFinalProfile(finalProfile.rawJson);
+  }
+
+  private handleApplyFailure(code: string): void {
+    if (code === 'bootstrap_consumed') {
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'consumed' });
+      this.onboardingError = 'onboarding.consumedBody';
+    } else if (code === 'device_disabled') {
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'disabled' });
+      this.onboardingError = 'onboarding.disabledBody';
+    } else {
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'apply_blocked', errorCode: code, reason: code });
+      this.onboardingError = 'onboarding.fetchFailedBody';
+    }
+    this.onboardingMode = 'result';
+    this.onboardingReason = code;
+  }
+
+  private startFinalProfilePolling(view: BootstrapBundleView): void {
+    this.stopOnboardingTimer();
+    this.onboardingTimer = setInterval(() => {
+      this.pollFinalProfileTick(view);
+    }, 2000);
+  }
+
+  private async pollFinalProfileTick(view: BootstrapBundleView): Promise<void> {
+    if (this.onboarding.stage !== 'polling_final') {
+      return;
+    }
+    const now = Date.now();
+    const result: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, '', '');
+    if (result.ok && !result.notModified && result.rawJson.length > 0) {
+      const phase = jsonStr(parseJsonObject(result.rawJson), 'phase', 'join');
+      if (phase === 'final') {
+        this.stopOnboardingTimer();
+        this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'final', nowMs: now });
+        this.onboardingMode = 'applying';
+        await this.switchToFinalProfile(result.rawJson);
+        return;
+      }
+      this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'join', nowMs: now });
+    } else if (!result.ok) {
+      this.stopOnboardingTimer();
+      this.handleApplyFailure(result.code);
+      return;
+    }
+    const ticked = reduceOnboarding(this.onboarding, { type: 'poll_tick', nowMs: now });
+    this.onboarding = ticked;
+    if (ticked.stage === 'pending_activation') {
+      this.stopOnboardingTimer();
+      this.onboardingMode = 'result';
+      this.onboardingError = 'onboarding.pendingBody';
+    }
+  }
+
+  private async switchToFinalProfile(finalProfileJson: string): Promise<void> {
+    const parsed = parseJsonObject(finalProfileJson);
+    const egressAvailable = parsed !== null && parsed['egress_available'] === true;
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'profile_switched', egressAvailable: egressAvailable });
+    this.onboardingMode = 'applying';
+    // Atomic switch uses the same persistent state directory and node identity; the
+    // tunnel restarts on the final profile before sign-in.
+    const restarted = await this.vpnController.startFinal(finalProfileJson, egressAvailable);
+    if (!restarted.ok) {
+      this.handleApplyFailure(restarted.code);
+      return;
+    }
+    this.vpn = this.vpnController.snapshot();
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_restarted' });
+    this.onboardingMode = 'result';
+    this.onboardingError = 'onboarding.nativeTrustMissing';
+    this.onboardingReason = 'sign_in_required_after_apply';
+  }
+
+  onboardingRetryPoll(): void {
+    const next = reduceOnboarding(this.onboarding, { type: 'retry_poll', nowMs: Date.now() });
+    this.onboarding = next;
+    if (next.stage === 'polling_final') {
+      this.onboardingMode = 'applying';
+      if (next.previewSimulation) {
+        this.startOnboardingPreviewSimulation(this.activeOnboardingBundle !== null ? this.activeOnboardingBundle.bundle as BootstrapBundleView : this.emptyPreviewView());
+      } else if (this.activeOnboardingBundle !== null && this.activeOnboardingBundle.bundle !== null) {
+        this.startFinalProfilePolling(this.activeOnboardingBundle.bundle);
+      }
+    } else if (next.stage === 'failed' && next.errorCode === 'poll_failed') {
+      this.onboardingMode = 'result';
+    }
+  }
+
+  private emptyPreviewView(): BootstrapBundleView {
+    return {
+      v: 1, purpose: 'enroll', instanceId: '', origin: '', originHost: '', portalOrigin: '', portalHost: '', internalOrigin: '',
+      internalHost: '', headscaleUrl: '', headscaleHost: '', subscriptionUrl: '', token: '', deviceId: '', deviceName: '',
+      deviceKind: 'client', authorityKeys: [], hostPolicyKeys: [], passwordTicketKeys: [], bootstrapId: '', issuedAt: '',
+      expires: '', signature: '', membershipKeyPresent: false, dnsRuleCount: 0, hasControlCa: false, minClientVersion: '',
+    };
+  }
+
+  onboardingCancel(): void {
+    if (this.onboardingMode === 'done') {
+      this.closeOnboarding();
+      this.route = 'overview';
+      return;
+    }
+    this.closeOnboarding();
+  }
+
+  private stopOnboardingTimer(): void {
+    if (this.onboardingTimer >= 0) {
+      clearInterval(this.onboardingTimer);
+      this.onboardingTimer = -1;
+    }
+  }
+
+  bypassOnboardingForReview(): void {
+    // Kept intentionally empty: there is no "trust anyway" path. Preview data is the
+    // only way to explore the UI without native trust and VPN kernels.
+  }
+
+  // ---------- devices ----------
+
+  deviceDetail(): DeviceRecord | null {
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].id === this.deviceDetailId) {
+        return this.devices[i];
+      }
+    }
+    return null;
+  }
+
+  selfDeviceId(): string {
+    if (this.trust !== null) {
+      return this.trust.deviceId;
+    }
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].isSelf) {
+        return this.devices[i].id;
+      }
+    }
+    return '';
+  }
+
+  filteredDevices(): DeviceRecord[] {
+    const query = this.deviceSearch.trim().toLowerCase();
+    const out: DeviceRecord[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (d.status === 'revoked') {
+        continue;
+      }
+      const name = deviceDisplayName(d).toLowerCase();
+      if (query.length === 0 || name.indexOf(query) >= 0 || d.name.indexOf(query) >= 0 || d.id.toLowerCase().indexOf(query) >= 0) {
+        out.push(d);
+      }
+    }
+    return out;
+  }
+
+  deviceFacts(device: DeviceRecord): DeviceFacts {
+    return {
+      id: device.id, name: device.name, kind: device.kind, status: device.status, managed: device.managed,
+      online: device.online, stale: device.stale, lastSeenSec: device.lastSeenSec, ipv4: device.ipv4, ipv6: device.ipv6,
+      addressConflict: device.addressConflict, isSelf: device.isSelf || (this.trust !== null && device.id === this.trust.deviceId),
+    };
+  }
+
+  actionsFor(device: DeviceRecord): DeviceAction[] {
+    return availableActions(this.deviceFacts(device), {
+      canManage: this.signedIn,
+      resetRecoveryOffered: this.resetRecoveryDeviceId === device.id,
+      egressActive: this.overview !== null && this.overview.egressPhase === 'active',
+    });
+  }
+
+  openDeviceSheet(id: string): void {
+    this.deviceDetailId = id;
+    this.sheet = SHEET_DEVICE;
+    this.actionError = '';
+    this.actionBusy = false;
+    this.revokeDraft = '';
+    const device = this.deviceDetail();
+    this.renameDraft = device !== null ? deviceDisplayName(device) : '';
+  }
+
+  openCreateSheet(): void {
+    if (!this.signedIn) {
+      this.toast('devices.needSession', true);
+      return;
+    }
+    this.sheet = SHEET_CREATE;
+    this.createName = '';
+    this.createKind = 'client';
+    this.createPlatform = 'harmonyos';
+    this.createError = '';
+  }
+
+  async createDevice(): Promise<void> {
+    if (this.createError === '') {
+      // Precheck Fresh locally so the step-up dialog opens with the draft preserved.
+      if (!this.isFreshNow()) {
+        this.requireStepUp('devices.addTitle', () => this.createDeviceInternal(false));
+        return;
+      }
+    }
+    await this.createDeviceInternal(true);
+  }
+
+  private async createDeviceInternal(allowStepUp: boolean): Promise<void> {
+    const issue = validateCreateDevice({ name: this.createName, kind: this.createKind, platform: this.createPlatform });
+    if (issue.length > 0) {
+      this.createError = issue === 'invalid_name' ? 'devices.nameHint' : 'errors.validationFailed';
+      return;
+    }
+    if (this.createKind === 'infrastructure') {
+      this.createError = 'errors.validationFailed';
+      return;
+    }
+    const input: CreateDeviceRequest = { name: this.createName, kind: this.createKind, platform: this.createPlatform };
+    const result = await this.api.createDevice(input);
+    if (result.ok) {
+      this.sheet = SHEET_NONE;
+      this.createError = '';
+      await this.refreshDevices();
+      this.toast('devices.actionDone', false);
+      return;
+    }
+    const problem = result.problem;
+    if (problem === null) {
+      this.createError = 'errors.generic';
+      return;
+    }
+    if (isFreshRequired(problem) && allowStepUp) {
+      this.requireStepUp('devices.addTitle', () => this.createDeviceInternal(false));
+      return;
+    }
+    if (isSessionInvalid(problem)) {
+      this.sessionExpired();
+      return;
+    }
+    this.createError = problemMessageKey(problem.code);
+  }
+
+  triggerDeviceAction(action: DeviceAction): void {
+    const device = this.deviceDetail();
+    if (device === null) {
+      return;
+    }
+    if (action === 'rename' && !validateDisplayTitle(this.renameDraft)) {
+      this.actionError = 'errors.validationFailed';
+      return;
+    }
+    if (action === 'revoke' && needsTypedRevoke(device.name) && !revokeConfirmationMatches(device.name, this.revokeDraft)) {
+      this.actionError = 'devices.revokeTypeToConfirm';
+      return;
+    }
+    const fields = emptyActionFields();
+    if (action === 'rename') {
+      fields.displayTitle = this.renameDraft.trim();
+    } else if (action === 'revoke') {
+      fields.confirmation = this.revokeDraft;
+    }
+    if (actionAuthClass(action) === 'fresh' && !this.isFreshNow()) {
+      this.requireStepUp(actionLabelKey(action), () => this.performDeviceAction(action, fields, false));
+      return;
+    }
+    this.performDeviceAction(action, fields, true);
+  }
+
+  private async performDeviceAction(action: DeviceAction, fields: ActionFields, allowStepUp: boolean): Promise<void> {
+    const device = this.deviceDetail();
+    if (device === null || this.actionBusy) {
+      return;
+    }
+    this.actionBusy = true;
+    this.actionError = '';
+    const result = await this.api.deviceAction(device.id, action, fields);
+    this.actionBusy = false;
+    if (!result.ok || result.value === null) {
+      const problem = result.problem;
+      if (problem === null) {
+        this.actionError = 'errors.generic';
+        return;
+      }
+      if (isFreshRequired(problem) && allowStepUp) {
+        this.requireStepUp(actionLabelKey(action), () => this.performDeviceAction(action, fields, false));
+        return;
+      }
+      if (isSessionInvalid(problem)) {
+        this.sessionExpired();
+        return;
+      }
+      const dispatch = dispatchProblem(problem, 'ordinary');
+      if (dispatch === 'reset_enrollment') {
+        // 409 device_state_invalid recovery=reset-enrollment: offer Reset enrollment.
+        this.resetRecoveryDeviceId = device.id;
+        this.actionError = 'devices.enableResetNote';
+        return;
+      }
+      this.actionError = problemMessageKey(problem.code);
+      return;
+    }
+    const outcome: DeviceActionOutcome = result.value;
+    if (action === 'reset-enrollment') {
+      this.resetRecoveryDeviceId = '';
+    }
+    if (outcome.device !== null) {
+      this.replaceDevice(outcome.device);
+    }
+    if (outcome.bundle !== null) {
+      // One-time bundle stays in memory only and is cleared when its sheet closes.
+      this.activeBundle = outcome.bundle;
+      this.sheet = SHEET_BUNDLE;
+    } else if (action === 'revoke') {
+      this.closeSheet();
+    }
+    if (action === 'reset-enrollment') {
+      this.toast('devices.resetToPendingDone', false);
+    } else if (action === 'enroll' || action === 'rotate-token') {
+      this.toast('devices.actionDone', false);
+    } else if (action === 'revoke') {
+      this.toast('devices.actionDone', false);
+    } else {
+      this.toast('devices.actionDone', false);
+    }
+    this.renameDraft = outcome.device !== null ? deviceDisplayName(outcome.device) : this.renameDraft;
+    this.revokeDraft = '';
+    await this.refreshDevices();
+  }
+
+  private replaceDevice(updated: DeviceRecord): void {
+    const next: DeviceRecord[] = [];
+    let replaced = false;
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].id === updated.id) {
+        next.push(updated);
+        replaced = true;
+      } else {
+        next.push(this.devices[i]);
+      }
+    }
+    if (!replaced) {
+      next.push(updated);
+    }
+    this.devices = next;
+  }
+
+  copyDeviceAddress(device: DeviceRecord): void {
+    const parts: string[] = [];
+    if (device.ipv4.length > 0) {
+      parts.push(device.ipv4);
+    }
+    if (device.ipv6.length > 0) {
+      parts.push(device.ipv6);
+    }
+    if (parts.length === 0) {
+      this.toast('devices.addressPending', true);
+      return;
+    }
+    this.copyToClipboard(parts.join('\n'), 'devices.addressCopied');
+  }
+
+  copyActiveBundleLocator(): void {
+    if (this.activeBundle !== null && this.activeBundle.locator.length > 0) {
+      this.copyToClipboard(this.activeBundle.locator, 'common.copied');
+    }
+  }
+
+  copyActiveBundleJson(): void {
+    if (this.activeBundle !== null) {
+      this.copyToClipboard(this.activeBundle.rawJson, 'common.copied');
+    }
+  }
+
+  // ---------- security / access rules ----------
+
+  accessSourceDevice(): DeviceRecord | null {
+    const selfId = this.selfDeviceId();
+    for (let i = 0; i < this.devices.length; i++) {
+      if (this.devices[i].id === selfId) {
+        return this.devices[i];
+      }
+    }
+    return null;
+  }
+
+  accessTargets(): DeviceRecord[] {
+    const out: DeviceRecord[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (d.status === 'active' && d.managed && d.id !== this.selfDeviceId()) {
+        out.push(d);
+      }
+    }
+    return out;
+  }
+
+  private ensureAccessTarget(): void {
+    const targets = this.accessTargets();
+    let valid = false;
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].id === this.accessTargetId) {
+        valid = true;
+      }
+    }
+    if (!valid) {
+      this.accessTargetId = targets.length > 0 ? targets[0].id : '';
+      this.loadAccessDraft();
+    }
+  }
+
+  private loadAccessDraft(): void {
+    this.accessDraftRemote = 'deny';
+    this.accessDraftFiles = 'deny';
+    this.accessDraftClipboard = false;
+    this.accessDirty = false;
+    this.accessError = '';
+    const source = this.accessSourceDevice();
+    if (source === null || this.accessTargetId.length === 0) {
+      return;
+    }
+    for (let i = 0; i < this.access.rules.length; i++) {
+      const r = this.access.rules[i];
+      if (r.sourceId === source.id && r.targetId === this.accessTargetId) {
+        this.accessDraftRemote = r.grant.remote;
+        this.accessDraftFiles = r.grant.files;
+        this.accessDraftClipboard = r.grant.clipboard;
+      }
+    }
+  }
+
+  selectAccessTarget(targetId: string): void {
+    this.accessTargetId = targetId;
+    this.loadAccessDraft();
+  }
+
+  accessDraftGrant(): Grant {
+    return normalizeGrant(this.accessDraftRemote, this.accessDraftFiles, this.accessDraftClipboard);
+  }
+
+  accessSetRemote(remote: string): void {
+    const next = withRemote(this.accessDraftGrant(), remote === 'view' ? 'view' : (remote === 'control' ? 'control' : 'deny'));
+    this.applyAccessDraft(next);
+  }
+
+  accessSetFiles(files: string): void {
+    const next = withFiles(this.accessDraftGrant(), files === 'read' ? 'read' : (files === 'write' ? 'write' : 'deny'));
+    this.applyAccessDraft(next);
+  }
+
+  accessToggleClipboard(): void {
+    const next = withClipboard(this.accessDraftGrant(), !this.accessDraftClipboard);
+    this.applyAccessDraft(next);
+  }
+
+  private applyAccessDraft(grant: Grant): void {
+    this.accessDraftRemote = grant.remote;
+    this.accessDraftFiles = grant.files;
+    this.accessDraftClipboard = grant.clipboard;
+    this.accessDirty = true;
+    this.accessError = '';
+  }
+
+  accessResetDraft(): void {
+    this.loadAccessDraft();
+  }
+
+  async accessSave(): Promise<void> {
+    if (!this.signedIn) {
+      this.accessError = 'security.saveNeedsLogin';
+      return;
+    }
+    const source = this.accessSourceDevice();
+    if (source === null || this.accessTargetId.length === 0) {
+      this.accessError = 'errors.notFound';
+      return;
+    }
+    if (!this.accessDirty) {
+      return;
+    }
+    if (!this.isFreshNow()) {
+      this.requireStepUp('permissions.save', () => this.accessSaveInternal(false));
+      return;
+    }
+    await this.accessSaveInternal(true);
+  }
+
+  private async accessSaveInternal(allowStepUp: boolean): Promise<void> {
+    const source = this.accessSourceDevice();
+    if (source === null || this.accessTargetId.length === 0) {
+      return;
+    }
+    const result = await this.api.saveAccessRule(source.id, this.accessTargetId, this.accessDraftGrant());
+    if (result.ok && result.value !== null) {
+      this.access = result.value;
+      this.accessDirty = false;
+      this.accessError = '';
+      this.toast('permissions.saved', false);
+      await this.refreshDevices();
+      return;
+    }
+    const problem = result.problem;
+    if (problem === null) {
+      this.accessError = 'errors.generic';
+      return;
+    }
+    if (isFreshRequired(problem) && allowStepUp) {
+      this.requireStepUp('permissions.save', () => this.accessSaveInternal(false));
+      return;
+    }
+    if (isSessionInvalid(problem)) {
+      this.sessionExpired();
+      return;
+    }
+    this.accessError = problemMessageKey(problem.code);
+  }
+
+  revokeTrustedKeyRequest(keyId: string, skipConfirm: boolean): void {
+    if (!skipConfirm) {
+      this.openConfirm('revoke-key', 'security.revokeKeyTitle', 'security.revokeKeyBody', 'security.revoke', keyId, true);
+      return;
+    }
+    if (!this.isFreshNow()) {
+      this.requireStepUp('security.revoke', () => this.revokeTrustedKeyInternal(keyId, false));
+      return;
+    }
+    this.revokeTrustedKeyInternal(keyId, true);
+  }
+
+  private async revokeTrustedKeyInternal(keyId: string, allowStepUp: boolean): Promise<void> {
+    const result = await this.api.revokeTrustedDevice(keyId);
+    if (result.ok) {
+      await this.refreshSecurity();
+      this.toast('devices.actionDone', false);
+      return;
+    }
+    const problem = result.problem;
+    if (problem === null) {
+      this.toast('errors.generic', true);
+      return;
+    }
+    if (isFreshRequired(problem) && allowStepUp) {
+      this.requireStepUp('security.revoke', () => this.revokeTrustedKeyInternal(keyId, false));
+      return;
+    }
+    if (isSessionInvalid(problem)) {
+      this.sessionExpired();
+      return;
+    }
+    this.toast(problemMessageKey(problem.code), true);
+  }
+
+  revokeSessionRequest(sessionId: string): void {
+    this.openConfirm('revoke-session', 'security.revokeSessionTitle', 'security.revokeSessionBody', 'security.revoke', sessionId, true);
+  }
+
+  private async revokeSessionInternal(sessionId: string): Promise<void> {
+    let current = false;
+    for (let i = 0; i < this.sessions.length; i++) {
+      if (this.sessions[i].id === sessionId && this.sessions[i].current) {
+        current = true;
+      }
+    }
+    const result = await this.api.revokeSession(sessionId);
+    if (result.ok) {
+      if (current) {
+        this.performLocalSignOut();
+        return;
+      }
+      await this.refreshSecurity();
+      this.toast('devices.actionDone', false);
+      return;
+    }
+    if (result.problem !== null) {
+      if (isSessionInvalid(result.problem)) {
+        this.sessionExpired();
+        return;
+      }
+      this.toast(problemMessageKey(result.problem.code), true);
+    }
+  }
+
+  private performLocalSignOut(): void {
+    this.sessionMemory.clear();
+    this.polling.pauseAll();
+    this.resetProtectedUi();
+    this.refreshGate();
+  }
+
+  // ---------- settings ----------
+
+  requestClearVpn(): void {
+    this.openConfirm('clear-vpn', 'settings.vpnClear', 'settings.vpnClearBody', 'settings.vpnClear', '', false);
+  }
+
+  private async performClearVpn(): Promise<void> {
+    await this.vpnController.clearState();
+    this.vpn = this.vpnController.snapshot();
+    if (this.previewMode) {
+      this.previewVpn.startFinal('{"phase":"final"}', true);
+      this.vpn = this.previewVpn.snapshot();
+    }
+    this.toast('settings.vpnCleared', false);
+  }
+
+  requestForgetNetwork(): void {
+    this.openConfirm('forget', 'settings.resetLocal', 'settings.resetLocalBody', 'settings.resetLocal', '', true);
+  }
+
+  private async forgetNetwork(): Promise<void> {
+    await trustService.clear();
+    if (this.previewMode) {
+      await this.updatePreviewMode(false);
+      return;
+    }
+    this.trust = null;
+    this.sessionMemory.clear();
+    this.polling.pauseAll();
+    this.onboardingActive = false;
+    this.resetProtectedUi();
+    this.refreshGate();
+    this.toast('settings.resetDone', false);
+  }
+
+  // ---------- remote desktop ----------
+
+  private ensureTargets(): void {
+    this.ensureRemoteTarget();
+    this.ensureFilesTarget();
+    this.ensureAccessTarget();
+  }
+
+  remoteTargets(): DeviceRecord[] {
+    const out: DeviceRecord[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (d.status === 'active' && canViewRemote(d.access)) {
+        out.push(d);
+      }
+    }
+    return out;
+  }
+
+  remoteTarget(): DeviceRecord | null {
+    const targets = this.remoteTargets();
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].id === this.remote.targetId) {
+        return targets[i];
+      }
+    }
+    return null;
+  }
+
+  remoteGrant(): Grant {
+    const target = this.remoteTarget();
+    return target !== null ? target.access : denyGrant();
+  }
+
+  private ensureRemoteTarget(): void {
+    const targets = this.remoteTargets();
+    let valid = false;
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].id === this.remote.targetId) {
+        valid = true;
+      }
+    }
+    if (!valid) {
+      this.selectRemoteTarget(targets.length > 0 ? targets[0].id : '');
+    }
+  }
+
+  selectRemoteTarget(targetId: string): void {
+    if (this.remote.targetId === targetId && this.remote.sessionState !== 'idle') {
+      this.endRemoteSession();
+    }
+    this.remote.targetId = targetId;
+    this.remote.sessionState = 'idle';
+    this.remote.errorKey = '';
+    this.remote.errorCode = '';
+    this.remote.controlling = false;
+    this.remote.noticeKey = '';
+    this.remote.passwordPrompt = false;
+    this.remote.passwordDraft = '';
+    this.remote.passwordError = '';
+    this.remote.achievedFps = null;
+    this.remote.displayIndex = 0;
+  }
+
+  async connectRemote(): Promise<void> {
+    const target = this.remoteTarget();
+    if (target === null) {
+      this.remote.sessionState = 'error';
+      this.remote.errorKey = 'remote.noTargetsBody';
+      return;
+    }
+    const grant = target.access;
+    if (!canViewRemote(grant)) {
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = 'grant_denied';
+      this.remote.errorKey = 'remote.grantDenied';
+      return;
+    }
+    if (!target.online) {
+      this.remote.sessionState = 'error';
+      this.remote.errorKey = 'devices.statusOffline';
+      this.remote.errorCode = 'transport_lost';
+      return;
+    }
+    this.remote.sessionState = 'connecting';
+    this.remote.errorKey = '';
+    this.remote.errorCode = '';
+    this.remote.noticeKey = '';
+    this.remote.passwordError = '';
+    const request: RemoteOpenRequest = {
+      target_id: target.id,
+      transport: 'exchange',
+      grant_remote: grant.remote,
+      grant_files: grant.files,
+      grant_clipboard: grant.clipboard,
+      requested_updates_per_second: this.remote.requestedRate,
+    };
+    const bridge = getNativeBridge();
+    if (!bridge.info().linked) {
+      // Engine not linked: never claim pixels/input; report the honest error state.
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = 'engine_not_linked';
+      this.remote.errorKey = 'remote.engineNotLinkedBody';
+      return;
+    }
+    const opened = bridge.remote().open(JSON.stringify(request));
+    if (!opened.ok) {
+      const code: RemoteErrorCode = normalizeRemoteError(opened.code);
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = code;
+      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
+      if (code === 'password_required') {
+        this.remote.passwordPrompt = true;
+      }
+      return;
+    }
+    // Engine linked path: SetPixelFormat canonical + allowlisted SetEncodings only.
+    const sessionId = target.id;
+    bridge.remote().setPixelFormatCanonical(sessionId);
+    bridge.remote().offerEncodings(sessionId, RFB_ALLOWED_ENCODINGS);
+    bridge.remote().setRequestedCadence(sessionId, this.remote.requestedRate);
+    this.remote.sessionState = 'authenticating';
+    this.remote.noticeKey = 'remote.connecting';
+  }
+
+  submitRemotePassword(): void {
+    if (this.remote.passwordDraft.length === 0) {
+      this.remote.passwordError = 'auth.passwordRequired';
+      return;
+    }
+    // The password is handed to the native engine for VncAuth only; it is never logged.
+    this.remote.passwordDraft = '';
+    this.remote.passwordPrompt = false;
+    this.remote.noticeKey = 'remote.engineNotLinkedBody';
+    this.remote.passwordError = '';
+  }
+
+  endRemoteSession(): void {
+    const target = this.remoteTarget();
+    const bridge = getNativeBridge();
+    if (target !== null && bridge.info().linked) {
+      bridge.remote().close(target.id);
+    }
+    this.remote.sessionState = 'idle';
+    this.remote.errorKey = '';
+    this.remote.errorCode = '';
+    this.remote.controlling = false;
+    this.remote.noticeKey = '';
+    this.remote.achievedFps = null;
+    this.remote.passwordPrompt = false;
+    this.remote.passwordDraft = '';
+  }
+
+  takeRemoteControl(): void {
+    const grant = this.remoteGrant();
+    if (!canControlRemote(grant)) {
+      this.remote.noticeKey = 'remote.grantViewOnly';
+      return;
+    }
+    this.remote.controlling = true;
+    this.remote.noticeKey = '';
+  }
+
+  releaseRemoteControl(): void {
+    this.remote.controlling = false;
+  }
+
+  setRemoteCadence(tier: string): void {
+    let selected: CadenceTier = 'balanced';
+    if (tier === 'auto' || tier === 'smooth' || tier === 'low') {
+      selected = tier;
+    }
+    this.cadence.selectTier(selected, Date.now());
+    this.remote.cadenceTier = selected;
+    this.remote.requestedRate = this.cadence.requestedRate();
+    this.remote.achievedFps = null;
+    const target = this.remoteTarget();
+    if (target !== null && getNativeBridge().info().linked) {
+      getNativeBridge().remote().setRequestedCadence(target.id, this.remote.requestedRate);
+    }
+  }
+
+  remoteInputGate(): InputPermissions {
+    return inputGate({
+      foreground: this.foreground,
+      visible: true,
+      unlocked: true,
+      ownsControl: this.remote.controlling,
+      connected: this.remote.sessionState === 'connected',
+      grant: this.remoteGrant(),
+    });
+  }
+
+  private remoteEngineId(): string {
+    const target = this.remoteTarget();
+    return target !== null ? target.id : '';
+  }
+
+  // Touchpad gestures (single-finger move, tap click, two-finger scroll) call these
+  // methods; all input is gated by control grant + foreground + connected + explicit
+  // control ownership, and view-only sessions never send buttons/keys/clipboard.
+  remoteTouchMove(dx: number, dy: number): void {
+    const gate = this.remoteInputGate();
+    if (!gate.pointer) {
+      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+      return;
+    }
+    const bridge = getNativeBridge();
+    const result = bridge.remote().pointer(this.remoteEngineId(), 0, Math.round(dx), Math.round(dy));
+    if (!result.ok) {
+      this.remote.noticeKey = 'remote.inputNotSent';
+    }
+  }
+
+  remoteTouchTap(): void {
+    const gate = this.remoteInputGate();
+    if (!gate.pointer) {
+      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+      return;
+    }
+    const bridge = getNativeBridge();
+    if (!bridge.remote().pointer(this.remoteEngineId(), 1, 0, 0).ok) {
+      this.remote.noticeKey = 'remote.inputNotSent';
+    }
+  }
+
+  remoteTouchScroll(dy: number): void {
+    const gate = this.remoteInputGate();
+    if (!gate.pointer) {
+      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+      return;
+    }
+    const wheelButtons = dy >= 0 ? 16 : 8;
+    const count = Math.min(4, Math.max(1, Math.round(Math.abs(dy) / 12)));
+    const bridge = getNativeBridge();
+    for (let i = 0; i < count; i++) {
+      if (!bridge.remote().pointer(this.remoteEngineId(), wheelButtons, 0, 0).ok) {
+        this.remote.noticeKey = 'remote.inputNotSent';
+        break;
+      }
+    }
+  }
+
+  remoteSpecialKey(name: string): void {
+    const gate = this.remoteInputGate();
+    if (!gate.key) {
+      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+      return;
+    }
+    const bridge = getNativeBridge();
+    const id = this.remoteEngineId();
+    if (name === 'ctrl-alt-del') {
+      bridge.remote().key(id, KEY_CONTROL_L, true);
+      bridge.remote().key(id, KEY_ALT_L, true);
+      const sent = bridge.remote().key(id, KEY_DELETE, true);
+      bridge.remote().key(id, KEY_DELETE, false);
+      bridge.remote().key(id, KEY_ALT_L, false);
+      bridge.remote().key(id, KEY_CONTROL_L, false);
+      if (!sent.ok) {
+        this.remote.noticeKey = 'remote.inputNotSent';
+      }
+      return;
+    }
+    let keysym = KEY_ESCAPE;
+    if (name === 'tab') {
+      keysym = KEY_TAB;
+    } else if (name === 'enter') {
+      keysym = KEY_ENTER;
+    } else if (name === 'backspace') {
+      keysym = KEY_BACKSPACE;
+    }
+    const down = bridge.remote().key(id, keysym, true);
+    bridge.remote().key(id, keysym, false);
+    if (!down.ok) {
+      this.remote.noticeKey = 'remote.inputNotSent';
+    }
+  }
+
+  async remoteCopyFromRemote(): Promise<void> {
+    const gate = this.remoteInputGate();
+    if (!gate.clipboardReceive) {
+      this.remote.noticeKey = 'remote.clipboardUnavailable';
+      return;
+    }
+    const bridge = getNativeBridge();
+    const result = bridge.remote().clipboardReceive(this.remoteEngineId());
+    if (!result.ok) {
+      this.remote.noticeKey = 'remote.inputNotSent';
+      return;
+    }
+    const check = validateClipboardText(result.payload);
+    if (!check.ok) {
+      this.remote.noticeKey = 'remote.clipboardTooLarge';
+      return;
+    }
+    // Explicit "Copy from remote": the local clipboard is written only after the engine
+    // returns validated text, and the change-count guard is enforced by the engine.
+    const copied = await Platform.copyText(result.payload);
+    this.remote.noticeKey = copied ? 'remote.clipboardCopied' : 'errors.generic';
+  }
+
+  async remotePasteToRemote(): Promise<void> {
+    const gate = this.remoteInputGate();
+    if (!gate.clipboardSend) {
+      this.remote.noticeKey = 'remote.clipboardUnavailable';
+      return;
+    }
+    const read = await Platform.readText();
+    if (!read.ok) {
+      this.remote.noticeKey = 'remote.clipboardEmpty';
+      return;
+    }
+    const check = validateClipboardText(read.text);
+    if (!check.ok) {
+      this.remote.noticeKey = 'remote.clipboardTooLarge';
+      return;
+    }
+    const result = getNativeBridge().remote().clipboardSend(this.remoteEngineId(), read.text);
+    this.remote.noticeKey = result.ok ? 'remote.clipboardSent' : 'remote.inputNotSent';
+  }
+
+  // ---------- files ----------
+
+  fileTargets(): DeviceRecord[] {
+    const out: DeviceRecord[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (d.status === 'active' && canReadFiles(d.access)) {
+        out.push(d);
+      }
+    }
+    return out;
+  }
+
+  filesTarget(): DeviceRecord | null {
+    const targets = this.fileTargets();
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].id === this.files.targetId) {
+        return targets[i];
+      }
+    }
+    return null;
+  }
+
+  private ensureFilesTarget(): void {
+    const targets = this.fileTargets();
+    let valid = false;
+    for (let i = 0; i < targets.length; i++) {
+      if (targets[i].id === this.files.targetId) {
+        valid = true;
+      }
+    }
+    if (!valid) {
+      this.selectFilesTarget(targets.length > 0 ? targets[0].id : '');
+    }
+  }
+
+  selectFilesTarget(targetId: string): void {
+    this.files.targetId = targetId;
+    this.files.noticeKey = '';
+  }
+
+  setFilesPane(pane: string): void {
+    this.files.pane = pane === 'local' ? 'local' : 'remote';
+  }
+
+  fileWriteAllowed(): boolean {
+    const target = this.filesTarget();
+    return target !== null && canWriteFiles(target.access);
+  }
+
+  fileReadAllowed(): boolean {
+    const target = this.filesTarget();
+    return target !== null && canReadFiles(target.access);
+  }
+
+  async filesChooseFolder(): Promise<void> {
+    if (this.previewMode) {
+      // Preview data has no real local files: use an opaque synthetic root token.
+      this.files.rootToken = 'root_preview';
+      this.files.noticeKey = 'files.folderChosen';
+      return;
+    }
+    if (this.appContext === null) {
+      this.files.noticeKey = 'files.folderPickFailed';
+      return;
+    }
+    const picked = await Platform.pickFolder(this.appContext);
+    if (!picked.ok) {
+      this.files.noticeKey = picked.reason === 'cancelled' ? '' : 'files.folderPickFailed';
+      return;
+    }
+    this.files.rootToken = picked.rootToken;
+    this.files.noticeKey = 'files.folderChosen';
+  }
+
+  private syncFiles(): void {
+    this.files.items = this.queue.snapshot();
+    this.files.rateLimit = this.queue.rateLimit();
+  }
+
+  private filesPreviewNextName(direction: string): string {
+    if (direction === 'upload') {
+      // Second preview upload conflicts with an existing remote file name.
+      this.files.simulatedUploads = this.files.simulatedUploads + 1;
+      return this.files.simulatedUploads % 2 === 1 ? 'design-notes.pdf' : 'quarterly-report.pdf';
+    }
+    this.files.simulatedDownloads = this.files.simulatedDownloads + 1;
+    return this.files.simulatedDownloads % 2 === 1 ? 'quarterly-report.pdf' : 'backup-2025.tar';
+  }
+
+  filesUpload(): void {
+    const target = this.filesTarget();
+    if (target === null) {
+      this.files.noticeKey = 'files.noTargetBody';
+      return;
+    }
+    if (!this.fileWriteAllowed()) {
+      this.files.noticeKey = 'files.permissionReadOnly';
+      return;
+    }
+    if (!this.previewMode) {
+      // Real transfers need the Go files module and ownmesh-transfer; no bytes move here.
+      this.files.noticeKey = 'files.engineNotLinkedBody';
+      return;
+    }
+    const name = this.filesPreviewNextName('upload');
+    const added = this.queue.add({ displayName: name, direction: 'upload', bytesTotal: 26214400 });
+    if (!added.ok || added.item === null) {
+      this.files.noticeKey = added.reason === 'queue_full' ? 'files.queueDepth' : 'errors.validationFailed';
+      return;
+    }
+    const itemId = added.item.id;
+    this.queue.attachTransferId(itemId, 'tr_preview_' + itemId);
+    this.files.noticeKey = 'files.previewSimulated';
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesDownload(): void {
+    const target = this.filesTarget();
+    if (target === null) {
+      this.files.noticeKey = 'files.noTargetBody';
+      return;
+    }
+    if (!this.fileReadAllowed()) {
+      this.files.noticeKey = 'files.permissionDenied';
+      return;
+    }
+    if (!this.previewMode) {
+      this.files.noticeKey = 'files.engineNotLinkedBody';
+      return;
+    }
+    const name = this.filesPreviewNextName('download');
+    const added = this.queue.add({ displayName: name, direction: 'download', bytesTotal: 8388608 });
+    if (!added.ok || added.item === null) {
+      this.files.noticeKey = added.reason === 'queue_full' ? 'files.queueDepth' : 'errors.validationFailed';
+      return;
+    }
+    this.files.noticeKey = 'files.previewSimulated';
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  private startFilesTimer(): void {
+    if (this.filesTimer >= 0) {
+      return;
+    }
+    this.filesTimer = setInterval(() => {
+      this.simulateFilesTick();
+    }, FILES_PREVIEW_TICK_MS);
+  }
+
+  private stopFilesTimer(): void {
+    if (this.filesTimer >= 0) {
+      clearInterval(this.filesTimer);
+      this.filesTimer = -1;
+    }
+  }
+
+  private hasRunnableTransfers(): boolean {
+    const items = this.queue.snapshot();
+    for (let i = 0; i < items.length; i++) {
+      const s = items[i].state;
+      if (s === 'transferring' || s === 'verifying' || s === 'queued') {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  private simulateFilesTick(): void {
+    if (!this.previewMode || !this.foreground) {
+      return;
+    }
+    const items = this.queue.snapshot();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      if (item.state === 'transferring') {
+        const step = Math.max(1, Math.floor(item.bytesTotal / 4));
+        const next = item.bytesDone + step;
+        if (item.direction === 'download' && item.displayName === 'backup-2025.tar' && next * 10 >= item.bytesTotal * 4) {
+          this.queue.markNeedsReselect(item.id, 'root_permission_missing');
+          continue;
+        }
+        this.queue.progress(item.id, next);
+      } else if (item.state === 'verifying') {
+        if (item.direction === 'upload' && item.displayName === 'quarterly-report.pdf' && item.conflict === 'none') {
+          // Host commit refuses to overwrite: ask Rename / Skip / Cancel.
+          this.queue.markConflict(item.id, 'quarterly-report.pdf');
+        } else {
+          this.queue.complete(item.id);
+        }
+      }
+    }
+    this.syncFiles();
+    for (let i = 0; i < this.files.items.length; i++) {
+      if (this.files.items[i].conflict === 'pending' && this.files.conflictItemId.length === 0) {
+        this.files.conflictItemId = this.files.items[i].id;
+        this.files.conflictDraftName = this.files.items[i].displayName;
+        this.files.conflictError = '';
+        break;
+      }
+    }
+    if (!this.hasRunnableTransfers()) {
+      this.stopFilesTimer();
+    }
+  }
+
+  filesPause(id: string): void {
+    this.queue.pause(id);
+    this.syncFiles();
+  }
+
+  filesResume(id: string): void {
+    const result: TransferMutation = this.queue.resume(id);
+    if (!result.ok) {
+      this.files.noticeKey = 'errors.generic';
+    }
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesCancel(id: string): void {
+    const result = this.queue.cancel(id);
+    if (result.ok && result.abortTransferId.length > 0) {
+      // Real uploads call host ownmesh-transfer abort(transfer_id) through the engine;
+      // the host removes its own temp file. Preview has no engine call.
+      if (getNativeBridge().info().linked) {
+        getNativeBridge().files().abortUpload(result.abortTransferId);
+      }
+    }
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesRetry(id: string): void {
+    this.queue.retry(id);
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesRemove(id: string): void {
+    this.queue.remove(id);
+    if (this.files.conflictItemId === id) {
+      this.files.conflictItemId = '';
+    }
+    this.syncFiles();
+  }
+
+  filesPauseAll(): void {
+    this.queue.pauseAll();
+    this.syncFiles();
+  }
+
+  filesResumeAll(): void {
+    this.queue.resumeAll();
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesSetRateLimit(kib: number | null): void {
+    if (this.queue.setRateLimit(kib)) {
+      this.syncFiles();
+    }
+  }
+
+  filesConflictDraftChanged(value: string): void {
+    this.files.conflictDraftName = value;
+    this.files.conflictError = '';
+  }
+
+  filesResolveConflict(decision: ConflictDecision): void {
+    const id = this.files.conflictItemId;
+    if (id.length === 0) {
+      return;
+    }
+    const result = this.queue.resolveConflict(id, decision, this.files.conflictDraftName.trim());
+    if (!result.ok) {
+      this.files.conflictError = result.reason === 'name_unchanged' ? 'files.conflictBody' : 'errors.invalidRequest';
+      return;
+    }
+    if (result.abortTransferId.length > 0 && getNativeBridge().info().linked) {
+      getNativeBridge().files().abortUpload(result.abortTransferId);
+    }
+    this.files.conflictItemId = '';
+    this.files.conflictError = '';
+    this.files.noticeKey = decision === 'skip' ? 'files.conflictWaiting' : '';
+    this.syncFiles();
+    this.startFilesTimer();
+  }
+
+  filesReselectRequest(id: string): void {
+    this.files.reselectItemId = id;
+  }
+
+  cancelFilesReselect(): void {
+    this.files.reselectItemId = '';
+    this.files.noticeKey = 'files.reselectCancelled';
+  }
+
+  async filesReselectConfirm(): Promise<void> {
+    const id = this.files.reselectItemId;
+    if (id.length === 0) {
+      return;
+    }
+    if (this.previewMode) {
+      // Preview root grant is synthetic: reselect succeeds and resumes.
+      const outcome = this.queue.reselect(id, true, true);
+      if (outcome !== 'still_blocked') {
+        this.files.reselectItemId = '';
+        this.files.noticeKey = 'files.resumedFrom';
+        this.syncFiles();
+        this.startFilesTimer();
+      }
+      return;
+    }
+    // Real flow: choose the root again, then let the engine verify binding_hash and
+    // prefix digest before resuming. Without the files engine, the item stays paused.
+    if (this.appContext === null) {
+      this.files.noticeKey = 'files.folderPickFailed';
+      return;
+    }
+    const picked = await Platform.pickFolder(this.appContext);
+    if (!picked.ok) {
+      this.files.noticeKey = picked.reason === 'cancelled' ? 'files.reselectCancelled' : 'files.folderPickFailed';
+      return;
+    }
+    this.files.reselectItemId = '';
+    this.files.noticeKey = 'files.engineNotLinkedBody';
+  }
+
+  // ---------- clipboard for locator/fingerprint copy ----------
+
+  copyLocatorFingerprint(): void {
+    if (this.locatorReview !== null) {
+      this.copyToClipboard(this.locatorReview.f, 'common.copied');
+    } else if (this.pendingBundle !== null && this.pendingBundle.fingerprint.length > 0) {
+      this.copyToClipboard(this.pendingBundle.fingerprint, 'common.copied');
+    }
+  }
+
+  // ---------- formatting helpers for views ----------
+
+  formatFetched(): string {
+    return formatClockTime(this.overviewFetchedAtMs);
+  }
+
+  formatDevicesTime(): string {
+    return formatClockTime(this.devicesFetchedAtMs);
+  }
+
+  formatNow(): string {
+    return formatUtcTimestamp(this.nowMs);
+  }
+
+  fingerprintGroups(): string[] {
+    if (this.pendingBundle !== null && this.pendingBundle.fingerprint.length === 64) {
+      return formatFingerprintDisplay(this.pendingBundle.fingerprint);
+    }
+    if (this.locatorReview !== null) {
+      return formatFingerprintDisplay(this.locatorReview.f);
+    }
+    return [];
+  }
+
+  onboardingStep(): number {
+    return onboardingProgressStepSafe(this.onboarding.stage);
+  }
+
+  deviceCount(): number {
+    return this.filteredDevices().length;
+  }
+
+  currentBundleNote(): string {
+    return this.previewMode && this.activeBundle !== null ? 'devices.previewWrite' : 'devices.bundleOnce';
+  }
+}
+
+function onboardingProgressStepSafe(stage: OnboardingStage): number {
+  if (stage === 'idle') {
+    return 0;
+  }
+  if (stage === 'locator_review' || stage === 'fetching') {
+    return 1;
+  }
+  if (stage === 'bundle_confirm') {
+    return 2;
+  }
+  if (stage === 'signing_in') {
+    return 4;
+  }
+  if (stage === 'connected' || stage === 'overlay_only') {
+    return 5;
+  }
+  if (stage === 'failed' || stage === 'stopped') {
+    return 2;
+  }
+  return 3;
+}
+
+export const appStore: AppStore = new AppStore();

@@ -1,0 +1,445 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/config/deployment.schema.json",
+  "title": "OwnMesh deployment.toml schema 1",
+  "description": "Operator-edited deployment configuration validated by `meshctl config validate --strict` (10 §3.1/§3.5) and rendered to per-service runtime files. Unknown keys and removed keys are rejected. This file MUST NOT contain secrets. Semantic rules checked in addition to this schema: hosts are strict subdomains of instance.domain and distinct; overlay IPv4 is aligned and inside 100.64.0.0/10 with /16-/24; overlay IPv6 is canonical text, network-aligned, and inside fd7a:115c:a1e0::/48 with /48-/64; magic_dns_suffix ends in .internal and is not under instance.domain; traffic.collector_stale_after >= 3 x traffic.sample_seconds; profiles.refresh_interval in 15m..24h; backup_dir is not inside secrets_dir; paths are absolute, local, and contain no symlinks (checked at runtime); ports are distinct where required. Removed keys: overlay.control_address, overlay.egress_address, server.bind/server.port/server.internal_bind/server.internal_port/server.behind_proxy/server.trusted_proxies, mesh.address_index_min/max, db.backup_schedule_s, db.backup_freeze_timeout_s.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "instance"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "instance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "domain",
+        "acme_email"
+      ],
+      "properties": {
+        "domain": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "maxLength": 253,
+          "description": "Required apex; every other hostname must be a strict subdomain."
+        },
+        "portal_host": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "default": "mesh.<domain>"
+        },
+        "headscale_host": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "default": "hs.<domain>"
+        },
+        "admin_host": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "default": "admin.<domain>"
+        },
+        "internal_host": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "default": "internal.<domain>"
+        },
+        "egress_host": {
+          "type": "string",
+          "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$",
+          "default": "egress.<domain>"
+        },
+        "timezone": {
+          "type": "string",
+          "pattern": "^[A-Za-z_]+(/[A-Za-z0-9_+.-]+)*$",
+          "default": "UTC"
+        },
+        "acme_email": {
+          "type": "string",
+          "pattern": "^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$",
+          "maxLength": 254
+        }
+      }
+    },
+    "overlay": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "ipv4_cidr": {
+          "type": "string",
+          "pattern": "^(?:100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.0\\.0/16|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|128)\\.0/17|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|64|128|192)\\.0/18|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|32|64|96|128|160|192|224)\\.0/19|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|16|32|48|64|80|96|112|128|144|160|176|192|208|224|240)\\.0/20|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|8|16|24|32|40|48|56|64|72|80|88|96|104|112|120|128|136|144|152|160|168|176|184|192|200|208|216|224|232|240|248)\\.0/21|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|4|8|12|16|20|24|28|32|36|40|44|48|52|56|60|64|68|72|76|80|84|88|92|96|100|104|108|112|116|120|124|128|132|136|140|144|148|152|156|160|164|168|172|176|180|184|188|192|196|200|204|208|212|216|220|224|228|232|236|240|244|248|252)\\.0/22|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(0|2|4|6|8|10|12|14|16|18|20|22|24|26|28|30|32|34|36|38|40|42|44|46|48|50|52|54|56|58|60|62|64|66|68|70|72|74|76|78|80|82|84|86|88|90|92|94|96|98|100|102|104|106|108|110|112|114|116|118|120|122|124|126|128|130|132|134|136|138|140|142|144|146|148|150|152|154|156|158|160|162|164|166|168|170|172|174|176|178|180|182|184|186|188|190|192|194|196|198|200|202|204|206|208|210|212|214|216|218|220|222|224|226|228|230|232|234|236|238|240|242|244|246|248|250|252|254)\\.0/23|100\\.(6[4-9]|[7-9][0-9]|1[01][0-9]|12[0-7])\\.(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.0/24)$",
+          "default": "100.64.0.0/16",
+          "description": "Network-aligned /16-/24 inside 100.64.0.0/10."
+        },
+        "ipv6_cidr": {
+          "type": "string",
+          "pattern": "^fd7a:115c:a1e0:[0-9a-f:]+/(48|49|5[0-9]|6[0-4])$",
+          "default": "fd7a:115c:a1e0::/48",
+          "description": "Canonical network-aligned /48-/64 inside fd7a:115c:a1e0::/48 (e.g. fd7a:115c:a1e0::/48, fd7a:115c:a1e0:100::/56); arbitrary ULA prefixes such as fd00:64::/48 are rejected. Network alignment and canonical text are enforced by the semantic validator."
+        },
+        "magic_dns_suffix": {
+          "type": "string",
+          "pattern": "^([a-z0-9]([a-z0-9-]*[a-z0-9])?\\.)+internal$",
+          "default": "mesh.internal",
+          "description": "Headscale MagicDNS base domain; .internal only, never under instance.domain."
+        },
+        "derp_region_code": {
+          "type": "string",
+          "pattern": "^[a-z]{3,12}$",
+          "default": "home"
+        }
+      }
+    },
+    "ports": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "http": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 80
+        },
+        "https": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 443
+        },
+        "hy2_udp": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 443,
+          "description": "Public/wildcard UDP for Hysteria 2 bound by egress-proxy on 0.0.0.0:<port>; never owned by Caddy."
+        },
+        "stun_udp": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 65535,
+          "default": 3478,
+          "description": "Public STUN for embedded DERP; 0 disables it."
+        },
+        "socks_tcp": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 21080
+        },
+        "socks_udp_range": {
+          "type": "string",
+          "pattern": "^[0-9]{1,5}-[0-9]{1,5}$",
+          "default": "21100-21199"
+        },
+        "egress_metrics": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 9100
+        }
+      }
+    },
+    "control": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "internal_url": {
+          "type": "string",
+          "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$",
+          "description": "Default derived as https://<internal_host>."
+        },
+        "egress_auth_url": {
+          "type": "string",
+          "pattern": "^(http://(127\\.0\\.0\\.1|\\[::1\\]):[0-9]{1,5}|https://[a-z0-9.-]+(:[0-9]{1,5})?)/internal/v1/egress/auth$",
+          "description": "Single-host default http://127.0.0.1:8002/internal/v1/egress/auth; split default ${internal_url}/internal/v1/egress/auth."
+        },
+        "audit_retention_days": {
+          "oneOf": [
+            {
+              "const": 0
+            },
+            {
+              "type": "integer",
+              "minimum": 30,
+              "maximum": 3650
+            }
+          ],
+          "default": 180
+        }
+      }
+    },
+    "egress": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "tls_mode": {
+          "enum": [
+            "pinned-self-signed",
+            "acme"
+          ],
+          "default": "pinned-self-signed"
+        },
+        "allow_private_targets": {
+          "const": false,
+          "default": false,
+          "description": "MUST remain false; true is rejected."
+        },
+        "blocked_ports": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 65535
+          },
+          "default": [
+            25,
+            465,
+            587
+          ]
+        }
+      }
+    },
+    "traffic": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "sample_seconds": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 10,
+          "default": 2
+        },
+        "retention": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "raw": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h|d)$",
+              "default": "15m"
+            },
+            "minute": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h|d)$",
+              "default": "25h"
+            },
+            "hour": {
+              "type": "string",
+              "pattern": "^[1-9][0-9]*(s|m|h|d)$",
+              "default": "31d"
+            }
+          }
+        },
+        "quota_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "maximum": 9007199254740991,
+          "default": 0
+        },
+        "quota_cycle_day": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 28,
+          "default": 4
+        },
+        "quota_interface": {
+          "type": "string",
+          "pattern": "^(auto|[A-Za-z0-9_.:-]{1,15})$",
+          "default": "auto"
+        },
+        "collector_stale_after": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|m|h|d)$",
+          "default": "8s"
+        }
+      }
+    },
+    "profiles": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "template_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/etc/ownmesh/profiles"
+        },
+        "refresh_interval": {
+          "type": "string",
+          "pattern": "^[1-9][0-9]*(s|m|h|d)$",
+          "default": "1h",
+          "description": "Range 15m-24h."
+        }
+      }
+    },
+    "paths": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "state_root": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/srv/ownmesh"
+        },
+        "backup_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/srv/ownmesh/backups"
+        },
+        "secrets_dir": {
+          "type": "string",
+          "pattern": "^/[A-Za-z0-9._/-]+$",
+          "default": "/srv/ownmesh/secrets"
+        }
+      }
+    },
+    "tls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "provider": {
+          "enum": [
+            "acme",
+            "internal-ca"
+          ],
+          "default": "acme"
+        },
+        "acme": {
+          "type": "object",
+          "additionalProperties": false,
+          "properties": {
+            "mode": {
+              "const": "wildcard-dns-01",
+              "default": "wildcard-dns-01"
+            },
+            "dns_provider": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]{0,31}$",
+              "default": "rfc2136",
+              "description": "Must be compiled into the Caddy image selected at bootstrap."
+            }
+          }
+        }
+      }
+    },
+    "features": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "egress": {
+          "type": "boolean",
+          "default": false
+        },
+        "embedded_derp": {
+          "type": "boolean",
+          "default": true
+        },
+        "clash_subscription": {
+          "type": "boolean",
+          "default": true
+        }
+      }
+    }
+  },
+  "x-ownmesh-fixed-identities": {
+    "note": "Fixed, non-configurable runtime identities from docs/design/10 §1.1/§1.2/§4.5 and ADR-0004. Not operator-configurable keys; UIDs/GIDs are fixed in images and Compose, group GIDs are allocated at install and recorded in the generated .env. Removed/unknown config keys are still rejected.",
+    "services": {
+      "control-plane": {
+        "uid": 10001,
+        "gid": 10001,
+        "supplementary_groups": [],
+        "rootfs": "read-only"
+      },
+      "egress-proxy": {
+        "uid": 10002,
+        "gid": 10002,
+        "supplementary_groups": [
+          "ownmesh-egress"
+        ],
+        "rootfs": "read-only",
+        "tokens": "none"
+      },
+      "egress-ctl": {
+        "uid": 10003,
+        "gid": 10003,
+        "supplementary_groups": [
+          "ownmesh-egress"
+        ],
+        "rootfs": "read-only"
+      },
+      "caddy": {
+        "uid": 20001,
+        "gid": 20001,
+        "supplementary_groups": [
+          "ownmesh-http"
+        ]
+      },
+      "headscale": {
+        "uid": 20002,
+        "gid": 20002
+      },
+      "overlay-client": {
+        "uid": 20003,
+        "gid": 20003
+      }
+    },
+    "groups": {
+      "ownmesh-http": "allocated at install; recorded in generated .env; members: 10001, 20001",
+      "ownmesh-egress": "allocated at install; recorded in generated .env; members: 10002, 10003"
+    },
+    "paths": {
+      "control_socket": "/run/ownmesh/control/app.sock",
+      "control_socket_dir": {
+        "path": "/run/ownmesh/control",
+        "mode": "0750",
+        "owner": "10001:ownmesh-http"
+      },
+      "egress_runtime_dir": {
+        "path": "/run/ownmesh/egress",
+        "mode": "0750",
+        "owner": "10003:ownmesh-egress"
+      },
+      "egress_proxy_control_dir": {
+        "path": "/run/ownmesh/egress/proxy",
+        "mode": "0750",
+        "owner": "10002:ownmesh-egress"
+      },
+      "egress_proxy_control_sock": {
+        "path": "/run/ownmesh/egress/proxy/control.sock",
+        "mode": "0660",
+        "peer_uid": 10003
+      },
+      "egress_auth_sock": {
+        "path": "/run/ownmesh/egress/auth.sock",
+        "mode": "0660",
+        "peer_uid": 10002
+      },
+      "egress_proxy_stats_sock": {
+        "path": "/run/ownmesh/egress/proxy-stats.sock",
+        "mode": "0660",
+        "peer_uid": 10002
+      },
+      "egress_tls_dir": {
+        "path": "/var/lib/ownmesh/egress-tls",
+        "mode": "0750",
+        "owner": "10003:ownmesh-egress",
+        "hy2_key_mode": "0440",
+        "metrics_dir_mode": "0700",
+        "metrics_key_mode": "0400"
+      },
+      "secrets_dir_control": "/run/secrets",
+      "secrets_state_dir_control": "/var/lib/ownmesh/secrets",
+      "control_data_dir": "/var/lib/ownmesh",
+      "host_agent_pin_state_linux": "/var/lib/ownmesh/host-agent/policy-keys.json",
+      "host_agent_pin_state_windows": "%ProgramData%\\OwnMesh\\host-agent\\policy-keys.json"
+    }
+  },
+  "x-ownmesh-guard-policy": {
+    "schema": "contracts/config/guard-policy.schema.json",
+    "enabled_by_default": false,
+    "note": "Guards are optional per-host WFP/nftables safety rails (15-guards.md) configured by an admin-owned JSON policy file, not by deployment.toml. No guard is enabled by default."
+  }
+}

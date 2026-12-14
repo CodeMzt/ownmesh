@@ -1,0 +1,238 @@
+/* Rate chart (Traffic): SVG area+line with gaps, crosshair tooltip, data table. */
+
+.rc {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-3);
+  min-width: 0;
+}
+
+.rc__frame {
+  position: relative;
+  width: 100%;
+  border-radius: var(--om-radius-md);
+  outline: none;
+}
+
+.rc__frame:focus-visible {
+  outline: var(--om-focus-width) solid var(--om-accent);
+  outline-offset: 2px;
+  box-shadow: 0 0 0 var(--om-focus-halo) var(--om-focus-ring);
+}
+
+.rc__svg {
+  display: block;
+  width: 100%;
+  height: auto;
+  overflow: visible;
+  touch-action: pan-y;
+}
+
+.rc__grid {
+  stroke: var(--om-border-subtle);
+  stroke-width: 1;
+}
+
+.rc__axis-label {
+  fill: var(--om-ink-tertiary);
+  font-size: var(--om-text-micro-size);
+  font-family: var(--om-font-family);
+  font-variant-numeric: tabular-nums;
+}
+
+.rc__area--download {
+  fill: var(--om-chart-download);
+  opacity: 0.14;
+}
+
+.rc__area--upload {
+  fill: var(--om-chart-upload);
+  opacity: 0.08;
+}
+
+.rc__line {
+  fill: none;
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.rc__line--download {
+  stroke: var(--om-chart-download);
+}
+
+.rc__line--upload {
+  stroke: var(--om-chart-upload);
+}
+
+.rc__dot--download {
+  fill: var(--om-chart-download);
+}
+
+.rc__dot--upload {
+  fill: var(--om-chart-upload);
+}
+
+.rc__crosshair {
+  stroke: var(--om-border-strong);
+  stroke-width: 1;
+  stroke-dasharray: 3 3;
+}
+
+.rc__focus-dot {
+  stroke: var(--om-surface-card);
+  stroke-width: 1.5;
+}
+
+.rc__tooltip {
+  position: absolute;
+  top: var(--om-space-2);
+  z-index: var(--om-z-sticky);
+  transform: translateX(-50%);
+  min-width: 156px;
+  max-width: 240px;
+  padding: var(--om-space-3) var(--om-space-4);
+  border-radius: var(--om-radius-sm);
+  border: 1px solid var(--om-border-subtle);
+  background: var(--om-surface-card);
+  box-shadow: var(--om-shadow-float);
+  font-size: var(--om-text-caption-size);
+  color: var(--om-ink-primary);
+  pointer-events: none;
+}
+
+.rc__tooltip-time {
+  font-weight: 600;
+  margin-bottom: var(--om-space-1);
+  font-variant-numeric: tabular-nums;
+}
+
+.rc__tooltip-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--om-space-4);
+  line-height: 1.6;
+}
+
+.rc__tooltip-key {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--om-ink-secondary);
+}
+
+.rc__swatch {
+  display: inline-block;
+  width: 10px;
+  height: 3px;
+  border-radius: 2px;
+  flex: none;
+}
+
+.rc__swatch--download {
+  background: var(--om-chart-download);
+}
+
+.rc__swatch--upload {
+  background: var(--om-chart-upload);
+}
+
+.rc__swatch--gap {
+  background: transparent;
+  border-top: 2px dashed var(--om-chart-neutral);
+}
+
+.rc__tooltip-gap {
+  color: var(--om-ink-secondary);
+}
+
+.rc__empty-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: var(--om-space-5);
+}
+
+.rc__overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border-radius: var(--om-radius-md);
+  background: var(--om-surface-card);
+  opacity: 0.72;
+  pointer-events: none;
+}
+
+.rc__legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--om-space-4);
+  font-size: var(--om-text-caption-size);
+  color: var(--om-ink-secondary);
+}
+
+.rc__legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+
+.rc__legend-line {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2px solid var(--om-chart-download);
+  flex: none;
+}
+
+.rc__legend-line--upload {
+  border-top-color: var(--om-chart-upload);
+}
+
+.rc__legend-line--gap {
+  border-top: 2px dashed var(--om-chart-neutral);
+}
+
+.rc__footer {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--om-space-3);
+}
+
+.rc__hint {
+  font-size: var(--om-text-caption-size);
+  color: var(--om-ink-tertiary);
+  flex: 1;
+  min-width: 180px;
+}
+
+.rc__table-scroll {
+  max-height: 260px;
+  overflow-y: auto;
+  border: 1px solid var(--om-border-subtle);
+  border-radius: var(--om-radius-md);
+}
+
+.rc__table-scroll .om-table-wrap {
+  border: 0;
+  border-radius: 0;
+}
+
+.rc__table-scroll thead th {
+  position: sticky;
+  top: 0;
+  z-index: var(--om-z-sticky);
+}
+
+.rc__gap-row td {
+  color: var(--om-ink-tertiary);
+  font-style: italic;
+}

@@ -1,0 +1,96 @@
+{
+  "algorithm": "Ed25519",
+  "keys": [
+    {
+      "kid": "ta_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+      "purpose": "target-authority",
+      "seed_hex": "1010101010101010101010101010101010101010101010101010101010101010"
+    },
+    {
+      "kid": "ta_k1",
+      "not_after": "2028-01-01T00:00:00Z",
+      "not_before": "2026-01-01T00:00:00Z",
+      "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "purpose": "target-authority",
+      "seed_hex": "1111111111111111111111111111111111111111111111111111111111111111"
+    },
+    {
+      "kid": "ta_k2",
+      "not_after": "2027-06-01T00:00:00Z",
+      "not_before": "2025-06-01T00:00:00Z",
+      "public_key": "IEBA42TBDyvsnB_lAKHNTCR8idZQoB7X6CyrqGeHfCE",
+      "purpose": "target-authority",
+      "seed_hex": "1212121212121212121212121212121212121212121212121212121212121212"
+    },
+    {
+      "kid": "ta_k3",
+      "not_after": "2027-06-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "Zs1gi5KLiOUODv6qM_rxxDzv4HKUsLh-n-CrpqPPdjM",
+      "purpose": "target-authority",
+      "seed_hex": "1313131313131313131313131313131313131313131313131313131313131313"
+    },
+    {
+      "kid": "ta_k4",
+      "not_after": "2028-06-01T00:00:00Z",
+      "not_before": "2026-06-01T00:00:00Z",
+      "public_key": "IIKL9cW9ystoSGMzbCAvtVmdpIvlWWYVdCFwcFvsqfc",
+      "purpose": "target-authority",
+      "seed_hex": "1414141414141414141414141414141414141414141414141414141414141414"
+    },
+    {
+      "kid": "hp_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+      "purpose": "host-policy",
+      "seed_hex": "2020202020202020202020202020202020202020202020202020202020202020"
+    },
+    {
+      "kid": "hp_k1",
+      "not_after": "2028-01-01T00:00:00Z",
+      "not_before": "2026-01-01T00:00:00Z",
+      "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+      "purpose": "host-policy",
+      "seed_hex": "2121212121212121212121212121212121212121212121212121212121212121"
+    },
+    {
+      "kid": "hp_k2",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+      "purpose": "host-policy",
+      "seed_hex": "2222222222222222222222222222222222222222222222222222222222222222"
+    },
+    {
+      "kid": "pt_k0",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+      "purpose": "password-ticket",
+      "seed_hex": "3030303030303030303030303030303030303030303030303030303030303030"
+    },
+    {
+      "kid": "pt_k1",
+      "not_after": "2028-01-01T00:00:00Z",
+      "not_before": "2026-01-01T00:00:00Z",
+      "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+      "purpose": "password-ticket",
+      "seed_hex": "3131313131313131313131313131313131313131313131313131313131313131"
+    },
+    {
+      "kid": "pt_k2",
+      "not_after": "2027-01-01T00:00:00Z",
+      "not_before": "2025-01-01T00:00:00Z",
+      "public_key": "XiEsCYDks5_AlyETSqAhCTdO39JgwNPQPLUByNZUV6k",
+      "purpose": "password-ticket",
+      "seed_hex": "3232323232323232323232323232323232323232323232323232323232323232"
+    }
+  ],
+  "protocol": "ownmesh-test-vectors-v1",
+  "schema": 1,
+  "warning": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust."
+}

@@ -1,0 +1,10 @@
+#!/bin/sh
+# egress-ctl entrypoint (UID 10003): auth adapter, metrics/health, registration, TLS/pin staging.
+# STUB: real pinned binaries are not vendored (see deploy/images/egress/README.md).
+set -eu
+REAL_CTL="/usr/local/libexec/ownmesh/egress-ctl"
+if [ ! -x "${REAL_CTL}" ]; then
+  echo "ownmesh-egress-ctl: STUB image: pinned egress-ctl binary is not vendored; see deploy/images/egress/README.md" >&2
+  exit 70
+fi
+exec "${REAL_CTL}" "$@"

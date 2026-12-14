@@ -1,0 +1,72 @@
+{
+  "protocol": "ownmesh-target-certificate-v1",
+  "schema": 1,
+  "signing_prefix": "OwnMesh target-certificate v1\n",
+  "test_only_keys": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust.",
+  "vectors": [
+    {
+      "canonical_document": "{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1}",
+      "description": "Target certificate revision 7 for dev_work_pc signed by ta_k0 (pre-overlap authority).",
+      "document": {
+        "addresses": [
+          "100.64.0.10"
+        ],
+        "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+        "not_after": "2026-06-30T00:00:00Z",
+        "not_before": "2026-01-01T00:00:00Z",
+        "revision": 7,
+        "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+        "target_id": "dev_work_pc",
+        "transport": "exchange",
+        "v": 1
+      },
+      "expect": {
+        "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+        "not_before_lt_not_after": true,
+        "revision": 7,
+        "signer_purpose": "target-authority",
+        "target_id": "dev_work_pc",
+        "valid": true
+      },
+      "id": "target_certificate_r7_ta_k0",
+      "kid": "ta_k0",
+      "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+      "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg",
+      "signing_input_sha256_hex": "efb780af754639b7a4bd01f0e32a7e32bb75095958de94976c14e7ad3640245d",
+      "signing_input_utf8": "OwnMesh target-certificate v1\n{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":7,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1}",
+      "signing_prefix": "OwnMesh target-certificate v1\n"
+    },
+    {
+      "canonical_document": "{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1}",
+      "description": "Reissued target certificate revision 8 for dev_work_pc signed by ta_k1 during overlap; inventory vectors must verify it under active ta_k1.",
+      "document": {
+        "addresses": [
+          "100.64.0.10"
+        ],
+        "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+        "not_after": "2026-06-30T00:00:00Z",
+        "not_before": "2026-01-01T00:00:00Z",
+        "revision": 8,
+        "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+        "target_id": "dev_work_pc",
+        "transport": "exchange",
+        "v": 1
+      },
+      "expect": {
+        "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+        "not_before_lt_not_after": true,
+        "revision": 8,
+        "signer_purpose": "target-authority",
+        "target_id": "dev_work_pc",
+        "valid": true
+      },
+      "id": "target_certificate_r8_ta_k1",
+      "kid": "ta_k1",
+      "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "signature": "2WJP231MUfwpr6KlPY7iIyP7xlRM99guZegjkR984nsLPl9CG3Wc0wnFblrPdkgZCZGQXj7lKZC7wx6VXVa3AA",
+      "signing_input_sha256_hex": "e7db03e0a63cb7ded3d005152babca26a38b3890fc2d8f017c01905550ac04c3",
+      "signing_input_utf8": "OwnMesh target-certificate v1\n{\"addresses\":[\"100.64.0.10\"],\"certificate_id\":\"b1c2d3e4f5a60718293a4b5c6d7e8f90\",\"not_after\":\"2026-06-30T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"revision\":8,\"ssh_host_fingerprint\":\"SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=\",\"target_id\":\"dev_work_pc\",\"transport\":\"exchange\",\"v\":1}",
+      "signing_prefix": "OwnMesh target-certificate v1\n"
+    }
+  ]
+}

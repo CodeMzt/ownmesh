@@ -1,0 +1,95 @@
+/* Settings: instance discovery, egress status, appearance, about + diagnostics. */
+
+.set-panel {
+  outline: none;
+}
+
+.set-stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-5);
+  min-width: 0;
+}
+
+.set-inline {
+  display: inline-flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--om-space-2);
+}
+
+.set-note {
+  display: flex;
+  align-items: flex-start;
+  gap: 6px;
+  margin-top: var(--om-space-4);
+  font-size: var(--om-text-caption-size);
+  line-height: 1.55;
+  color: var(--om-ink-tertiary);
+}
+
+.set-note svg {
+  flex: none;
+  margin-top: 1px;
+}
+
+.set-subtitle {
+  font-size: var(--om-text-headline-size);
+  font-weight: var(--om-text-headline-weight);
+  color: var(--om-ink-primary);
+  margin-bottom: var(--om-space-3);
+}
+
+.set-keys {
+  margin-top: var(--om-space-5);
+}
+
+.set-services {
+  margin-top: var(--om-space-5);
+}
+
+.set-services__list {
+  display: flex;
+  flex-direction: column;
+}
+
+.set-services__row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--om-space-3);
+  padding: var(--om-space-3) 0;
+  border-top: 1px solid var(--om-border-subtle);
+  font-size: var(--om-text-callout-size);
+}
+
+.set-services__row:first-child {
+  border-top: 0;
+}
+
+.set-about {
+  display: flex;
+  flex-direction: column;
+  gap: var(--om-space-4);
+}
+
+.set-about__descriptor {
+  margin-top: 4px;
+  font-size: var(--om-text-callout-size);
+  color: var(--om-ink-secondary);
+}
+
+.set-about__body {
+  max-width: 68ch;
+  font-size: var(--om-text-callout-size);
+  line-height: var(--om-text-callout-line-height);
+}
+
+.set-errors {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: var(--om-text-caption-size);
+  color: var(--om-ink-secondary);
+  overflow-wrap: anywhere;
+}

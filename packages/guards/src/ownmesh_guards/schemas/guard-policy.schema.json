@@ -1,0 +1,192 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/contracts/config/guard-policy.schema.json",
+  "title": "OwnMesh guard policy v1",
+  "description": "Single admin-owned JSON policy file for the optional WFP/nftables safety rails (docs/design/15-guards.md §2). No guard is enabled by default and guards are not configured in deployment.toml. Unknown keys are rejected. The policy fingerprint is SHA-256(RFC8785-style canonical JSON (UTF-8, sorted keys, no insignificant whitespace, no duplicate keys)) and binds recovery grants. Semantic rules checked in addition to this schema: rescue.subject must be included in subjects; rescue.ip must be a unicast literal (not unspecified/multicast/loopback); on Linux subjects are non-zero UID/GID integers and interfaces are interface names; on Windows subjects are absolute admin-owned executable paths (reparse points/ADS rejected) and interfaces are lowercase adapter GUIDs without braces; recovery_key is an Ed25519 public key as exactly 64 lowercase hex characters; subjects/interfaces syntactically valid.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "version",
+    "platform",
+    "device",
+    "subjects",
+    "interfaces",
+    "allow_loopback",
+    "rescue",
+    "recovery_key",
+    "mode"
+  ],
+  "properties": {
+    "version": {
+      "const": 1
+    },
+    "platform": {
+      "enum": [
+        "linux",
+        "windows"
+      ]
+    },
+    "device": {
+      "type": "string",
+      "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+      "description": "Immutable device name slug (never a display title)."
+    },
+    "subjects": {
+      "type": "array",
+      "minItems": 1,
+      "maxItems": 64,
+      "uniqueItems": true,
+      "description": "Linux: UID/GID integers (UID 0 rejected). Windows: absolute executable paths.",
+      "items": {
+        "oneOf": [
+          {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 4294967294
+          },
+          {
+            "type": "string",
+            "minLength": 3,
+            "maxLength": 260
+          }
+        ]
+      }
+    },
+    "interfaces": {
+      "type": "array",
+      "maxItems": 32,
+      "uniqueItems": true,
+      "items": {
+        "type": "string",
+        "pattern": "^[A-Za-z0-9_.:-]{1,64}$"
+      },
+      "description": "Linux: interface names (e.g. ownmesh0, tun0). Windows: lowercase adapter GUIDs without braces."
+    },
+    "allow_loopback": {
+      "type": "boolean",
+      "description": "Loopback remains allowed by default in the rendered rules; set true for the reference behavior."
+    },
+    "rescue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "subject",
+        "ip",
+        "port"
+      ],
+      "properties": {
+        "subject": {
+          "oneOf": [
+            {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967294
+            },
+            {
+              "type": "string",
+              "minLength": 3,
+              "maxLength": 260
+            }
+          ]
+        },
+        "ip": {
+          "type": "string",
+          "minLength": 2,
+          "maxLength": 45,
+          "description": "Unicast IP literal; never allowed by default, only by a valid signed recovery grant."
+        },
+        "port": {
+          "enum": [
+            22,
+            443,
+            63333
+          ]
+        }
+      }
+    },
+    "recovery_key": {
+      "type": "string",
+      "pattern": "^[0-9a-f]{64}$",
+      "description": "Offline guard recovery Ed25519 public key as 64 lowercase hex characters (raw 32 bytes)."
+    },
+    "mode": {
+      "const": "block-except-allowed"
+    }
+  },
+  "allOf": [
+    {
+      "if": {
+        "properties": {
+          "platform": {
+            "const": "linux"
+          }
+        },
+        "required": [
+          "platform"
+        ]
+      },
+      "then": {
+        "properties": {
+          "subjects": {
+            "items": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 4294967294
+            }
+          },
+          "interfaces": {
+            "items": {
+              "type": "string",
+              "pattern": "^[A-Za-z0-9_.-]{1,15}$"
+            }
+          },
+          "rescue": {
+            "properties": {
+              "subject": {
+                "type": "integer",
+                "minimum": 1,
+                "maximum": 4294967294
+              }
+            }
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "platform": {
+            "const": "windows"
+          }
+        },
+        "required": [
+          "platform"
+        ]
+      },
+      "then": {
+        "properties": {
+          "subjects": {
+            "items": {
+              "type": "string",
+              "pattern": "^(?:[A-Za-z]:\\\\|\\\\\\\\)"
+            }
+          },
+          "interfaces": {
+            "items": {
+              "type": "string",
+              "pattern": "^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$"
+            }
+          },
+          "rescue": {
+            "properties": {
+              "subject": {
+                "type": "string",
+                "pattern": "^(?:[A-Za-z]:\\\\|\\\\\\\\)"
+              }
+            }
+          }
+        }
+      }
+    }
+  ]
+}

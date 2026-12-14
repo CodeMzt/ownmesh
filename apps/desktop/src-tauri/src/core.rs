@@ -1,0 +1,2962 @@
+//! Tauri-independent application core: instance/trust state, Rust-side admin HTTP session,
+//! signed inventory verification, host-policy verification + pin persistence, remote desktop
+//! orchestration, local root registry and encrypted transfer journal integration.
+//!
+//! Every Tauri command in `commands.rs` is a thin wrapper over a method on [`AppCore`];
+//! all logic here is unit/integration testable without a Tauri runtime or WebView.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicI64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use reqwest::Method;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as JsonValue};
+use zeroize::Zeroizing;
+
+use ownmesh_journal::{
+    read_source_file, validate_for_resume, JournalKey, JournalStore, ResumeOutcome, RestartReason,
+    ReselectReason, RootRegistry, JOURNAL_TTL_DAYS,
+};
+use ownmesh_rfb::bridge::default_tauri_origins;
+use ownmesh_ssh::signer::SharedSigner;
+use ownmesh_trust::bootstrap::{
+    parse_locator, verify_bundle, verify_bundle_for_locator, BundleOptions, ParsedLocator,
+    VerifiedBundle, BUNDLE_MAX_BYTES, LOCATOR_MAX_BYTES,
+};
+use ownmesh_trust::encoding::{
+    format_timestamp, is_valid_device_id, validate_origin,
+};
+use ownmesh_trust::envelope::Envelope;
+use ownmesh_trust::error::ErrorCode;
+use ownmesh_trust::host_policy::{
+    verify_host_policy, HostPolicyContext, VerifiedHostPolicy, HOST_POLICY_TTL_MAX_S,
+};
+use ownmesh_trust::inventory::{
+    verify_inventory, Grant, RemoteAccess, TrustState, VerifiedInventory,
+};
+use ownmesh_trust::keys::AuthorityKey;
+use ownmesh_trust::pin_state::{
+    atomic_write, load_pin_state, open_or_initialize_pin_state, persist_pin_state, PinState,
+};
+use ownmesh_trust::target_cert::TargetCertificate;
+use ownmesh_trust::TrustError;
+
+use crate::error::CommandError;
+use crate::http::{
+    build_http_client, extract_session_cookie, json_to_om, om_to_json, parse_problem,
+    parse_server_timestamp, send_raw, ApiOutcome, Problem, RawResponse,
+};
+use crate::remote::{
+    ConnectOutcome, ConnectPlan, CredentialContext, CredentialProvider, DisconnectOutcome,
+    PolicyView, QualityOutcome, RemoteManager, RemoteMode, SessionEnded, SessionSummary,
+    StartRfbOutcome, TestPassphraseCredentialProvider, VaultCredentialProvider,
+};
+use crate::validate::{
+    require_device_id, require_idempotency_key, require_nonce, require_path_segment,
+    AUTH_BODY_LIMIT_BYTES, MAX_API_BODY_BYTES, MAX_BUNDLE_BYTES, MAX_HOST_POLICY_BYTES,
+    MAX_PASSWORD_BYTES, MAX_ROOT_PATH_BYTES, MAX_TOTP_CODE_BYTES,
+};
+use crate::vault::{
+    device_seed_vault_key, os_vault, seal_device_seed, vnc_credential_vault_key, MemoryVault,
+    SecretVault, SignerProvider, StaticSignerProvider, VaultSignerProvider,
+    VAULT_KEY_JOURNAL_AEAD, VAULT_KEY_SUBSCRIPTION_TOKEN, VAULT_KEY_SUBSCRIPTION_URL,
+};
+
+pub const MAX_INVENTORY_BYTES: usize = 512 * 1024;
+pub const MAX_API_RESPONSE_BYTES: usize = 1024 * 1024;
+pub const MAX_PREFS_BYTES: usize = 16 * 1024;
+pub const INSTANCE_SCHEMA: u32 = 1;
+
+// ---------------------------------------------------------------------------------------
+// Clock
+// ---------------------------------------------------------------------------------------
+
+pub trait Clock: Send + Sync {
+    fn now_unix(&self) -> i64;
+}
+
+pub struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now_unix(&self) -> i64 {
+        SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map(|d| d.as_secs() as i64)
+            .unwrap_or(0)
+    }
+}
+
+/// Manually-advanced clock for tests.
+pub struct ManualClock {
+    now: AtomicI64,
+}
+
+impl ManualClock {
+    pub fn new(now: i64) -> Self {
+        ManualClock { now: AtomicI64::new(now) }
+    }
+    pub fn set(&self, now: i64) {
+        self.now.store(now, Ordering::SeqCst);
+    }
+    pub fn advance(&self, seconds: i64) {
+        self.now.fetch_add(seconds, Ordering::SeqCst);
+    }
+}
+
+impl Clock for ManualClock {
+    fn now_unix(&self) -> i64 {
+        self.now.load(Ordering::SeqCst)
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Configuration
+// ---------------------------------------------------------------------------------------
+
+#[derive(Clone, Debug)]
+pub struct CoreConfig {
+    pub app_data_dir: PathBuf,
+    /// Development-only: allow `http://127.0.0.1` / `http://localhost` origins and
+    /// loopback locators. Never enabled by default in release builds.
+    pub allow_insecure_loopback_http: bool,
+    /// Optional operator-configured TLS certificate pins (lowercase hex SHA-256 of server
+    /// certificate DER) applied to the instance's admin/internal/portal origins.
+    pub tls_pins_sha256: Vec<String>,
+    pub bridge_origins: Vec<String>,
+    /// Test-only override of the host-agent SSH port (production always uses 22380).
+    pub ssh_port_override: Option<u16>,
+    pub ssh_timeout: Option<Duration>,
+    pub client_version: String,
+    pub vault_backend_override: Option<&'static str>,
+}
+
+impl CoreConfig {
+    /// Production configuration rooted at the app-data directory. No compiled deployment
+    /// identity: instance origins arrive only from a verified bootstrap bundle.
+    pub fn new(app_data_dir: impl Into<PathBuf>) -> Self {
+        let dev_http = cfg!(debug_assertions)
+            && std::env::var("OWNMESH_DESKTOP_DEV_HTTP").ok().as_deref() == Some("1");
+        let pins = std::env::var("OWNMESH_DESKTOP_TLS_PINS_SHA256")
+            .map(|v| {
+                v.split(',')
+                    .map(|s| s.trim().to_ascii_lowercase())
+                    .filter(|s| !s.is_empty())
+                    .collect()
+            })
+            .unwrap_or_default();
+        CoreConfig {
+            app_data_dir: app_data_dir.into(),
+            allow_insecure_loopback_http: dev_http,
+            tls_pins_sha256: pins,
+            bridge_origins: default_tauri_origins(),
+            ssh_port_override: None,
+            ssh_timeout: None,
+            client_version: env!("CARGO_PKG_VERSION").to_string(),
+            vault_backend_override: None,
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Persisted non-secret instance metadata
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct DeviceRecord {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct InstanceRecord {
+    schema: u32,
+    instance_id: String,
+    origin: String,
+    portal_origin: String,
+    internal_origin: String,
+    headscale_url: Option<String>,
+    device: DeviceRecord,
+    bootstrap_id: String,
+    fingerprint: String,
+    /// Persisted `TrustState::to_persisted_value()` (non-secret trust metadata only).
+    trust_state: JsonValue,
+    host_policy_key_kids: Vec<String>,
+    password_ticket_key_kids: Vec<String>,
+    updated_at: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct SessionState {
+    #[serde(skip)]
+    cookie: Zeroizing<String>,
+    #[serde(skip)]
+    csrf: Option<Zeroizing<String>>,
+    fresh_until: Option<i64>,
+    auth_method: String,
+    device: Option<JsonValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct FailClosed {
+    pub code: String,
+    pub reason: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct FailClosedView {
+    pub code: String,
+    pub reason: String,
+}
+
+#[derive(Clone)]
+struct TargetSnapshot {
+    target_id: String,
+    name: String,
+    addresses: Vec<String>,
+    transport: String,
+    ssh_host_fingerprint: String,
+    grant: Grant,
+    certificate: TargetCertificate,
+}
+
+impl TargetSnapshot {
+    fn relevant_eq(&self, other: &TargetSnapshot) -> bool {
+        self.target_id == other.target_id
+            && self.addresses == other.addresses
+            && self.ssh_host_fingerprint == other.ssh_host_fingerprint
+            && self.grant.remote == other.grant.remote
+            && self.grant.files == other.grant.files
+            && self.grant.clipboard == other.grant.clipboard
+            && self.certificate.revision == other.certificate.revision
+            && self.certificate.certificate_id == other.certificate.certificate_id
+            && self.certificate.addresses == other.certificate.addresses
+            && self.certificate.ssh_host_fingerprint == other.certificate.ssh_host_fingerprint
+            && self.certificate.not_before == other.certificate.not_before
+            && self.certificate.not_after == other.certificate.not_after
+    }
+}
+
+#[derive(Clone)]
+struct InventorySnapshot {
+    revision: u64,
+    sequence: u64,
+    issued_at: i64,
+    expires: i64,
+    subject_device_id: String,
+    targets: Vec<TargetSnapshot>,
+    revoked_targets: Vec<String>,
+}
+
+impl InventorySnapshot {
+    fn target(&self, target_id: &str) -> Option<&TargetSnapshot> {
+        self.targets.iter().find(|t| t.target_id == target_id)
+    }
+    fn is_revoked(&self, target_id: &str) -> bool {
+        self.revoked_targets.iter().any(|t| t == target_id)
+    }
+}
+
+#[derive(Default)]
+struct Runtime {
+    instance: Option<InstanceRecord>,
+    trust_state: TrustState,
+    admin_client: Option<reqwest::Client>,
+    internal_client: Option<reqwest::Client>,
+    session: Option<SessionState>,
+    verified_inventory: Option<InventorySnapshot>,
+    host_last_revision: Option<u64>,
+    host_policy: Option<HostPolicyLast>,
+    fail_closed: Option<FailClosed>,
+}
+
+#[derive(Clone)]
+struct HostPolicyLast {
+    target_id: String,
+    policy_revision: u64,
+    host_policy_kids: Vec<String>,
+    password_ticket_kids: Vec<String>,
+}
+
+// ---------------------------------------------------------------------------------------
+// Public views (serialized to the WebView; never contain secrets)
+// ---------------------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionView {
+    pub authenticated: bool,
+    pub fresh: bool,
+    pub fresh_until: Option<String>,
+    pub auth_method: Option<String>,
+    pub device: Option<JsonValue>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+pub struct HostPinsSummary {
+    pub initialized: bool,
+    pub host_policy_kids: Vec<String>,
+    pub retired_host_policy_kids: Vec<String>,
+    pub password_ticket_kids: Vec<String>,
+    pub retired_password_ticket_kids: Vec<String>,
+    pub last_verified_policy_revision: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub error_code: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VerifiedInventorySummary {
+    pub revision: u64,
+    pub sequence: u64,
+    pub issued_at: String,
+    pub expires: String,
+    pub subject_device_id: String,
+    pub target_ids: Vec<String>,
+    pub revoked_targets: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstanceView {
+    pub configured: bool,
+    pub instance_id: Option<String>,
+    pub origin: Option<String>,
+    pub portal_origin: Option<String>,
+    pub internal_origin: Option<String>,
+    pub headscale_url: Option<String>,
+    pub device: Option<DeviceRecord>,
+    pub bootstrap_id: Option<String>,
+    pub fingerprint: Option<String>,
+    pub updated_at: Option<String>,
+    pub fail_closed: Option<FailClosedView>,
+    pub session: SessionView,
+    pub verified_inventory: Option<VerifiedInventorySummary>,
+    pub host_pins: HostPinsSummary,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuthorityKeySummary {
+    pub kid: String,
+    pub purpose: String,
+    pub public_key: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub status: String,
+}
+
+fn authority_key_summary(key: &AuthorityKey) -> AuthorityKeySummary {
+    AuthorityKeySummary {
+        kid: key.binding.kid.clone(),
+        purpose: key.binding.purpose.clone(),
+        public_key: key.binding.public_key.clone(),
+        not_before: format_timestamp(key.binding.not_before),
+        not_after: format_timestamp(key.binding.not_after),
+        status: key.status.as_str().to_string(),
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleSummary {
+    pub valid: bool,
+    pub fingerprint: String,
+    pub fingerprint_display: String,
+    pub signer_kid: String,
+    pub signer_status: String,
+    pub purpose: String,
+    pub instance_id: String,
+    pub origin: String,
+    pub portal_origin: String,
+    pub internal_origin: String,
+    pub headscale_url: Option<String>,
+    pub device: DeviceRecord,
+    pub bootstrap_id: String,
+    pub issued_at: String,
+    pub expires: String,
+    pub authority_keys: Vec<AuthorityKeySummary>,
+    pub host_policy_key_kids: Vec<String>,
+    pub password_ticket_key_kids: Vec<String>,
+    pub locator: String,
+    pub fetched: bool,
+}
+
+fn bundle_summary(verified: &VerifiedBundle, fetched: bool) -> Result<BundleSummary, CommandError> {
+    let b = &verified.bundle;
+    let locator = verified.locator().map_err(|e| CommandError::from_trust(&e))?;
+    Ok(BundleSummary {
+        valid: true,
+        fingerprint: verified.fingerprint.clone(),
+        fingerprint_display: verified.fingerprint_display.clone(),
+        signer_kid: verified.signer_kid.clone(),
+        signer_status: verified.signer_status.as_str().to_string(),
+        purpose: b.purpose.clone(),
+        instance_id: b.instance_id.clone(),
+        origin: b.origin.clone(),
+        portal_origin: b.portal_origin.clone(),
+        internal_origin: b.internal_origin.clone(),
+        headscale_url: b.headscale_url.clone(),
+        device: DeviceRecord {
+            id: b.device.id.clone(),
+            name: b.device.name.clone(),
+            kind: b.device.kind.clone(),
+        },
+        bootstrap_id: b.bootstrap_id.clone(),
+        issued_at: format_timestamp(b.issued_at),
+        expires: format_timestamp(b.expires),
+        authority_keys: b.authority_keys.iter().map(authority_key_summary).collect(),
+        host_policy_key_kids: b.host_policy_keys.iter().map(|k| k.kid.clone()).collect(),
+        password_ticket_key_kids: b.password_ticket_keys.iter().map(|k| k.kid.clone()).collect(),
+        locator,
+        fetched,
+    })
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BundleApplyOutcome {
+    pub instance_id: String,
+    pub fingerprint: String,
+    pub fingerprint_display: String,
+    pub device: DeviceRecord,
+    pub origin: String,
+    pub portal_origin: String,
+    pub internal_origin: String,
+    pub trust_seeded: bool,
+    pub host_pins_initialized: bool,
+    pub subscription_secrets_stored_in_vault: bool,
+    /// Always false in this milestone: `/sub` consumption, join→final profile switching
+    /// and local network-service configuration are NOT implemented.
+    pub network_profile_applied: bool,
+    pub note: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GrantView {
+    pub remote: String,
+    pub files: String,
+    pub clipboard: bool,
+}
+
+fn grant_view(g: &Grant) -> GrantView {
+    GrantView {
+        remote: g.remote.as_str().to_string(),
+        files: g.files.as_str().to_string(),
+        clipboard: g.clipboard,
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetCertificateView {
+    pub revision: u64,
+    pub certificate_id: String,
+    pub addresses: Vec<String>,
+    pub transport: String,
+    pub ssh_host_fingerprint: String,
+    pub not_before: String,
+    pub not_after: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TargetView {
+    pub target_id: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub transport: String,
+    pub ssh_host_fingerprint: String,
+    pub grant: GrantView,
+    pub certificate: TargetCertificateView,
+    pub certificate_valid_now: bool,
+    pub revoked: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct KeyTransitionView {
+    pub kid: String,
+    pub from: String,
+    pub to: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LearnedKeyView {
+    pub kid: String,
+    pub status: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct CertificateVerifiedView {
+    pub target_id: String,
+    pub kid: String,
+    pub revision: u64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InventoryView {
+    pub verified: bool,
+    pub revision: u64,
+    pub sequence: u64,
+    pub issued_at: String,
+    pub expires: String,
+    pub subject_device_id: String,
+    pub authenticated_kids: Vec<String>,
+    pub ignored_witness_kids: Vec<String>,
+    pub key_transitions: Vec<KeyTransitionView>,
+    pub learned_keys: Vec<LearnedKeyView>,
+    pub certificates_verified: Vec<CertificateVerifiedView>,
+    pub targets: Vec<TargetView>,
+    pub revoked_targets: Vec<String>,
+    pub authority_keys: Vec<AuthorityKeySummary>,
+    pub sessions_ended: Vec<SessionEnded>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedKeyView {
+    pub kid: String,
+    pub purpose: String,
+    pub public_key: String,
+    pub not_before: String,
+    pub not_after: String,
+    pub status: String,
+    pub added_revision: Option<u64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustedCertificateView {
+    pub target_id: String,
+    pub revision: u64,
+    pub certificate_id: String,
+    pub kid: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustStateView {
+    pub highest_sequence: Option<u64>,
+    pub highest_revision: Option<u64>,
+    pub content_digest: Option<String>,
+    pub keys: Vec<TrustedKeyView>,
+    pub certificates: Vec<TrustedCertificateView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustStatusView {
+    pub configured: bool,
+    pub instance_id: Option<String>,
+    pub origin: Option<String>,
+    pub fail_closed: Option<FailClosedView>,
+    pub trust_state: Option<TrustStateView>,
+    pub verified_inventory: Option<VerifiedInventorySummary>,
+    pub host_pins: HostPinsSummary,
+    pub session: SessionView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostPolicyPeerView {
+    pub id: String,
+    pub name: String,
+    pub addresses: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostPolicyGrantView {
+    pub source_id: String,
+    pub name: String,
+    pub remote: String,
+    pub files: String,
+    pub clipboard: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HostPolicyView {
+    pub verified: bool,
+    pub target_id: String,
+    pub target: String,
+    pub policy_revision: u64,
+    pub issued_at: String,
+    pub expires_at: String,
+    pub signed_duration_s: i64,
+    pub authenticated_kids: Vec<String>,
+    pub ignored_witness_kids: Vec<String>,
+    pub peers: Vec<HostPolicyPeerView>,
+    pub grants: Vec<HostPolicyGrantView>,
+    pub pins_persisted: bool,
+    pub host_policy_kids: Vec<String>,
+    pub password_ticket_kids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionSummaryView {
+    pub configured: bool,
+    pub instance_id: Option<String>,
+    pub origin: Option<String>,
+    pub fail_closed: Option<FailClosedView>,
+    pub session: SessionView,
+    pub remote_sessions: Vec<SessionSummary>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PrepareOutcome {
+    pub target_id: String,
+    pub mode: String,
+    pub effective_mode: String,
+    pub control_allowed: bool,
+    pub clipboard_allowed: bool,
+    pub host: String,
+    pub certificate_revision: u64,
+    pub certificate_id: String,
+    pub inventory_expires: String,
+    pub policy: PolicyView,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct LogoutOutcome {
+    pub local_cleared: bool,
+    pub server_status: Option<u16>,
+    pub sessions_ended: Vec<SessionEnded>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ForgetPasswordOutcome {
+    pub target_id: String,
+    pub cleared: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct RootView {
+    pub root_id: String,
+    pub display_name: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalSummaryView {
+    pub journal_id: String,
+    pub direction: String,
+    pub state: String,
+    pub total_size: i64,
+    pub bytes_committed: i64,
+    pub updated_at: i64,
+    pub peer_id: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalScanView {
+    pub journals: Vec<JournalSummaryView>,
+    pub corrupt_count: usize,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalCleanupView {
+    pub removed_journal_ids: Vec<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct JournalResumeView {
+    /// `ready` | `needs_reselect` | `restart_required`
+    pub outcome: String,
+    pub reason: Option<String>,
+    pub offset: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TrustResetOutcome {
+    pub reset: bool,
+    pub fail_closed_cleared: bool,
+    pub sessions_ended: Vec<SessionEnded>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ApiRequest {
+    pub method: String,
+    pub path: String,
+    #[serde(default)]
+    pub body: Option<JsonValue>,
+    #[serde(default)]
+    pub idempotency_key: Option<String>,
+}
+
+// ---------------------------------------------------------------------------------------
+// AppCore
+// ---------------------------------------------------------------------------------------
+
+pub struct AppCore {
+    config: CoreConfig,
+    clock: Arc<dyn Clock>,
+    vault: Arc<dyn SecretVault>,
+    signers: Arc<dyn SignerProvider>,
+    credentials: Arc<dyn CredentialProvider>,
+    runtime: Mutex<Runtime>,
+    remotes: RemoteManager,
+}
+
+fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|p| p.into_inner())
+}
+
+fn fail_closed_error(fc: &FailClosed) -> CommandError {
+    CommandError::coded("TRUST_FAIL_CLOSED", false)
+        .with_details(json!({ "code": fc.code, "reason": fc.reason }))
+}
+
+fn problem_code_to_error_code(problem_code: &str, default_code: &str) -> String {
+    match problem_code {
+        "session_invalid" => "SESSION_INVALID",
+        "fresh_login_required" => "FRESH_LOGIN_REQUIRED",
+        "step_up_failed" => "STEP_UP_FAILED",
+        "rate_limited" => "RATE_LIMITED",
+        "restore_quarantined" => "RESTORE_QUARANTINE",
+        "maintenance_in_progress" => "MAINTENANCE_IN_PROGRESS",
+        "device_state_invalid" => "DEVICE_STATE_INVALID",
+        "bootstrap_consumed" => "BUNDLE_CONSUMED",
+        "bootstrap_required" | "bootstrap_invalid" => "BUNDLE_INVALID",
+        "permission_denied" | "grant_denied" => "GRANT_DENIED",
+        "transfer_expired" => "TRANSFER_EXPIRED",
+        "transfer_forbidden" => "TRANSFER_FORBIDDEN",
+        _ => default_code,
+    }
+    .to_string()
+}
+
+fn problem_to_error(problem: &Problem, default_code: &str) -> CommandError {
+    let code = problem_code_to_error_code(&problem.code, default_code);
+    let mut details = json!({ "problem_code": problem.code, "status": problem.status });
+    if let Some(retry) = problem.retry_after_s {
+        details["retry_after_s"] = json!(retry);
+    }
+    if let Some(recovery) = &problem.recovery {
+        details["recovery"] = json!(recovery);
+    }
+    CommandError::coded(&code, problem.retryable).with_details(details)
+}
+
+fn session_invalid_problem() -> Problem {
+    Problem {
+        code: "session_invalid".to_string(),
+        title: Some("Unauthorized".to_string()),
+        status: Some(401),
+        detail: None,
+        retryable: false,
+        retry_after_s: None,
+        recovery: None,
+        request_id: None,
+    }
+}
+
+fn strip_sensitive_fields(value: &mut JsonValue) {
+    match value {
+        JsonValue::Object(map) => {
+            map.remove("csrf");
+            for (_, v) in map.iter_mut() {
+                strip_sensitive_fields(v);
+            }
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                strip_sensitive_fields(item);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn valid_opaque_token(s: &str) -> bool {
+    !s.is_empty()
+        && s.len() <= 512
+        && s.bytes().all(|b| (0x21..=0x7e).contains(&b))
+}
+
+impl AppCore {
+    /// Production constructor: OS vault, vault-sealed device signer, vault-stored credential
+    /// provider and the system clock. No development/test provider is ever wired here.
+    pub fn new(config: CoreConfig) -> Arc<Self> {
+        let vault: Arc<dyn SecretVault> = match config.vault_backend_override {
+            Some(name) => Arc::new(crate::vault::UnavailableVault::new(name)),
+            None => os_vault(),
+        };
+        let signers: Arc<dyn SignerProvider> = Arc::new(VaultSignerProvider::new(vault.clone()));
+        let credentials: Arc<dyn CredentialProvider> =
+            Arc::new(VaultCredentialProvider::new(vault.clone()));
+        Self::with_providers(config, vault, signers, credentials, Arc::new(SystemClock))
+    }
+
+    /// Constructor with explicit providers (tests, injected harnesses).
+    pub fn with_providers(
+        config: CoreConfig,
+        vault: Arc<dyn SecretVault>,
+        signers: Arc<dyn SignerProvider>,
+        credentials: Arc<dyn CredentialProvider>,
+        clock: Arc<dyn Clock>,
+    ) -> Arc<Self> {
+        let remotes = RemoteManager::new(
+            config.bridge_origins.clone(),
+            config.ssh_port_override,
+            config.ssh_timeout,
+        );
+        let mut runtime = Runtime::default();
+        if let Err(reason) = load_persisted_instance(&config, &mut runtime) {
+            tracing::warn!(code = "instance_state_corrupt", "persisted instance state could not be loaded; failing closed");
+            runtime = Runtime {
+                fail_closed: Some(FailClosed {
+                    code: "TRUST_FAIL_CLOSED".to_string(),
+                    reason: reason.to_string(),
+                }),
+                ..Runtime::default()
+            };
+        }
+        Arc::new(AppCore {
+            config,
+            clock,
+            vault,
+            signers,
+            credentials,
+            runtime: Mutex::new(runtime),
+            remotes,
+        })
+    }
+
+    pub fn vault(&self) -> &Arc<dyn SecretVault> {
+        &self.vault
+    }
+
+    pub fn now(&self) -> i64 {
+        self.clock.now_unix()
+    }
+
+    fn instance_path(&self) -> PathBuf {
+        self.config.app_data_dir.join("instance.json")
+    }
+
+    fn host_pins_path(&self) -> PathBuf {
+        self.config.app_data_dir.join("host-agent").join("policy-keys.json")
+    }
+
+    fn roots_path(&self) -> PathBuf {
+        self.config.app_data_dir.join("roots.json")
+    }
+
+    fn prefs_path(&self) -> PathBuf {
+        self.config.app_data_dir.join("prefs.json")
+    }
+
+    fn journal_dir(&self) -> PathBuf {
+        self.config.app_data_dir.join("transfers-v1")
+    }
+
+    fn persist_instance(&self, record: &InstanceRecord) -> Result<(), CommandError> {
+        let bytes = serde_json::to_vec_pretty(record).map_err(|_| CommandError::internal())?;
+        atomic_write(&self.instance_path(), &bytes).map_err(|e| map_io_trust(&e))
+    }
+
+    fn session_view(&self, rt: &Runtime) -> SessionView {
+        let now = self.clock.now_unix();
+        match &rt.session {
+            Some(s) => SessionView {
+                authenticated: true,
+                fresh: s.fresh_until.map(|t| t > now).unwrap_or(false),
+                fresh_until: s.fresh_until.map(format_timestamp),
+                auth_method: Some(s.auth_method.clone()),
+                device: s.device.clone(),
+            },
+            None => SessionView {
+                authenticated: false,
+                fresh: false,
+                fresh_until: None,
+                auth_method: None,
+                device: None,
+            },
+        }
+    }
+
+    fn host_pins_summary(&self) -> HostPinsSummary {
+        match load_pin_state(&self.host_pins_path()) {
+            Ok(state) => pin_summary(&state),
+            Err(TrustError::PinStateMissing(_)) | Err(TrustError::PinStateUninitialized) => {
+                HostPinsSummary::default()
+            }
+            Err(TrustError::PinStateCorrupt(_)) | Err(TrustError::PinStateVersionUnsupported(_)) => {
+                HostPinsSummary {
+                    error_code: Some("PIN_STATE_CORRUPT".to_string()),
+                    ..HostPinsSummary::default()
+                }
+            }
+            Err(e) => HostPinsSummary {
+                error_code: Some(CommandError::from_trust(&e).code),
+                ..HostPinsSummary::default()
+            },
+        }
+    }
+
+    fn verified_inventory_summary(&self, rt: &Runtime) -> Option<VerifiedInventorySummary> {
+        rt.verified_inventory.as_ref().map(|s| VerifiedInventorySummary {
+            revision: s.revision,
+            sequence: s.sequence,
+            issued_at: format_timestamp(s.issued_at),
+            expires: format_timestamp(s.expires),
+            subject_device_id: s.subject_device_id.clone(),
+            target_ids: s.targets.iter().map(|t| t.target_id.clone()).collect(),
+            revoked_targets: s.revoked_targets.clone(),
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Instance
+    // -----------------------------------------------------------------------------------
+
+    pub fn instance_current(&self) -> InstanceView {
+        let rt = lock(&self.runtime);
+        let session = self.session_view(&rt);
+        let verified_inventory = self.verified_inventory_summary(&rt);
+        let fail_closed = rt.fail_closed.as_ref().map(|f| FailClosedView {
+            code: f.code.clone(),
+            reason: f.reason.clone(),
+        });
+        let host_pins = self.host_pins_summary();
+        match &rt.instance {
+            Some(inst) => InstanceView {
+                configured: true,
+                instance_id: Some(inst.instance_id.clone()),
+                origin: Some(inst.origin.clone()),
+                portal_origin: Some(inst.portal_origin.clone()),
+                internal_origin: Some(inst.internal_origin.clone()),
+                headscale_url: inst.headscale_url.clone(),
+                device: Some(inst.device.clone()),
+                bootstrap_id: Some(inst.bootstrap_id.clone()),
+                fingerprint: Some(inst.fingerprint.clone()),
+                updated_at: Some(format_timestamp(inst.updated_at)),
+                fail_closed,
+                session,
+                verified_inventory,
+                host_pins,
+            },
+            None => InstanceView {
+                configured: false,
+                instance_id: None,
+                origin: None,
+                portal_origin: None,
+                internal_origin: None,
+                headscale_url: None,
+                device: None,
+                bootstrap_id: None,
+                fingerprint: None,
+                updated_at: None,
+                fail_closed,
+                session,
+                verified_inventory,
+                host_pins,
+            },
+        }
+    }
+
+    pub fn session_state(&self) -> SessionSummaryView {
+        let rt = lock(&self.runtime);
+        SessionSummaryView {
+            configured: rt.instance.is_some(),
+            instance_id: rt.instance.as_ref().map(|i| i.instance_id.clone()),
+            origin: rt.instance.as_ref().map(|i| i.origin.clone()),
+            fail_closed: rt.fail_closed.as_ref().map(|f| FailClosedView {
+                code: f.code.clone(),
+                reason: f.reason.clone(),
+            }),
+            session: self.session_view(&rt),
+            remote_sessions: self.remotes.summaries(),
+        }
+    }
+
+    pub fn trust_status(&self) -> TrustStatusView {
+        let rt = lock(&self.runtime);
+        let trust_state = if rt.instance.is_some() {
+            Some(trust_state_view(&rt.trust_state))
+        } else {
+            None
+        };
+        TrustStatusView {
+            configured: rt.instance.is_some(),
+            instance_id: rt.instance.as_ref().map(|i| i.instance_id.clone()),
+            origin: rt.instance.as_ref().map(|i| i.origin.clone()),
+            fail_closed: rt.fail_closed.as_ref().map(|f| FailClosedView {
+                code: f.code.clone(),
+                reason: f.reason.clone(),
+            }),
+            trust_state,
+            verified_inventory: self.verified_inventory_summary(&rt),
+            host_pins: self.host_pins_summary(),
+            session: self.session_view(&rt),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Bootstrap bundle inspect / lookup / trust-seed apply
+    // -----------------------------------------------------------------------------------
+
+    fn bundle_options(&self, now: i64) -> BundleOptions<'_> {
+        BundleOptions {
+            now: Some(now),
+            allow_insecure_http: self.config.allow_insecure_loopback_http,
+            client_version: Some(&self.config.client_version),
+        }
+    }
+
+    fn parse_locator_input(&self, locator: &str) -> Result<ParsedLocator, CommandError> {
+        if locator.len() > LOCATOR_MAX_BYTES {
+            return Err(CommandError::too_large("locator", LOCATOR_MAX_BYTES));
+        }
+        let parsed = parse_locator(locator).map_err(|e| {
+            CommandError::coded("BUNDLE_INVALID", false)
+                .with_details(json!({ "reason": e.code() }))
+        })?;
+        if parsed.development_only && !self.config.allow_insecure_loopback_http {
+            return Err(CommandError::coded("BUNDLE_INVALID", false)
+                .with_details(json!({ "reason": "non_https_origin" })));
+        }
+        Ok(parsed)
+    }
+
+    fn verify_bundle_input(
+        &self,
+        bundle_json: &str,
+        locator: Option<&str>,
+    ) -> Result<VerifiedBundle, CommandError> {
+        if bundle_json.is_empty() || bundle_json.len() > BUNDLE_MAX_BYTES {
+            return Err(CommandError::too_large("bundle", BUNDLE_MAX_BYTES));
+        }
+        let now = self.clock.now_unix();
+        let opts = self.bundle_options(now);
+        let result = match locator {
+            Some(locator) => {
+                let parsed = self.parse_locator_input(locator)?;
+                verify_bundle_for_locator(&parsed, bundle_json, &opts)
+            }
+            None => verify_bundle(bundle_json, &opts),
+        };
+        // Every bundle verification failure surfaces as BUNDLE_INVALID with the stable
+        // vector reason code (plus field/kid when attributable) and never persists trust.
+        result.map_err(|e| {
+            let mut details = json!({ "reason": e.reason_code() });
+            if let Some(field) = e.offending_field() {
+                details["field"] = json!(field);
+            }
+            if let Some(kid) = e.offending_kid() {
+                details["kid"] = json!(kid);
+            }
+            CommandError::coded("BUNDLE_INVALID", false).with_details(details)
+        })
+    }
+
+    /// Validate a bundle (and optionally its locator binding) without persisting anything.
+    pub fn bundle_inspect(
+        &self,
+        bundle_json: &str,
+        locator: Option<&str>,
+    ) -> Result<BundleSummary, CommandError> {
+        let verified = self.verify_bundle_input(bundle_json, locator)?;
+        bundle_summary(&verified, false)
+    }
+
+    /// Parse a locator and return its non-secret fields.
+    pub fn bootstrap_parse_locator(&self, locator: &str) -> Result<JsonValue, CommandError> {
+        let parsed = self.parse_locator_input(locator)?;
+        Ok(json!({
+            "portal_origin": parsed.portal_origin,
+            "bootstrap_id": parsed.bootstrap_id,
+            "fingerprint": parsed.fingerprint,
+            "development_only": parsed.development_only,
+            "locator": parsed.to_locator_string(),
+        }))
+    }
+
+    /// Non-consuming bootstrap lookup: `GET <s>/api/v1/bootstrap/<b>` with no cookie, token,
+    /// body or redirect, ≤ 8 KiB response, then full signature + `s`/`b`/`f` verification.
+    /// Nothing is persisted.
+    pub async fn bootstrap_lookup(&self, locator: &str) -> Result<BundleSummary, CommandError> {
+        let parsed = self.parse_locator_input(locator)?;
+        let pins: Vec<String> = {
+            let rt = lock(&self.runtime);
+            let same_portal = rt
+                .instance
+                .as_ref()
+                .map(|i| i.portal_origin == parsed.portal_origin)
+                .unwrap_or(false);
+            if same_portal {
+                self.config.tls_pins_sha256.clone()
+            } else {
+                Vec::new()
+            }
+        };
+        let client = build_http_client(&parsed.portal_origin, &pins)?;
+        let url = parsed.bundle_fetch_url();
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Cache-Control".to_string(), "no-store".to_string()),
+        ];
+        let raw = send_raw(&client, Method::GET, &url, &headers, None, MAX_BUNDLE_BYTES).await?;
+        match raw.status {
+            200 => {
+                let text = raw.body_text();
+                let verified = self.verify_bundle_input(&text, Some(locator))?;
+                bundle_summary(&verified, true)
+            }
+            404 => Err(CommandError::coded("BUNDLE_FETCH_FAILED", false)
+                .with_details(json!({ "status": 404 }))),
+            401 | 403 | 409 | 429 | 503 => {
+                let problem = parse_problem(&raw).unwrap_or(Problem {
+                    code: format!("http_{}", raw.status),
+                    title: None,
+                    status: Some(raw.status),
+                    detail: None,
+                    retryable: raw.status == 429 || raw.status == 503,
+                    retry_after_s: raw
+                        .retry_after
+                        .as_deref()
+                        .and_then(|v| v.trim().parse::<u64>().ok()),
+                    recovery: None,
+                    request_id: None,
+                });
+                Err(problem_to_error(&problem, "BUNDLE_FETCH_FAILED"))
+            }
+            _ => Err(CommandError::coded("BUNDLE_FETCH_FAILED", false)
+                .with_details(json!({ "status": raw.status }))),
+        }
+    }
+
+    /// Trust-seed step of `bundle.apply`: verifies the bundle, seeds authority trust state,
+    /// initializes managed-host pin state, stores subscription URL/token in the OS vault and
+    /// persists non-secret instance metadata. It does NOT consume `/sub`, fetch join/final
+    /// profiles or configure the local network service (tracked as NOT_IMPLEMENTED).
+    pub async fn bundle_apply_trust(
+        &self,
+        bundle_json: &str,
+        confirm: bool,
+        locator: Option<&str>,
+        replace_existing: bool,
+    ) -> Result<BundleApplyOutcome, CommandError> {
+        if !confirm {
+            return Err(CommandError::coded("CONFIRMATION_REQUIRED", false)
+                .with_details(json!({ "reason": "explicit_confirm_required" })));
+        }
+        let verified = self.verify_bundle_input(bundle_json, locator)?;
+        {
+            let rt = lock(&self.runtime);
+            if rt.fail_closed.is_none() && rt.instance.is_some() && !replace_existing {
+                return Err(CommandError::coded("INSTANCE_ALREADY_CONFIGURED", false));
+            }
+        }
+        if self.remotes.active_count() > 0 {
+            let _ = self.remotes.disconnect_all("reimport").await;
+        }
+        let bundle = &verified.bundle;
+        let now = self.clock.now_unix();
+        let seed_state = verified.seed_trust_state().map_err(|e| CommandError::from_trust(&e))?;
+        let trust_state_json = om_to_json(&seed_state.to_persisted_value());
+        let record = InstanceRecord {
+            schema: INSTANCE_SCHEMA,
+            instance_id: bundle.instance_id.clone(),
+            origin: bundle.origin.clone(),
+            portal_origin: bundle.portal_origin.clone(),
+            internal_origin: bundle.internal_origin.clone(),
+            headscale_url: bundle.headscale_url.clone(),
+            device: DeviceRecord {
+                id: bundle.device.id.clone(),
+                name: bundle.device.name.clone(),
+                kind: bundle.device.kind.clone(),
+            },
+            bootstrap_id: bundle.bootstrap_id.clone(),
+            fingerprint: verified.fingerprint.clone(),
+            trust_state: trust_state_json,
+            host_policy_key_kids: bundle.host_policy_keys.iter().map(|k| k.kid.clone()).collect(),
+            password_ticket_key_kids: bundle
+                .password_ticket_keys
+                .iter()
+                .map(|k| k.kid.clone())
+                .collect(),
+            updated_at: now,
+        };
+        let admin_client = build_http_client(&record.origin, &self.config.tls_pins_sha256)?;
+        let internal_client =
+            build_http_client(&record.internal_origin, &self.config.tls_pins_sha256)?;
+
+        // Secrets first: if the OS vault is unavailable, fail closed before writing anything.
+        self.vault
+            .set(VAULT_KEY_SUBSCRIPTION_TOKEN, &bundle.token)
+            .map_err(|_| CommandError::vault_unavailable())?;
+        if let Err(_) = self.vault.set(VAULT_KEY_SUBSCRIPTION_URL, &bundle.subscription_url) {
+            let _ = self.vault.delete(VAULT_KEY_SUBSCRIPTION_TOKEN);
+            return Err(CommandError::vault_unavailable());
+        }
+
+        // Managed-host pin state: initialize only on genuine first boot from bundle pins.
+        let mut host_pins_initialized = false;
+        let managed_host = bundle.device.kind == "target" && !bundle.host_policy_keys.is_empty();
+        if managed_host {
+            let initial = verified.initial_host_pins();
+            match open_or_initialize_pin_state(&self.host_pins_path(), Some(&initial)) {
+                Ok(loaded) => host_pins_initialized = loaded.initialized_now,
+                Err(e) => {
+                    let _ = self.vault.delete(VAULT_KEY_SUBSCRIPTION_TOKEN);
+                    let _ = self.vault.delete(VAULT_KEY_SUBSCRIPTION_URL);
+                    return Err(CommandError::from_trust(&e));
+                }
+            }
+        }
+
+        if let Err(e) = self.persist_instance(&record) {
+            let _ = self.vault.delete(VAULT_KEY_SUBSCRIPTION_TOKEN);
+            let _ = self.vault.delete(VAULT_KEY_SUBSCRIPTION_URL);
+            return Err(e);
+        }
+        {
+            let mut rt = lock(&self.runtime);
+            rt.instance = Some(record.clone());
+            rt.trust_state = seed_state;
+            rt.admin_client = Some(admin_client);
+            rt.internal_client = Some(internal_client);
+            rt.session = None;
+            rt.verified_inventory = None;
+            rt.host_policy = None;
+            rt.host_last_revision = None;
+            rt.fail_closed = None;
+        }
+        let ended = self.remotes.disconnect_all("instance_reimported").await;
+        let _ = ended;
+        Ok(BundleApplyOutcome {
+            instance_id: record.instance_id.clone(),
+            fingerprint: record.fingerprint.clone(),
+            fingerprint_display: verified.fingerprint_display.clone(),
+            device: record.device.clone(),
+            origin: record.origin.clone(),
+            portal_origin: record.portal_origin.clone(),
+            internal_origin: record.internal_origin.clone(),
+            trust_seeded: true,
+            host_pins_initialized,
+            subscription_secrets_stored_in_vault: true,
+            network_profile_applied: false,
+            note: "Authority trust and instance metadata seeded. Subscription profile consumption (/sub), join/final profile switching and local network service configuration are not implemented in this milestone.".to_string(),
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Inventory
+    // -----------------------------------------------------------------------------------
+
+    async fn verify_inventory_text(&self, envelope_json: &str) -> Result<InventoryView, CommandError> {
+        if envelope_json.is_empty() || envelope_json.len() > MAX_INVENTORY_BYTES {
+            return Err(CommandError::too_large("inventory", MAX_INVENTORY_BYTES));
+        }
+        let (instance, trust_state) = {
+            let rt = lock(&self.runtime);
+            if let Some(fc) = &rt.fail_closed {
+                return Err(fail_closed_error(fc));
+            }
+            let Some(instance) = rt.instance.clone() else {
+                return Err(CommandError::not_configured());
+            };
+            (instance, rt.trust_state.clone())
+        };
+        let now = self.clock.now_unix();
+        let parsed = match Envelope::parse_str(envelope_json) {
+            Ok(e) => e,
+            Err(e) => return Err(CommandError::from_trust(&e)),
+        };
+        let verified = match verify_inventory(&parsed, &trust_state, Some(now)) {
+            Ok(v) => v,
+            Err(e) => {
+                let code = e.stable_code();
+                let critical = matches!(
+                    code,
+                    ErrorCode::TrustRollback
+                        | ErrorCode::TrustEquivocation
+                        | ErrorCode::TrustKeyUnknown
+                        | ErrorCode::CertRevisionStale
+                );
+                let mut ended = Vec::new();
+                if critical {
+                    let ids: Vec<String> = {
+                        let mut rt = lock(&self.runtime);
+                        rt.fail_closed = Some(FailClosed {
+                            code: code.as_str().to_string(),
+                            reason: e.reason_code().to_string(),
+                        });
+                        rt.verified_inventory = None;
+                        rt.host_policy = None;
+                        self.remotes
+                            .active_target_ids()
+                            .into_iter()
+                            .map(|(sid, _)| sid)
+                            .collect()
+                    };
+                    ended = self.remotes.disconnect_many(&ids, "trust_changed").await;
+                }
+                let mut details = json!({
+                    "reason": e.reason_code(),
+                    "fail_closed": critical,
+                    "sessions_ended": ended,
+                });
+                if let Some(kid) = e.offending_kid() {
+                    details["kid"] = json!(kid);
+                }
+                if let Some(field) = e.offending_field() {
+                    details["field"] = json!(field);
+                }
+                return Err(CommandError::coded(code.as_str(), false).with_details(details));
+            }
+        };
+        if verified.payload.subject_device_id != instance.device.id {
+            return Err(CommandError::coded("TRUST_ANCHOR_MISMATCH", false)
+                .with_details(json!({ "reason": "inventory_subject_mismatch" })));
+        }
+        let snapshot = build_snapshot(&verified)?;
+        // Persist the advanced trust state before applying any authorization from it.
+        let mut updated = instance.clone();
+        updated.trust_state = om_to_json(&verified.new_state.to_persisted_value());
+        updated.updated_at = now;
+        self.persist_instance(&updated)?;
+        let sessions_to_check: Vec<(String, String)> = self.remotes.active_target_ids();
+        let mut close_ids: Vec<(String, &'static str)> = Vec::new();
+        {
+            let mut rt = lock(&self.runtime);
+            let old = rt.verified_inventory.replace(snapshot.clone());
+            rt.trust_state = verified.new_state.clone();
+            rt.instance = Some(updated);
+            for (session_id, target_id) in &sessions_to_check {
+                let reason = if snapshot.is_revoked(target_id) || snapshot.target(target_id).is_none() {
+                    Some("grant_removed")
+                } else {
+                    match (old.as_ref().and_then(|o| o.target(target_id)), snapshot.target(target_id)) {
+                        (Some(old_t), Some(new_t)) if old_t.relevant_eq(new_t) => None,
+                        _ => Some("policy_changed"),
+                    }
+                };
+                if let Some(reason) = reason {
+                    close_ids.push((session_id.clone(), reason));
+                }
+            }
+        }
+        let mut sessions_ended = Vec::new();
+        for (session_id, reason) in close_ids {
+            sessions_ended.extend(self.remotes.disconnect_many(&[session_id], reason).await);
+        }
+        let snapshot = snapshot.clone();
+        Ok(build_inventory_view(&verified, &snapshot, now, sessions_ended))
+    }
+
+    /// Verify a signed inventory envelope supplied by the caller (no network).
+    pub async fn inventory_verify(&self, envelope_json: &str) -> Result<InventoryView, CommandError> {
+        self.verify_inventory_text(envelope_json).await
+    }
+
+    /// Fetch `GET /api/v1/inventory` through the Rust admin session, verify it under the
+    /// persisted trust state and return verified display data + verification results.
+    pub async fn inventory_fetch_verified(&self) -> Result<InventoryView, CommandError> {
+        let (client, origin, cookie) = {
+            let rt = lock(&self.runtime);
+            if let Some(fc) = &rt.fail_closed {
+                return Err(fail_closed_error(fc));
+            }
+            let Some(instance) = &rt.instance else {
+                return Err(CommandError::not_configured());
+            };
+            let Some(client) = &rt.admin_client else {
+                return Err(CommandError::not_configured());
+            };
+            let Some(session) = &rt.session else {
+                return Err(CommandError::coded("SESSION_INVALID", false));
+            };
+            (client.clone(), instance.origin.clone(), session.cookie.clone())
+        };
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
+        ];
+        let raw = send_raw(
+            &client,
+            Method::GET,
+            &format!("{origin}/api/v1/inventory"),
+            &headers,
+            None,
+            MAX_INVENTORY_BYTES,
+        )
+        .await?;
+        if raw.status == 401 {
+            let problem = parse_problem(&raw).unwrap_or_else(session_invalid_problem);
+            let expired = lock(&self.runtime).session.take().is_some();
+            let mut err = CommandError::coded("SESSION_INVALID", false).with_details(json!({
+                "problem_code": problem.code,
+                "session_expired": expired,
+            }));
+            if raw.status == 401 {
+                err.retryable = false;
+            }
+            return Err(err);
+        }
+        if raw.status != 200 {
+            let problem = parse_problem(&raw).unwrap_or(Problem {
+                code: format!("http_{}", raw.status),
+                title: None,
+                status: Some(raw.status),
+                detail: None,
+                retryable: raw.status == 429 || raw.status == 503,
+                retry_after_s: raw
+                    .retry_after
+                    .as_deref()
+                    .and_then(|v| v.trim().parse::<u64>().ok()),
+                recovery: None,
+                request_id: None,
+            });
+            return Err(problem_to_error(&problem, "INVENTORY_FETCH_FAILED"));
+        }
+        let text = raw.body_text();
+        self.verify_inventory_text(&text).await
+    }
+
+    pub async fn trust_reset(&self, confirm: bool) -> Result<TrustResetOutcome, CommandError> {
+        if !confirm {
+            return Err(CommandError::coded("CONFIRMATION_REQUIRED", false)
+                .with_details(json!({ "reason": "explicit_confirm_required" })));
+        }
+        let fail_closed_cleared = {
+            let mut rt = lock(&self.runtime);
+            let had = rt.fail_closed.take().is_some();
+            rt.verified_inventory = None;
+            rt.host_policy = None;
+            had
+        };
+        let sessions_ended = self.remotes.disconnect_all("trust_reset").await;
+        Ok(TrustResetOutcome {
+            reset: true,
+            fail_closed_cleared,
+            sessions_ended,
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Host policy (desktop as managed host): verify under persisted pins + persist pins
+    // -----------------------------------------------------------------------------------
+
+    fn verify_and_persist_host_policy(
+        &self,
+        envelope_json: &str,
+        expected_nonce: &str,
+    ) -> Result<HostPolicyView, CommandError> {
+        if envelope_json.is_empty() || envelope_json.len() > MAX_HOST_POLICY_BYTES {
+            return Err(CommandError::too_large("host_policy", MAX_HOST_POLICY_BYTES));
+        }
+        require_nonce("expected_nonce", expected_nonce)?;
+        let (device_id, last_rev) = {
+            let rt = lock(&self.runtime);
+            if let Some(fc) = &rt.fail_closed {
+                return Err(fail_closed_error(fc));
+            }
+            let Some(instance) = &rt.instance else {
+                return Err(CommandError::not_configured());
+            };
+            (instance.device.id.clone(), rt.host_last_revision)
+        };
+        let pins = load_pin_state(&self.host_pins_path()).map_err(|e| {
+            if matches!(e, TrustError::Persistence(_) | TrustError::Io(_)) {
+                map_io_trust(&e)
+            } else {
+                CommandError::from_trust(&e)
+            }
+        })?;
+        let now = self.clock.now_unix();
+        let ctx = HostPolicyContext {
+            expected_nonce: Some(expected_nonce),
+            expected_target_id: Some(&device_id),
+            now: Some(now),
+            last_applied_policy_revision: last_rev,
+            ttl_max_s: HOST_POLICY_TTL_MAX_S,
+        };
+        let verified: VerifiedHostPolicy =
+            verify_host_policy(envelope_json, &pins, &ctx).map_err(|e| CommandError::from_trust(&e))?;
+        // Persist learned/retired pins atomically BEFORE exposing the policy as applied.
+        persist_pin_state(&self.host_pins_path(), &verified.updated_pins).map_err(|e| map_io_trust(&e))?;
+        let payload = &verified.payload;
+        let policy_revision = payload.policy_revision;
+        let view = HostPolicyView {
+            verified: true,
+            target_id: payload.target_id.clone(),
+            target: payload.target.clone(),
+            policy_revision,
+            issued_at: format_timestamp(payload.issued_at),
+            expires_at: format_timestamp(payload.expires_at),
+            signed_duration_s: verified.signed_duration_s,
+            authenticated_kids: verified.authenticated_kids.clone(),
+            ignored_witness_kids: verified.ignored_witness_kids.clone(),
+            peers: payload
+                .peers
+                .iter()
+                .map(|p| HostPolicyPeerView {
+                    id: p.id.clone(),
+                    name: p.name.clone(),
+                    addresses: p.addresses.clone(),
+                })
+                .collect(),
+            grants: payload
+                .grants
+                .iter()
+                .map(|g| HostPolicyGrantView {
+                    source_id: g.source_id.clone(),
+                    name: g.name.clone(),
+                    remote: g.remote.as_str().to_string(),
+                    files: g.files.as_str().to_string(),
+                    clipboard: g.clipboard && g.remote == RemoteAccess::Control,
+                })
+                .collect(),
+            pins_persisted: true,
+            host_policy_kids: verified.updated_pins.host_policy_keys.current_kids().into_iter().map(str::to_string).collect(),
+            password_ticket_kids: verified.updated_pins.password_ticket_keys.current_kids().into_iter().map(str::to_string).collect(),
+        };
+        let mut rt = lock(&self.runtime);
+        rt.host_last_revision = Some(policy_revision);
+        rt.host_policy = Some(HostPolicyLast {
+            target_id: payload.target_id.clone(),
+            policy_revision,
+            host_policy_kids: view.host_policy_kids.clone(),
+            password_ticket_kids: view.password_ticket_kids.clone(),
+        });
+        Ok(view)
+    }
+
+    /// Verify a host-policy envelope (fetched or supplied) under persisted pre-existing pins
+    /// for this desktop's managed-host device id, then persist updated pins atomically.
+    pub fn host_policy_verify(
+        &self,
+        envelope_json: &str,
+        expected_nonce: &str,
+    ) -> Result<HostPolicyView, CommandError> {
+        self.verify_and_persist_host_policy(envelope_json, expected_nonce)
+    }
+
+    /// Managed-host fetch: `GET <internal_origin>/internal/v1/host-policy?nonce=<nonce>` (no
+    /// session cookie), verify under persisted pins, persist pins atomically.
+    pub async fn host_policy_fetch_verified(
+        &self,
+        nonce: &str,
+    ) -> Result<HostPolicyView, CommandError> {
+        require_nonce("nonce", nonce)?;
+        let (client, internal_origin) = {
+            let rt = lock(&self.runtime);
+            if let Some(fc) = &rt.fail_closed {
+                return Err(fail_closed_error(fc));
+            }
+            let Some(instance) = &rt.instance else {
+                return Err(CommandError::not_configured());
+            };
+            let Some(client) = &rt.internal_client else {
+                return Err(CommandError::not_configured());
+            };
+            (client.clone(), instance.internal_origin.clone())
+        };
+        let headers = vec![("Accept".to_string(), "application/json".to_string())];
+        let raw = send_raw(
+            &client,
+            Method::GET,
+            &format!("{internal_origin}/internal/v1/host-policy?nonce={nonce}"),
+            &headers,
+            None,
+            MAX_HOST_POLICY_BYTES,
+        )
+        .await?;
+        if raw.status != 200 {
+            let problem = parse_problem(&raw).unwrap_or(Problem {
+                code: format!("http_{}", raw.status),
+                title: None,
+                status: Some(raw.status),
+                detail: None,
+                retryable: raw.status == 429 || raw.status == 503,
+                retry_after_s: None,
+                recovery: None,
+                request_id: None,
+            });
+            return Err(problem_to_error(&problem, "HOST_POLICY_FETCH_FAILED"));
+        }
+        let text = raw.body_text();
+        self.verify_and_persist_host_policy(&text, nonce)
+    }
+
+    pub fn host_policy_status(&self) -> JsonValue {
+        let rt = lock(&self.runtime);
+        let pins = self.host_pins_summary();
+        json!({
+            "pins": pins,
+            "last_verified": rt.host_policy.as_ref().map(|h| json!({
+                "target_id": h.target_id,
+                "policy_revision": h.policy_revision,
+                "host_policy_kids": h.host_policy_kids,
+                "password_ticket_kids": h.password_ticket_kids,
+            })),
+            "in_memory_last_applied_policy_revision": rt.host_last_revision,
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Admin session + allowlisted API proxy
+    // -----------------------------------------------------------------------------------
+
+    fn admin_parts(&self) -> Result<(reqwest::Client, String), CommandError> {
+        let rt = lock(&self.runtime);
+        if let Some(fc) = &rt.fail_closed {
+            return Err(fail_closed_error(fc));
+        }
+        let Some(instance) = &rt.instance else {
+            return Err(CommandError::not_configured());
+        };
+        let Some(client) = &rt.admin_client else {
+            return Err(CommandError::not_configured());
+        };
+        Ok((client.clone(), instance.origin.clone()))
+    }
+
+    /// `POST /api/v1/session` login with one-shot password (+ TOTP code). The cookie and CSRF
+    /// token stay in Rust memory; the returned body has `csrf` stripped.
+    pub async fn auth_login(
+        &self,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<ApiOutcome, CommandError> {
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Err(if password.len() > MAX_PASSWORD_BYTES {
+                CommandError::too_large("password", MAX_PASSWORD_BYTES)
+            } else {
+                CommandError::invalid_input("password", "must not be empty")
+            });
+        }
+        if let Some(c) = code {
+            if c.len() > MAX_TOTP_CODE_BYTES
+                || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(CommandError::invalid_input("code", "must be a short verification code"));
+            }
+        }
+        let (client, origin) = self.admin_parts()?;
+        let password = Zeroizing::new(password.to_string());
+        let mut body = serde_json::Map::new();
+        body.insert("password".to_string(), json!(password.as_str()));
+        if let Some(c) = code {
+            if !c.is_empty() {
+                body.insert("code".to_string(), json!(c));
+            }
+        }
+        let bytes = serde_json::to_vec(&JsonValue::Object(body)).map_err(|_| CommandError::internal())?;
+        if bytes.len() > AUTH_BODY_LIMIT_BYTES {
+            return Err(CommandError::too_large("body", AUTH_BODY_LIMIT_BYTES));
+        }
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Origin".to_string(), origin.clone()),
+        ];
+        let raw = send_raw(
+            &client,
+            Method::POST,
+            &format!("{origin}/api/v1/session"),
+            &headers,
+            Some(bytes),
+            MAX_API_BODY_BYTES,
+        )
+        .await?;
+        if raw.status == 200 {
+            let parsed: JsonValue = serde_json::from_slice(&raw.body)
+                .map_err(|_| CommandError::coded("INVALID_RESPONSE", false))?;
+            let csrf = parsed
+                .get("csrf")
+                .and_then(|v| v.as_str())
+                .filter(|s| valid_opaque_token(s))
+                .ok_or_else(|| CommandError::coded("INVALID_RESPONSE", false))?
+                .to_string();
+            let cookie = match extract_session_cookie(&raw.set_cookies) {
+                Some(Some(c)) => c,
+                _ => return Err(CommandError::coded("INVALID_RESPONSE", false)),
+            };
+            let fresh_until = parsed.get("fresh_until").and_then(parse_server_timestamp);
+            let device = parsed.get("device").cloned();
+            let sanitized = {
+                let mut body = parsed;
+                strip_sensitive_fields(&mut body);
+                body
+            };
+            {
+                let mut rt = lock(&self.runtime);
+                rt.session = Some(SessionState {
+                    cookie: Zeroizing::new(cookie),
+                    csrf: Some(Zeroizing::new(csrf)),
+                    fresh_until,
+                    auth_method: "password".to_string(),
+                    device,
+                });
+            }
+            Ok(ApiOutcome {
+                status: 200,
+                ok: true,
+                body: Some(sanitized),
+                problem: None,
+                session_expired: false,
+            })
+        } else {
+            let problem = parse_problem(&raw).or_else(|| Some(session_invalid_problem()));
+            let body: Option<JsonValue> = serde_json::from_slice(&raw.body).ok().map(|mut v: JsonValue| {
+                strip_sensitive_fields(&mut v);
+                v
+            });
+            Ok(ApiOutcome {
+                status: raw.status,
+                ok: false,
+                body,
+                problem,
+                session_expired: false,
+            })
+        }
+    }
+
+    /// `POST /api/v1/session/step-up`: preserves cookie/CSRF/session on `403 step_up_failed`
+    /// and `429 rate_limited`; only `401 session_invalid` clears the Rust session.
+    pub async fn auth_step_up(
+        &self,
+        password: &str,
+        code: Option<&str>,
+    ) -> Result<ApiOutcome, CommandError> {
+        if password.is_empty() || password.len() > MAX_PASSWORD_BYTES {
+            return Err(if password.len() > MAX_PASSWORD_BYTES {
+                CommandError::too_large("password", MAX_PASSWORD_BYTES)
+            } else {
+                CommandError::invalid_input("password", "must not be empty")
+            });
+        }
+        if let Some(c) = code {
+            if c.len() > MAX_TOTP_CODE_BYTES
+                || !c.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+            {
+                return Err(CommandError::invalid_input("code", "must be a short verification code"));
+            }
+        }
+        let (client, origin) = self.admin_parts()?;
+        let (cookie, csrf) = {
+            let rt = lock(&self.runtime);
+            match &rt.session {
+                Some(s) => (s.cookie.clone(), s.csrf.clone()),
+                None => return Err(CommandError::coded("SESSION_INVALID", false)),
+            }
+        };
+        let Some(csrf) = csrf else {
+            lock(&self.runtime).session.take();
+            return Err(CommandError::coded("SESSION_INVALID", false));
+        };
+        let password = Zeroizing::new(password.to_string());
+        let mut body = serde_json::Map::new();
+        body.insert("password".to_string(), json!(password.as_str()));
+        if let Some(c) = code {
+            if !c.is_empty() {
+                body.insert("code".to_string(), json!(c));
+            }
+        }
+        let bytes = serde_json::to_vec(&JsonValue::Object(body)).map_err(|_| CommandError::internal())?;
+        if bytes.len() > AUTH_BODY_LIMIT_BYTES {
+            return Err(CommandError::too_large("body", AUTH_BODY_LIMIT_BYTES));
+        }
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Content-Type".to_string(), "application/json".to_string()),
+            ("Origin".to_string(), origin.clone()),
+            ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
+            ("X-CSRF-Token".to_string(), csrf.as_str().to_string()),
+        ];
+        let raw = send_raw(
+            &client,
+            Method::POST,
+            &format!("{origin}/api/v1/session/step-up"),
+            &headers,
+            Some(bytes),
+            MAX_API_BODY_BYTES,
+        )
+        .await?;
+        let outcome = self.finalize_api_response(&raw);
+        if raw.status == 200 {
+            if let Ok(v) = serde_json::from_slice::<JsonValue>(&raw.body) {
+                let fresh_until = v.get("fresh_until").and_then(parse_server_timestamp);
+                if let Some(fresh_until) = fresh_until {
+                    let mut rt = lock(&self.runtime);
+                    if let Some(session) = rt.session.as_mut() {
+                        session.fresh_until = Some(fresh_until);
+                    }
+                }
+            }
+        }
+        Ok(outcome)
+    }
+
+    /// `DELETE /api/v1/session`: best-effort server logout, unconditional local clear and
+    /// closing of every active remote session/bridge.
+    pub async fn auth_logout(&self) -> Result<LogoutOutcome, CommandError> {
+        let (client, origin, cookie, csrf) = {
+            let rt = lock(&self.runtime);
+            match (&rt.instance, &rt.admin_client, &rt.session) {
+                (Some(inst), Some(client), Some(session)) => (
+                    Some(client.clone()),
+                    inst.origin.clone(),
+                    Some(session.cookie.clone()),
+                    session.csrf.clone(),
+                ),
+                _ => (
+                    None,
+                    rt.instance.as_ref().map(|i| i.origin.clone()).unwrap_or_default(),
+                    None,
+                    None,
+                ),
+            }
+        };
+        let mut server_status = None;
+        if let (Some(client), Some(cookie)) = (client, cookie) {
+            let mut headers = vec![
+                ("Accept".to_string(), "application/json".to_string()),
+                // Unsafe methods require Content-Type: application/json alongside Origin,
+                // cookie and CSRF (04 §5.2), even when the DELETE carries no body.
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Origin".to_string(), origin.clone()),
+                ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
+            ];
+            if let Some(csrf) = csrf {
+                headers.push(("X-CSRF-Token".to_string(), csrf.as_str().to_string()));
+            }
+            if let Ok(raw) = send_raw(
+                &client,
+                Method::DELETE,
+                &format!("{origin}/api/v1/session"),
+                &headers,
+                None,
+                MAX_API_BODY_BYTES,
+            )
+            .await
+            {
+                server_status = Some(raw.status);
+            }
+        }
+        lock(&self.runtime).session = None;
+        let sessions_ended = self.remotes.disconnect_all("logout").await;
+        Ok(LogoutOutcome {
+            local_cleared: true,
+            server_status,
+            sessions_ended,
+        })
+    }
+
+    fn finalize_api_response(&self, raw: &RawResponse) -> ApiOutcome {
+        let mut session_expired = false;
+        let mut problem = parse_problem(raw);
+        let ok_status = (200..300).contains(&raw.status);
+        let cookie_update = extract_session_cookie(&raw.set_cookies);
+        {
+            let mut rt = lock(&self.runtime);
+            let had_session = rt.session.is_some();
+            if let Some(update) = &cookie_update {
+                match update {
+                    Some(cookie) => {
+                        if let Some(session) = rt.session.as_mut() {
+                            session.cookie = Zeroizing::new(cookie.clone());
+                        }
+                    }
+                    None => {
+                        if rt.session.take().is_some() && raw.status == 401 {
+                            session_expired = had_session;
+                        }
+                    }
+                }
+            }
+            if raw.status == 401 {
+                if rt.session.take().is_some() {
+                    session_expired = true;
+                }
+            }
+        }
+        if raw.status == 401 {
+            let p = problem.get_or_insert_with(session_invalid_problem);
+            if p.code != "session_invalid" {
+                p.code = "session_invalid".to_string();
+            }
+        }
+        let mut body: Option<JsonValue> = None;
+        let mut ok = ok_status;
+        if ok_status {
+            if raw.status == 204 || raw.body.is_empty() {
+                body = None;
+            } else {
+                match serde_json::from_slice::<JsonValue>(&raw.body) {
+                    Ok(mut v) => {
+                        strip_sensitive_fields(&mut v);
+                        body = Some(v);
+                    }
+                    Err(_) => {
+                        ok = false;
+                        problem = Some(Problem {
+                            code: "invalid_response".to_string(),
+                            title: Some("Invalid response".to_string()),
+                            status: Some(raw.status),
+                            detail: None,
+                            retryable: false,
+                            retry_after_s: None,
+                            recovery: None,
+                            request_id: None,
+                        });
+                    }
+                }
+            }
+        } else if raw.status < 400 {
+            // 1xx/3xx: redirects are never followed.
+            ok = false;
+            problem.get_or_insert(Problem {
+                code: "unexpected_redirect".to_string(),
+                title: Some("Unexpected redirect".to_string()),
+                status: Some(raw.status),
+                detail: None,
+                retryable: false,
+                retry_after_s: None,
+                recovery: None,
+                request_id: None,
+            });
+            body = None;
+        } else {
+            // Non-2xx: keep the problem object for the WebView, body carries the sanitized
+            // JSON (if any) without secrets.
+            body = serde_json::from_slice::<JsonValue>(&raw.body).ok().map(|mut v| {
+                strip_sensitive_fields(&mut v);
+                v
+            });
+            if problem.is_none() {
+                problem = Some(Problem {
+                    code: format!("http_{}", raw.status),
+                    title: None,
+                    status: Some(raw.status),
+                    detail: None,
+                    retryable: raw.status == 429 || raw.status == 503,
+                    retry_after_s: None,
+                    recovery: None,
+                    request_id: None,
+                });
+            }
+        }
+        ApiOutcome {
+            status: raw.status,
+            ok,
+            body,
+            problem,
+            session_expired,
+        }
+    }
+
+    /// Allowlisted admin API proxy. The WebView supplies a method + allowlisted path id +
+    /// optional JSON body + optional idempotency key; Rust adds Origin, Cookie, CSRF and
+    /// Content-Type, never follows redirects and never returns `csrf`/cookies.
+    pub async fn api_request(&self, req: ApiRequest) -> Result<ApiOutcome, CommandError> {
+        let route = resolve_api_route(&req.method, &req.path)?;
+        let has_body = req.body.is_some();
+        let method_str = route.method.as_str();
+        if method_str == "GET" || method_str == "DELETE" {
+            if has_body {
+                return Err(CommandError::invalid_input("body", "body is not allowed for this method"));
+            }
+        } else if !has_body {
+            return Err(CommandError::invalid_input("body", "a JSON object body is required"));
+        }
+        // Device action allowlist.
+        if method_str == "POST" && route.is_device_action {
+            let action = req
+                .body
+                .as_ref()
+                .and_then(|b| b.get("action"))
+                .and_then(|v| v.as_str())
+                .unwrap_or("");
+            if !is_allowed_device_action(action) {
+                return Err(CommandError::invalid_input("body.action", "action is not allowlisted"));
+            }
+        }
+        if let Some(key) = &req.idempotency_key {
+            require_idempotency_key(key)?;
+            if method_str != "POST" && method_str != "DELETE" {
+                return Err(CommandError::invalid_input(
+                    "idempotency_key",
+                    "only allowed on POST and DELETE requests",
+                ));
+            }
+        }
+        let body_bytes = match &req.body {
+            Some(v) => {
+                if !v.is_object() {
+                    return Err(CommandError::invalid_input("body", "body must be a JSON object"));
+                }
+                let bytes = serde_json::to_vec(v).map_err(|_| CommandError::invalid_input("body", "body is not serializable"))?;
+                if bytes.len() > route.max_body {
+                    return Err(CommandError::too_large("body", route.max_body));
+                }
+                Some(bytes)
+            }
+            None => None,
+        };
+        let (client, origin) = self.admin_parts()?;
+        let needs_csrf = method_str != "GET";
+        let (cookie, csrf) = {
+            let rt = lock(&self.runtime);
+            match &rt.session {
+                Some(s) => (Some(s.cookie.clone()), s.csrf.clone()),
+                None => (None, None),
+            }
+        };
+        if needs_csrf {
+            let Some(cookie) = cookie else {
+                return Ok(ApiOutcome {
+                    status: 401,
+                    ok: false,
+                    body: None,
+                    problem: Some(session_invalid_problem()),
+                    session_expired: false,
+                });
+            };
+            let Some(csrf) = csrf else {
+                lock(&self.runtime).session.take();
+                return Ok(ApiOutcome {
+                    status: 401,
+                    ok: false,
+                    body: None,
+                    problem: Some(session_invalid_problem()),
+                    session_expired: true,
+                });
+            };
+            let mut headers = vec![
+                ("Accept".to_string(), "application/json".to_string()),
+                ("Content-Type".to_string(), "application/json".to_string()),
+                ("Origin".to_string(), origin.clone()),
+                ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
+                ("X-CSRF-Token".to_string(), csrf.as_str().to_string()),
+            ];
+            if let Some(key) = &req.idempotency_key {
+                headers.push(("Idempotency-Key".to_string(), key.clone()));
+            }
+            let raw = send_raw(
+                &client,
+                route.method.clone(),
+                &format!("{origin}{}", route.path),
+                &headers,
+                body_bytes,
+                MAX_API_RESPONSE_BYTES,
+            )
+            .await?;
+            Ok(self.finalize_api_response(&raw))
+        } else {
+            let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
+            if let Some(cookie) = &cookie {
+                headers.push(("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())));
+            }
+            let raw = send_raw(
+                &client,
+                route.method.clone(),
+                &format!("{origin}{}", route.path),
+                &headers,
+                None,
+                MAX_API_RESPONSE_BYTES,
+            )
+            .await?;
+            Ok(self.finalize_api_response(&raw))
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Remote desktop
+    // -----------------------------------------------------------------------------------
+
+    fn plan_remote(&self, target_id: &str, mode: &str) -> Result<(ConnectPlan, i64), CommandError> {
+        require_device_id("target_id", target_id)?;
+        let requested_mode = RemoteMode::parse(mode)?;
+        let now = self.clock.now_unix();
+        let rt = lock(&self.runtime);
+        if let Some(fc) = &rt.fail_closed {
+            return Err(fail_closed_error(fc));
+        }
+        let Some(instance) = &rt.instance else {
+            return Err(CommandError::not_configured());
+        };
+        let Some(snapshot) = &rt.verified_inventory else {
+            return Err(CommandError::coded("INVENTORY_REQUIRED", false));
+        };
+        if now > snapshot.expires {
+            return Err(CommandError::coded("INVENTORY_EXPIRED", false));
+        }
+        if snapshot.is_revoked(target_id) {
+            return Err(CommandError::coded("GRANT_DENIED", false)
+                .with_details(json!({ "reason": "target_revoked" })));
+        }
+        let Some(target) = snapshot.target(target_id) else {
+            return Err(CommandError::coded("GRANT_DENIED", false)
+                .with_details(json!({ "reason": "target_not_in_inventory" })));
+        };
+        let effective_remote = match (&requested_mode, &target.grant.remote) {
+            (RemoteMode::View, RemoteAccess::View) => RemoteAccess::View,
+            (RemoteMode::View, RemoteAccess::Control) => RemoteAccess::View,
+            (RemoteMode::Control, RemoteAccess::Control) => RemoteAccess::Control,
+            _ => {
+                return Err(CommandError::coded("GRANT_DENIED", false)
+                    .with_details(json!({ "reason": "remote_access_denied" })));
+            }
+        };
+        let cert = &target.certificate;
+        if now < cert.not_before {
+            return Err(CommandError::coded("CERTIFICATE_INVALID", false)
+                .with_details(json!({ "reason": "certificate_not_yet_valid" })));
+        }
+        if now > cert.not_after {
+            return Err(CommandError::coded("CERTIFICATE_INVALID", false)
+                .with_details(json!({ "reason": "certificate_expired" })));
+        }
+        let Some(host) = cert
+            .addresses
+            .iter()
+            .find(|a| target.addresses.iter().any(|ta| ta == *a))
+            .cloned()
+        else {
+            return Err(CommandError::coded("CERTIFICATE_INVALID", false)
+                .with_details(json!({ "reason": "certificate_address_not_in_inventory" })));
+        };
+        let clipboard = effective_remote == RemoteAccess::Control && target.grant.clipboard;
+        let plan = ConnectPlan {
+            target_id: target.target_id.clone(),
+            source_device_id: instance.device.id.clone(),
+            host,
+            certificate: cert.clone(),
+            requested_mode,
+            effective_remote,
+            clipboard,
+            files: target.grant.files.clone(),
+        };
+        Ok((plan, snapshot.expires))
+    }
+
+    pub fn remote_prepare(&self, target_id: &str, mode: &str) -> Result<PrepareOutcome, CommandError> {
+        let (plan, expires) = self.plan_remote(target_id, mode)?;
+        Ok(PrepareOutcome {
+            target_id: plan.target_id.clone(),
+            mode: plan.requested_mode.as_str().to_string(),
+            effective_mode: plan.effective_remote.as_str().to_string(),
+            control_allowed: plan.effective_remote == RemoteAccess::Control,
+            clipboard_allowed: plan.clipboard,
+            host: plan.host.clone(),
+            certificate_revision: plan.certificate.revision,
+            certificate_id: plan.certificate.certificate_id.clone(),
+            inventory_expires: format_timestamp(expires),
+            policy: PolicyView {
+                remote: plan.effective_remote.as_str().to_string(),
+                files: plan.files.as_str().to_string(),
+                clipboard: plan.clipboard,
+            },
+        })
+    }
+
+    pub async fn remote_connect(&self, target_id: &str, mode: &str) -> Result<ConnectOutcome, CommandError> {
+        let (plan, _expires) = self.plan_remote(target_id, mode)?;
+        let signer = self.signers.signer_for(&plan.source_device_id)?;
+        let now = self.clock.now_unix();
+        self.remotes.connect(&plan, signer, now).await
+    }
+
+    /// Start the loopback RFB bridge for a connected session. Resolves the VNC credential
+    /// inside Rust from the injected credential provider (OS vault in production); no
+    /// credential argument exists on this API.
+    pub async fn remote_start_rfb(&self, session_id: &str) -> Result<StartRfbOutcome, CommandError> {
+        require_path_segment("session_id", session_id, 64)?;
+        let binding = self
+            .remotes
+            .credential_binding(session_id)
+            .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+        let credential = self.credentials.credential_for(&CredentialContext {
+            target_id: &binding.target_id,
+            host_key_fingerprint: &binding.ssh_host_fingerprint,
+            signer_public_b64url: &binding.signer_public_b64url,
+        })?;
+        let outcome = self.remotes.start_rfb(session_id, &credential).await?;
+        // `credential` is dropped (zeroized) here.
+        Ok(outcome)
+    }
+
+    pub async fn remote_disconnect(&self, session_id: &str) -> Result<DisconnectOutcome, CommandError> {
+        require_path_segment("session_id", session_id, 64)?;
+        self.remotes.disconnect(session_id).await
+    }
+
+    pub fn remote_quality(&self, session_id: &str, preset: &str) -> Result<QualityOutcome, CommandError> {
+        require_path_segment("session_id", session_id, 64)?;
+        self.remotes.set_quality(session_id, preset)
+    }
+
+    /// Delete the stored desktop credential for a target from the OS vault (if present).
+    pub fn remote_forget_password(&self, target_id: &str) -> Result<ForgetPasswordOutcome, CommandError> {
+        require_device_id("target_id", target_id)?;
+        let (device_id, fp) = {
+            let rt = lock(&self.runtime);
+            let Some(instance) = &rt.instance else {
+                return Err(CommandError::not_configured());
+            };
+            let Some(snapshot) = &rt.verified_inventory else {
+                return Err(CommandError::coded("INVENTORY_REQUIRED", false));
+            };
+            let Some(target) = snapshot.target(target_id) else {
+                return Err(CommandError::coded("NOT_FOUND", false));
+            };
+            (instance.device.id.clone(), target.ssh_host_fingerprint.clone())
+        };
+        let signer = self.signers.signer_for(&device_id)?;
+        let key = vnc_credential_vault_key(target_id, &fp, &signer.public_key_b64url());
+        self.vault
+            .delete(&key)
+            .map_err(|_| CommandError::vault_unavailable())?;
+        Ok(ForgetPasswordOutcome {
+            target_id: target_id.to_string(),
+            cleared: true,
+        })
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Local root registry + encrypted journal store (core `ownmesh-journal`)
+    // -----------------------------------------------------------------------------------
+
+    fn load_roots(&self) -> Result<BTreeMap<String, PathBuf>, CommandError> {
+        let path = self.roots_path();
+        let mut roots_map = BTreeMap::new();
+        if !path.exists() {
+            return Ok(roots_map);
+        }
+        let bytes = std::fs::read(&path).map_err(|_| CommandError::coded("IO_ERROR", false))?;
+        let doc: JsonValue = serde_json::from_slice(&bytes)
+            .map_err(|_| CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })))?;
+        if doc.get("schema").and_then(|v| v.as_u64()) != Some(1) {
+            return Err(CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_schema" })));
+        }
+        let roots = doc
+            .get("roots")
+            .and_then(|v| v.as_object())
+            .ok_or_else(|| CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })))?;
+        for (root_id, val) in roots {
+            let Some(p) = val.as_str() else {
+                return Err(CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })));
+            };
+            if root_id.is_empty() || root_id.len() > 128 {
+                return Err(CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })));
+            }
+            roots_map.insert(root_id.clone(), PathBuf::from(p));
+        }
+        Ok(roots_map)
+    }
+
+    fn roots_as_registry(roots: &BTreeMap<String, PathBuf>) -> Result<RootRegistry, CommandError> {
+        let mut registry = RootRegistry::new();
+        for (root_id, path) in roots {
+            registry
+                .register(root_id, path.clone())
+                .map_err(|e| CommandError::from_journal(&e))?;
+        }
+        Ok(registry)
+    }
+
+    fn save_roots(&self, roots: &BTreeMap<String, PathBuf>) -> Result<(), CommandError> {
+        let mut map = serde_json::Map::new();
+        for (root_id, path) in roots {
+            map.insert(root_id.clone(), JsonValue::String(path.to_string_lossy().into_owned()));
+        }
+        let doc = json!({ "schema": 1, "roots": map });
+        let bytes = serde_json::to_vec_pretty(&doc).map_err(|_| CommandError::internal())?;
+        atomic_write(&self.roots_path(), &bytes).map_err(|e| map_io_trust(&e))
+    }
+
+    fn validate_root_folder(path: &str) -> Result<(PathBuf, String), CommandError> {
+        if path.is_empty() || path.len() > MAX_ROOT_PATH_BYTES || path.contains('\0') {
+            return Err(CommandError::invalid_input("path", "must be a valid absolute folder path"));
+        }
+        let raw = Path::new(path);
+        if !raw.is_absolute() {
+            return Err(CommandError::invalid_input("path", "must be an absolute folder path"));
+        }
+        let meta = std::fs::metadata(raw).map_err(|_| CommandError::coded("PATH_REJECTED", false))?;
+        if !meta.is_dir() {
+            return Err(CommandError::coded("PATH_REJECTED", false));
+        }
+        let canon = std::fs::canonicalize(raw).map_err(|_| CommandError::coded("PATH_REJECTED", false))?;
+        let mut canon_str = canon.to_string_lossy().into_owned();
+        if let Some(stripped) = canon_str.strip_prefix(r"\\?\") {
+            canon_str = stripped.to_string();
+        }
+        if canon_str.len() > MAX_ROOT_PATH_BYTES {
+            return Err(CommandError::invalid_input("path", "path is too long"));
+        }
+        let display = Path::new(&canon_str)
+            .file_name()
+            .and_then(|n| n.to_str())
+            .filter(|n| !n.is_empty())
+            .unwrap_or("root")
+            .chars()
+            .take(64)
+            .collect::<String>();
+        Ok((PathBuf::from(canon_str), display))
+    }
+
+    /// Register a user-selected local folder as an opaque `local_root_id` in the app-data
+    /// root registry. Full paths never leave Rust through IPC or logs.
+    pub fn files_register_root(&self, path: &str) -> Result<RootView, CommandError> {
+        let (canon, display) = Self::validate_root_folder(path)?;
+        let mut roots = self.load_roots()?;
+        if let Some((existing_id, _)) = roots.iter().find(|(_, p)| **p == canon) {
+            return Ok(RootView {
+                root_id: existing_id.clone(),
+                display_name: display,
+            });
+        }
+        let mut bytes = [0u8; 16];
+        getrandom::getrandom(&mut bytes).map_err(|_| CommandError::internal())?;
+        let root_id = format!("root_{}", ownmesh_trust::encoding::hex_lower(&bytes));
+        roots.insert(root_id.clone(), canon);
+        self.save_roots(&roots)?;
+        Ok(RootView {
+            root_id,
+            display_name: display,
+        })
+    }
+
+    pub fn files_list_roots(&self) -> Result<Vec<RootView>, CommandError> {
+        let roots = self.load_roots()?;
+        Ok(roots
+            .iter()
+            .map(|(root_id, path)| RootView {
+                root_id: root_id.clone(),
+                display_name: path
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .filter(|n| !n.is_empty())
+                    .unwrap_or("root")
+                    .chars()
+                    .take(64)
+                    .collect(),
+            })
+            .collect())
+    }
+
+    pub fn files_remove_root(&self, root_id: &str) -> Result<JsonValue, CommandError> {
+        require_path_segment("root_id", root_id, 64)?;
+        let mut roots = self.load_roots()?;
+        let removed = roots.remove(root_id).is_some();
+        if removed {
+            self.save_roots(&roots)?;
+        }
+        Ok(json!({ "root_id": root_id, "removed": removed }))
+    }
+
+    /// Re-bind an existing opaque root id to a newly selected folder (missing/renamed root).
+    pub fn files_reselect_root(&self, root_id: &str, new_path: &str) -> Result<RootView, CommandError> {
+        require_path_segment("root_id", root_id, 64)?;
+        let (canon, display) = Self::validate_root_folder(new_path)?;
+        let mut roots = self.load_roots()?;
+        if !roots.contains_key(root_id) {
+            return Err(CommandError::coded("NOT_FOUND", false));
+        }
+        roots.insert(root_id.to_string(), canon);
+        self.save_roots(&roots)?;
+        Ok(RootView {
+            root_id: root_id.to_string(),
+            display_name: display,
+        })
+    }
+
+    fn journal_store(&self) -> Result<JournalStore, CommandError> {
+        JournalStore::open(self.journal_dir()).map_err(|e| CommandError::from_journal(&e))
+    }
+
+    fn journal_key(&self) -> Result<JournalKey, CommandError> {
+        match self.vault.get(VAULT_KEY_JOURNAL_AEAD) {
+            Ok(Some(secret)) => {
+                let bytes = ownmesh_trust::encoding::b64url_decode(secret.as_str())
+                    .map_err(|_| CommandError::coded("JOURNAL_KEY_INVALID", false))?;
+                if bytes.len() != 32 {
+                    return Err(CommandError::coded("JOURNAL_KEY_INVALID", false));
+                }
+                let mut key = [0u8; 32];
+                key.copy_from_slice(&bytes);
+                Ok(JournalKey::from_bytes(key))
+            }
+            Ok(None) => Err(CommandError::coded("JOURNAL_KEY_MISSING", false)),
+            Err(_) => Err(CommandError::vault_unavailable()),
+        }
+    }
+
+    pub fn journal_scan(&self) -> Result<JournalScanView, CommandError> {
+        let store = self.journal_store()?;
+        let (valid, corrupt) = store.scan().map_err(|e| CommandError::from_journal(&e))?;
+        let journals = valid
+            .iter()
+            .map(|r| JournalSummaryView {
+                journal_id: r.journal_id.clone(),
+                direction: r.direction.as_str().to_string(),
+                state: r.state.as_str().to_string(),
+                total_size: r.total_size,
+                bytes_committed: r.bytes_committed,
+                updated_at: r.updated_at,
+                peer_id: r.peer_id.clone(),
+            })
+            .collect();
+        Ok(JournalScanView {
+            journals,
+            corrupt_count: corrupt.len(),
+        })
+    }
+
+    pub fn journal_cleanup(&self) -> Result<JournalCleanupView, CommandError> {
+        let store = self.journal_store()?;
+        let removed = store
+            .cleanup_expired(self.clock.now_unix(), JOURNAL_TTL_DAYS)
+            .map_err(|e| CommandError::from_journal(&e))?;
+        Ok(JournalCleanupView {
+            removed_journal_ids: removed,
+        })
+    }
+
+    /// Validate a journal for resume using the decrypted binding, root registry and source
+    /// file prefix digest. Never returns plaintext paths.
+    pub fn journal_validate_for_resume(&self, journal_id: &str) -> Result<JournalResumeView, CommandError> {
+        if journal_id.len() != 64 || !journal_id.bytes().all(|b| b.is_ascii_hexdigit() && !b.is_ascii_uppercase()) {
+            return Err(CommandError::invalid_input("journal_id", "must be 64 lowercase hex characters"));
+        }
+        let store = self.journal_store()?;
+        let record = store.load(journal_id).map_err(|e| CommandError::from_journal(&e))?;
+        let key = self.journal_key()?;
+        let roots_map = self.load_roots()?;
+        let registry = Self::roots_as_registry(&roots_map)?;
+        let now = self.clock.now_unix();
+        let view = match validate_for_resume(&record, &registry, &key, read_source_file, now) {
+            ResumeOutcome::Ready { offset, .. } => JournalResumeView {
+                outcome: "ready".to_string(),
+                reason: None,
+                offset: Some(offset),
+            },
+            ResumeOutcome::NeedsReselect { record, reason } => {
+                let _ = store.save(&record);
+                let code = match reason {
+                    ReselectReason::MissingLocalRoot(_) => "missing_local_root",
+                    ReselectReason::MissingRemoteRoot(_) => "missing_remote_root",
+                    ReselectReason::UndecryptablePath => "undecryptable_path",
+                    ReselectReason::BindingMismatch => "binding_mismatch",
+                };
+                JournalResumeView {
+                    outcome: "needs_reselect".to_string(),
+                    reason: Some(code.to_string()),
+                    offset: None,
+                }
+            }
+            ResumeOutcome::RestartRequired { reason, .. } => {
+                let code = match reason {
+                    RestartReason::SourceMissing => "source_missing",
+                    RestartReason::SourceSizeChanged { .. } => "source_size_changed",
+                    RestartReason::SourceMtimeChanged { .. } => "source_mtime_changed",
+                    RestartReason::PrefixDigestMismatch { .. } => "prefix_digest_mismatch",
+                };
+                JournalResumeView {
+                    outcome: "restart_required".to_string(),
+                    reason: Some(code.to_string()),
+                    offset: None,
+                }
+            }
+        };
+        Ok(view)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // Non-secret preferences + diagnostics
+    // -----------------------------------------------------------------------------------
+
+    pub fn app_version(&self) -> JsonValue {
+        json!({
+            "product": "OwnMesh",
+            "version": env!("CARGO_PKG_VERSION"),
+            "identifier": "app.ownmesh.desktop",
+            "target": "web+tauri",
+        })
+    }
+
+    pub fn prefs_get(&self) -> JsonValue {
+        std::fs::read(self.prefs_path())
+            .ok()
+            .and_then(|b| serde_json::from_slice::<JsonValue>(&b).ok())
+            .filter(|v| v.is_object())
+            .unwrap_or_else(|| json!({}))
+    }
+
+    pub fn prefs_set(&self, prefs: JsonValue) -> Result<JsonValue, CommandError> {
+        if !prefs.is_object() {
+            return Err(CommandError::invalid_input("prefs", "must be a JSON object"));
+        }
+        reject_sensitive_keys(&prefs, 0)?;
+        let bytes = serde_json::to_vec_pretty(&prefs).map_err(|_| CommandError::internal())?;
+        if bytes.len() > MAX_PREFS_BYTES {
+            return Err(CommandError::too_large("prefs", MAX_PREFS_BYTES));
+        }
+        atomic_write(&self.prefs_path(), &bytes).map_err(|e| map_io_trust(&e))?;
+        Ok(prefs)
+    }
+
+    /// Redacted diagnostics summary (never contains tokens, cookies, URLs with query
+    /// strings, clipboard content, file paths or credentials).
+    pub fn diagnostics_summary(&self) -> JsonValue {
+        let rt = lock(&self.runtime);
+        json!({
+            "product": "OwnMesh Desktop",
+            "version": env!("CARGO_PKG_VERSION"),
+            "vault_backend": self.vault.backend_name(),
+            "signer_backend": self.signers.backend_name(),
+            "credential_backend": self.credentials.backend_name(),
+            "configured": rt.instance.is_some(),
+            "instance_id": rt.instance.as_ref().map(|i| i.instance_id.clone()),
+            "device_id": rt.instance.as_ref().map(|i| i.device.id.clone()),
+            "origin": rt.instance.as_ref().map(|i| i.origin.clone()),
+            "fail_closed": rt.fail_closed,
+            "session": self.session_view(&rt),
+            "remote_sessions": self.remotes.summaries(),
+            "host_pins": self.host_pins_summary(),
+            "verified_inventory": self.verified_inventory_summary(&rt),
+            "log_redaction": "tokens, cookies, csrf, passwords/totp, clipboard and file paths are never logged; log lines pass through a redaction layer",
+            "single_use_bridge_tokens_redacted": true,
+        })
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Free helper functions
+// ---------------------------------------------------------------------------------------
+
+fn load_persisted_instance(config: &CoreConfig, rt: &mut Runtime) -> Result<(), &'static str> {
+    let path = config.app_data_dir.join("instance.json");
+    if !path.exists() {
+        return Ok(());
+    }
+    let bytes = std::fs::read(&path).map_err(|_| "instance_state_unreadable")?;
+    let record: InstanceRecord =
+        serde_json::from_slice(&bytes).map_err(|_| "instance_state_invalid_json")?;
+    if record.schema != INSTANCE_SCHEMA {
+        return Err("unsupported_instance_schema");
+    }
+    validate_origin(&record.origin, config.allow_insecure_loopback_http)
+        .map_err(|_| "invalid_origin")?;
+    validate_origin(&record.portal_origin, config.allow_insecure_loopback_http)
+        .map_err(|_| "invalid_origin")?;
+    validate_origin(&record.internal_origin, config.allow_insecure_loopback_http)
+        .map_err(|_| "invalid_origin")?;
+    if !is_valid_device_id(&record.device.id) {
+        return Err("invalid_device_id");
+    }
+    let om = json_to_om(&record.trust_state).map_err(|_| "invalid_trust_state")?;
+    let trust_state =
+        TrustState::from_persisted_value(&om).map_err(|_| "invalid_trust_state")?;
+    let admin = build_http_client(&record.origin, &config.tls_pins_sha256)
+        .map_err(|_| "tls_client_build_failed")?;
+    let internal = build_http_client(&record.internal_origin, &config.tls_pins_sha256)
+        .map_err(|_| "tls_client_build_failed")?;
+    rt.instance = Some(record);
+    rt.trust_state = trust_state;
+    rt.admin_client = Some(admin);
+    rt.internal_client = Some(internal);
+    Ok(())
+}
+
+fn map_io_trust(e: &TrustError) -> CommandError {
+    CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": e.reason_code() }))
+}
+
+fn pin_summary(state: &PinState) -> HostPinsSummary {
+    HostPinsSummary {
+        initialized: true,
+        host_policy_kids: state
+            .host_policy_keys
+            .current_kids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        retired_host_policy_kids: state
+            .host_policy_keys
+            .retired_kids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        password_ticket_kids: state
+            .password_ticket_keys
+            .current_kids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        retired_password_ticket_kids: state
+            .password_ticket_keys
+            .retired_kids()
+            .into_iter()
+            .map(str::to_string)
+            .collect(),
+        last_verified_policy_revision: state.last_verified_policy_revision,
+        error_code: None,
+    }
+}
+
+fn trust_state_view(state: &TrustState) -> TrustStateView {
+    TrustStateView {
+        highest_sequence: state.highest_sequence,
+        highest_revision: state.highest_revision,
+        content_digest: state.content_digest.clone(),
+        keys: state
+            .keys
+            .values()
+            .map(|tk| TrustedKeyView {
+                kid: tk.key.binding.kid.clone(),
+                purpose: tk.key.binding.purpose.clone(),
+                public_key: tk.key.binding.public_key.clone(),
+                not_before: format_timestamp(tk.key.binding.not_before),
+                not_after: format_timestamp(tk.key.binding.not_after),
+                status: tk.key.status.as_str().to_string(),
+                added_revision: tk.added_revision,
+            })
+            .collect(),
+        certificates: state
+            .certificates
+            .iter()
+            .map(|(target_id, c)| TrustedCertificateView {
+                target_id: target_id.clone(),
+                revision: c.revision,
+                certificate_id: c.certificate_id.clone(),
+                kid: c.kid.clone(),
+            })
+            .collect(),
+    }
+}
+
+fn build_snapshot(verified: &VerifiedInventory) -> Result<InventorySnapshot, CommandError> {
+    let mut targets = Vec::with_capacity(verified.payload.targets.len());
+    for t in &verified.payload.targets {
+        // Inventory targets carry the embedded `{document, signature, kid}` certificate
+        // wrapper; the verified target certificate is its `document` object.
+        let document = t.certificate_value.get("document").ok_or_else(|| {
+            CommandError::from_trust(&TrustError::CertificateInvalid {
+                target_id: t.target_id.clone(),
+                detail: "embedded certificate has no document".to_string(),
+            })
+        })?;
+        let cert = TargetCertificate::parse(document).map_err(|e| {
+            let detail = match &e {
+                TrustError::CertificateInvalid { detail, .. } => detail.clone(),
+                _ => "certificate_parse_failed".to_string(),
+            };
+            CommandError::from_trust(&TrustError::CertificateInvalid {
+                target_id: t.target_id.clone(),
+                detail,
+            })
+        })?;
+        let accepted = verified.new_state.certificates.get(&t.target_id).ok_or_else(|| {
+            CommandError::from_trust(&TrustError::CertificateInvalid {
+                target_id: t.target_id.clone(),
+                detail: "missing accepted certificate".to_string(),
+            })
+        })?;
+        if cert.target_id != t.target_id
+            || cert.revision != accepted.revision
+            || cert.certificate_id != accepted.certificate_id
+            || cert.ssh_host_fingerprint != t.ssh_host_fingerprint
+        {
+            return Err(CommandError::from_trust(&TrustError::CertificateInvalid {
+                target_id: t.target_id.clone(),
+                detail: "certificate does not match accepted inventory state".to_string(),
+            }));
+        }
+        targets.push(TargetSnapshot {
+            target_id: t.target_id.clone(),
+            name: t.name.clone(),
+            addresses: t.addresses.clone(),
+            transport: t.transport.clone(),
+            ssh_host_fingerprint: t.ssh_host_fingerprint.clone(),
+            grant: t.grant.clone(),
+            certificate: cert,
+        });
+    }
+    Ok(InventorySnapshot {
+        revision: verified.payload.revision,
+        sequence: verified.payload.sequence,
+        issued_at: verified.payload.issued_at,
+        expires: verified.payload.expires,
+        subject_device_id: verified.payload.subject_device_id.clone(),
+        targets,
+        revoked_targets: verified.payload.revoked_targets.clone(),
+    })
+}
+
+fn build_inventory_view(
+    verified: &VerifiedInventory,
+    snapshot: &InventorySnapshot,
+    now: i64,
+    sessions_ended: Vec<SessionEnded>,
+) -> InventoryView {
+    let targets = snapshot
+        .targets
+        .iter()
+        .map(|t| TargetView {
+            target_id: t.target_id.clone(),
+            name: t.name.clone(),
+            addresses: t.addresses.clone(),
+            transport: t.transport.clone(),
+            ssh_host_fingerprint: t.ssh_host_fingerprint.clone(),
+            grant: grant_view(&t.grant),
+            certificate: TargetCertificateView {
+                revision: t.certificate.revision,
+                certificate_id: t.certificate.certificate_id.clone(),
+                addresses: t.certificate.addresses.clone(),
+                transport: t.certificate.transport.clone(),
+                ssh_host_fingerprint: t.certificate.ssh_host_fingerprint.clone(),
+                not_before: format_timestamp(t.certificate.not_before),
+                not_after: format_timestamp(t.certificate.not_after),
+            },
+            certificate_valid_now: t.certificate.valid_at(now),
+            revoked: snapshot.revoked_targets.iter().any(|r| r == &t.target_id),
+        })
+        .collect();
+    InventoryView {
+        verified: true,
+        revision: verified.payload.revision,
+        sequence: verified.payload.sequence,
+        issued_at: format_timestamp(verified.payload.issued_at),
+        expires: format_timestamp(verified.payload.expires),
+        subject_device_id: verified.payload.subject_device_id.clone(),
+        authenticated_kids: verified.authenticated_kids.clone(),
+        ignored_witness_kids: verified.ignored_witness_kids.clone(),
+        key_transitions: verified
+            .key_transitions
+            .iter()
+            .map(|k| KeyTransitionView {
+                kid: k.kid.clone(),
+                from: k.from.as_str().to_string(),
+                to: k.to.as_str().to_string(),
+            })
+            .collect(),
+        learned_keys: verified
+            .learned_keys
+            .iter()
+            .map(|k| LearnedKeyView {
+                kid: k.kid.clone(),
+                status: k.status.as_str().to_string(),
+            })
+            .collect(),
+        certificates_verified: verified
+            .certificates_verified
+            .iter()
+            .map(|c| CertificateVerifiedView {
+                target_id: c.target_id.clone(),
+                kid: c.kid.clone(),
+                revision: c.revision,
+            })
+            .collect(),
+        targets,
+        revoked_targets: snapshot.revoked_targets.clone(),
+        authority_keys: verified
+            .payload
+            .authority_keys
+            .iter()
+            .map(authority_key_summary)
+            .collect(),
+        sessions_ended,
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Admin API allowlist
+// ---------------------------------------------------------------------------------------
+
+struct ResolvedRoute {
+    method: Method,
+    path: String,
+    is_device_action: bool,
+    max_body: usize,
+}
+
+fn is_allowed_device_action(action: &str) -> bool {
+    matches!(
+        action,
+        "enroll"
+            | "disable"
+            | "enable"
+            | "revoke"
+            | "reset-enrollment"
+            | "rotate-token"
+            | "rotate-credential"
+            | "enroll-target"
+            | "rotate-host-key"
+            | "issue-certificate"
+            | "recheck"
+            | "set-egress"
+            | "rename"
+    )
+}
+
+fn resolve_api_route(method: &str, path: &str) -> Result<ResolvedRoute, CommandError> {
+    let method_upper = method.to_ascii_uppercase();
+    let method_enum = match method_upper.as_str() {
+        "GET" => Method::GET,
+        "POST" => Method::POST,
+        "PUT" => Method::PUT,
+        "PATCH" => Method::PATCH,
+        "DELETE" => Method::DELETE,
+        _ => return Err(CommandError::invalid_input("method", "method is not allowed")),
+    };
+    if path.len() > 512
+        || !path.starts_with("/api/v1/")
+        || path.contains('?')
+        || path.contains('#')
+        || path.contains('%')
+        || path.contains("//")
+        || path.bytes().any(|b| b <= 0x20 || b == b'\\')
+        || path.ends_with('/')
+    {
+        return Err(CommandError::invalid_input("path", "path is not an allowlisted API path"));
+    }
+    let rest = &path["/api/v1/".len()..];
+    let segs: Vec<&str> = rest.split('/').collect();
+    let mut is_device_action = false;
+    let mut max_body = MAX_API_BODY_BYTES;
+    let allowed = match (method_upper.as_str(), segs.as_slice()) {
+        ("GET", ["session"])
+        | ("DELETE", ["session"])
+        | ("GET", ["overview"])
+        | ("GET", ["devices"])
+        | ("POST", ["devices"])
+        | ("GET", ["access"])
+        | ("GET", ["capabilities"])
+        | ("GET", ["sessions"])
+        | ("GET", ["trusted-devices"])
+        | ("GET", ["restore", "status"]) => true,
+        ("GET", ["devices", device])
+        | ("PATCH", ["devices", device])
+        | ("DELETE", ["devices", device]) => {
+            require_path_segment("device", device, 64)?;
+            if method_upper == "PATCH" {
+                max_body = 16 * 1024;
+            }
+            true
+        }
+        ("POST", ["devices", device, "actions"]) => {
+            require_path_segment("device", device, 64)?;
+            is_device_action = true;
+            true
+        }
+        ("DELETE", ["sessions", id]) | ("DELETE", ["trusted-devices", id]) => {
+            require_path_segment("id", id, 128)?;
+            true
+        }
+        ("PUT", ["access", "rules", source, target])
+        | ("DELETE", ["access", "rules", source, target]) => {
+            require_path_segment("source", source, 64)?;
+            require_path_segment("target", target, 64)?;
+            max_body = 4096;
+            true
+        }
+        _ => false,
+    };
+    if !allowed {
+        return Err(CommandError::invalid_input("path", "endpoint is not allowlisted"));
+    }
+    Ok(ResolvedRoute {
+        method: method_enum,
+        path: path.to_string(),
+        is_device_action,
+        max_body,
+    })
+}
+
+fn reject_sensitive_keys(value: &JsonValue, depth: usize) -> Result<(), CommandError> {
+    if depth > 8 {
+        return Err(CommandError::invalid_input("prefs", "nesting is too deep"));
+    }
+    match value {
+        JsonValue::Object(map) => {
+            for (k, v) in map {
+                let lower = k.to_ascii_lowercase();
+                if [
+                    "password",
+                    "passphrase",
+                    "token",
+                    "secret",
+                    "cookie",
+                    "csrf",
+                    "credential",
+                    "private",
+                    "clipboard",
+                    "totp",
+                ]
+                .iter()
+                .any(|needle| lower.contains(needle))
+                {
+                    return Err(CommandError::invalid_input(
+                        "prefs",
+                        "secret material must never be stored in preferences",
+                    ));
+                }
+                reject_sensitive_keys(v, depth + 1)?;
+            }
+            Ok(())
+        }
+        JsonValue::Array(items) => {
+            for item in items {
+                reject_sensitive_keys(item, depth + 1)?;
+            }
+            Ok(())
+        }
+        _ => Ok(()),
+    }
+}
+
+// ---------------------------------------------------------------------------------------
+// Test harness helpers (explicitly constructed; never used by `AppCore::new`)
+// ---------------------------------------------------------------------------------------
+
+/// Test harness bundling an `AppCore` wired with in-memory providers and a manual clock.
+pub struct TestHarness {
+    pub core: Arc<AppCore>,
+    pub vault: Arc<MemoryVault>,
+    pub clock: Arc<ManualClock>,
+    pub signer: SharedSigner,
+    pub passphrase: String,
+}
+
+impl TestHarness {
+    pub fn new(
+        app_data_dir: impl Into<PathBuf>,
+        now: i64,
+        signer_seed: [u8; 32],
+        passphrase: &str,
+        allow_http: bool,
+        ssh_port_override: Option<u16>,
+    ) -> Self {
+        let mut config = CoreConfig::new(app_data_dir);
+        config.allow_insecure_loopback_http = allow_http;
+        config.bridge_origins = default_tauri_origins();
+        config.ssh_port_override = ssh_port_override;
+        config.ssh_timeout = Some(Duration::from_secs(5));
+        let vault = Arc::new(MemoryVault::new());
+        let signer_impl = ownmesh_ssh::SoftwareP256Signer::from_seed(signer_seed)
+            .expect("test signer seed is valid");
+        let signer: SharedSigner = Arc::new(signer_impl);
+        let clock = Arc::new(ManualClock::new(now));
+        let credentials: Arc<dyn CredentialProvider> =
+            Arc::new(TestPassphraseCredentialProvider::new(passphrase));
+        let signers: Arc<dyn SignerProvider> =
+            Arc::new(StaticSignerProvider::new(signer.clone()));
+        let core = AppCore::with_providers(
+            config,
+            vault.clone(),
+            signers,
+            credentials,
+            clock.clone(),
+        );
+        TestHarness {
+            core,
+            vault,
+            clock,
+            signer,
+            passphrase: passphrase.to_string(),
+        }
+    }
+
+    /// Seal the test signer's P-256 seed in the in-memory vault (for vault-backed lookups).
+    pub fn seal_signer_seed(&self, device_id: &str, seed: &[u8; 32]) {
+        seal_device_seed(self.vault.as_ref(), device_id, seed).expect("memory vault accepts seeds");
+    }
+
+    pub fn device_seed_key(&self, device_id: &str) -> String {
+        device_seed_vault_key(device_id)
+    }
+}

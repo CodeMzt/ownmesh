@@ -1,0 +1,962 @@
+{
+  "description": "Host-policy envelope vectors (04 §5.6, 02 §7.5, ADR-0011, G2-03/G2-04/G3-03). Test-only keys: see test-keys.json.",
+  "protocol": "ownmesh-host-policy-v1",
+  "schema": 1,
+  "signing_prefix": "OwnMesh host policy v1\n",
+  "test_only_keys": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust.",
+  "vectors": [
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:02:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:00:00Z\",\"nonce\":\"0123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":5,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Single active host-policy key hp_k0 signs the response; payload has no kid field and announces hp_k0 and pt_k0 without signer-status fields.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:02:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:00:00Z",
+          "nonce": "0123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 5,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "7LK8IhKSJhmus4rp6KSqfG5JOFVCnKqJHjdrdOd5tsU1ocAuc73ZZZJh2nM6p3ZqmFf5pLjOh_BUuhoHQ3g4Bg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "hp_k0"
+        ],
+        "lease_deadline_rule": "fetch_start + 120 s on a suspend-inclusive monotonic clock",
+        "policy_revision": 5,
+        "signed_duration_s": 120
+      },
+      "id": "single_signer_active",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "c3e366ff6ebb6a1c76507bde75bcf0330d06b7c6cfce5e233bd185a62d92f2df",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:02:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:00:00Z\",\"nonce\":\"0123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":5,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Host-policy/password-ticket key overlap: active hp_k1 and retiring hp_k0 both sign; announced host-policy and password-ticket arrays contain both keys without signer status; payload has no kid field.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "l4dS50zhAtF1TsTnMV8biuUeunSLKSOL4pkvyHtBZ-qkfgLSJGI7AdXCONEyxcC4p9vCWI0fPWYVoMo6Z57SDw"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "I5smDvhemEc1BQMpiwFqZLXHM_hrOvl2TBIaGWWZEMWc6YeHm1GIOe7s_7s46VMgPnAv8J_LywvnDcwEEduWDg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "announced_host_policy_keys": [
+          "hp_k0",
+          "hp_k1"
+        ],
+        "announced_password_ticket_keys": [
+          "pt_k0",
+          "pt_k1"
+        ],
+        "authenticated_kids": [
+          "hp_k0",
+          "hp_k1"
+        ],
+        "policy_revision": 6,
+        "required_server_signers": [
+          "hp_k0",
+          "hp_k1"
+        ],
+        "signed_duration_s": 120
+      },
+      "id": "overlap_dual_signed",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "f04b7452196aa3f220b7963a6c47853324bcfd76ac7832f6d1e7e8505e2db83a",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "A host pinned only to retiring hp_k0 verifies the dual-signed overlap response with its pre-existing pin, ignores unpinned hp_k1 as an authentication witness, and learns hp_k1/pt_k1 from the signed announcement arrays before persisting pins atomically.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "l4dS50zhAtF1TsTnMV8biuUeunSLKSOL4pkvyHtBZ-qkfgLSJGI7AdXCONEyxcC4p9vCWI0fPWYVoMo6Z57SDw"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "I5smDvhemEc1BQMpiwFqZLXHM_hrOvl2TBIaGWWZEMWc6YeHm1GIOe7s_7s46VMgPnAv8J_LywvnDcwEEduWDg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "hp_k0"
+        ],
+        "ignored_unpinned_witness_kids": [
+          "hp_k1"
+        ],
+        "learned_announced_host_policy_keys": [
+          "hp_k1"
+        ],
+        "learned_announced_password_ticket_keys": [
+          "pt_k1"
+        ]
+      },
+      "id": "old_host_learns_new_keys",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "f04b7452196aa3f220b7963a6c47853324bcfd76ac7832f6d1e7e8505e2db83a",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Dual-signed response with an extra valid signature by unpinned hp_k2. Unknown/unpinned witness signatures are ignored, not treated as malformed envelopes.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "l4dS50zhAtF1TsTnMV8biuUeunSLKSOL4pkvyHtBZ-qkfgLSJGI7AdXCONEyxcC4p9vCWI0fPWYVoMo6Z57SDw"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "I5smDvhemEc1BQMpiwFqZLXHM_hrOvl2TBIaGWWZEMWc6YeHm1GIOe7s_7s46VMgPnAv8J_LywvnDcwEEduWDg"
+          },
+          {
+            "kid": "hp_k2",
+            "signature": "8TZRlQHgV-8CAIKvcI-5uBy9UTM3QjIwi1KFcWB9rLpfCDp1arrxi3pvaXkS4A3yTtWm8Bwf8R-7Cyi5awRbBQ"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "authenticated_kids": [
+          "hp_k0",
+          "hp_k1"
+        ],
+        "ignored_witness_kids": [
+          "hp_k2"
+        ]
+      },
+      "id": "unknown_witness_ignored",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "f04b7452196aa3f220b7963a6c47853324bcfd76ac7832f6d1e7e8505e2db83a",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Duplicate signature kid hp_k1 must fail closed as malformed even though both pinned signatures verify.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "l4dS50zhAtF1TsTnMV8biuUeunSLKSOL4pkvyHtBZ-qkfgLSJGI7AdXCONEyxcC4p9vCWI0fPWYVoMo6Z57SDw"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "I5smDvhemEc1BQMpiwFqZLXHM_hrOvl2TBIaGWWZEMWc6YeHm1GIOe7s_7s46VMgPnAv8J_LywvnDcwEEduWDg"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "I5smDvhemEc1BQMpiwFqZLXHM_hrOvl2TBIaGWWZEMWc6YeHm1GIOe7s_7s46VMgPnAv8J_LywvnDcwEEduWDg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "offending_kid": "hp_k1",
+        "reason": "duplicate_kid"
+      },
+      "id": "duplicate_kid_rejected",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "f04b7452196aa3f220b7963a6c47853324bcfd76ac7832f6d1e7e8505e2db83a",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"kid\":\"hp_k1\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Host-policy payload carrying a top-level kid field is rejected as an unknown field even with valid signatures from both pinned keys.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "kid": "hp_k1",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "fpwnjhayJ7FSNzbsIZwQbjvYT5P1mEPPKpZkKaNdzK3--eGA0ws8ZIHfJ4ayAVQDV8phUvrzTGtRQ-AdIOlsCQ"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "PwtOymRjya1PNZqNI4Cko9D59fwkh_U8_XiiHCirnQGhUuQMF8mD2U3jzBd08uL1jFcoa3iqIHYwYhuvpOOsBQ"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "field": "kid",
+        "reason": "unknown_field"
+      },
+      "id": "unknown_payload_kid_field_rejected",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "0442abcdb49feca4f099b7b25d8d25ac04125d23ee64a8ac35305aea1af055fd",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"kid\":\"hp_k1\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "A signature entry for known pinned hp_k1 fails verification while hp_k0 verifies; a known pinned kid with a non-verifying signature fails closed.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:07:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:05:00Z",
+          "nonce": "1123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 6,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k0",
+            "signature": "l4dS50zhAtF1TsTnMV8biuUeunSLKSOL4pkvyHtBZ-qkfgLSJGI7AdXCONEyxcC4p9vCWI0fPWYVoMo6Z57SDw"
+          },
+          {
+            "kid": "hp_k1",
+            "signature": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "offending_kid": "hp_k1",
+        "reason": "signature_verification_failed"
+      },
+      "id": "pinned_kid_invalid_signature_rejected",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "f04b7452196aa3f220b7963a6c47853324bcfd76ac7832f6d1e7e8505e2db83a",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:07:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:05:00Z\",\"nonce\":\"1123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":6,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    },
+    {
+      "canonical_payload": "{\"expires_at\":\"2026-01-01T00:12:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k2\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:10:00Z\",\"nonce\":\"2123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":7,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "description": "Response is signed only by unpinned hp_k2 while announcing itself; with no valid signature under the host's pre-existing pinned set, verification fails closed.",
+      "envelope": {
+        "payload": {
+          "expires_at": "2026-01-01T00:12:00Z",
+          "grants": [
+            {
+              "clipboard": true,
+              "files": "read",
+              "name": "phone-a",
+              "public_key": "eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ",
+              "remote": "control",
+              "source_id": "dev_phone_a"
+            }
+          ],
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+              "purpose": "host-policy"
+            },
+            {
+              "kid": "hp_k2",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:10:00Z",
+          "nonce": "2123456789abcdef0123456789abcdef",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            },
+            {
+              "kid": "pt_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+              "purpose": "password-ticket"
+            }
+          ],
+          "peers": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "id": "dev_phone_a",
+              "name": "phone-a"
+            }
+          ],
+          "policy_revision": 7,
+          "target": "work-pc",
+          "target_id": "dev_work_pc",
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "hp_k2",
+            "signature": "lER5Hv0mj9gzFN2xaBF_VaiSHxr5P800M2g9cGvJfr333hfzz2R9Wagc2AO_XuZ6YsjAPhcxv19HEwCrl8ouAQ"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "reason": "no_pinned_signature",
+        "signer_kid": "hp_k2"
+      },
+      "id": "unpinned_only_signer_rejected",
+      "pins": {
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          },
+          {
+            "kid": "hp_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs",
+            "purpose": "host-policy"
+          }
+        ],
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          },
+          {
+            "kid": "pt_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0",
+            "purpose": "password-ticket"
+          }
+        ]
+      },
+      "signing_input_sha256_hex": "91e420066f38fd6a644f7f93cd0553f7f77a2512200f781dffc80bf8dcd130fc",
+      "signing_input_utf8": "OwnMesh host policy v1\n{\"expires_at\":\"2026-01-01T00:12:00Z\",\"grants\":[{\"clipboard\":true,\"files\":\"read\",\"name\":\"phone-a\",\"public_key\":\"eLIZ4-BQxtG02dN9oenxZSLDIdGBQ4LQ8IGQ8xAtBCQ\",\"remote\":\"control\",\"source_id\":\"dev_phone_a\"}],\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"iEuIV_TqoWE8YVBNs01L6vNGUXoOMd483dTZtCAdnQs\",\"purpose\":\"host-policy\"},{\"kid\":\"hp_k2\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA\",\"purpose\":\"host-policy\"}],\"issued_at\":\"2026-01-01T00:10:00Z\",\"nonce\":\"2123456789abcdef0123456789abcdef\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"},{\"kid\":\"pt_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"SAdaWX5yGhVuLgeZ3lzAxTJNxufq8c3UYlCGjsUyFd0\",\"purpose\":\"password-ticket\"}],\"peers\":[{\"addresses\":[\"100.64.0.10\"],\"id\":\"dev_phone_a\",\"name\":\"phone-a\"}],\"policy_revision\":7,\"target\":\"work-pc\",\"target_id\":\"dev_work_pc\",\"v\":1}",
+      "signing_prefix": "OwnMesh host policy v1\n"
+    }
+  ]
+}

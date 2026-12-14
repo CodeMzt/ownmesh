@@ -1,0 +1,148 @@
+{
+  "color": [
+    {
+      "name": "start_window_bg",
+      "value": "#0F0F10"
+    },
+    {
+      "name": "om_surface_canvas",
+      "value": "#0F0F10"
+    },
+    {
+      "name": "om_surface_card",
+      "value": "#18181A"
+    },
+    {
+      "name": "om_surface_elevated",
+      "value": "#202023"
+    },
+    {
+      "name": "om_surface_subtle",
+      "value": "#242428"
+    },
+    {
+      "name": "om_surface_hover",
+      "value": "#202024"
+    },
+    {
+      "name": "om_surface_inverse",
+      "value": "#F2F0EA"
+    },
+    {
+      "name": "om_ink_inverse",
+      "value": "#141413"
+    },
+    {
+      "name": "om_ink_primary",
+      "value": "#F4F3EF"
+    },
+    {
+      "name": "om_ink_secondary",
+      "value": "#A3A29D"
+    },
+    {
+      "name": "om_ink_tertiary",
+      "value": "#8C8B86"
+    },
+    {
+      "name": "om_ink_disabled",
+      "value": "#5C5B57"
+    },
+    {
+      "name": "om_border_subtle",
+      "value": "#14FFFFFF"
+    },
+    {
+      "name": "om_border_strong",
+      "value": "#29FFFFFF"
+    },
+    {
+      "name": "om_scrim",
+      "value": "#8F000000"
+    },
+    {
+      "name": "om_skeleton_base",
+      "value": "#232327"
+    },
+    {
+      "name": "om_skeleton_highlight",
+      "value": "#2C2C31"
+    },
+    {
+      "name": "om_accent",
+      "value": "#4DA3FF"
+    },
+    {
+      "name": "om_accent_hover",
+      "value": "#74B8FF"
+    },
+    {
+      "name": "om_accent_soft",
+      "value": "#244DA3FF"
+    },
+    {
+      "name": "om_focus_ring",
+      "value": "#4D4DA3FF"
+    },
+    {
+      "name": "om_data_download",
+      "value": "#4DA3FF"
+    },
+    {
+      "name": "om_data_upload",
+      "value": "#44D082"
+    },
+    {
+      "name": "om_data_neutral",
+      "value": "#8A99AD"
+    },
+    {
+      "name": "om_status_ok",
+      "value": "#44D082"
+    },
+    {
+      "name": "om_status_ok_dot",
+      "value": "#34C759"
+    },
+    {
+      "name": "om_status_ok_soft",
+      "value": "#132A1F"
+    },
+    {
+      "name": "om_status_warn",
+      "value": "#F5B041"
+    },
+    {
+      "name": "om_status_warn_soft",
+      "value": "#2B2214"
+    },
+    {
+      "name": "om_status_danger",
+      "value": "#FF6961"
+    },
+    {
+      "name": "om_status_danger_soft",
+      "value": "#2E1A1B"
+    },
+    {
+      "name": "om_status_info",
+      "value": "#4DA3FF"
+    },
+    {
+      "name": "om_status_info_soft",
+      "value": "#14263B"
+    },
+    {
+      "name": "om_glass_nav",
+      "value": "#C21A1A1D"
+    },
+    {
+      "name": "om_glass_float",
+      "value": "#E0202024"
+    },
+    {
+      "name": "om_glass_edge",
+      "value": "#1CFFFFFF"
+    }
+  ]
+}

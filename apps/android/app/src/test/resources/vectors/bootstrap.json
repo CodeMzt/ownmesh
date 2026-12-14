@@ -1,0 +1,398 @@
+{
+  "description": "Bootstrap bundle, fingerprint, locator, and trust-anchor vectors (04 §3.3/§4.1/§4.2, 02 §7.2, ADR-0011, G3-01). Test-only keys: see test-keys.json.",
+  "fingerprint_prefix": "OwnMesh bootstrap v1\n",
+  "fingerprint_rule": "SHA-256(UTF8('OwnMesh bootstrap v1\\n') || canonical_json(complete signed bundle including signature)); 64 lowercase hex",
+  "locators": {
+    "invalid": [
+      {
+        "expect": {
+          "error": "wrong_param_order",
+          "valid": false
+        },
+        "id": "legacy_bundle_deep_link",
+        "locator": "ownmesh://join/v1?b=eyJ2IjoxLCJwdXJwb3NlIjoiZW5yb2xsIn0"
+      },
+      {
+        "expect": {
+          "error": "wrong_param_order",
+          "valid": false
+        },
+        "id": "reordered_b_a_s",
+        "locator": "ownmesh://join/v1?b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&s=https%3A%2F%2Fmesh.example.test&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "wrong_param_order",
+          "valid": false
+        },
+        "id": "missing_fingerprint",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e"
+      },
+      {
+        "expect": {
+          "error": "wrong_param_order",
+          "valid": false
+        },
+        "id": "duplicate_bootstrap_id",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e"
+      },
+      {
+        "expect": {
+          "error": "wrong_param_order",
+          "valid": false
+        },
+        "id": "unknown_parameter",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703&x=1"
+      },
+      {
+        "expect": {
+          "error": "bad_bootstrap_id",
+          "valid": false
+        },
+        "id": "uppercase_hex_bootstrap_id",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3F9C2A7E5B1D4C6F8A0E2B4D6F8A1C3E&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_bootstrap_id",
+          "valid": false
+        },
+        "id": "percent_encoded_bootstrap_id",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=%33f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_fingerprint",
+          "valid": false
+        },
+        "id": "truncated_fingerprint",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e4"
+      },
+      {
+        "expect": {
+          "error": "bad_fingerprint",
+          "valid": false
+        },
+        "id": "uppercase_hex_fingerprint",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=A00AF0B821B17540F97CA7BBC49096E499E276A1C50B8386F9385CA3FDCBD703"
+      },
+      {
+        "expect": {
+          "error": "bad_percent_encoding",
+          "valid": false
+        },
+        "id": "lowercase_percent_hex_in_s",
+        "locator": "ownmesh://join/v1?s=https%3a%2f%2fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_percent_encoding",
+          "valid": false
+        },
+        "id": "form_plus_in_s",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test+&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_percent_encoding",
+          "valid": false
+        },
+        "id": "percent_encoded_unreserved_in_s",
+        "locator": "ownmesh://join/v1?s=%68ttps%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "non_https_origin",
+          "valid": false
+        },
+        "id": "http_non_loopback_portal",
+        "locator": "ownmesh://join/v1?s=http%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "invalid_portal_origin",
+          "valid": false
+        },
+        "id": "origin_with_trailing_slash",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test%2F&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "invalid_portal_origin",
+          "valid": false
+        },
+        "id": "origin_with_path",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test%2Fadmin&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "unexpected_character",
+          "valid": false
+        },
+        "id": "fragment",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703#frag"
+      },
+      {
+        "expect": {
+          "error": "bad_prefix",
+          "valid": false
+        },
+        "id": "extra_path_segment",
+        "locator": "ownmesh://join/v2?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_prefix",
+          "valid": false
+        },
+        "id": "uppercase_authority",
+        "locator": "ownmesh://JOIN/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "bad_prefix",
+          "valid": false
+        },
+        "id": "authority_port",
+        "locator": "ownmesh://join:99/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "error": "unexpected_character",
+          "valid": false
+        },
+        "id": "whitespace_inside_locator",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703 "
+      },
+      {
+        "expect": {
+          "error": "non_ascii",
+          "valid": false
+        },
+        "id": "non_ascii_character",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703é"
+      },
+      {
+        "expect": {
+          "error": "too_long",
+          "valid": false
+        },
+        "id": "over_512_bytes",
+        "locator": "ownmesh://join/v1?s=aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      }
+    ],
+    "valid": [
+      {
+        "expect": {
+          "b": "3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e",
+          "bytes": 153,
+          "f": "a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703",
+          "s": "https://mesh.example.test",
+          "valid": true
+        },
+        "id": "canonical_enroll_example",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "b": "3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e",
+          "bytes": 160,
+          "f": "a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703",
+          "s": "https://mesh.example.test:8443",
+          "valid": true
+        },
+        "id": "canonical_with_explicit_port_https",
+        "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test%3A8443&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      },
+      {
+        "expect": {
+          "b": "3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e",
+          "bytes": 151,
+          "development_only": true,
+          "f": "a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703",
+          "s": "http://127.0.0.1:8080",
+          "valid": true
+        },
+        "id": "canonical_development_loopback_http",
+        "locator": "ownmesh://join/v1?s=http%3A%2F%2F127.0.0.1%3A8080&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703"
+      }
+    ]
+  },
+  "protocol": "ownmesh-bootstrap-v1",
+  "schema": 1,
+  "signature_rule": "Ed25519 over canonical_json(bundle without signature); no prefix, no trailing newline",
+  "signing_prefix": null,
+  "test_only_keys": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust.",
+  "vectors": [
+    {
+      "bundle": {
+        "authority_keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "next"
+          }
+        ],
+        "bootstrap_id": "3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e",
+        "device": {
+          "id": "dev_example_workstation",
+          "kind": "target",
+          "name": "workstation-1"
+        },
+        "dns_rules": [
+          {
+            "address": "100.64.0.3",
+            "name": "admin.example.test"
+          },
+          {
+            "address": "100.64.0.3",
+            "name": "internal.example.test"
+          }
+        ],
+        "expires": "2026-01-01T00:15:00Z",
+        "headscale_url": "https://hs.example.test",
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          }
+        ],
+        "instance_id": "inst_example",
+        "internal_origin": "https://internal.example.test",
+        "issued_at": "2026-01-01T00:00:00Z",
+        "membership_key": "hskey-auth-example-test-only-0001",
+        "origin": "https://admin.example.test",
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          }
+        ],
+        "portal_origin": "https://mesh.example.test",
+        "purpose": "enroll",
+        "signature": "dxv5gOoNucQhzrVElkycSQpT9Yzc6BUphwocQpIFtTfIEzx9015CPFJaNb8muwTsf5l84ZS9AexoBLJ6dQXUDA",
+        "subscription_url": "https://mesh.example.test/sub/TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig",
+        "token": "TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig",
+        "v": 1
+      },
+      "canonical_signed_bundle": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"bootstrap_id\":\"3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e\",\"device\":{\"id\":\"dev_example_workstation\",\"kind\":\"target\",\"name\":\"workstation-1\"},\"dns_rules\":[{\"address\":\"100.64.0.3\",\"name\":\"admin.example.test\"},{\"address\":\"100.64.0.3\",\"name\":\"internal.example.test\"}],\"expires\":\"2026-01-01T00:15:00Z\",\"headscale_url\":\"https://hs.example.test\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"instance_id\":\"inst_example\",\"internal_origin\":\"https://internal.example.test\",\"issued_at\":\"2026-01-01T00:00:00Z\",\"membership_key\":\"hskey-auth-example-test-only-0001\",\"origin\":\"https://admin.example.test\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"portal_origin\":\"https://mesh.example.test\",\"purpose\":\"enroll\",\"signature\":\"dxv5gOoNucQhzrVElkycSQpT9Yzc6BUphwocQpIFtTfIEzx9015CPFJaNb8muwTsf5l84ZS9AexoBLJ6dQXUDA\",\"subscription_url\":\"https://mesh.example.test/sub/TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig\",\"token\":\"TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig\",\"v\":1}",
+      "canonical_signed_bundle_bytes": 1647,
+      "canonical_signed_bundle_sha256": "29d6896307f7b5becd981e29fb1ab2ac5a026627ae843b6817373f76dbf040f2",
+      "description": "Synthetic enroll bundle for dev_example_workstation (target) on example.test / inst_example, signed by included active ta_k0. Contains headscale_url, membership_key, dns_rules, and managed-host key arrays.",
+      "expect": {
+        "bundle_fits_8192": true,
+        "fingerprint_sha256_hex_chars": 64,
+        "locator_fits_512": true,
+        "schema_valid": true,
+        "signature_valid": true,
+        "signer_status": "active"
+      },
+      "fingerprint": "a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703",
+      "fingerprint_display": "A00A-F0B8-21B1-7540-F97C-A7BB-C490-96E4",
+      "id": "enroll_target_example",
+      "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e&f=a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703",
+      "locator_bytes": 153,
+      "signer_kid": "ta_k0",
+      "signer_status": "active",
+      "signing_input_sha256_hex": "3d9ebad88c6c662b1ab87a8eff8d727a9f77dc2a060290da1aa706f40f5ae423",
+      "signing_input_without_signature": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"bootstrap_id\":\"3f9c2a7e5b1d4c6f8a0e2b4d6f8a1c3e\",\"device\":{\"id\":\"dev_example_workstation\",\"kind\":\"target\",\"name\":\"workstation-1\"},\"dns_rules\":[{\"address\":\"100.64.0.3\",\"name\":\"admin.example.test\"},{\"address\":\"100.64.0.3\",\"name\":\"internal.example.test\"}],\"expires\":\"2026-01-01T00:15:00Z\",\"headscale_url\":\"https://hs.example.test\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"instance_id\":\"inst_example\",\"internal_origin\":\"https://internal.example.test\",\"issued_at\":\"2026-01-01T00:00:00Z\",\"membership_key\":\"hskey-auth-example-test-only-0001\",\"origin\":\"https://admin.example.test\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"portal_origin\":\"https://mesh.example.test\",\"purpose\":\"enroll\",\"subscription_url\":\"https://mesh.example.test/sub/TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig\",\"token\":\"TbnL4sTUzWIL0L8-dlGra9ZnwwezsLzEuhOW0_9l7ig\",\"v\":1}",
+      "signing_prefix": null
+    },
+    {
+      "bundle": {
+        "authority_keys": [
+          {
+            "kid": "ta_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+            "purpose": "target-authority",
+            "status": "active"
+          },
+          {
+            "kid": "ta_k1",
+            "not_after": "2028-01-01T00:00:00Z",
+            "not_before": "2026-01-01T00:00:00Z",
+            "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+            "purpose": "target-authority",
+            "status": "next"
+          }
+        ],
+        "bootstrap_id": "7a1b2c3d4e5f60718293a4b5c6d7e8f9",
+        "device": {
+          "id": "dev_example_proxy",
+          "kind": "proxy_only",
+          "name": "proxy-1"
+        },
+        "expires": "2026-01-01T00:15:00Z",
+        "host_policy_keys": [
+          {
+            "kid": "hp_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+            "purpose": "host-policy"
+          }
+        ],
+        "instance_id": "inst_example",
+        "internal_origin": "https://internal.example.test",
+        "issued_at": "2026-01-01T00:00:00Z",
+        "origin": "https://admin.example.test",
+        "password_ticket_keys": [
+          {
+            "kid": "pt_k0",
+            "not_after": "2027-01-01T00:00:00Z",
+            "not_before": "2025-01-01T00:00:00Z",
+            "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+            "purpose": "password-ticket"
+          }
+        ],
+        "portal_origin": "https://mesh.example.test",
+        "purpose": "reauth",
+        "signature": "WHwrD2-4RuBlE557zGUuNXdXYiAB6mQXZyQeCJCkckZ9SCvyiyJRn7CVWq5QBFy-kFhe0pRc2oDf0fzqdD-HDw",
+        "subscription_url": "https://mesh.example.test/sub/fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak",
+        "token": "fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak",
+        "v": 1
+      },
+      "canonical_signed_bundle": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"bootstrap_id\":\"7a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"device\":{\"id\":\"dev_example_proxy\",\"kind\":\"proxy_only\",\"name\":\"proxy-1\"},\"expires\":\"2026-01-01T00:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"instance_id\":\"inst_example\",\"internal_origin\":\"https://internal.example.test\",\"issued_at\":\"2026-01-01T00:00:00Z\",\"origin\":\"https://admin.example.test\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"portal_origin\":\"https://mesh.example.test\",\"purpose\":\"reauth\",\"signature\":\"WHwrD2-4RuBlE557zGUuNXdXYiAB6mQXZyQeCJCkckZ9SCvyiyJRn7CVWq5QBFy-kFhe0pRc2oDf0fzqdD-HDw\",\"subscription_url\":\"https://mesh.example.test/sub/fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak\",\"token\":\"fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak\",\"v\":1}",
+      "canonical_signed_bundle_bytes": 1421,
+      "canonical_signed_bundle_sha256": "ccc62eb4f10a769ec680256317ac2d23a99c9ef83066ec8c06a6ee28533dc8d4",
+      "description": "Synthetic reauth bundle for a proxy_only device: no headscale_url, no membership_key, no dns_rules, signed by included active ta_k0.",
+      "expect": {
+        "bundle_fits_8192": true,
+        "fingerprint_sha256_hex_chars": 64,
+        "locator_fits_512": true,
+        "schema_valid": true,
+        "signature_valid": true,
+        "signer_status": "active"
+      },
+      "fingerprint": "461bc0f331b0c10d48e9e1a09e6a225328401b719e4602e56ae65cd926f79c9b",
+      "fingerprint_display": "461B-C0F3-31B0-C10D-48E9-E1A0-9E6A-2253",
+      "id": "reauth_proxy_only_example",
+      "locator": "ownmesh://join/v1?s=https%3A%2F%2Fmesh.example.test&b=7a1b2c3d4e5f60718293a4b5c6d7e8f9&f=461bc0f331b0c10d48e9e1a09e6a225328401b719e4602e56ae65cd926f79c9b",
+      "locator_bytes": 153,
+      "signer_kid": "ta_k0",
+      "signer_status": "active",
+      "signing_input_sha256_hex": "1c45acf1a42ff81adc4e3375a2d8e6a30bbe54d0c835ad80642d1b7474c7e8c0",
+      "signing_input_without_signature": "{\"authority_keys\":[{\"kid\":\"ta_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ\",\"purpose\":\"target-authority\",\"status\":\"active\"},{\"kid\":\"ta_k1\",\"not_after\":\"2028-01-01T00:00:00Z\",\"not_before\":\"2026-01-01T00:00:00Z\",\"public_key\":\"0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc\",\"purpose\":\"target-authority\",\"status\":\"next\"}],\"bootstrap_id\":\"7a1b2c3d4e5f60718293a4b5c6d7e8f9\",\"device\":{\"id\":\"dev_example_proxy\",\"kind\":\"proxy_only\",\"name\":\"proxy-1\"},\"expires\":\"2026-01-01T00:15:00Z\",\"host_policy_keys\":[{\"kid\":\"hp_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg\",\"purpose\":\"host-policy\"}],\"instance_id\":\"inst_example\",\"internal_origin\":\"https://internal.example.test\",\"issued_at\":\"2026-01-01T00:00:00Z\",\"origin\":\"https://admin.example.test\",\"password_ticket_keys\":[{\"kid\":\"pt_k0\",\"not_after\":\"2027-01-01T00:00:00Z\",\"not_before\":\"2025-01-01T00:00:00Z\",\"public_key\":\"G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc\",\"purpose\":\"password-ticket\"}],\"portal_origin\":\"https://mesh.example.test\",\"purpose\":\"reauth\",\"subscription_url\":\"https://mesh.example.test/sub/fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak\",\"token\":\"fZR2kfQe52L192L13fr7g6dpp0JM6i8wLrMP1U6UAak\",\"v\":1}",
+      "signing_prefix": null
+    }
+  ]
+}

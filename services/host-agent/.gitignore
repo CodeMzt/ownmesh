@@ -1,0 +1,5 @@
+.cache/
+*.test
+*.exe
+coverage.out
+bin/

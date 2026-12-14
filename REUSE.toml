@@ -1,0 +1,38 @@
+version = 1
+
+# Project-owned files are GPL-3.0-or-later. The pinned noVNC package under
+# apps/desktop/third_party/novnc/ is a third-party MPL-2.0 tree (with vendored
+# pako under MIT, see its LICENSE.txt and vendor/pako/LICENSE) and is annotated
+# separately so it is never relicensed.
+
+[[annotations]]
+path = [
+  "README.md", "README.zh-CN.md", "CHANGELOG.md", "CONTRIBUTING.md",
+  "SECURITY.md", "CODE_OF_CONDUCT.md", "SUPPORT.md", "TRADEMARK.md",
+  "GOVERNANCE.md", "MAINTAINERS.md", "THIRD_PARTY_NOTICES.md", "REUSE.toml",
+  "VERSION", ".gitignore", ".gitattributes", ".editorconfig",
+]
+SPDX-FileCopyrightText = "2026 OwnMesh contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = [
+  "docs/**", "design/**", "contracts/**", "deploy/**", ".github/**",
+  "apps/android/**", "apps/harmony/**", "apps/web/**",
+  "apps/desktop/crates/**", "apps/desktop/src-tauri/**",
+  "apps/desktop/Cargo.toml", "apps/desktop/Cargo.lock",
+  "apps/desktop/.gitignore", "apps/desktop/README.md",
+  "packages/**", "services/**", "tools/**", "security/**",
+]
+SPDX-FileCopyrightText = "2026 OwnMesh contributors"
+SPDX-License-Identifier = "GPL-3.0-or-later"
+
+[[annotations]]
+path = ["apps/desktop/third_party/novnc/**"]
+SPDX-FileCopyrightText = "noVNC contributors (see apps/desktop/third_party/novnc/upstream/noVNC-1.7.0/AUTHORS) and OwnMesh contributors"
+SPDX-License-Identifier = "MPL-2.0"
+
+[[annotations]]
+path = ["LICENSE"]
+SPDX-FileCopyrightText = "2007 Free Software Foundation, Inc."
+SPDX-License-Identifier = "GPL-3.0-or-later"

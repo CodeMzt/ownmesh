@@ -1,0 +1,212 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ownmesh.dev/security/release-keys.schema.json",
+  "title": "OwnMesh release-keys.json schema 1",
+  "description": "Public release signing key registry (13 §6, ADR-0010). Contains public anchors and rotation statements only; private keys never enter the repository. At M0 the keys array is intentionally empty and no key material may be fabricated.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "schema",
+    "product",
+    "status",
+    "keys",
+    "rotation_rules",
+    "custody",
+    "verification"
+  ],
+  "properties": {
+    "schema": {
+      "const": 1
+    },
+    "product": {
+      "const": "OwnMesh"
+    },
+    "status": {
+      "enum": [
+        "pre-release",
+        "launch",
+        "active"
+      ]
+    },
+    "published_anchors": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "release_key_pub": {
+          "type": "boolean",
+          "description": "security/release-key.pub is published."
+        },
+        "pgp_key_asc": {
+          "type": "boolean",
+          "description": "security/pgp-key.asc is published."
+        }
+      }
+    },
+    "keys": {
+      "type": "array",
+      "uniqueItems": true,
+      "items": {
+        "$ref": "#/$defs/keyEntry"
+      }
+    },
+    "rotation_rules": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "algorithm",
+        "announce_before_first_use_days",
+        "dual_sign_first_release",
+        "retired_marked_after_overlap",
+        "min_client_pinned_keys"
+      ],
+      "properties": {
+        "algorithm": {
+          "const": "Ed25519"
+        },
+        "announce_before_first_use_days": {
+          "type": "integer",
+          "minimum": 90
+        },
+        "dual_sign_first_release": {
+          "const": true
+        },
+        "retired_marked_after_overlap": {
+          "const": true
+        },
+        "min_client_pinned_keys": {
+          "type": "integer",
+          "minimum": 2
+        },
+        "rotation_triggers": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "rotation_statement_signing": {
+          "type": "string"
+        }
+      }
+    },
+    "custody": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "launch",
+        "after_second_maintainer",
+        "private_key_location"
+      ],
+      "properties": {
+        "launch": {
+          "type": "string"
+        },
+        "after_second_maintainer": {
+          "type": "string"
+        },
+        "private_key_location": {
+          "type": "string"
+        },
+        "signing_environment": {
+          "type": "string"
+        }
+      }
+    },
+    "verification": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "fingerprint_algorithm",
+        "independent_channel_check",
+        "commands"
+      ],
+      "properties": {
+        "fingerprint_algorithm": {
+          "type": "string"
+        },
+        "independent_channel_check": {
+          "type": "boolean"
+        },
+        "commands": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        }
+      }
+    },
+    "notes": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      }
+    }
+  },
+  "$defs": {
+    "keyEntry": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "kid",
+        "algorithm",
+        "purpose",
+        "public_key",
+        "fingerprint_sha256",
+        "status",
+        "not_before",
+        "not_after",
+        "custody"
+      ],
+      "properties": {
+        "kid": {
+          "type": "string",
+          "pattern": "^release-[a-z0-9_-]{1,32}$"
+        },
+        "algorithm": {
+          "const": "Ed25519"
+        },
+        "purpose": {
+          "type": "array",
+          "minItems": 1,
+          "uniqueItems": true,
+          "items": {
+            "enum": [
+              "release-manifest",
+              "key-rotation-statement",
+              "release-key-continuity"
+            ]
+          }
+        },
+        "public_key": {
+          "type": "string",
+          "description": "PEM-encoded public key (public material only)."
+        },
+        "fingerprint_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "status": {
+          "enum": [
+            "announced",
+            "active",
+            "retired"
+          ]
+        },
+        "not_before": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "not_after": {
+          "type": "string",
+          "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$"
+        },
+        "custody": {
+          "type": "string"
+        },
+        "rotation_statement": {
+          "type": "string",
+          "description": "Relative path or URL of the signed cross-rotation statement."
+        }
+      }
+    }
+  }
+}

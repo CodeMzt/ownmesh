@@ -1,0 +1,22 @@
+{
+  "plural": [
+    {
+      "name": "bundle_expiresInMinutes",
+      "value": [
+        {
+          "quantity": "other",
+          "value": "将在 %d 分钟后过期"
+        }
+      ]
+    },
+    {
+      "name": "devices_count",
+      "value": [
+        {
+          "quantity": "other",
+          "value": "%d 台设备"
+        }
+      ]
+    }
+  ]
+}

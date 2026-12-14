@@ -1,0 +1,214 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package sshclient
+
+import (
+	"context"
+	"crypto/subtle"
+	"net"
+	"strconv"
+	"strings"
+	"sync"
+	"time"
+
+	"golang.org/x/crypto/ssh"
+)
+
+// AllowedHostKeyAlgorithms is the narrow set of host-key algorithms the client
+// may negotiate. RSA/SHA-1 and all other algorithms are never offered.
+var AllowedHostKeyAlgorithms = []string{
+	ssh.KeyAlgoECDSA256, // ecdsa-sha2-nistp256
+	ssh.KeyAlgoED25519,  // ssh-ed25519
+}
+
+// DialConfig configures the pinned, publickey-only client connection to one
+// verified managed-host target. Host/port come only from the verified signed
+// target certificate; callers must not pass user-supplied endpoints.
+type DialConfig struct {
+	Host               string
+	Port               int // 0 or 22380 only
+	User               string
+	HostKeyFingerprint string   // "SHA256:<base64>" pinned from the target certificate
+	HostKeyAlgorithms  []string // optional; default ["ecdsa-sha2-nistp256"]
+	Signer             *KeySigner
+	Timeout            time.Duration // default 8 s
+}
+
+// Client is an authenticated SSH connection to the host agent. Its only
+// channel surface is OpenSubsystem and ExecFixed over the allowlists.
+type Client struct {
+	inner  *ssh.Client
+	cfg    DialConfig
+	mu     sync.Mutex
+	closed bool
+}
+
+func normalizeHostKeyAlgos(in []string) ([]string, error) {
+	if len(in) == 0 {
+		return []string{ssh.KeyAlgoECDSA256}, nil
+	}
+	out := make([]string, 0, len(in))
+	seen := make(map[string]bool)
+	for _, a := range in {
+		allowed := false
+		for _, ok := range AllowedHostKeyAlgorithms {
+			if a == ok {
+				allowed = true
+				break
+			}
+		}
+		if !allowed {
+			return nil, fail(CodeUnsupportedHostKeyAlgo, "host key algorithm is not in the pinned allowlist")
+		}
+		if !seen[a] {
+			seen[a] = true
+			out = append(out, a)
+		}
+	}
+	return out, nil
+}
+
+func validateDialConfig(cfg *DialConfig) (algorithms []string, err error) {
+	if cfg == nil {
+		return nil, fail(CodeInvalidConfig, "dial config is required")
+	}
+	if cfg.Host == "" || strings.ContainsAny(cfg.Host, "/\\@ \t\r\n") || strings.Contains(cfg.Host, "://") {
+		return nil, fail(CodeEndpointNotAllowed, "host must be a bare overlay address")
+	}
+	if net.ParseIP(cfg.Host) == nil {
+		return nil, fail(CodeEndpointNotAllowed, "host must be a literal overlay IP address")
+	}
+	if cfg.Port == 0 {
+		cfg.Port = DefaultHostAgentPort
+	}
+	if cfg.Port != DefaultHostAgentPort {
+		return nil, fail(CodeEndpointNotAllowed, "the host agent is reachable only on port 22380")
+	}
+	if cfg.User == "" || strings.ContainsAny(cfg.User, " \t\r\n@") {
+		return nil, fail(CodeInvalidConfig, "SSH user (device principal) is required")
+	}
+	if !strings.HasPrefix(cfg.HostKeyFingerprint, "SHA256:") || len(cfg.HostKeyFingerprint) < 16 {
+		return nil, fail(CodeInvalidConfig, "pinned SHA256 host-key fingerprint is required")
+	}
+	if cfg.Signer == nil {
+		return nil, fail(CodeInvalidConfig, "keystore-backed signer is required (publickey auth only)")
+	}
+	algorithms, err = normalizeHostKeyAlgos(cfg.HostKeyAlgorithms)
+	if err != nil {
+		return nil, err
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 8 * time.Second
+	}
+	if cfg.Timeout < 0 || cfg.Timeout > 60*time.Second {
+		return nil, fail(CodeInvalidConfig, "timeout out of range")
+	}
+	return algorithms, nil
+}
+
+type hostKeyError struct {
+	code string
+	msg  string
+}
+
+func (e *hostKeyError) Error() string { return e.code + ": " + e.msg }
+
+func pinnedHostKeyCallback(pinned string, algorithms []string, recorded *error) ssh.HostKeyCallback {
+	allowed := make(map[string]bool, len(algorithms))
+	for _, a := range algorithms {
+		allowed[a] = true
+	}
+	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
+		if key == nil {
+			err := fail(CodeHostKeyAlgoDisallowed, "server presented no host key")
+			*recorded = err
+			return err
+		}
+		if !allowed[key.Type()] {
+			err := fail(CodeHostKeyAlgoDisallowed, "server host key algorithm is not in the configured allowlist")
+			*recorded = err
+			return err
+		}
+		got := ssh.FingerprintSHA256(key)
+		if subtle.ConstantTimeCompare([]byte(got), []byte(pinned)) != 1 {
+			err := fail(CodeHostKeyMismatch, "server host key does not match the pinned target certificate fingerprint")
+			*recorded = err
+			return err
+		}
+		return nil
+	}
+}
+
+// Dial connects to the host agent at <Host>:22380 with publickey-only auth
+// and strict host-key pinning. No password, keyboard-interactive, agent or
+// "none" auth methods are configured, and no "trust anyway" path exists.
+func Dial(ctx context.Context, cfg DialConfig) (*Client, error) {
+	algorithms, err := validateDialConfig(&cfg)
+	if err != nil {
+		return nil, err
+	}
+	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
+	return dialTo(ctx, &cfg, algorithms, addr)
+}
+
+// dialTo performs the loopback/testable connection to an explicit TCP address
+// with already-validated algorithms. Dial is the only exported entry point and
+// restricts the address to <verified target>:22380; package tests use dialTo
+// with an ephemeral loopback listener so they never touch real hosts or ports.
+func dialTo(ctx context.Context, cfg *DialConfig, algorithms []string, addr string) (*Client, error) {
+	if ctx == nil {
+		ctx = context.Background()
+	}
+	if cfg.Timeout == 0 {
+		cfg.Timeout = 8 * time.Second
+	}
+	dialer := &net.Dialer{Timeout: cfg.Timeout}
+	conn, derr := dialer.DialContext(ctx, "tcp", addr)
+	if derr != nil {
+		return nil, fail(CodeSSHDialFailed, "cannot connect to host agent")
+	}
+	if deadline, ok := ctx.Deadline(); ok {
+		_ = conn.SetDeadline(deadline)
+	} else {
+		_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	}
+	var hostKeyErr error
+	sshCfg := &ssh.ClientConfig{
+		User:              cfg.User,
+		Auth:              []ssh.AuthMethod{ssh.PublicKeys(cfg.Signer)},
+		HostKeyCallback:   pinnedHostKeyCallback(cfg.HostKeyFingerprint, algorithms, &hostKeyErr),
+		HostKeyAlgorithms: algorithms,
+		Timeout:           cfg.Timeout,
+	}
+	sshConn, chans, reqs, herr := ssh.NewClientConn(conn, addr, sshCfg)
+	if herr != nil {
+		_ = conn.Close()
+		if hostKeyErr != nil {
+			if se, ok := hostKeyErr.(*Error); ok {
+				return nil, se
+			}
+			return nil, fail(CodeHostKeyMismatch, "host key verification failed")
+		}
+		if strings.Contains(herr.Error(), "unable to authenticate") || strings.Contains(herr.Error(), "no supported methods remain") {
+			return nil, fail(CodeSSHAuthFailed, "publickey authentication was rejected by the host agent")
+		}
+		return nil, fail(CodeSSHHandshakeFailed, "SSH handshake failed")
+	}
+	_ = conn.SetDeadline(time.Time{})
+	return &Client{inner: ssh.NewClient(sshConn, chans, reqs), cfg: *cfg}, nil
+}
+
+// Close closes the SSH connection and all its channels.
+func (c *Client) Close() error {
+	c.mu.Lock()
+	if c.closed {
+		c.mu.Unlock()
+		return nil
+	}
+	c.closed = true
+	c.mu.Unlock()
+	return c.inner.Close()
+}
+
+// User returns the authenticated SSH principal (device id).
+func (c *Client) User() string { return c.cfg.User }
