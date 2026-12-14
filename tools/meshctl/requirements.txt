@@ -1,5 +1,5 @@
 # meshctl runtime + test dependencies (Python 3.12). Install into tools/meshctl/.venv.
-cryptography==46.0.3
+cryptography==51.0.1
 argon2-cffi==25.1.0
 jsonschema==4.25.1
 PyYAML==6.0.3
