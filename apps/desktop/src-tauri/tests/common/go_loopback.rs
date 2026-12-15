@@ -83,6 +83,39 @@ async fn go_host_agent_tigervnc_loopback() {
     run_flow(true).await;
 }
 
+fn assert_update(update: &[u8], tiger: bool) {
+    assert_eq!(
+        &update[..16],
+        &[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0]
+    );
+    if tiger {
+        // X padding is deliberately unspecified in RFB's 32-bit BGRX format.
+        for pixel in update[16..].chunks_exact(4) {
+            assert_eq!(pixel[..3], [255; 3]);
+        }
+    } else {
+        assert_eq!(update[16..], [16, 32, 48, 0].repeat(4));
+    }
+}
+
+async fn request_full_repaint(reader: &mut WsRfb, peer: &mut GoPeer, tiger: bool) -> Vec<u8> {
+    if tiger {
+        // New non-incremental 2x2 repaint request; real Xtigervnc sends the frame.
+        reader.send(&[3, 0, 0, 0, 0, 0, 0, 2, 0, 2]).await.unwrap();
+    } else {
+        // The fake backend's frame script consumes the full allowlisted negotiation.
+        reader
+            .send(&canonical_set_pixel_format_message())
+            .await
+            .unwrap();
+        let encodings = build_set_encodings_message(&allowed_encoding_offer(false)).unwrap();
+        reader.send(&encodings).await.unwrap();
+        reader.send(&fbe_request(false)).await.unwrap();
+        assert_eq!(peer.exchange(json!("frame")), true);
+    }
+    reader.read_exact(32).await.unwrap()
+}
+
 async fn run_flow(tiger: bool) {
     let dir = tempfile::tempdir().unwrap();
     let signer = Arc::new(SoftwareP256Signer::from_seed(SIGNER_SEED).unwrap());
@@ -239,18 +272,45 @@ async fn run_flow(tiger: bool) {
         assert_eq!(peer.exchange(json!("frame")), true);
     }
     let update = reader.read_exact(32).await.unwrap();
+    assert_update(&update, tiger);
+
+    // Higher-sequence expiry-only re-sign (same revision) keeps the session alive.
+    spec.issued_at = now_s();
+    spec.expires = now_s() + 86_400;
+    spec.sequence += 1;
+    let refreshed = core.inventory_verify(&spec.envelope()).await.unwrap();
+    assert!(refreshed.verified);
+    assert_eq!(refreshed.revision, 3);
+    assert_eq!(refreshed.sequence, 4);
+    assert!(refreshed.sessions_ended.is_empty());
+    assert_eq!(core.session_state().remote_sessions.len(), 1);
     assert_eq!(
-        &update[..16],
-        &[0, 0, 0, 1, 0, 0, 0, 0, 0, 2, 0, 2, 0, 0, 0, 0]
+        core.session_state().remote_sessions[0].session_id,
+        session.session_id
     );
-    if tiger {
-        // X padding is deliberately unspecified in RFB's 32-bit BGRX format.
-        for pixel in update[16..].chunks_exact(4) {
-            assert_eq!(pixel[..3], [255; 3]);
-        }
-    } else {
-        assert_eq!(update[16..], [16, 32, 48, 0].repeat(4));
-    }
+    let update = request_full_repaint(&mut reader, &mut peer, tiger).await;
+    assert_update(&update, tiger);
+
+    // Another target's revocation bumps revision/sequence but leaves this session
+    // and the real Go host-agent RFB channel open for a fresh non-incremental frame.
+    let mut other_revoked = spec.clone();
+    other_revoked.revision = 4;
+    other_revoked.sequence = 5;
+    other_revoked.issued_at = now_s();
+    other_revoked.expires = now_s() + 86_400;
+    other_revoked.revoked = vec!["dev_other".into()];
+    let other = core.inventory_verify(&other_revoked.envelope()).await.unwrap();
+    assert!(other.verified);
+    assert_eq!(other.revoked_targets, vec!["dev_other".to_string()]);
+    assert!(other.targets.iter().any(|t| t.target_id == TARGET_ID));
+    assert!(other.sessions_ended.is_empty());
+    assert_eq!(core.session_state().remote_sessions.len(), 1);
+    assert_eq!(
+        core.session_state().remote_sessions[0].session_id,
+        session.session_id
+    );
+    let update = request_full_repaint(&mut reader, &mut peer, tiger).await;
+    assert_update(&update, tiger);
 
     assert_eq!(peer.exchange(json!("revoke")), true);
     assert!(reader.expect_closed().await, "RFB was not revoked");

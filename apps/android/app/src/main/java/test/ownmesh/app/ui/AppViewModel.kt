@@ -15,6 +15,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
@@ -97,6 +98,9 @@ import test.ownmesh.app.domain.QualityPreset
 import test.ownmesh.app.domain.QueueMutation
 import test.ownmesh.app.domain.RemoteDesktopPolicy
 import test.ownmesh.app.domain.RemoteError
+import test.ownmesh.app.domain.RemoteRefreshAction
+import test.ownmesh.app.domain.RemoteSessionFence
+import test.ownmesh.app.domain.RemoteSessionRefresh
 import test.ownmesh.app.domain.RemoteSessionState
 import test.ownmesh.app.domain.RemoteStage
 import test.ownmesh.app.domain.SessionFreshness
@@ -137,7 +141,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private var deviceWriteScope: DeviceWriteScope? = null
     private var pollJob: Job? = null
     private var remoteHandle: RemoteSessionHandle? = null
+    private val remoteFence = RemoteSessionFence()
     private var filesHandle: RemoteSessionHandle? = null
+    private var inventoryLoadToken: Long = 0L
     private var vpnEventGuardMs: Long = 0L
     private var vpnApplyGuardMs: Long = 0L
     private var lastDataRefreshMs: Long = 0L
@@ -963,6 +969,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private fun onLoggedIn(dto: SessionDto) {
         pendingStepUpAction = null
         pendingStepUpLabelKey = null
+        inventoryLoadToken += 1
         // A new authenticated session never resumes or replays an earlier session's device write.
         deviceWriteScope = deviceWriteLedger.beginSession()
         _state.update { s ->
@@ -1272,44 +1279,35 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private suspend fun loadInventory() {
         if (!_state.value.authenticated) return
         val record = container.record ?: return
+        val loadToken = ++inventoryLoadToken
         try {
             val raw = container.api.getInventoryRaw()
+            if (loadToken != inventoryLoadToken || !_state.value.authenticated) return
             val now = Instant.now()
             val prior = _state.value.inventory.takeIf { it.subjectDeviceId == record.deviceId } ?: initialTrustState(record)
             when (val result = InventoryTrust.evaluate(raw.body, prior, record.deviceId, now, AndroidEd25519)) {
                 is InventoryVerification.Verified -> {
                     val newState = result.newState
-                    val targets = newState.targets.values.map {
-                        test.ownmesh.app.domain.TargetBinding(
-                            it.targetId, it.name, it.addresses, it.transport, it.sshHostFingerprint,
-                            it.certificateRevision, it.certificateId, it.grant,
-                        )
-                    }
+                    val targets = newState.targets.values.map(RemoteSessionRefresh::bindingOf)
+                    var closeRemote = false
                     _state.update { s ->
-                        val remote = if (s.remote.targetId != null && s.remote.stage != RemoteStage.IDLE && s.remote.stage != RemoteStage.ENDED) {
-                            val refreshed = targets.firstOrNull { it.targetId == s.remote.targetId }
-                            if (refreshed == null) {
-                                RemoteDesktopPolicy.onGrantRefresh(s.remote, AccessGrant.DENY_ALL)
-                            } else {
-                                RemoteDesktopPolicy.onGrantRefresh(s.remote, refreshed.grant)
-                            }
-                        } else s.remote
+                        val decision = RemoteSessionRefresh.decide(
+                            s.inventory, newState, s.remote.targetId, s.remote.stage,
+                        )
+                        val remote = RemoteSessionRefresh.apply(s.remote, decision)
+                        closeRemote = decision.action == RemoteRefreshAction.END
                         s.copy(
                             inventory = newState,
                             inventoryErrorKey = null,
                             inventoryVerifiedAt = now,
                             remoteTargets = targets,
                             remote = remote,
+                            remoteNoticeKey = if (decision.action == RemoteRefreshAction.END) "remote.error.grantChanged" else s.remoteNoticeKey,
                             files = s.files.copy(readOnly = targets.firstOrNull { it.targetId == s.files.targetId }?.let { !it.grant.canWriteFiles } ?: true),
                             clockSkewHint = s.clockSkewHint || Freshness.hasLargeClockSkew(newState.expires?.minusSeconds(1200), now),
                         )
                     }
-                    if (result.relevantChange) {
-                        val activeTarget = _state.value.remote.targetId
-                        if (activeTarget != null && targets.firstOrNull { it.targetId == activeTarget }?.let { remoteRelevantChange(it) } == true) {
-                            endRemote("errors.trustAnchorMismatch")
-                        }
-                    }
+                    if (closeRemote) closeRemoteInternal()
                 }
                 is InventoryVerification.Rejected -> {
                     closeRemoteInternal()
@@ -1326,16 +1324,10 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 }
             }
         } catch (e: ApiException) {
-            dispatchApiError(e, AuthEndpoint.ADMIN_API, null, null) { key, _ -> _state.update { it.copy(inventoryErrorKey = key) } }
+            if (loadToken == inventoryLoadToken && _state.value.authenticated) {
+                dispatchApiError(e, AuthEndpoint.ADMIN_API, null, null) { key, _ -> _state.update { it.copy(inventoryErrorKey = key) } }
+            }
         }
-    }
-
-    private fun remoteRelevantChange(binding: test.ownmesh.app.domain.TargetBinding): Boolean {
-        val remote = _state.value.remote
-        val base = test.ownmesh.app.domain.TargetBinding(
-            remote.targetId ?: return true, remote.targetName ?: "", emptyList(), "", "", 0, "", remote.grant,
-        )
-        return binding.certificateRevision != 0L && PermissionPolicy.relevantChange(base, binding)
     }
 
     suspend fun loadAccess() {
@@ -2148,35 +2140,72 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun openRemoteNative(binding: TargetBinding, base: RemoteSessionState, password: String?) {
+        val token = remoteFence.begin()
         viewModelScope.launch(Dispatchers.IO) {
-            val opened = container.remoteEngine.open(RemoteProtocol.request(RemoteProtocol.OP_SSH_OPEN, buildJsonObject { put("kind", "rfb"); put("target_id", binding.targetId) }))
+            val opened = try {
+                container.remoteEngine.open(RemoteProtocol.request(RemoteProtocol.OP_SSH_OPEN, buildJsonObject { put("kind", "rfb"); put("target_id", binding.targetId) }))
+            } catch (t: Throwable) {
+                RemoteOpenResult.Failed("internal_error", RemoteProtocol.errorKey("internal_error"))
+            }
             when (opened) {
-                is RemoteOpenResult.Failed -> failRemote(opened.code)
+                is RemoteOpenResult.Failed -> withContext(Dispatchers.Main.immediate) {
+                    if (remoteFence.isCurrent(token)) failRemote(opened.code)
+                }
                 is RemoteOpenResult.Opened -> {
-                    remoteHandle = opened.session
-                    opened.session.setEventListener { _, eventJson ->
-                        viewModelScope.launch(Dispatchers.Main) { onRemoteEvent(eventJson) }
-                    }
-                    when (val result = opened.session.call(RemoteProtocol.request(RemoteProtocol.OP_RFB_OPEN, remoteParams(binding, base.quality, password)))) {
-                        is RemoteCallResult.Ok -> _state.update { s ->
-                            s.copy(remote = s.remote.copy(stage = RemoteStage.WAITING_DESKTOP, passwordPromptVisible = false, error = null, errorCode = null, nativeAvailable = true), remoteNoticeKey = null)
-                        }
-                        is RemoteCallResult.Error -> {
-                            val mapped = RemoteDesktopPolicy.mapError(result.code)
-                            when (mapped) {
-                                RemoteError.PASSWORD_REQUIRED, RemoteError.VNC_AUTH_FAILED -> _state.update { s ->
-                                    s.copy(
-                                        remote = s.remote.copy(
-                                            stage = RemoteStage.CONNECTING,
-                                            passwordPromptVisible = true,
-                                            error = mapped,
-                                            errorCode = result.code,
-                                            nativeAvailable = true,
-                                        ),
-                                        remoteNoticeKey = if (mapped == RemoteError.VNC_AUTH_FAILED) "remote.error.vncAuthFailed" else null,
-                                    )
+                    val session = opened.session
+                    val installed = withContext(Dispatchers.Main.immediate) {
+                        if (!remoteFence.isCurrent(token)) {
+                            false
+                        } else {
+                            remoteHandle = session
+                            runCatching {
+                                session.setEventListener { _, eventJson ->
+                                    viewModelScope.launch(Dispatchers.Main) {
+                                        if (remoteFence.isCurrent(token)) onRemoteEvent(eventJson)
+                                    }
                                 }
-                                else -> failRemote(result.code)
+                            }
+                            true
+                        }
+                    }
+                    if (!installed) {
+                        runCatching { session.setEventListener(null) }
+                        runCatching { session.close() }
+                        return@launch
+                    }
+                    val result = try {
+                        session.call(RemoteProtocol.request(RemoteProtocol.OP_RFB_OPEN, remoteParams(binding, base.quality, password)))
+                    } catch (t: Throwable) {
+                        RemoteCallResult.Error("internal_error", RemoteProtocol.errorKey("internal_error"))
+                    }
+                    withContext(Dispatchers.Main.immediate) {
+                        if (!remoteFence.isCurrent(token)) {
+                            runCatching { session.setEventListener(null) }
+                            if (remoteHandle === session) remoteHandle = null
+                            runCatching { session.close() }
+                            return@withContext
+                        }
+                        when (result) {
+                            is RemoteCallResult.Ok -> _state.update { s ->
+                                s.copy(remote = s.remote.copy(stage = RemoteStage.WAITING_DESKTOP, passwordPromptVisible = false, error = null, errorCode = null, nativeAvailable = true), remoteNoticeKey = null)
+                            }
+                            is RemoteCallResult.Error -> {
+                                val mapped = RemoteDesktopPolicy.mapError(result.code)
+                                when (mapped) {
+                                    RemoteError.PASSWORD_REQUIRED, RemoteError.VNC_AUTH_FAILED -> _state.update { s ->
+                                        s.copy(
+                                            remote = s.remote.copy(
+                                                stage = RemoteStage.CONNECTING,
+                                                passwordPromptVisible = true,
+                                                error = mapped,
+                                                errorCode = result.code,
+                                                nativeAvailable = true,
+                                            ),
+                                            remoteNoticeKey = if (mapped == RemoteError.VNC_AUTH_FAILED) "remote.error.vncAuthFailed" else null,
+                                        )
+                                    }
+                                    else -> failRemote(result.code)
+                                }
                             }
                         }
                     }
@@ -2365,8 +2394,13 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun closeRemoteInternal() {
-        runCatching { remoteHandle?.close() }
+        remoteFence.invalidate()
+        val handle = remoteHandle
         remoteHandle = null
+        if (handle != null) {
+            runCatching { handle.setEventListener(null) }
+            runCatching { handle.close() }
+        }
     }
 
     private fun remoteErrorKey(error: RemoteError): String = when (error) {

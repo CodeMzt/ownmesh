@@ -133,18 +133,24 @@ async fn ws_rfb_handshake(ws: Ws) -> WsRfb {
     reader
 }
 
-async fn wait_for_bytes(shared: &AgentShared, expected: &[u8]) {
+fn rfb_received_len(shared: &AgentShared) -> usize {
+    shared.rfb_received.lock().unwrap().len()
+}
+
+async fn wait_for_new_bytes(shared: &AgentShared, baseline: usize, expected: &[u8]) {
     let deadline = tokio::time::Instant::now() + Duration::from_secs(4);
     loop {
         {
             let received = shared.rfb_received.lock().unwrap();
-            if received.windows(expected.len()).any(|w| w == expected) {
+            if received.len() >= baseline + expected.len()
+                && received[baseline..].windows(expected.len()).any(|w| w == expected)
+            {
                 return;
             }
         }
         assert!(
             tokio::time::Instant::now() < deadline,
-            "fake host agent did not receive the expected RFB bytes"
+            "fake host agent did not receive new expected RFB bytes after offset {baseline}"
         );
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
@@ -285,6 +291,7 @@ async fn remote_control_session_full_flow_and_policy_closure() {
     let spf = canonical_set_pixel_format_message();
     let enc = build_set_encodings_message(&allowed_encoding_offer(false)).unwrap();
     let fbe = fbe_request(false);
+    let baseline = rfb_received_len(&fx.agent.shared);
     reader.send(&spf).await.unwrap();
     reader.send(&enc).await.unwrap();
     reader.send(&fbe).await.unwrap();
@@ -292,7 +299,7 @@ async fn remote_control_session_full_flow_and_policy_closure() {
     expected.extend_from_slice(&spf);
     expected.extend_from_slice(&enc);
     expected.extend_from_slice(&fbe);
-    wait_for_bytes(&fx.agent.shared, &expected).await;
+    wait_for_new_bytes(&fx.agent.shared, baseline, &expected).await;
     // Exact wire bytes: canonical pixel format shifts 16/8/0 are already asserted by the core
     // crate; here we assert the bridge forwarded the message without rewriting it.
     {
@@ -303,8 +310,9 @@ async fn remote_control_session_full_flow_and_policy_closure() {
 
     // Control session: KeyEvent is forwarded.
     let key = key_event(0x41);
+    let baseline = rfb_received_len(&fx.agent.shared);
     reader.send(&key).await.unwrap();
-    wait_for_bytes(&fx.agent.shared, &key).await;
+    wait_for_new_bytes(&fx.agent.shared, baseline, &key).await;
 
     // --- remote.quality: requested cadence metadata only; no Continuous Updates ---
     let q = core.remote_quality(&session_id, "smooth").unwrap();
@@ -338,17 +346,42 @@ async fn remote_control_session_full_flow_and_policy_closure() {
     refresh.issued_at = now_s();
     refresh.expires = now_s() + 86_400;
     let refreshed = core.inventory_verify(&refresh.envelope()).await.unwrap();
+    assert_eq!(refreshed.revision, 1);
+    assert_eq!(refreshed.sequence, 2);
     assert!(refreshed.sessions_ended.is_empty());
     assert_eq!(core.session_state().remote_sessions.len(), 1);
+    assert_eq!(core.session_state().remote_sessions[0].session_id, session_id);
     // Bridge still relays after the unrelated refresh.
     let fbe2 = fbe_request(true);
+    let baseline = rfb_received_len(&fx.agent.shared);
     reader.send(&fbe2).await.unwrap();
-    wait_for_bytes(&fx.agent.shared, &fbe2).await;
+    wait_for_new_bytes(&fx.agent.shared, baseline, &fbe2).await;
+
+    // --- another target's revocation keeps this session and relays new bytes ---
+    // Use the same non-incremental FBE bytes as the initial request; the baseline
+    // check ensures this is new traffic, not a hit in the earlier receive buffer.
+    let mut other_revoked = fx.base_spec.clone();
+    other_revoked.revision = 2;
+    other_revoked.sequence = 3;
+    other_revoked.issued_at = now_s();
+    other_revoked.expires = now_s() + 86_400;
+    other_revoked.revoked = vec!["dev_other".into()];
+    let other_view = core.inventory_verify(&other_revoked.envelope()).await.unwrap();
+    assert!(other_view.verified);
+    assert_eq!(other_view.revoked_targets, vec!["dev_other".to_string()]);
+    assert!(other_view.targets.iter().any(|t| t.target_id == TARGET_ID));
+    assert!(other_view.sessions_ended.is_empty());
+    assert_eq!(core.session_state().remote_sessions.len(), 1);
+    assert_eq!(core.session_state().remote_sessions[0].session_id, session_id);
+    let full_repaint = fbe_request(false);
+    let baseline = rfb_received_len(&fx.agent.shared);
+    reader.send(&full_repaint).await.unwrap();
+    wait_for_new_bytes(&fx.agent.shared, baseline, &full_repaint).await;
 
     // --- relevant change (grant downgraded to view, clipboard removed) ends the session ---
     let mut changed = fx.base_spec.clone();
-    changed.revision = 2;
-    changed.sequence = 3;
+    changed.revision = 3;
+    changed.sequence = 4;
     changed.issued_at = now_s();
     changed.expires = now_s() + 86_400;
     changed.grant_remote = "view".into();
@@ -363,6 +396,41 @@ async fn remote_control_session_full_flow_and_policy_closure() {
     // Disconnecting the already-ended session reports SESSION_NOT_FOUND.
     let err = core.remote_disconnect(&session_id).await.unwrap_err();
     assert_eq!(err.code, "SESSION_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn remote_own_target_revocation_closes_existing_channel() {
+    let (harness, fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    let mut spec = fx.base_spec.clone();
+    spec.grant_remote = "control".into();
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+
+    let conn = core.remote_connect(TARGET_ID, "control").await.unwrap();
+    let session_id = conn.session_id.clone();
+    let started = core.remote_start_rfb(&session_id).await.unwrap();
+    let ws = ws_connect(&started.ws_url, Some(TAURI_ORIGIN)).await.unwrap();
+    let mut reader = ws_rfb_handshake(ws).await;
+    let fbe = fbe_request(false);
+    let baseline = rfb_received_len(&fx.agent.shared);
+    reader.send(&fbe).await.unwrap();
+    wait_for_new_bytes(&fx.agent.shared, baseline, &fbe).await;
+
+    let mut revoked = fx.base_spec.clone();
+    revoked.revision = 2;
+    revoked.sequence = 2;
+    revoked.issued_at = now_s();
+    revoked.expires = now_s() + 86_400;
+    revoked.revoked = vec![TARGET_ID.to_string()];
+    let view = core.inventory_verify(&revoked.envelope()).await.unwrap();
+    assert!(view.verified);
+    assert!(view.targets.is_empty());
+    assert_eq!(view.revoked_targets, vec![TARGET_ID.to_string()]);
+    assert_eq!(view.sessions_ended.len(), 1);
+    assert_eq!(view.sessions_ended[0].session_id, session_id);
+    assert_eq!(view.sessions_ended[0].reason, "grant_removed");
+    assert!(core.session_state().remote_sessions.is_empty());
+    assert!(reader.expect_closed().await, "own-target revocation must close the bridge");
 }
 
 #[tokio::test]
@@ -387,8 +455,9 @@ async fn remote_view_session_never_allows_input_and_disconnect_cleans_up() {
 
     // Allowed: canonical SetPixelFormat and update requests.
     let spf = canonical_set_pixel_format_message();
+    let baseline = rfb_received_len(&fx.agent.shared);
     reader.send(&spf).await.unwrap();
-    wait_for_bytes(&fx.agent.shared, &spf).await;
+    wait_for_new_bytes(&fx.agent.shared, baseline, &spf).await;
 
     // Forbidden on a view-only session: KeyEvent closes the bridge.
     let key = key_event(0x42);
