@@ -214,20 +214,15 @@ function DeviceDetailDrawer({
                   </>
                 ) : null}
                 {isDisabled ? (
-                  <>
-                    <Button
-                      variant="primary"
-                      icon="power"
-                      disabled={actionDisabled}
-                      title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
-                      onClick={() => onDialog({ kind: 'enable', device })}
-                    >
-                      {t('devices.enable')}
-                    </Button>
-                    <Button variant="secondary" icon="rotate-ccw" disabled={actionDisabled} onClick={() => onDialog({ kind: 'reset', device })}>
-                      {t('devices.resetEnrollment')}
-                    </Button>
-                  </>
+                  <Button
+                    variant="primary"
+                    icon="power"
+                    disabled={actionDisabled}
+                    title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
+                    onClick={() => onDialog({ kind: 'enable', device })}
+                  >
+                    {t('devices.enable')}
+                  </Button>
                 ) : null}
               </div>
               {isPending ? <p className="dev-detail__hint">{t('devices.reenrollNote')}</p> : null}
@@ -400,11 +395,13 @@ function LifecycleDialogs({
   onDialog,
   onClose,
   onBundle,
+  onRevoked,
 }: {
   dialog: DialogState;
   onDialog: (next: DialogState) => void;
   onClose: () => void;
   onBundle: (envelope: BundleEnvelope, device: NormalizedDevice | null) => void;
+  onRevoked: (device: NormalizedDevice) => void;
 }) {
   const { t } = useI18n();
   const { queryClient } = useRuntime();
@@ -470,7 +467,7 @@ function LifecycleDialogs({
   const runAction = async (
     body: DeviceActionBody,
     handlers: {
-      onOk?: (envelope: BundleEnvelope | null) => void;
+      onOk?: (envelope: BundleEnvelope | null, device: NormalizedDevice | null) => void;
       onRecovery?: () => void;
     } = {},
   ) => {
@@ -484,7 +481,7 @@ function LifecycleDialogs({
       if (operation.current !== token) return;
       invalidateDeviceQueries(queryClient);
       setBusy(false);
-      if (!handledDelivery(result)) handlers.onOk?.(result.bundle);
+      if (!handledDelivery(result)) handlers.onOk?.(result.bundle, result.device);
     } catch (error) {
       if (operation.current !== token) return;
       setBusy(false);
@@ -658,8 +655,9 @@ function LifecycleDialogs({
           onConfirm={() => {
             if (!matches) return;
             void runAction({ action: 'revoke', confirmation: device.name }, {
-              onOk: () => {
+              onOk: (_bundle, revokedDevice) => {
                 toasts.success('devices.revokedToast');
+                if (revokedDevice) onRevoked(revokedDevice);
                 onClose();
               },
             });
@@ -964,6 +962,7 @@ export default function DevicesPage() {
     }
   });
   const [dialog, setDialog] = useState<DialogState>({ kind: null });
+  const [revokedDetail, setRevokedDetail] = useState<NormalizedDevice | null>(null);
   const renameDevice = dialog.kind === 'rename' ? dialog.device : null;
   const [bundle, setBundle] = useState<{ envelope: BundleEnvelope; device: NormalizedDevice | null } | null>(null);
   const [quickPending, setQuickPending] = useState<string | null>(null);
@@ -1065,11 +1064,20 @@ export default function DevicesPage() {
     });
   }, [sorted, filter, query, matchesFilter]);
 
-  const detailDevice = deviceParam ? devices.find((d) => d.id === deviceParam || d.name === deviceParam) ?? null : null;
+  const detailDevice = deviceParam
+    ? devices.find((d) => d.id === deviceParam || d.name === deviceParam)
+      ?? (revokedDetail && (revokedDetail.id === deviceParam || revokedDetail.name === deviceParam) ? revokedDetail : null)
+    : null;
   const drawerOpen = deviceParam !== null;
 
-  const openDetail = (device: NormalizedDevice) => updateParams({ device: device.id });
-  const closeDetail = () => updateParams({ device: null });
+  const openDetail = (device: NormalizedDevice) => {
+    setRevokedDetail(null);
+    updateParams({ device: device.id });
+  };
+  const closeDetail = () => {
+    setRevokedDetail(null);
+    updateParams({ device: null });
+  };
 
   const openBundle = (envelope: BundleEnvelope, device: NormalizedDevice | null) => {
     setBundle({ envelope, device });
@@ -1434,6 +1442,7 @@ export default function DevicesPage() {
         onDialog={(next) => setDialog(next)}
         onClose={() => setDialog({ kind: null })}
         onBundle={(envelope, device) => openBundle(envelope, device)}
+        onRevoked={setRevokedDetail}
       />
 
       <RenameDialog device={renameDevice} onClose={() => setDialog({ kind: null })} />

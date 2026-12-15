@@ -214,6 +214,8 @@ describe('device lifecycle, bundle panel and recovery', () => {
     const { user } = await renderApp(backend, { url: '/devices?device=dev-disabled' });
 
     const drawer = await screen.findByRole('dialog', { name: 'Disabled PC' });
+    // Reset enrollment is only offered after the server returns the recovery hint.
+    expect(within(drawer).queryByRole('button', { name: 'Reset enrollment' })).not.toBeInTheDocument();
     await user.click(within(drawer).getByRole('button', { name: 'Enable' }));
     const enableConfirm = await screen.findByRole('dialog', { name: 'Enable “Disabled PC”?' });
     await user.click(within(enableConfirm).getByRole('button', { name: 'Enable' }));
@@ -275,6 +277,7 @@ describe('device lifecycle, bundle panel and recovery', () => {
     backend.state.devices.push({ ...backend.state.devices[2], id: 'dev-proxy-disabled', name: 'proxy-spare', status: 'disabled', presentation: { title: 'Spare proxy' } });
     const { user } = await renderApp(backend, { url: '/devices?device=dev-proxy-disabled' });
     const drawer = await screen.findByRole('dialog', { name: 'Spare proxy' });
+    expect(within(drawer).queryByRole('button', { name: 'Reset enrollment' })).not.toBeInTheDocument();
     await user.click(within(drawer).getByRole('button', { name: 'Enable' }));
     const confirm = await screen.findByRole('dialog', { name: 'Enable “Spare proxy”?' });
     await user.click(within(confirm).getByRole('button', { name: 'Enable' }));
