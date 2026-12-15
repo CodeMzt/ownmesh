@@ -80,7 +80,7 @@ def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
             "search_domains": [],
             "extra_records": [],
         },
-        "unix_socket": "/var/lib/headscale/headscale.sock",
+        "unix_socket": "/tmp/ownmesh-headscale.sock",
         "unix_socket_permission": "0770",
         "logtail": {"enabled": False},
         "randomize_client_port": False,
