@@ -882,11 +882,7 @@ def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict
         .where(schema.subscription_tokens.c.device_id == device["id"], schema.subscription_tokens.c.revoked_at.is_(None))
         .values(revoked_at=now)
     )
-    conn.execute(
-        update(schema.egress_credentials)
-        .where(schema.egress_credentials.c.device_id == device["id"], schema.egress_credentials.c.status == "active")
-        .values(status="revoked", retired_at=now)
-    )
+    retire_active_credentials(conn, device["id"], status="revoked", now=now)
     conn.execute(
         update(schema.device_keys)
         .where(schema.device_keys.c.device_id == device["id"], schema.device_keys.c.revoked_at.is_(None))
@@ -964,11 +960,7 @@ def action_revoke(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
         .values(status="revoked", revoked_at=now, updated_at=now, purge_after=purge_after)
     )
     _revoke_tokens(conn, device["id"], now)
-    conn.execute(
-        update(schema.egress_credentials)
-        .where(schema.egress_credentials.c.device_id == device["id"], schema.egress_credentials.c.status == "active")
-        .values(status="revoked", retired_at=now)
-    )
+    retire_active_credentials(conn, device["id"], status="revoked", now=now)
     conn.execute(
         update(schema.device_keys)
         .where(schema.device_keys.c.device_id == device["id"], schema.device_keys.c.revoked_at.is_(None))

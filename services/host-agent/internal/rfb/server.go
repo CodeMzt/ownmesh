@@ -278,6 +278,11 @@ func (g *guard) handleServerCutText(access Access) *violation {
 	full = append(full, SrvServerCutText)
 	full = append(full, body...)
 	full = append(full, data...)
+	if current, denied := g.checkAccess(); denied != nil {
+		return denied
+	} else if current.Remote != "control" || !current.Clipboard {
+		return viol("policy_violation", "clipboard grant changed during transfer")
+	}
 	if v := g.forwardServerBytes(full, "forward server cut text"); v != nil {
 		return v
 	}

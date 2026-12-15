@@ -21,14 +21,14 @@ func isAllowedClientEncoding(enc int32, access Access) bool {
 // it to the local VNC server. Any violation closes the relay.
 func (g *guard) clientLoop() error {
 	for {
-		// Policy is re-checked on every message boundary.
-		access, v := g.checkAccess()
-		if v != nil {
-			return v
-		}
 		typ, err := g.brC.ReadByte()
 		if err != nil {
 			return g.ioViolation(err, "client message type")
+		}
+		// An idle client can outlive a grant. Never cache access across a
+		// blocking read, including fragmented input and clipboard frames.
+		if _, v := g.checkAccess(); v != nil {
+			return v
 		}
 		switch typ {
 		case MsgSetPixelFormat:
@@ -63,6 +63,10 @@ func (g *guard) clientLoop() error {
 			body, vv := g.readClient(count*4, "set encodings body")
 			if vv != nil {
 				return vv
+			}
+			access, denied := g.checkAccess()
+			if denied != nil {
+				return denied
 			}
 			for i := 0; i < count; i++ {
 				enc := int32(binary.BigEndian.Uint32(body[i*4 : i*4+4]))
@@ -107,6 +111,10 @@ func (g *guard) clientLoop() error {
 			if vv != nil {
 				return vv
 			}
+			access, denied := g.checkAccess()
+			if denied != nil {
+				return denied
+			}
 			if access.Remote != "control" {
 				return viol("policy_violation", "KeyEvent rejected: remote=view grant is view-only")
 			}
@@ -122,6 +130,10 @@ func (g *guard) clientLoop() error {
 			body, vv := g.readClient(5, "pointer event")
 			if vv != nil {
 				return vv
+			}
+			access, denied := g.checkAccess()
+			if denied != nil {
+				return denied
 			}
 			if access.Remote != "control" {
 				return viol("policy_violation", "PointerEvent rejected: remote=view grant is view-only")
@@ -155,6 +167,10 @@ func (g *guard) clientLoop() error {
 			if payloadLen > int64(g.maxClipboard) {
 				return viol("clipboard_too_large", "ClientCutText payload %d exceeds %d bytes", payloadLen, g.maxClipboard)
 			}
+			access, denied := g.checkAccess()
+			if denied != nil {
+				return denied
+			}
 			if access.Remote != "control" || !access.Clipboard {
 				return viol("policy_violation", "ClientCutText rejected: requires remote=control && clipboard=true (remote=%s clipboard=%t)", access.Remote, access.Clipboard)
 			}
@@ -176,6 +192,11 @@ func (g *guard) clientLoop() error {
 			full = append(full, typ)
 			full = append(full, body...)
 			full = append(full, text...)
+			if current, denied := g.checkAccess(); denied != nil {
+				return denied
+			} else if current.Remote != "control" || !current.Clipboard {
+				return viol("policy_violation", "clipboard grant changed during transfer")
+			}
 			if v := g.sendBackend(full, "forward client cut text"); v != nil {
 				return v
 			}

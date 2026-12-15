@@ -338,11 +338,14 @@ def clear_quarantine(runtime, *, now: int | None = None) -> dict[str, Any]:
             .where(schema.subscription_tokens.c.revoked_at.is_(None))
             .values(revoked_at=ts)
         )
-        conn.execute(
-            update(schema.egress_credentials).where(schema.egress_credentials.c.status == "active").values(
-                status="revoked", retired_at=ts
+        # Materialize the active primary keys before changing partial-index membership.
+        creds = schema.egress_credentials
+        active = conn.execute(select(creds.c.device_id, creds.c.epoch).where(creds.c.status == "active")).all()
+        if active:
+            conn.exec_driver_sql(
+                "UPDATE egress_credentials SET status='revoked', retired_at=? WHERE device_id=? AND epoch=?",
+                [(ts, row.device_id, row.epoch) for row in active],
             )
-        )
         if row is not None:
             conn.execute(
                 update(schema.restore_state)

@@ -769,6 +769,17 @@ func TestRevocationLeaseExpiryAndDowngrade(t *testing.T) {
 			t.Fatalf("downgrade not audited")
 		}
 	})
+	t.Run("downgrade_during_fragmented_key_event", func(t *testing.T) {
+		h := startGuard(t, defaultVNCOpts(), accessControlClip)
+		h.connectOK()
+		msg := keyMsg(1, 0x41)
+		if err := h.client.write(msg[:3]); err != nil {
+			t.Fatal(err)
+		}
+		h.setAccess(accessView)
+		_ = h.client.write(msg[3:])
+		h.expectViolation("policy_violation")
+	})
 	t.Run("clipboard_revoked_closes_on_cut_text", func(t *testing.T) {
 		h := startGuard(t, defaultVNCOpts(), accessControlClip)
 		h.connectOK()
