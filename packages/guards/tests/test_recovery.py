@@ -9,12 +9,14 @@ from conftest import NOW
 from ownmesh_guards.audit import AuditLogger
 from ownmesh_guards.errors import (
     CONNTRACK_DELETE_FAILED,
+    CONNTRACK_UNAVAILABLE,
     GRANT_EXPIRED,
     GRANT_KEY_NOT_ACTIVE,
     NFT_APPLY_FAILED,
     NFT_UNAVAILABLE,
     NONCE_REPLAYED,
     RECOVERY_ALREADY_ACTIVE,
+    RECOVERY_TEARDOWN_FAILED,
     RECOVERY_WINDOW_TOO_SHORT,
     WFP_NATIVE_RECOVERY_UNVERIFIED,
     GuardError,
@@ -91,22 +93,71 @@ def conn(proto="tcp", sport=50000, dport=22, src="100.64.0.2", dst="100.64.0.10"
     return {"proto": proto, "src": src, "sport": sport, "dst": dst, "dport": dport, "state": "ESTABLISHED"}
 
 
+def tcp_conntrack_line(sport=50000, dport=22, src="100.64.0.2", dst="100.64.0.10"):
+    return (
+        f"tcp 6 431999 ESTABLISHED src={src} dst={dst} sport={sport} dport={dport} "
+        f"src={dst} dst={src} sport={dport} dport={sport} [ASSURED] mark=1 use=1\n"
+    )
+
+
+class FakeRecoverySockets:
+    def __init__(self, *, runner=None, snapshot_fail=False, close_fail=False, events=None):
+        self.events = events if events is not None else []
+        self.runner = runner
+        self.snapshot_fail = snapshot_fail
+        self.close_fail = close_fail
+        self.snapshots: list[RecoveryWindow] = []
+        self.snapshot_runner_calls: list[int] = []
+        self.close_calls: list[tuple[RecoveryWindow, list[dict]]] = []
+
+    def snapshot(self, window):
+        self.events.append("snapshot")
+        self.snapshots.append(window)
+        if self.runner is not None:
+            self.snapshot_runner_calls.append(len(self.runner.calls))
+        if self.snapshot_fail:
+            raise GuardError("tcp_diag_snapshot_failed", "injected socket snapshot failure")
+
+    def close_marked(self, window, entries):
+        self.events.append("close_marked")
+        copied = [dict(entry) for entry in entries]
+        self.close_calls.append((window, copied))
+        if self.close_fail:
+            raise GuardError(
+                "tcp_socket_close_failed",
+                "injected socket close failure",
+                details={"failed": len(copied)},
+            )
+        return sum(1 for entry in copied if entry.get("proto") == "tcp")
+
+
 class FakeLinuxRunner:
     """Unit-level command runner; records argv/stdin without claiming kernel validation."""
 
-    def __init__(self):
+    def __init__(self, events=None):
         self.calls: list[tuple[list[str], str | None]] = []
+        self.events = events if events is not None else []
         self.conntrack_output = ""
+        self.conntrack_outputs: list[str] = []
         self.fail_conntrack_delete = False
+        self.fail_conntrack_list_calls: set[int] = set()
+        self.conntrack_list_calls = 0
 
     def __call__(self, argv, *, input_text=None, timeout=15.0):
-        self.calls.append((list(argv), input_text))
+        argv = list(argv)
+        self.calls.append((argv, input_text))
+        self.events.append("cmd:" + " ".join(argv))
         if argv[0] == "conntrack" and "-L" in argv:
-            return CompletedCommand(argv=list(argv), returncode=0, stdout=self.conntrack_output)
+            self.conntrack_list_calls += 1
+            if self.conntrack_list_calls in self.fail_conntrack_list_calls:
+                return CompletedCommand(argv=list(argv), returncode=1, stderr="list failed")
+            stdout = self.conntrack_outputs.pop(0) if self.conntrack_outputs else self.conntrack_output
+            return CompletedCommand(argv=list(argv), returncode=0, stdout=stdout)
         if argv[0] == "conntrack" and "-D" in argv:
             if self.fail_conntrack_delete:
                 return CompletedCommand(argv=list(argv), returncode=1, stderr="delete failed")
             self.conntrack_output = ""
+            self.conntrack_outputs.clear()
             return CompletedCommand(argv=list(argv), returncode=0, stdout="1 flow entries have been deleted")
         return CompletedCommand(argv=list(argv), returncode=0)
 
@@ -231,7 +282,7 @@ def test_supervisor_tracks_connections_and_tears_down_at_expiry(tmp_path: Path, 
     assert summary["event"] == "finalized" and summary["ok"] is True
     assert summary["reason"] == "expired"
     assert summary["tracked_count"] == 3
-    assert adapter.events == ["begin", "poll", "poll", "poll", "revoke", "poll", "teardown", "finish"]
+    assert adapter.events == ["begin", "poll", "poll", "revoke", "poll", "teardown", "finish"]
     assert adapter.teardown_allow_state is False  # allow removed before teardown
     tracked_ports = sorted(e["sport"] for e in adapter.tracked_seen[0])
     assert tracked_ports == [50001, 50002, 50003]
@@ -298,11 +349,11 @@ def test_supervisor_failure_paths_keep_fail_closed_state(linux_policy, grant_fac
     assert summary["errors"][0]["phase"] == failure
     assert cleared == []  # active marker is only cleared after every teardown step succeeds
     if failure == "revoke":
-        assert adapter.events == ["begin", "poll", "poll", "revoke"]
+        assert adapter.events == ["begin", "poll", "revoke"]
     elif failure == "teardown":
-        assert adapter.events == ["begin", "poll", "poll", "revoke", "poll", "teardown"]
+        assert adapter.events == ["begin", "poll", "revoke", "poll", "teardown"]
     else:
-        assert adapter.events == ["begin", "poll", "poll", "revoke", "poll", "teardown", "finish"]
+        assert adapter.events == ["begin", "poll", "revoke", "poll", "teardown", "finish"]
 
 
 def test_supervisor_run_loop_with_injected_clock(linux_policy, grant_factory) -> None:
@@ -332,30 +383,42 @@ def test_supervisor_run_after_prepare_start_does_not_restart(linux_policy, grant
 # --------------------------------------------------------------------------- Linux adapter + apply path
 def test_linux_adapter_real_command_plan_with_fake_runner(linux_policy, grant_factory) -> None:
     window = _window(linux_policy, grant_factory(linux_policy))
-    runner = FakeLinuxRunner()
-    runner.conntrack_output = (
-        "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
-        "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=1 use=1\n"
+    events: list[str] = []
+    runner = FakeLinuxRunner(events=events)
+    runner.conntrack_output = tcp_conntrack_line()
+    sockets = FakeRecoverySockets(runner=runner, events=events)
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
     )
-    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
     adapter.preflight(window)
     supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256)
     summary = supervisor.run(now_fn=iter([NOW, NOW + timedelta(seconds=30), window.expires_at]).__next__, sleep_fn=lambda _: None)
     assert summary["ok"] is True
     assert summary["tracked_count"] == 1 and summary["teardown"]["marked_deleted"] is True
+    assert summary["teardown"]["tcp_sockets_closed"] == 1
+    assert sockets.snapshots == [window]
+    assert sockets.snapshot_runner_calls == [0]  # snapshot is taken before installing the allow
+    assert len(sockets.close_calls) == 1 and sockets.close_calls[0][0] == window
+    assert [entry["sport"] for entry in sockets.close_calls[0][1]] == [50000]
 
     argvs = [c[0] for c in runner.calls]
-    # begin: check then apply; each poll/final sweep lists marked; revoke: check+apply; delete; verify; finish check+apply
+    # snapshot; begin check+apply; tick poll; revoke check+apply; final sweep; close; delete; verify; finish check+apply
     assert argvs[0] == ["nft", "--check", "--file", "-"]
     assert argvs[1] == ["nft", "-f", "-"]
     install_rules = runner.calls[1][1]
     assert "elements = { 100.64.0.10 . 22 };" in install_rules and "ct mark set" in install_rules
     assert ["conntrack", "-L", "-m", str(window.mark)] in argvs
+    # One tick poll, one post-revoke final sweep and one post-delete verification only.
+    assert argvs.count(["conntrack", "-L", "-m", str(window.mark)]) == 3
     assert ["conntrack", "-D", "-m", str(window.mark)] in argvs
     delete_idx = argvs.index(["conntrack", "-D", "-m", str(window.mark)])
     revoke_apply_idx = max(i for i, a in enumerate(argvs[:delete_idx]) if a == ["nft", "-f", "-"])
     revoke_rules = runner.calls[revoke_apply_idx][1]
     assert f"ct mark {window.mark_hex} drop" in revoke_rules and "recovery_allow" not in revoke_rules
+    delete_event = "cmd:conntrack -D -m " + str(window.mark)
+    assert events[0] == "snapshot"
+    assert events.index("snapshot") < events.index("cmd:nft --check --file -")
+    assert events.index("close_marked") < events.index(delete_event)
     final_rules = runner.calls[-1][1]
     assert "recovery_allow" not in final_rules and "recovery-expired-marked-drop" not in final_rules
     assert "ct direction reply accept" in final_rules
@@ -370,12 +433,12 @@ def test_linux_adapter_real_command_plan_with_fake_runner(linux_policy, grant_fa
 def test_linux_adapter_keeps_mark_drop_guard_when_conntrack_delete_fails(linux_policy, grant_factory) -> None:
     window = _window(linux_policy, grant_factory(linux_policy))
     runner = FakeLinuxRunner()
-    runner.conntrack_output = (
-        "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
-        "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=1 use=1\n"
-    )
+    runner.conntrack_output = tcp_conntrack_line()
     runner.fail_conntrack_delete = True
-    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
     cleared: list[bool] = []
     supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256, clear_active_state=lambda: cleared.append(True))
     supervisor.start(NOW)
@@ -383,10 +446,152 @@ def test_linux_adapter_keeps_mark_drop_guard_when_conntrack_delete_fails(linux_p
     assert summary["ok"] is False
     assert summary["errors"][0]["phase"] == "teardown" and summary["errors"][0]["code"] == CONNTRACK_DELETE_FAILED
     assert cleared == []
+    assert len(sockets.close_calls) == 1
     # The final nft apply was the mark-drop guard, not the baseline restore.
     nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
     assert len(nft_applies) == 2
     assert "recovery_allow" not in nft_applies[-1] and f"ct mark {window.mark_hex} drop" in nft_applies[-1]
+
+
+def test_linux_adapter_snapshot_failure_blocks_install(linux_policy, grant_factory) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    runner = FakeLinuxRunner()
+    sockets = FakeRecoverySockets(runner=runner, snapshot_fail=True)
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    adapter.preflight(window)
+    with pytest.raises(GuardError) as exc:
+        adapter.begin(window, NOW)
+    assert exc.value.code == "tcp_diag_snapshot_failed"
+    assert len(sockets.snapshots) == 1
+    assert runner.calls == []
+    assert adapter.phases == []
+
+
+@pytest.mark.parametrize(
+    ("final_output", "expected_sports"),
+    [
+        ("", []),
+        (tcp_conntrack_line(sport=50002), [50002]),
+    ],
+)
+def test_linux_adapter_closes_only_latest_post_revoke_sweep_entries(
+    linux_policy, grant_factory, final_output, expected_sports
+) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    runner = FakeLinuxRunner()
+    runner.conntrack_outputs = [tcp_conntrack_line(sport=50001), final_output]
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256)
+    supervisor.start(NOW)
+    first = supervisor.tick(NOW + timedelta(seconds=10))
+    assert first["tracked_count"] == 1  # stale tuple observed during the window
+    summary = supervisor.tick(window.expires_at)
+    assert summary["ok"] is True
+    assert summary["tracked_count"] == (2 if expected_sports else 1)
+    assert len(sockets.close_calls) == 1
+    assert sockets.close_calls[0][0] == window
+    assert [entry["sport"] for entry in sockets.close_calls[0][1]] == expected_sports
+    assert runner.conntrack_list_calls == 3  # tick poll, final sweep, post-delete verify
+
+
+def test_linux_adapter_teardown_rejects_stale_tracked_tuples(linux_policy, grant_factory) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    runner = FakeLinuxRunner()
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    adapter.preflight(window)
+    adapter.begin(window, NOW)
+    adapter.revoke(window)
+    with pytest.raises(GuardError) as exc:
+        adapter.teardown(window, [conn(sport=50000)])
+    assert exc.value.code == RECOVERY_TEARDOWN_FAILED
+    assert sockets.close_calls == []
+    assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
+    assert adapter.phases == ["recovery_allow_installed", "recovery_allow_revoked_mark_drop_active"]
+    assert f"ct mark {window.mark_hex} drop" in runner.calls[-1][1]
+
+
+def test_final_sweep_failure_keeps_mark_drop_and_active_state(
+    tmp_path: Path, linux_policy, grant_factory
+) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    runner = FakeLinuxRunner()
+    runner.fail_conntrack_list_calls = {1}
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    audit = AuditLogger(tmp_path / "audit.jsonl")
+    cleared: list[bool] = []
+    supervisor = ExpirySupervisor(
+        adapter,
+        window,
+        policy_fingerprint=lambda: window.policy_sha256,
+        audit=audit,
+        clear_active_state=lambda: cleared.append(True),
+    )
+    supervisor.start(NOW)
+    summary = supervisor.tick(window.expires_at)
+    assert summary["ok"] is False and summary["event"] == "finalized"
+    assert summary["errors"][0]["phase"] == "final_sweep"
+    assert summary["errors"][0]["code"] == CONNTRACK_UNAVAILABLE
+    assert summary["errors"][0]["details"] == {"stderr": "list failed"}
+    assert summary["phases"] == ["allow_installed", "allow_revoked"]
+    assert cleared == []
+    assert sockets.close_calls == []
+    assert runner.conntrack_list_calls == 1  # no redundant pre-revoke poll at expiry
+    assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
+    nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
+    assert len(nft_applies) == 2
+    assert "recovery_allow" not in nft_applies[-1] and f"ct mark {window.mark_hex} drop" in nft_applies[-1]
+    events = audit.read_events()
+    names = [event["event"] for event in events]
+    assert "recovery_final_sweep_failed" in names and "recovery_teardown_complete" not in names
+    failed = next(event for event in events if event["event"] == "recovery_final_sweep_failed")
+    assert failed["reason"] == "expired" and failed["phase"] == "final_sweep"
+    assert failed["error_code"] == CONNTRACK_UNAVAILABLE
+
+
+def test_socket_close_failure_keeps_mark_drop_and_active_state(
+    tmp_path: Path, linux_policy, grant_factory
+) -> None:
+    grant = grant_factory(linux_policy)
+    store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
+    audit = AuditLogger(tmp_path / "state" / "audit.jsonl")
+    runner = FakeLinuxRunner()
+    runner.conntrack_output = tcp_conntrack_line()
+    sockets = FakeRecoverySockets(close_fail=True)
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    session = prepare_recovery_apply(grant, linux_policy, store=store, now=NOW, audit=audit, adapter=adapter)
+    summary = session.supervisor.tick(session.window.expires_at)
+    assert summary["ok"] is False
+    assert summary["errors"][0]["phase"] == "teardown"
+    assert summary["errors"][0]["code"] == "tcp_socket_close_failed"
+    assert summary["errors"][0]["details"] == {"failed": 1, "stage": "tcp_socket_close"}
+    assert summary["phases"] == ["allow_installed", "allow_revoked"]
+    assert len(sockets.close_calls) == 1
+    assert [entry["sport"] for entry in sockets.close_calls[0][1]] == [50000]
+    assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
+    nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
+    assert len(nft_applies) == 2
+    assert "recovery_allow" not in nft_applies[-1] and f"ct mark {session.window.mark_hex} drop" in nft_applies[-1]
+    snapshot = store.snapshot(NOW + timedelta(minutes=2))
+    assert snapshot["active_recovery"] is not None
+    assert snapshot["active_recovery"]["nonce"] == grant["nonce"]
+    events = audit.read_events()
+    names = [event["event"] for event in events]
+    assert "recovery_teardown_complete" not in names
+    failed = next(event for event in events if event["event"] == "recovery_teardown_failed")
+    assert failed["phase"] == "teardown" and failed["error_code"] == "tcp_socket_close_failed"
 
 
 def test_prepare_recovery_apply_end_to_end_with_fake_runner(tmp_path: Path, linux_policy, grant_factory) -> None:
@@ -394,7 +599,10 @@ def test_prepare_recovery_apply_end_to_end_with_fake_runner(tmp_path: Path, linu
     store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
     runner = FakeLinuxRunner()
     audit = AuditLogger(tmp_path / "state" / "audit.jsonl")
-    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
     session = prepare_recovery_apply(grant, linux_policy, store=store, now=NOW, audit=audit, adapter=adapter)
     assert session.plan["applied"] is True and session.plan["nonce"]["consumed"] is True
     snapshot = store.snapshot(NOW + timedelta(seconds=1))
@@ -403,11 +611,15 @@ def test_prepare_recovery_apply_end_to_end_with_fake_runner(tmp_path: Path, linu
     assert session.supervisor.started is True
     # While the window is active, a fresh grant and a replay are both rejected before install.
     runner2 = FakeLinuxRunner()
-    adapter2 = LinuxRecoveryAdapter(linux_policy, runner=runner2, nft="nft", conntrack="conntrack")
+    sockets2 = FakeRecoverySockets()
+    adapter2 = LinuxRecoveryAdapter(
+        linux_policy, runner=runner2, nft="nft", conntrack="conntrack", sockets=sockets2
+    )
     with pytest.raises(GuardError) as exc:
         prepare_recovery_apply(grant, linux_policy, store=store, now=NOW + timedelta(seconds=5), adapter=adapter2)
     assert exc.value.code == NONCE_REPLAYED
     assert runner2.calls == [] and adapter2.phases == []
+    assert sockets2.snapshots == []
     # Finish the active window through the supervisor, then confirm state cleared and nonce stays consumed.
     summary = session.supervisor.tick(session.window.expires_at)
     assert summary["ok"] is True
@@ -423,7 +635,9 @@ def test_prepare_recovery_apply_samples_install_clock_after_persistence(
     grant = grant_factory(linux_policy)
     store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
     runner = FakeLinuxRunner()
-    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=FakeRecoverySockets()
+    )
     samples = iter(
         [
             NOW + timedelta(milliseconds=400),  # verification/plan: 59.6s left -> 59s floor
@@ -456,7 +670,10 @@ def test_prepare_recovery_apply_rechecks_subsecond_window_at_install(
     grant = grant_factory(linux_policy)
     store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
     runner = FakeLinuxRunner()
-    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
     samples = iter(
         [
             NOW + timedelta(milliseconds=58500),  # 1.5s left: plan still valid
@@ -467,6 +684,7 @@ def test_prepare_recovery_apply_rechecks_subsecond_window_at_install(
         prepare_recovery_apply(grant, linux_policy, store=store, clock=lambda: next(samples), adapter=adapter)
     assert exc.value.code == RECOVERY_WINDOW_TOO_SHORT
     assert runner.calls == []  # no nft apply was attempted
+    assert sockets.snapshots == []
     snap = store.snapshot(NOW + timedelta(seconds=60))
     assert snap["active_recovery"] is None
     assert snap["consumed_count"] == 1  # single-use nonce stays burned
@@ -554,6 +772,8 @@ def test_prepare_recovery_apply_linux_missing_nft_before_nonce(monkeypatch, tmp_
     grant = grant_factory(linux_policy)
     store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
     with pytest.raises(GuardError) as exc:
-        prepare_recovery_apply(grant, linux_policy, store=store, now=NOW)
+        prepare_recovery_apply(
+            grant, linux_policy, store=store, now=NOW, sockets=FakeRecoverySockets()
+        )
     assert exc.value.code == NFT_UNAVAILABLE
     assert not store.path.exists()

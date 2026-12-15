@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import errno
 import importlib.util
+import socket
 from pathlib import Path
 
 import pytest
@@ -149,22 +151,234 @@ def test_delayed_install_timing_cannot_be_hidden_by_late_expiry_probe() -> None:
     assert PROBE.MAX_POST_EXPIRY_PROBE_S < PROBE.RECOVERY_APPLY_DELAY_S - PROBE.EXPIRY_PROBE_DELAY_S
 
 
-def test_exercise_keeps_held_tcp_and_udp_sockets_separate(monkeypatch) -> None:
+def test_control_request_roundtrip_and_validation() -> None:
+    assert PROBE.control_request("held", "tcp", 63333) == b"held tcp 63333\n"
+    assert PROBE.control_request("state", "tcp", 63333, "pre") == b"state tcp 63333 pre\n"
+    for op, proto, port, handle in (
+        ("open", "tcp", 63333, "default"),
+        ("open-loop", "tcp", 63335, "loop"),
+        ("state", "udp", 63333, "pre"),
+    ):
+        assert PROBE.parse_control_request(PROBE.control_request(op, proto, port, handle)) == (
+            op,
+            proto,
+            port,
+            handle,
+        )
+    for line in (b"\n", b"state tcp 63333 extra more\n", b"state icmp 63333\n", b"state tcp nope\n"):
+        with pytest.raises(RuntimeError, match="invalid control request"):
+            PROBE.parse_control_request(line)
+
+
+class FakeFd:
+    def __init__(
+        self,
+        *,
+        error=0,
+        recv_result=None,
+        recv_exc=None,
+        so_exc=None,
+        peer_exc=None,
+        timeout=0.7,
+    ):
+        self.error = error
+        self.recv_result = recv_result
+        self.recv_exc = recv_exc
+        self.so_exc = so_exc
+        self.peer_exc = peer_exc
+        self.timeout = timeout
+        self.timeout_at_recv = None
+        self.timeout_changes = []
+        self.recv_flags = None
+        self.forbidden = []
+
+    def gettimeout(self):
+        return self.timeout
+
+    def settimeout(self, value):
+        self.timeout_changes.append(value)
+        self.timeout = value
+
+    def getsockopt(self, level, option):
+        assert (level, option) == (socket.SOL_SOCKET, socket.SO_ERROR)
+        if self.so_exc is not None:
+            raise self.so_exc
+        return self.error
+
+    def getpeername(self):
+        if self.peer_exc is not None:
+            raise self.peer_exc
+        return ("198.51.100.1", 63333)
+
+    def recv(self, size, flags):
+        assert size == 1
+        self.recv_flags = flags
+        self.timeout_at_recv = self.timeout
+        if self.recv_exc is not None:
+            raise self.recv_exc
+        if self.recv_result is not None:
+            return self.recv_result
+        if self.timeout is not None and self.timeout > 0:
+            raise TimeoutError("simulated CPython select timeout")
+        raise BlockingIOError(errno.EAGAIN, "again")
+
+    def close(self):
+        self.forbidden.append("close")
+        raise AssertionError("probe must not close a held fd")
+
+    def shutdown(self, *_args):
+        self.forbidden.append("shutdown")
+        raise AssertionError("probe must not shutdown a held fd")
+
+    def send(self, *_args, **_kwargs):
+        self.forbidden.append("send")
+        raise AssertionError("fd_state must not send data")
+
+
+def test_fd_state_distinguishes_open_blocked_and_closed() -> None:
+    healthy = FakeFd(timeout=0.7)
+    assert PROBE.fd_state(healthy) == b"open\n"
+    assert healthy.recv_flags == PROBE._MSG_PEEK | PROBE._MSG_DONTWAIT
+    assert healthy.timeout_at_recv == 0.0
+    assert healthy.timeout_changes == [0.0, 0.7]
+    assert healthy.timeout == 0.7
+    assert healthy.forbidden == []
+
+    queued = FakeFd(recv_result=b"x", timeout=None)
+    assert PROBE.fd_state(queued) == b"open\n"
+    assert queued.timeout_changes == [0.0, None]
+    assert queued.timeout is None
+
+    timeout = FakeFd(recv_exc=TimeoutError("timed out"), timeout=0.7)
+    result = PROBE.fd_state(timeout)
+    assert result == b"error:recv_timeout\n"
+    assert not result.startswith(b"closed:") and result != b"open\n"
+    assert timeout.timeout == 0.7
+    assert timeout.forbidden == []
+
+    for sock, prefix in (
+        (FakeFd(error=errno.ECONNRESET), b"closed:so_error:"),
+        (FakeFd(peer_exc=OSError(errno.ENOTCONN, "not connected")), b"closed:peer:"),
+        (FakeFd(recv_result=b""), b"closed:eof"),
+        (FakeFd(recv_exc=ConnectionResetError(errno.ECONNRESET, "reset")), b"closed:recv:"),
+    ):
+        result = PROBE.fd_state(sock)
+        assert result.startswith(prefix)
+        assert sock.timeout == 0.7
+        assert sock.forbidden == []
+
+
+@pytest.mark.parametrize(
+    ("field", "code"),
+    [
+        ("error", errno.ETIMEDOUT),
+        ("error", errno.EBADF),
+        ("error", 99999),
+        ("recv", errno.ETIMEDOUT),
+        ("recv", errno.EBADF),
+        ("peer", errno.ETIMEDOUT),
+        ("peer", errno.EBADF),
+    ],
+)
+def test_fd_state_does_not_accept_timeout_ebadf_or_unknown_as_closed(field, code) -> None:
+    kwargs = {}
+    if field == "error":
+        kwargs["error"] = code
+    elif field == "recv":
+        kwargs["recv_exc"] = OSError(code, "injected recv failure")
+    else:
+        kwargs["peer_exc"] = OSError(code, "injected peer failure")
+    sock = FakeFd(timeout=0.7, **kwargs)
+    result = PROBE.fd_state(sock)
+    assert result.startswith(b"error:")
+    assert not result.startswith(b"closed:")
+    assert result != b"open\n"
+    assert sock.timeout == 0.7
+    assert sock.timeout_changes == [0.0, 0.7]
+    assert sock.forbidden == []
+
+
+@pytest.mark.parametrize(
+    "code",
+    [errno.ECONNRESET, errno.ECONNABORTED, errno.ENOTCONN, errno.EPIPE, errno.ESHUTDOWN],
+)
+def test_fd_state_accepts_explicit_disconnect_errnos(code) -> None:
+    sock = FakeFd(error=code)
+    result = PROBE.fd_state(sock)
+    assert result.startswith(b"closed:so_error:")
+    assert sock.timeout == 0.7
+    assert sock.timeout_changes == [0.0, 0.7]
+
+
+def test_fd_state_restores_timeout_when_inspection_raises() -> None:
+    sock = FakeFd(timeout=0.7, recv_exc=RuntimeError("unexpected inspection failure"))
+    with pytest.raises(RuntimeError, match="unexpected inspection failure"):
+        PROBE.fd_state(sock)
+    assert sock.timeout == 0.7
+    assert sock.timeout_changes == [0.0, 0.7]
+
+
+def test_exercise_keeps_held_sockets_separate_and_uses_handles(monkeypatch) -> None:
     pings = []
+    dials = []
 
     class FakeSocket:
         def __init__(self, key):
             self.key = key
 
     def fake_dial(host, port, proto):
-        return FakeSocket((proto, port))
+        dials.append((host, port, proto))
+        return FakeSocket((host, port, proto))
 
     monkeypatch.setattr(PROBE, "dial", fake_dial)
     monkeypatch.setattr(PROBE, "ping", lambda conn: pings.append(conn.key))
     held = {}
     assert PROBE.exercise("peer", "open", "tcp", 63333, held) == b"echo\n"
     assert PROBE.exercise("peer", "open", "udp", 63333, held) == b"echo\n"
+    assert PROBE.exercise("peer", "open-loop", "tcp", 63335, held, handle="loop") == b"echo\n"
+    assert PROBE.exercise("peer", "open", "tcp", 63333, held, handle="pre") == b"echo\n"
     assert PROBE.exercise("peer", "held", "tcp", 63333, held) == b"echo\n"
     assert PROBE.exercise("peer", "held", "udp", 63333, held) == b"echo\n"
-    assert pings == [("tcp", 63333), ("udp", 63333), ("tcp", 63333), ("udp", 63333)]
-    assert set(held) == {("tcp", 63333), ("udp", 63333)}
+    assert PROBE.exercise("peer", "held", "tcp", 63333, held, handle="pre") == b"echo\n"
+    assert PROBE.exercise("peer", "held", "tcp", 63335, held, handle="loop") == b"echo\n"
+    assert dials == [
+        ("peer", 63333, "tcp"),
+        ("peer", 63333, "udp"),
+        ("127.0.0.1", 63335, "tcp"),
+        ("peer", 63333, "tcp"),
+    ]
+    assert pings == [
+        ("peer", 63333, "tcp"),
+        ("peer", 63333, "udp"),
+        ("127.0.0.1", 63335, "tcp"),
+        ("peer", 63333, "tcp"),
+        ("peer", 63333, "tcp"),
+        ("peer", 63333, "udp"),
+        ("peer", 63333, "tcp"),
+        ("127.0.0.1", 63335, "tcp"),
+    ]
+    assert set(held) == {
+        ("tcp", 63333, "default"),
+        ("udp", 63333, "default"),
+        ("tcp", 63335, "loop"),
+        ("tcp", 63333, "pre"),
+    }
+
+
+def test_exercise_state_reports_fd_without_data_or_close(monkeypatch) -> None:
+    connection = object()
+    token = b"closed:so_error:ECONNABORTED\n"
+
+    monkeypatch.setattr(PROBE, "fd_state", lambda conn: token if conn is connection else None)
+    monkeypatch.setattr(
+        PROBE,
+        "ping",
+        lambda _conn: (_ for _ in ()).throw(AssertionError("state must not send data")),
+    )
+    monkeypatch.setattr(
+        PROBE,
+        "dial",
+        lambda *_args: (_ for _ in ()).throw(AssertionError("state must not dial")),
+    )
+    held = {("tcp", 63333, "pre"): connection}
+    assert PROBE.exercise("peer", "state", "tcp", 63333, held, handle="pre") == token

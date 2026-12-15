@@ -20,6 +20,7 @@ from . import PLAN_SCHEMA
 from .audit import AuditLogger
 from .errors import (
     CONNTRACK_DELETE_FAILED,
+    RECOVERY_TEARDOWN_FAILED,
     RECOVERY_WINDOW_TOO_SHORT,
     WFP_NATIVE_RECOVERY_UNVERIFIED,
     GuardError,
@@ -251,6 +252,14 @@ class RecoveryAdapter(Protocol):
     def finish(self, window: RecoveryWindow) -> None: ...
 
 
+class RecoverySocketCloser(Protocol):
+    """Linux TCP socket snapshot and precise post-revoke close dependency."""
+
+    def snapshot(self, window: RecoveryWindow) -> None: ...
+
+    def close_marked(self, window: RecoveryWindow, entries: list[dict[str, Any]]) -> int: ...
+
+
 class LinuxRecoveryAdapter:
     """Real nftables + conntrack adapter used by ``recover --apply`` on Linux."""
 
@@ -263,12 +272,23 @@ class LinuxRecoveryAdapter:
         runner: CommandRunner | None = None,
         nft: str | None = None,
         conntrack: str | None = None,
+        sockets: RecoverySocketCloser | None = None,
     ) -> None:
         self.policy = policy
         self.runner = runner
         self.nft = nft
         self.conntrack = conntrack
+        self.sockets = sockets
         self.phases: list[str] = []
+        self._revoked = False
+        self._final_entries: list[dict[str, Any]] | None = None
+
+    def _recovery_sockets(self) -> RecoverySocketCloser:
+        if self.sockets is None:
+            from .tcp_diag import RecoverySockets
+
+            self.sockets = RecoverySockets()
+        return self.sockets
 
     def preflight(self, window: RecoveryWindow) -> None:
         if self.nft is None:
@@ -277,19 +297,47 @@ class LinuxRecoveryAdapter:
             self.conntrack = require_conntrack()
 
     def begin(self, window: RecoveryWindow, now: datetime) -> None:
+        self._revoked = False
+        self._final_entries = None
+        self._recovery_sockets().snapshot(window)
         rules = render_recovery_ruleset(self.policy, window, now=now)
         apply_ruleset_atomic(rules, runner=self.runner, nft=self.nft)
         self.phases.append("recovery_allow_installed")
 
     def poll_connections(self, window: RecoveryWindow) -> list[dict[str, Any]]:
-        return list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
+        entries = list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
+        if self._revoked:
+            self._final_entries = [dict(entry) for entry in entries]
+        return entries
 
     def revoke(self, window: RecoveryWindow) -> None:
         rules = render_expiry_drop_ruleset(self.policy, window.mark)
         apply_ruleset_atomic(rules, runner=self.runner, nft=self.nft)
+        self._revoked = True
+        self._final_entries = None
         self.phases.append("recovery_allow_revoked_mark_drop_active")
 
     def teardown(self, window: RecoveryWindow, tracked: list[dict[str, Any]]) -> dict[str, Any]:
+        final_entries = self._final_entries
+        if final_entries is None:
+            raise GuardError(
+                RECOVERY_TEARDOWN_FAILED,
+                "final conntrack sweep after revoke is missing; refusing to close sockets from stale tuples",
+                details={"stage": "final_sweep_required"},
+            )
+        self._final_entries = None
+        try:
+            closed_sockets = self._recovery_sockets().close_marked(window, [dict(entry) for entry in final_entries])
+        except GuardError as exc:
+            details = dict(exc.details)
+            details.setdefault("stage", "tcp_socket_close")
+            raise GuardError(
+                exc.code,
+                exc.message,
+                hint=exc.hint,
+                exit_code=exc.exit_code,
+                details=details,
+            ) from exc
         delete_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
         remaining = list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
         if remaining:
@@ -307,6 +355,7 @@ class LinuxRecoveryAdapter:
             "tracked_udp": [entry for entry in tracked if entry.get("proto") == "udp"],
             "marked_deleted": True,
             "marked_remaining": 0,
+            "tcp_sockets_closed": closed_sockets,
             "udp_residual": udp_residual_note(),
             "phases": list(self.phases),
         }
@@ -417,19 +466,28 @@ class ExpirySupervisor:
         if current_fp != self.window.policy_sha256:
             self._log("recovery_policy_changed", now=now, current_policy_sha256=current_fp, **self._audit_base())
             return self.finalize(now, reason="policy_changed")
+        if now >= self.window.expires_at:
+            return self.finalize(now, reason="expired")
         try:
             entries = self.adapter.poll_connections(self.window)
             self._track(entries)
         except GuardError as exc:
-            # Polling failure is recorded; expiry still runs and teardown uses the last known set.
+            # Polling failure is recorded; expiry still runs and its final sweep is authoritative.
             self._log("recovery_poll_failed", now=now, error_code=exc.code, **self._audit_base())
-        if now >= self.window.expires_at:
-            return self.finalize(now, reason="expired")
         return {
             "event": "poll",
             "tracked_count": len(self._tracked),
             "remaining_seconds": (self.window.expires_at - now).total_seconds(),
         }
+
+    @staticmethod
+    def _error_entry(phase: str, exc: GuardError) -> dict[str, Any]:
+        entry: dict[str, Any] = {"phase": phase, "code": exc.code, "message": exc.message}
+        if exc.hint:
+            entry["hint"] = exc.hint
+        if exc.details:
+            entry["details"] = dict(exc.details)
+        return entry
 
     def finalize(self, now: datetime, *, reason: str) -> dict[str, Any]:
         now = now.astimezone(UTC)
@@ -446,7 +504,7 @@ class ExpirySupervisor:
             self.adapter.revoke(self.window)
             self._phases.append("allow_revoked")
         except GuardError as exc:
-            errors.append({"phase": "revoke", "code": exc.code, "message": exc.message})
+            errors.append(self._error_entry("revoke", exc))
             self._log("recovery_teardown_failed", now=now, reason=reason, phase="revoke", error_code=exc.code, **base)
             return self._finish_summary(now, reason, errors, teardown_result)
 
@@ -454,15 +512,23 @@ class ExpirySupervisor:
         try:
             self._track(self.adapter.poll_connections(self.window))
         except GuardError as exc:
-            errors.append({"phase": "final_sweep", "code": exc.code, "message": exc.message})
-            self._log("recovery_final_sweep_failed", now=now, error_code=exc.code, **base)
+            errors.append(self._error_entry("final_sweep", exc))
+            self._log(
+                "recovery_final_sweep_failed",
+                now=now,
+                reason=reason,
+                phase="final_sweep",
+                error_code=exc.code,
+                **base,
+            )
+            return self._finish_summary(now, reason, errors, teardown_result)
 
         # 3. Force teardown of tracked flows / delete marked conntrack entries.
         try:
             teardown_result = self.adapter.teardown(self.window, list(self._tracked.values()))
             self._phases.append("connections_torn_down")
         except GuardError as exc:
-            errors.append({"phase": "teardown", "code": exc.code, "message": exc.message})
+            errors.append(self._error_entry("teardown", exc))
             self._log("recovery_teardown_failed", now=now, reason=reason, phase="teardown", error_code=exc.code, **base)
             return self._finish_summary(now, reason, errors, teardown_result)
 
@@ -471,7 +537,7 @@ class ExpirySupervisor:
             self.adapter.finish(self.window)
             self._phases.append("baseline_restored")
         except GuardError as exc:
-            errors.append({"phase": "finish", "code": exc.code, "message": exc.message})
+            errors.append(self._error_entry("finish", exc))
             self._log("recovery_teardown_failed", now=now, reason=reason, phase="finish", error_code=exc.code, **base)
             return self._finish_summary(now, reason, errors, teardown_result)
 
@@ -561,6 +627,7 @@ def prepare_recovery_apply(
     audit: AuditLogger | None = None,
     runner: CommandRunner | None = None,
     adapter: RecoveryAdapter | None = None,
+    sockets: RecoverySocketCloser | None = None,
     policy_fingerprint: Callable[[], str] | None = None,
 ) -> RecoveryApplySession:
     """Verify, check platform backend, atomically consume nonce and install recovery.
@@ -578,7 +645,7 @@ def prepare_recovery_apply(
     verified = verify_grant(grant, policy, now=requested_now, expected_kid=expected_kid, key_status=key_status)
     window = make_recovery_window(verified)
     if policy.platform == "linux":
-        adapter = adapter or LinuxRecoveryAdapter(policy, runner=runner)
+        adapter = adapter or LinuxRecoveryAdapter(policy, runner=runner, sockets=sockets)
     else:
         adapter = adapter or UnavailableWindowsRecoveryAdapter()
     adapter.preflight(window)

@@ -29,6 +29,16 @@ SENTINEL = "ownmesh_test_sentinel"
 RECOVERY_APPLY_DELAY_S = 1.5
 EXPIRY_PROBE_DELAY_S = 0.25
 MAX_POST_EXPIRY_PROBE_S = 0.75
+_MSG_PEEK = getattr(socket, "MSG_PEEK", 0x2)
+_MSG_DONTWAIT = getattr(socket, "MSG_DONTWAIT", 0x40)
+_FD_CLOSED_ERRNOS = frozenset({
+    errno.ECONNRESET,
+    errno.ECONNABORTED,
+    errno.EPIPE,
+    errno.ENOTCONN,
+    errno.ESHUTDOWN,
+})
+_FD_OPEN_ERRNOS = frozenset({errno.EAGAIN, errno.EWOULDBLOCK, errno.EINTR})
 
 
 def require(condition, message):
@@ -89,9 +99,92 @@ def ping(conn):
     require(conn.recv(16, socket.MSG_WAITALL) == payload, "invalid echo")
 
 
+def _errno_name(code):
+    return errno.errorcode.get(code, str(code))
+
+
+def _fd_error(where, code):
+    return f"error:{where}:{_errno_name(code)}\n".encode()
+
+
+def _fd_closed_or_error(where, code):
+    if code in _FD_CLOSED_ERRNOS:
+        return f"closed:{where}:{_errno_name(code)}\n".encode()
+    return _fd_error(where, code)
+
+
+def _fd_state_nowait(conn):
+    try:
+        error = conn.getsockopt(socket.SOL_SOCKET, socket.SO_ERROR)
+    except TimeoutError:
+        return b"error:so_error_timeout\n"
+    except OSError as exc:
+        return _fd_closed_or_error("so_error", exc.errno)
+    if error:
+        return _fd_closed_or_error("so_error", error)
+    try:
+        conn.getpeername()
+    except TimeoutError:
+        return b"error:peer_timeout\n"
+    except OSError as exc:
+        return _fd_closed_or_error("peer", exc.errno)
+    try:
+        data = conn.recv(1, _MSG_PEEK | _MSG_DONTWAIT)
+    except (BlockingIOError, InterruptedError):
+        return b"open\n"
+    except TimeoutError:
+        return b"error:recv_timeout\n"
+    except OSError as exc:
+        if exc.errno in _FD_OPEN_ERRNOS:
+            return b"open\n"
+        return _fd_closed_or_error("recv", exc.errno)
+    if data == b"":
+        return b"closed:eof\n"
+    return b"open\n"
+
+
+def fd_state(conn):
+    """Classify a held fd without waiting, sending data, or closing it.
+
+    A positive socket timeout makes CPython's wrapper select before issuing recv
+    even with MSG_DONTWAIT, so run the inspection with a temporary zero timeout
+    and always restore the caller's timeout.
+    """
+
+    try:
+        original_timeout = conn.gettimeout()
+    except (OSError, ValueError) as exc:
+        return _fd_error("timeout_get", getattr(exc, "errno", None))
+    result = b"error:fd_state_incomplete\n"
+    try:
+        conn.settimeout(0.0)
+        result = _fd_state_nowait(conn)
+    except (OSError, ValueError) as exc:
+        result = _fd_error("timeout_set", getattr(exc, "errno", None))
+    finally:
+        try:
+            conn.settimeout(original_timeout)
+        except (OSError, ValueError) as exc:
+            result = _fd_error("timeout_restore", getattr(exc, "errno", None))
+    return result
+
+
+def control_request(op, proto, port, handle="default"):
+    suffix = "" if handle == "default" else f" {handle}"
+    return f"{op} {proto} {port}{suffix}\n".encode()
+
+
+def parse_control_request(line):
+    parts = line.decode().split()
+    require(len(parts) in (3, 4), "invalid control request")
+    op, proto, port, *rest = parts
+    require(proto in ("tcp", "udp") and port.isdigit(), "invalid control request")
+    return op, proto, int(port), rest[0] if rest else "default"
+
+
 def echo_tcp(conn, remote, callback):
     with conn:
-        conn.settimeout(30)
+        conn.settimeout(60)
         try:
             while data := conn.recv(64):
                 if callback:
@@ -121,13 +214,18 @@ def listen(port, proto):
     threading.Thread(target=serve, daemon=True).start()
 
 
-def exercise(peer, op, proto, port, held):
+def exercise(peer, op, proto, port, held, handle="default"):
+    key = (proto, port, handle)
+    if op == "state":
+        require(key in held, f"missing held socket {key!r}")
+        return fd_state(held[key])
     try:
         if op == "held":
-            ping(held[(proto, port)])
-        elif op == "open":
-            held[(proto, port)] = dial(peer, port, proto)
-            ping(held[(proto, port)])
+            ping(held[key])
+        elif op in ("open", "open-loop"):
+            host = "127.0.0.1" if op == "open-loop" else peer
+            held[key] = dial(host, port, proto)
+            ping(held[key])
         else:
             with dial("127.0.0.1" if op == "loop" else peer, port, proto) as conn:
                 ping(conn)
@@ -183,8 +281,8 @@ def client(peer):
                 time.sleep(0.05)
         with control.makefile("rwb", buffering=0) as channel:
             while line := channel.readline(64):
-                op, proto, port = line.decode().split()
-                channel.write(exercise(peer, op, proto, int(port), held))
+                op, proto, port, handle = parse_control_request(line)
+                channel.write(exercise(peer, op, proto, port, held, handle))
 
 
 def channels(stack):
@@ -201,13 +299,26 @@ def channels(stack):
         require(uid in (GUARDED, SECOND, OTHER) and uid not in actors, "unexpected client credentials")
         actors[uid] = stack.enter_context(conn.makefile("rwb", buffering=0))
 
-    def expect(uid, port, allowed, proto="tcp", op="new"):
-        request = f"{op} {proto} {port}\n"
-        actors[uid].write(request.encode())
-        result = actors[uid].readline(24)
+    def expect(uid, port, allowed, proto="tcp", op="new", handle="default"):
+        actors[uid].write(control_request(op, proto, port, handle))
+        result = actors[uid].readline(64)
         require(result == (b"echo\n" if allowed else b"drop\n"),
-                f"unexpected result uid={uid} {op} {proto}/{port} expected={'echo' if allowed else 'drop'}")
+                f"unexpected result uid={uid} {op} {proto}/{port} handle={handle} "
+                f"expected={'echo' if allowed else 'drop'}")
 
+    def expect_state(uid, port, expected, proto="tcp", handle="default"):
+        actors[uid].write(control_request("state", proto, port, handle))
+        result = actors[uid].readline(64)
+        if expected == "open":
+            ok = result == b"open\n"
+        elif expected == "closed":
+            ok = result.startswith(b"closed:")
+        else:
+            raise RuntimeError(f"invalid expected fd state {expected!r}")
+        require(ok, f"unexpected fd state uid={uid} {proto}/{port} handle={handle} "
+                    f"expected={expected} got={result!r}")
+
+    expect.state = expect_state
     return expect
 
 
@@ -298,6 +409,7 @@ def recovery_checks(policy, key, expect):
     for proto in ("tcp", "udp"):
         expect(GUARDED, RESCUE, False, proto)
         expect(OTHER, RESCUE, True, proto)
+    expect.state(GUARDED, RESCUE, "open", handle="pre")
     with tempfile.TemporaryDirectory(dir="/tmp") as scratch:
         store = RecoveryStateStore(Path(scratch) / "state.json")
         grant = test_grant(policy, key, 8)
@@ -318,8 +430,12 @@ def recovery_checks(policy, key, expect):
         require(datetime.now(UTC) < session.window.expires_at, "grant expired before window probes")
         expect(GUARDED, RESCUE, True, op="open")
         expect(GUARDED, RESCUE, True, proto="udp", op="open")
+        expect(GUARDED, INBOUND, True, op="open-loop", handle="loop")
+        expect(OTHER, RESCUE, True, op="open")
         expect(GUARDED, RESCUE, True, op="held")
         expect(GUARDED, RESCUE, True, proto="udp", op="held")
+        expect(GUARDED, INBOUND, True, op="held", handle="loop")
+        expect(OTHER, RESCUE, True, op="held")
         expect(GUARDED, RESCUE, True)
         expect(GUARDED, RESCUE, True, proto="udp")
         expect(SECOND, RESCUE, False)
@@ -346,23 +462,37 @@ def recovery_checks(policy, key, expect):
         print(f"PASS expiry probe at +{post_expiry:.2f}s with recovery set still installed")
         expect(GUARDED, RESCUE, False, op="held")
         expect(GUARDED, RESCUE, False, proto="udp", op="held")
+        expect(GUARDED, INBOUND, True, op="held", handle="loop")
+        expect(OTHER, RESCUE, True, op="held")
+        expect.state(GUARDED, RESCUE, "open", handle="pre")
         expect(GUARDED, RESCUE, False)
         expect(GUARDED, RESCUE, False, proto="udp")
         expect(SECOND, RESCUE, False)
         expect(OTHER, RESCUE, True)
         require(any("set" in obj for obj in objects(GUARD)), "supervisor ran before timeout check")
         print("PASS kernel-only timeout blocks held TCP/UDP and new TCP/UDP")
+        expect.state(GUARDED, RESCUE, "open")
         summary = session.supervisor.tick(datetime.now(UTC))
         require(summary["ok"] and summary["reason"] == "expired", "recovery supervisor teardown failed")
+        expect.state(GUARDED, RESCUE, "closed")
+        print("PASS supervisor closed held TCP client fd")
+        # Blocked attempts and TCP retransmissions can leave unmarked conntrack
+        # rows; only the recovery window mark proves supervisor cleanup.
         require(not list_marked_connections(session.window.mark, runner=runner),
                 "marked conntrack entries remain")
         require(not any("set" in o for o in objects(GUARD)), "baseline missing after expiry")
+        expect.state(GUARDED, RESCUE, "open", handle="pre")
+        expect.state(GUARDED, INBOUND, "open", handle="loop")
+        expect(GUARDED, INBOUND, True, op="held", handle="loop")
+        expect.state(OTHER, RESCUE, "open")
+        expect(OTHER, RESCUE, True, op="held")
         expect(GUARDED, RESCUE, False)
         expect(GUARDED, RESCUE, False, proto="udp")
         expect(OTHER, RESCUE, True)
         expect(OTHER, RESCUE, True, proto="udp")
         elapsed = (datetime.now(UTC) - session.window.expires_at).total_seconds()
-        print(f"PASS supervisor restored baseline, zero marked TCP/UDP entries at +{elapsed:.2f}s")
+        print(f"PASS supervisor restored baseline, preserved unrelated/pre-existing TCP, "
+              f"zero marked entries at +{elapsed:.2f}s")
 
 
 def run(peer, iface, expect):
@@ -376,6 +506,9 @@ def run(peer, iface, expect):
     expect(OTHER, DIRECT, True)
     existing = nft("list", "tables")
     require(all(f"table inet {t}" not in existing for t in (SENTINEL, GUARD)), "fixture table already exists")
+    # Establish a pre-window GUARDED -> rescue TCP while no guard table exists.
+    # The supervisor must not mistake it for a recovery-window connection.
+    expect(GUARDED, RESCUE, True, op="open", handle="pre")
     nft(batch=f"create table inet {SENTINEL}\n")
     sentinel = handles(SENTINEL)
     require(len(sentinel) == 1, "sentinel table was not created")

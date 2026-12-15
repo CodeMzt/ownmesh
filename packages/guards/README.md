@@ -6,15 +6,20 @@ routes or DNS, and are **not a defense against a local administrator or kernel c
 This package implements the core planners, signed recovery grant verification, expiry supervisor,
 Linux nftables rendering/apply runner, Windows WFP plan generation, CLI, and unit tests.
 
-> **Verification status is deliberately split:** isolated Linux Docker kernel runs now pass for
-> basic block/allow enforcement, atomic rollback, recovery-window TCP/UDP, kernel-timeout data
-> blocking at expiry, and supervisor conntrack cleanup on two Ubuntu kernels
-> (`6.8.0-149-generic` with nftables `1.0.6`, `6.8.0-155-generic` with nftables `1.0.9`). Those
-> runs used a separate local offline dependency image, **not** the new `scripts/Dockerfile.nft`
-> build recipe. The result proves data-plane blocking and conntrack cleanup, **not** forced closure
-> of an application TCP socket. Windows WFP kernel tests and real-host/systemd checks are not run;
-> everything not verified is marked below. Unit tests and generated plans are not M5 kernel
-> evidence.
+> **Verification status is deliberately split:** isolated Linux Docker kernel runs pass for basic
+> block/allow enforcement, atomic rollback, recovery-window TCP/UDP, kernel-timeout data blocking
+> at expiry, and supervisor conntrack cleanup on Linux `6.8.0-149-generic` / nftables `1.0.6`
+> and Linux `6.8.0-155-generic` / nftables `1.0.9` (local offline dependency image), and in
+> GitHub-hosted CI commit `9bbb381` on Linux `7.0.0-1020-azure` / nftables `1.0.6` using the new
+> `scripts/Dockerfile.nft` build
+> ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)). That
+> three-environment baseline proves data-plane blocking and conntrack cleanup, **not** forced
+> closure of application TCP sockets. With the latest supervisor's exact `SOCK_DESTROY` close,
+> the isolated probe passed on the two Linux 6.8 environments; old `9bbb381` with the new probe
+> is the negative control (blocked at +0.25 s, but the held fd was still open after the
+> supervisor). The latest close is not yet claimed on the third environment/CI. Real-host IPv6,
+> reboot persistence, and Windows WFP kernel tests are not verified; everything not verified is
+> marked below. Unit tests and generated plans are not M5 kernel evidence.
 
 ---
 
@@ -41,7 +46,7 @@ packages/guards/
 │   └── schemas/guard-policy.schema.json  # byte-identical copy of contracts/config/guard-policy.schema.json
 ├── scripts/
 │   ├── verify_wfp_persistence.ps1   # read-only WFP persistence checklist script (NOT EXECUTED here)
-│   ├── Dockerfile.nft               # test-only isolated Linux kernel-fixture build recipe (not yet built here)
+│   ├── Dockerfile.nft               # test-only isolated Linux kernel-fixture build recipe (built and passed in CI)
 │   ├── nft_probe.py                 # private peer/probe/client traffic fixture run inside the isolated containers
 │   └── verify_nft_namespace.sh      # host-side launcher for the isolated Docker nftables kernel tests
 ├── packaging/systemd/ownmesh-guard.service  # optional Linux boot persistence unit (not enabled by default)
@@ -85,13 +90,16 @@ bash scripts/verify_nft_namespace.sh ownmesh-guards-nft:test
 `Dockerfile.nft` uses `.dockerignore` to bound the build context, installs bookworm's default
 `conntrack` and `nftables` packages, and installs the package requirements from
 `requirements.txt`. It does not use a Debian snapshot service, does not hard-code an unverified
-base-image digest, and is a test fixture rather than a release lock. **The new Dockerfile build
-recipe has not itself been built or kernel-tested in this round:** the Linux kernel evidence
-below was collected with a separate local offline dependency image containing the same `src/`,
-`scripts/nft_probe.py`, nftables and conntrack. CI builds and runs this recipe on GitHub-hosted
-`ubuntu-24.04` only after the unit tests on `push` to `main` or `workflow_dispatch`; pull
-requests run unit tests only. Both kernel steps have bounded timeouts and no
-failure-swallowing flags.
+base-image digest, and is a test fixture rather than a release lock. **It has now been built and
+kernel-tested in GitHub-hosted CI:** commit `9bbb381`
+([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)) built
+`scripts/Dockerfile.nft` and passed the full isolated kernel fixture on Linux
+`7.0.0-1020-azure` / nftables `1.0.6` (first recovery `nft -f` delay 1.50 s; expiry +0.25 s
+data blocking before the supervisor; +3.13 s conntrack cleanup and baseline restore). The two
+Linux 6.8 environments above were also re-tested with no leftover containers or networks. CI
+builds and runs this recipe on GitHub-hosted `ubuntu-24.04` only after the unit tests on `push`
+to `main` or `workflow_dispatch`; pull requests run unit tests only. Both kernel steps have
+bounded timeouts and no failure-swallowing flags.
 
 The launcher creates a unique internal bridge network and two disposable containers with
 `--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited `/tmp` tmpfs, a PID limit,
@@ -104,11 +112,15 @@ fields as empty via map-index inspect templates, and removes the captured contai
 IDs on exit, signals or failures while preserving the failing status. It never passes privileged
 mode, host networking or bind mounts.
 
-Current verified kernel scope on the two environments above: blocked direct TCP/UDP, allowed
-loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny,
-atomic rollback preserving an unrelated sentinel table, recovery-window TCP/UDP, kernel-timeout
-data blocking, supervisor conntrack cleanup and baseline restoration. It proves data-plane
-blocking and conntrack cleanup, **not** forced closure of an application TCP socket.
+Current verified kernel scope on the two Linux 6.8 environments above with the latest supervisor:
+blocked direct TCP/UDP, allowed loopback/configured interface, UID isolation, reply/inbound
+behavior, rescue default-deny, atomic rollback preserving an unrelated sentinel table,
+recovery-window TCP/UDP, kernel-timeout data blocking, pre-supervisor held fd still open,
+supervisor exact TCP socket close (`SOCK_DESTROY`) with explicit client fd disconnect, unmarked
+conntrack cleanup and baseline restoration; unrelated UID same-rescue TCP, same-UID loopback TCP
+and same-UID same-rescue pre-existing TCP remain usable/open. The original three-environment
+baseline (including `9bbb381`) proves data-plane blocking and conntrack cleanup only; the latest
+exact close is not yet claimed on the third environment/CI.
 
 ## 3. Security model and non-goals
 
@@ -212,30 +224,67 @@ counter drop                           # guarded subjects: default drop (rescue 
 * **Recovery window:** adds `set recovery_allow { type ipv4_addr|ipv6_addr . inet_service; flags
   timeout; timeout <remaining floor>s; elements = { <rescue ip> . <port> } }` and two allow rules
   (`tcp` and `udp`) scoped to the granted subject with `ct mark set 0x4f...... accept`. The kernel
-  set timeout is a fail-closed backstop if the supervisor dies before expiry.
+  set timeout is a fail-closed data-plane backstop if the supervisor dies before expiry.
+* **Kernel timeout vs supervisor close:** when the kernel set timeout expires (including while the
+  supervisor is delayed or dead), marked and new traffic is blocked, but the kernel timeout alone
+  does not close an application TCP socket. Forced TCP socket closure is performed later by the
+  user-space supervisor teardown below.
 * **Expiry teardown phases (supervisor):**
   1. atomically install a ruleset with the recovery allow removed and
      `ct mark <mark> drop` placed after the UID gate but **before** loopback/interface/reply
      accepts (blocks already-established marked flows even via allowed paths);
-  2. final conntrack sweep, then `conntrack -D -m <mark>`; verify no marked entries remain (retry
-     once). If deletion fails, the mark-drop guard is **kept active**, the active-window marker is
-     not cleared, and the supervisor reports failure;
-  3. restore the baseline ruleset, clear the active marker, and audit.
-  UDP residual is bounded by conntrack timeouts if marked entries cannot be deleted immediately; no
-  instant UDP close is claimed.
+  2. final conntrack sweep after revoke; teardown refuses to proceed without that final marked
+     set. Before installing the allow, `snapshot()` records existing same-UID TCP sockets to the
+     rescue endpoint by kernel cookie and excludes them from teardown. `close_marked()` matches
+     only active TCP sockets in the same namespace with the exact granted UID, rescue IP:port,
+     full 4-tuple from the final marked conntrack entries, and exact kernel `inet_diag_sockid`
+     cookie (wildcard/unknown cookies and conflicting nonzero `SO_MARK` fail closed). Each matched
+     socket is destroyed via Linux `NETLINK_SOCK_DIAG` `SOCK_DESTROY` using its exact kernel
+     sockid, then a fresh dump verifies the target cookie identities are gone. This requires
+     Linux `NETLINK_SOCK_DIAG` / `SOCK_DESTROY` support and `CAP_NET_ADMIN` on the supervisor
+     (the isolated probe runs with only `NET_ADMIN`); it does not depend on `ss` or iproute2;
+  3. `conntrack -D -m <mark>` and verification that no marked entries remain (retry once);
+  4. restore the baseline ruleset, clear the active marker, and audit.
+  If the pre-install snapshot or allow installation fails, recovery aborts before an allow is
+  installed (the single-use nonce stays consumed and the active marker is cleared). During expiry
+  teardown, if the final sweep/diagnostic invocation/`SOCK_DESTROY`/post-destroy verification or
+  marked conntrack deletion fails, or a target socket remains, the mark-drop ruleset is **kept
+  active**, baseline is not restored, the active-window marker is not cleared, and the supervisor
+  reports the failure (including `stage=tcp_socket_close` when applicable) in its result/audit.
+  UDP is not socket-destroyed; its residual is bounded by conntrack timeouts if marked entries
+  cannot be deleted immediately, and no instant UDP close is claimed. The precise close only
+  targets recovery-window sockets; unrelated UID TCP to the same rescue endpoint, same-UID
+  loopback TCP, and same-UID same-rescue TCP established before the window stay open. Same-UID
+  connections opened during the window to the exact rescue endpoint are in whole-UID grant scope.
+  Real-host IPv6 close, reboot persistence, and Windows WFP kernel closure remain unverified.
 * Runtime rules are **not persistent across reboot** unless the operator installs and enables
   `packaging/systemd/ownmesh-guard.service` (not enabled by default; reload is idempotent).
-* **Kernel verification scope:** real-kernel fixture runs (using a separate local offline
-  dependency image containing `scripts/nft_probe.py`) passed on Ubuntu kernels
-  `6.8.0-149-generic` / nftables `1.0.6` and `6.8.0-155-generic` / nftables `1.0.9`.
-  The first recovery `nft -f` load had a 1.50 s delay; the probe started at the original
+* **Kernel verification scope:** the original three-environment baseline evidence remains:
+  real-kernel fixture runs (using a separate local offline dependency image containing
+  `scripts/nft_probe.py`) passed on Ubuntu kernels
+  `6.8.0-149-generic` / nftables `1.0.6` and `6.8.0-155-generic` / nftables `1.0.9` (re-tested
+  with no leftover containers or networks), and on GitHub-hosted CI commit `9bbb381`
+  ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651))
+  using `scripts/Dockerfile.nft` on Linux `7.0.0-1020-azure` / nftables `1.0.6`.
+  In that baseline the first recovery `nft -f` load had a 1.50 s delay; the probe started at the original
   signed expiry +0.25 s, before the supervisor ran, and established and new TCP/UDP flows
   could no longer carry data. The supervisor then ran to +3.13 s, cleared the marked
   conntrack entries, restored the baseline, and left the unrelated sentinel table unchanged.
-  This proves
-  data-plane blocking and conntrack cleanup, **not** forced closure of an application TCP
-  socket; no such socket-close claim is made. The new `scripts/Dockerfile.nft` build recipe
-  itself is not yet kernel-tested.
+  That baseline proves data-plane blocking and conntrack cleanup, **not** forced closure of an
+  application TCP socket.
+  With the latest supervisor socket-close path and updated probe, the two Linux 6.8 environments
+  passed with an isolated probe container carrying only `NET_ADMIN`: 1.50 s delayed first recovery
+  install; at +0.25 s kernel-timeout data blocking; the target held TCP fd was still `open`
+  immediately before `supervisor.tick`; after supervisor teardown the target TCP client fd was
+  explicitly disconnected (`closed`), marked conntrack entries were zero and baseline was
+  restored, with supervisor observation at +3.17 s (`6.8.0-149-generic` / nftables `1.0.6`) and
+  +3.15 s (`6.8.0-155-generic` / nftables `1.0.9`). OTHER UID TCP to the same rescue endpoint and
+  same-UID loopback TCP stayed usable; same-UID same-rescue TCP established before baseline kept
+  its fd open; test networks were released. The old `9bbb381` implementation with the new probe
+  is the negative control: traffic was already blocked at +0.25 s, but after the supervisor the
+  held fd was still open, so the probe failed as expected. The latest close has not yet been
+  verified on the third environment/CI; real-host IPv6, reboot persistence and Windows remain
+  unverified.
 
 ## 7. Windows WFP design (plan data; native backend not shipped unverified)
 
@@ -331,18 +380,19 @@ python -m ownmesh_guards cleanup policy.json --apply
 
 | Check | Status in this environment | Evidence / required runner |
 |---|---|---|
-| Unit tests (`pytest`) | Run `pytest -q` for current result | `packages/guards/tests/` (policy/schema/canonical/fingerprint, nft rendering & structural lint, grant verify negative matrix, nonce locking/replay/concurrency across processes, supervisor expiry order/teardown, Windows plan structure, CLI dry-run/sign/status/apply gating, planner/privilege helpers, nft fixture checks) |
-| Ruff lint | Run `ruff check src tests` for current result | |
+| Unit tests (`pytest`) | **PASS** — 291 tests | `packages/guards/tests/` (policy/schema/canonical/fingerprint, nft rendering & structural lint, grant verify negative matrix, nonce locking/replay/concurrency across processes, supervisor expiry order/teardown, TCP diagnostic socket close, Windows plan structure, CLI dry-run/sign/status/apply gating, planner/privilege helpers, nft fixture checks) |
+| Ruff lint | **PASS** | `ruff check src tests` |
 | Real `nft --check` / ruleset load | **PASS** in isolated Linux fixture | Real nftables `1.0.6` and `1.0.9` loaded baseline, rollback and recovery rulesets in the isolated probe; `ct direction reply`, timeout sets and `ct mark` expressions executed against a real kernel. |
-| Linux namespace kernel tests — basic enforcement and rollback | **PASS** on two isolated Ubuntu kernels | `6.8.0-149-generic` / nft `1.0.6` and `6.8.0-155-generic` / nft `1.0.9` using a local offline dependency image: blocked direct TCP/UDP, allowed loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny, atomic rollback preserving unrelated sentinel table. |
-| Linux namespace kernel tests — recovery expiry and cleanup | **PASS** for data blocking and conntrack cleanup on the same two kernels | Recovery `nft -f` delayed 1.50 s; at signed expiry +0.25 s with supervisor not yet run, established and new TCP/UDP flows could not carry data; supervisor at +3.13 s cleared marked conntrack entries, restored baseline, preserved unrelated table. Proves data-plane blocking and conntrack cleanup, **not** forced closure of an application TCP socket. |
-| New `scripts/Dockerfile.nft` build recipe | **NOT EXECUTED** in this round | Provided as the test-only CI fixture recipe; the kernel evidence above used a separate local offline dependency image. CI is configured to build/run it in GitHub-hosted `python-guards` (only push to `main` or `workflow_dispatch`). |
+| Linux namespace kernel tests — basic enforcement and rollback | **PASS** on three isolated Linux environments | `6.8.0-149-generic` / nft `1.0.6`, `6.8.0-155-generic` / nft `1.0.9` (local offline dependency image), and GitHub-hosted CI commit `9bbb381` on Linux `7.0.0-1020-azure` / nft `1.0.6` using `scripts/Dockerfile.nft`: blocked direct TCP/UDP, allowed loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny, atomic rollback preserving unrelated sentinel table. |
+| Linux namespace kernel tests — recovery expiry and cleanup (baseline) | **PASS** for data blocking and conntrack cleanup on all three environments | Original three-environment evidence: recovery `nft -f` delayed 1.50 s; at signed expiry +0.25 s with supervisor not yet run, established and new TCP/UDP flows could not carry data; supervisor at +3.13 s cleared marked conntrack entries, restored baseline, preserved unrelated table. The two Linux 6.8 re-tests left no containers or networks. Proves data-plane blocking and conntrack cleanup, **not** forced closure of an application TCP socket. |
+| Linux namespace kernel tests — precise supervisor TCP socket close (latest) | **PASS** on two Linux 6.8 environments; third environment/CI pending | Isolated probe with `NET_ADMIN`: 1.50 s delayed recovery install; +0.25 s kernel-timeout blocked; held target fd `open` immediately before supervisor tick; after supervisor target TCP client fd explicitly `closed` (`SOCK_DESTROY`), marked conntrack zero and baseline restored at +3.17 s (`6.8.0-149-generic` / nft `1.0.6`) and +3.15 s (`6.8.0-155-generic` / nft `1.0.9`); OTHER UID same-rescue TCP and same-UID loopback TCP usable; same-UID same-rescue pre-existing TCP fd open; test networks released. Negative control: old `9bbb381` + new probe blocked at +0.25 s but held fd still open after supervisor. Not yet verified on third environment/CI, real-host IPv6, reboot persistence, or Windows. |
+| `scripts/Dockerfile.nft` build and fixture run | **PASS** in GitHub-hosted CI | Commit `9bbb381` built this Dockerfile and passed the full isolated kernel fixture on Linux `7.0.0-1020-azure` / nftables `1.0.6`; 1.50 s / +0.25 s / +3.13 s timings and baseline restoration; [CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651). |
 | Windows WFP kernel tests (transactional persistent apply/rollback, survives installer exit/service stop/reboot, blocked without interface, rescue denied by default, dynamic recovery teardown on handle close/process exit, TCP kept past expiry closed, UDP residual, removal leaves other providers) | **BLOCKED** — not executed; native backend not shipped | Privileged self-hosted Windows runner; use plan JSON + `scripts/verify_wfp_persistence.ps1` (not executed here). |
 | Windows admin/privilege denial path | Unit-tested via injected admin flag | Real WFP API was never called; no host firewall was modified. |
 | systemd unit reload/boot persistence | **BLOCKED** — file provided, not executed | Validate on target Linux distribution. |
 | Production offline key generation/custody | Not performed (by design) | Tests use ephemeral keys; `keygen` exists for the administrator's offline machine. |
 
-Commands to collect missing evidence on proper runners:
+Commands to reproduce evidence / collect remaining evidence:
 
 * **Linux (disposable Docker host):** build `scripts/Dockerfile.nft` with `packages/guards` as
   context and run `bash scripts/verify_nft_namespace.sh <local-image>` as shown in §2; record
@@ -355,15 +405,20 @@ Commands to collect missing evidence on proper runners:
   supervisor stop, and reboot; run the fixture connectivity matrix and recovery expiry test;
   record results in the M5 acceptance ledger.
 
-Linux kernel evidence currently covers basic block/allow, atomic rollback, recovery-window
-TCP/UDP, kernel-timeout data blocking at expiry, conntrack cleanup and baseline restoration on
-two Ubuntu kernels; it does not demonstrate forced closure of application TCP sockets. Windows
-WFP kernel evidence remains **BLOCKED** / native backend not shipped. Unit tests never use a fake
-`nft`/`conntrack` binary or a fake WFP to claim success; command runners are injected only to
-test our command order, failure handling, and expiry logic.
+Linux kernel evidence covers basic block/allow, atomic rollback, recovery-window TCP/UDP,
+kernel-timeout data blocking at expiry, conntrack cleanup and baseline restoration on the two
+Linux 6.8 environments and in GitHub-hosted CI commit `9bbb381` (Linux `7.0.0-1020-azure` /
+nftables `1.0.6`, built with `scripts/Dockerfile.nft`); that three-environment baseline proves
+data-plane blocking and conntrack cleanup, not forced closure of application TCP sockets. The
+latest supervisor's precise TCP socket close passed on the two Linux 6.8 isolated environments
+(old `9bbb381` is the negative control), but is not yet claimed on the third environment/CI;
+real-host IPv6, reboot persistence, and Windows WFP kernel evidence remain unverified/BLOCKED.
+Unit tests never use a fake `nft`/`conntrack` binary or a fake WFP to claim success; command
+runners are injected only to test our command order, failure handling, and expiry logic.
 
 Environment observed while running the unit tests (for honesty about "no privileges"): Windows
 host, `ownmesh_guards.privileges.is_admin() == False`, and neither `nft` nor `conntrack` is
 present on `PATH`; the Linux kernel evidence above came from separate isolated Docker runs on
-Linux hosts, not from this Windows workspace, and the new `scripts/Dockerfile.nft` was not built
-here. The Windows WFP native backend is not shipped in this build regardless of elevation.
+Linux hosts and GitHub-hosted CI, not from this Windows workspace; `scripts/Dockerfile.nft` has
+now been built and kernel-tested in that CI run. The Windows WFP native backend is not shipped
+in this build regardless of elevation.
