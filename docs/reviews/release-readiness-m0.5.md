@@ -1,33 +1,25 @@
-# OwnMesh release-readiness snapshot — M0 / M0.5 (2026-12-14)
+# OwnMesh release readiness · M0.5
 
-This record collects the **real local test results**, the repository-hygiene outcome, and the
-items that remain **BLOCKED on environments or missing evidence** at the end of the M0/M0.5
-implementation pass. It is a dated snapshot, not a substitute for the M0.5 integration gate,
-and it does not claim that OwnMesh is production-ready. Component READMEs remain authoritative
-for each component's behaviour and limits.
+## 1. Verdict on 2026-12-15 UTC
 
-Environment for the local runs below: Windows host with Python 3.12.10 (per-component
-`.venv` directories), Go 1.24.5, Rust/cargo 1.100.1 (GNU toolchain), Node.js v24.22.3
-(package engines require Node >= 22), Git. A separate real Linux/Docker/Headscale run was
-performed earlier by the Linux integration workstream and is recorded in
-[linux-integration-report.md](linux-integration-report.md); the follow-up Linux
-re-verification is recorded in
-[linux-integration-report-2.md](linux-integration-report-2.md) (control-plane `serve --listener
-all`, host-agent 172 passing, egress 158 passing, meshctl fixes, control-plane/egress image
-builds). [Linux integration report 3](linux-integration-report-3.md) supersedes the
-earlier runtime conclusions. Sections 2, 3, 5 and 6 below preserve the original QA snapshot.
+**Engineering preview. The release gate remains open.** A passing integration
+test applies only to the environment and revision described in the linked report.
 
-## 1. Verdict
-
-| Layer | Status | Basis |
+| Area | Current evidence | Outstanding |
 |---|---|---|
-| Design baseline (design 00–15, ADRs, brand, zh-CN mirrors) | **Complete; conditionally frozen** | Four independent GPT-6-Astra xhigh review rounds; Round 4 verdict **APPROVE WITH REQUIRED CHANGES** (0 Blocker / 1 Major / 0 Minor). The only Major, **G4-01** (`egress-proxy` control-socket directory ownership), is fixed in the design, ADR-0004, the config contracts (`x-ownmesh-fixed-identities` verified by `check_contracts.py`) and the review/decision records (`gpt-6-astra-xhigh-round-4.md`, `gpt-3-decisions.md` context, `docs/README.md`). |
-| M0 foundation (contracts, vectors, checks, governance, CI definitions) | **Implemented and validated locally** | `check_contracts.py`: 5,922 checks OK; `build_vectors.py --check`: 8 files up to date; `check_repo.py`: OK; CI workflows parse and satisfy the policy checks. |
-| M0.5 reference implementations (control plane, `meshctl`, guards, host agent, egress agent, remote-go, desktop core + Tauri shell + noVNC, web, Android, HarmonyOS, deploy skeleton) | **Implemented with component tests and documented gaps** | Section 3 matrix; Android/HarmonyOS artifacts are unsigned local builds only. |
-| M0.5 integration gate | **NOT PASSED — BLOCKED** | An isolated Compose run passed with real Headscale, two clients, Caddy, egress registration, verified metrics TLS and restore quarantine. Production networking, real HY2/GOST traffic, desktop/mobile E2E, kernel guards and soak remain open. |
-| Release artifacts | **None exist** | `security/release-keys.json` has `keys: []`; no release manifest/SBOM/provenance/signature; no signed installer, APK or HAP. |
+| Design | Bilingual 00–15 and 11 ADRs. Four review rounds and the G4-01 socket-ownership correction support a conditional freeze. | Revisit material implementation deviations with the same review discipline. |
+| Server and egress | [Linux report 4](linux-integration-report-4.md) covers Caddy, two real Headscale clients, real TUNs, authenticated HY2 and SOCKS, UDP relay, metrics TLS, traffic history and SSE. Negative tests cover actual nftables and the verifier. | Host startup, split topology, public DNS and ACME, live rotation, long-duration and IPv6 data tests. |
+| Disaster recovery | [A separate restored network](restore-drill.md) completed signature verification, decryption, restart under quarantine, blocked recovery, resume and independent node deletion. | Quiescent offline backups, split recovery, external medium and full D-12 and D-38 acceptance. |
+| Apps | [Client record](client-integration.md) separates native linking and packaging, Android system TUN exercise, real SSH and SFTP, browser pixels and the Web API wire checks. | Installed system workflows, OS vaults, mobile network and power tests, HarmonyOS runtime, endpoint WFP/kernel and full interoperability. |
+| Release | The source contains test fixtures, packaging checks and unsigned engineering builds. | Resolve production image locks, complete license/source inventory, generate release SBOM and provenance, enroll offline keys, sign and verify installers and updates. |
 
-The Linux test uses a disposable namespace. It does not certify production, mobile VPN or release artifacts.
+[Original Linux investigation](linux-integration-report.md) ·
+[Second run](linux-integration-report-2.md) ·
+[Headscale and Caddy integration](linux-integration-report-3.md)
+
+Sections 2, 3, 5 and 6 preserve the 2026-12-14 evidence, including earlier
+failures and claims about the tooling available then. Use the table above
+and sections 4 and 7 for current scope.
 
 ## 2. Repository hygiene, candidate set, and checks
 
@@ -196,52 +188,26 @@ compose render/Dockerfile dropped `--adapter json` and updated `cap_add`; a foll
 re-verification (`integration-linux-2`) is running. Until its report is linked and reviewed,
 the M0.5 real-stack items remain **BLOCKED**.
 
-## 4. BLOCKED / unverified items (environment or missing evidence)
+## 4. Open gates
 
-1. **Production Compose profiles** — The isolated single-host control path passed. Release
-   image digests, stock overlay-client packaging, full host networking, split deployment,
-   real Hysteria/GOST forwarding, guard enforcement and public ACME still require acceptance.
-2. **Two independent clients** — Two Tailscale 1.88.1 clients joined Headscale 0.27.0
-   and adopted distinct addresses. They shared a network namespace. Independent hosts,
-   re-authentication and end-user subscription delivery still need testing.
-3. **Real desktop remote desktop E2E** — BLOCKED. The packaged patched noVNC inside a release
-   Tauri WebView, through the Rust VncAuth/loopback bridge, through the Go host-agent RFB
-   policy guard, to real TightVNC/TigerVNC servers (wire offers, colours, pacing, clipboard)
-   has not been run. Also not verified: GUI/WebView2 launch with production CSP, Linux
-   WebKitGTK build, installer packaging (NSIS/WiX/.deb), Windows Authenticode, live Windows
-   Credential Manager / Linux Secret Service vault round-trips.
-4. **Mobile native engines and device acceptance** — BLOCKED. Android `libbox` AAR from pinned
-   sing-box 1.14.3 and `libmeshremote.so`/JNI/platform adapter are not built or linked; the
-   APK is an unsigned debug/local build (plus an unsigned R8 release APK without native
-   libraries) and no emulator/device, `VpnService` consent, Keystore/EncryptedSharedPreferences,
-   Robolectric/Compose UI, instrumentation or Android Lint run exists. HarmonyOS NAPI/VPN
-   extension and HUKS P-256 pairing are not linked/implemented; no device/emulator, HAP
-   release signing or E2E run exists. Real mobile VPN/remote/files acceptance is unverified.
-5. **Optional guards kernel enforcement** — BLOCKED. nftables namespace/conntrack and Windows
-   WFP native/kernel tests need privileged self-hosted runners; only 189 unit tests (planners,
-   grants, audit, nonce store) were run.
-6. **Soak and scheduled acceptance** — BLOCKED. No `soak-short`/nightly Compose acceptance and
-   no continuous ≥24 h `soak-24h` on a dedicated self-hosted Linux runner/VM; no benchmark
-   ledger, memory/WAL/latency drift evidence or cleanup evidence exists.
-7. **Release signing, SBOM and provenance** — NOT STARTED / BLOCKED. No release manifest,
-   detached signatures, CycloneDX SBOM, build provenance, checksums or signing ceremony
-   (`security/release-keys.json` `keys: []`); the offline/HSM custody flow is designed only.
-   `tools/check_licenses`, hash-locked Python dependency locks and automated SBOM generation
-   are not implemented.
-8. **Control-plane gaps** — Traffic collection and ingestion, SSE, general scheduling,
-   persisted idempotency replay, generated OpenAPI and TS types, non-Headscale outbox
-   jobs and full backup reconciliation are open.
-9. **Web real-backend integration** — no real control-plane/SSE E2E, no Playwright suite, and
-   the visual-check screenshots are against a synthetic in-process mock. API types are
-   hand-written (no OpenAPI).
-10. **CI execution evidence** — GitHub Actions [run 49359292855](https://github.com/CodeMzt/ownmesh/actions/runs/49359292855)
-    for 8c30437 passed eight jobs. Linux desktop compilation, the Web revoke test and
-    a Python process crash during credential rotation require follow-up on hosted runners.
-    The Linux Docker tests in report 3 ran separately. Mobile device and packaging gates
-    remain open.
-11. **Cross-language exact-byte vector gate** — only the Python `check_contracts.py` validates
-    all vectors; Rust/Go/Kotlin/ArkTS/TS tests consume frozen vectors but the six-runner
-    exact-byte gate described in design 12 §5.1 is not wired.
+- **Linux deployment.** The smoke harness uses its own CA and isolated network
+  namespaces. Exercise the generated host-network templates on clean hosts,
+  validate real systemd socket activation and boot ordering, and repeat packet
+  tests with IPv6, split origins, DNS changes and concurrent key rotation.
+  Continue to require a full 24-hour run at the documented workload.
+- **Recovery.** Retain the signed metadata, verify its counters independently,
+  test an offline recipient and quiesced Headscale, and restore the split
+  topology. Test interruption, revoked credentials, stale devices, and full
+  re-enrollment. The current AES-GCM mode needs a locally readable backup key.
+- **Applications.** Test the signed installed desktop application against
+  real Windows and Linux displays, remove remaining IPC limitations, exercise
+  the native vault, and test reconnect and transfer recovery. Test Android
+  and HarmonyOS on hardware, including real overlay login and handover.
+  Keep endpoint firewall and WFP tests separate from server nftables tests.
+- **Packaging and governance.** The image lock has synthetic digests and
+  `security/release-keys.json` has no trusted publishing keys. Complete
+  full-package notices, corresponding source, SBOM, provenance, offline
+  signatures, installer verification, upgrade and rollback before publication.
 
 ## 5. Changes made in this QA/hygiene pass
 
@@ -275,20 +241,12 @@ After this report and the edits above, the checks were re-run with the repositor
 | `.venv` Python `tools/check_contracts.py` | **OK — 5,922 checks** |
 | `.venv` Python `tools/vectors/build_vectors.py --check` | **OK — 8 files up to date** |
 
-## 7. Suggested next steps
+## 7. How to verify the current revision
 
-1. Provision the self-hosted Windows DevEco Studio runner for `harmony-hap.yml`; run the
-   Android Gradle job on a hosted SDK-equipped runner and add it to CI once verified.
-2. Resolve immutable image digests and verify the full single-host and split profiles
-   with the packaged overlay client, HY2/GOST, host enforcement and external ACME.
-3. Implement traffic collection, SSE, reaping, idempotency persistence and OpenAPI export.
-4. Build mobile native artifacts (`libbox` AAR, `libmeshremote.so`/JNI + platform adapter,
-   HarmonyOS NAPI/VPN + HUKS), then run device/emulator VPN and remote E2E with release-engine
-   linking.
-5. Build the packaged desktop app (installer, WebView2/Linux WebKitGTK run, live OS vault)
-   and run the real packaged-noVNC + Rust bridge + host-agent RFB guard + TightVNC/TigerVNC E2E.
-6. Run guards kernel tests on privileged runners; run `go test -race` and c-shared/JNI builds
-   in CI; add the six-runner exact-byte vector gate.
-7. Run nightly acceptance and a continuous ≥24 h soak on the dedicated `soak` runner with
-   durable evidence and cleanup; implement offline release signing/SBOM/provenance before any
-   release tag.
+Run the repository checks, vector regeneration check and OpenAPI drift check
+from the root. Then run component tests in their own pinned environments.
+Use [the Linux instructions](linux-integration-report-4.md) with
+`OWNMESH_SMOKE_RESTORE=1` for a disposable full-stack exercise.
+Follow [the client notes](client-integration.md) when comparing local
+unsigned packages. A local build or a green CI job cannot close hardware,
+production-network or release-signing gates.

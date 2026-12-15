@@ -472,3 +472,23 @@ ELFs. Compare the actual byte-match count separately from the source ZIP digest.
 See [the archive instructions](tools/native-source.md) for the original Tailscale
 gzip streams and the corresponding htmx sources. These checks cover two local
 diagnostics. They leave the tag-build gate, distribution audit and device tests open.
+
+#### Local evidence, 2026-12-14
+
+Two independent selections on Windows x64 with CPython 3.12.10 and zlib 1.3.1
+produced the same 6,155-member ZIP. These values describe only those local
+inputs. Changing the unsigned HAPs, SDK, source, collector or notices can
+change the archive digest.
+
+| Output | Size or scope | SHA-256 |
+|---|---|---|
+| Source ZIP | 15,761,483 bytes | `44e15bb2e370889503340b01ef95806b31087daf638f9f94e7982141b117ad19` |
+| Native SBOM | 115 components, including 103 Go module versions and two embedded JavaScript packages | `50ccf14ed2a1cdce8ebbf928c7b3964904a4e0c371888032b44779c934f95be2` |
+
+The archive tests passed all eight cases, including changed and missing
+inputs, path collisions, symlink entries and mismatched upstream checksums.
+An isolated replay of the initial archive passed eight ELF audits on two ABIs.
+Four ELF files were byte-identical to the HAP inputs. The final archive adds
+the htmx sources, licenses, generator and integrity checks. A comparison
+confirmed all 5,898 original native input files were unchanged. No installation
+or execution on a HarmonyOS device took place.

@@ -7,45 +7,30 @@ route selected traffic through your own egress node.
 
 English · [简体中文](README.zh-CN.md)
 
-> **Project status (2026-12-14):** the v1.0 design baseline is complete — 16 design documents
-> and 11 ADRs with Simplified Chinese mirrors, the brand system, and four independent
-> GPT-6-Astra xhigh review rounds. Round 4 returned **APPROVE WITH REQUIRED CHANGES** with a
-> single remaining Major finding, G4-01 (`egress-proxy` control-socket directory ownership);
-> it has been fixed in the design, ADR-0004, the config contracts and the review/decision
-> records, so the design can be frozen conditionally.
+> **M0.5 engineering preview · 2026-12-15 UTC**
+> The v1.0 design baseline includes 16 design documents and 11 ADRs with
+> Simplified Chinese mirrors. Four design reviews led to a conditional freeze
+> after the G4-01 socket-ownership fix. The software is still under integration.
+> No signed public release is available. Use an isolated test environment.
 >
-> **M0 foundation and M0.5 reference implementations have landed** (contracts, control plane,
-> host and egress agents, shared Go engine, `meshctl`, guards, Rust desktop core + Tauri 2
-> shell + patched noVNC, web console, Android and HarmonyOS app logic) with component tests
-> and documented limitations below. **OwnMesh is not production-ready and no release
-> artifacts exist.** Isolated Compose tests passed for two Headscale clients, address
-> adoption, egress registration, metrics TLS and restore quarantine. Production networking,
-> HY2/GOST forwarding, kernel guards, mobile VPN, desktop installers, soak and signing remain open.
-> See [M0.5 readiness](docs/reviews/release-readiness-m0.5.md) and
-> [Linux integration report 3](docs/reviews/linux-integration-report-3.md).
+> [Release gates](docs/reviews/release-readiness-m0.5.md) ·
+> [Linux integration](docs/reviews/linux-integration-report-4.md) ·
+> [Recovery drill](docs/reviews/restore-drill.md) ·
+> [Client checks](docs/reviews/client-integration.md)
 
 ![OwnMesh brand preview](design/brand/shots/social-preview.png)
 
-### Implementation snapshot (2026-12-14)
+### What has been tested
 
-M0 foundation and M0.5 reference implementations are in the tree. Test counts below are
-point-in-time local runs (details, commands, and gaps in the component READMEs and the
-release-readiness report).
-
-| Area | What exists | Verified in this tree | Main limits |
-|---|---|---|---|
-| Contracts and tooling | Version ledger, JSON Schemas, bootstrap/config/tokens/i18n contracts, frozen vectors, `tools/check_contracts.py` and `tools/check_repo.py` | `check_contracts.py` 5,922 checks OK; vector freshness OK; `check_repo.py` OK | OpenAPI export and generated TS types are still placeholders |
-| Control plane (`services/control-plane`) | M0.5 vertical slice: bundle store/portal, auth/CSRF/Fresh/step-up, devices, inventory, host policy/tickets, egress auth/registration, ops freeze, restore quarantine | 131 pytest passed on Linux | Headscale 0.27 integrated. Missing egress collector/traffic ingestion, SSE, background reaper, persisted Idempotency-Key, OpenAPI |
-| `meshctl` (`tools/meshctl`) | Config validate/render, bootstrap, keys status/rotate plans, backup/restore, quarantine, host-agent pins, doctor | 151 passed on Linux | `egress join/register/status` and `device`/`target` commands are placeholders; backup uses host-local AES-256-GCM |
-| Guards (`packages/guards`) | Policy/grants, audit, nonce store, recovery plans, nftables/WFP plan generators, CLI | 189 unit tests passed | Kernel/WFP enforcement and nftables namespace tests not run (**BLOCKED**, need privileged runners) |
-| Host agent (`services/host-agent`) | In-process SSH, allowlisted SFTP, `ownmesh-transfer`, RFB policy guard, fixed exec handlers, signed host-policy lease, audit | 52 test functions across 8 packages pass and `go vet` clean on Windows (Go 1.24.5) | Real TightVNC/TigerVNC, Windows service/ACL, OS clipboard/rotation helpers and Linux runtime re-verification are open |
-| Egress agent (`services/egress-agent`) | `egress-ctl` + `egress-proxy`: auth HTTP/gRPC adapters, registration, traffic sampler, TLS manager, metrics, firewall plans, config render, fake-child supervision | 105 test functions across 16 packages pass and `go vet` clean on Windows | Real Hysteria 2.14.0/GOST 3.3.3 binaries, nftables/iptables, cross-UID sockets and public HY2 runtime are unverified; image has no vendored binaries |
-| Shared Go engine (`packages/remote-go`) | Trust, locator/bundle/inventory/host-policy, VncAuth/DES, RFB client, transfer, encrypted journal, SSH client, C ABI/JNI core | 98 test functions across 8 packages pass and `go vet` clean on Windows | `-race`, c-shared/JNI builds, mobile platform adapters and VPN integration not built here |
-| Desktop (`apps/desktop`) | Rust core crates (`trust`, `rfb`, `ssh`, `journal`), Tauri 2 shell (`src-tauri`), pinned patched noVNC 1.7.0 | `cargo test --workspace --locked -j 1`: 111 passed (core 78 + Tauri shell 33); noVNC `build.mjs --check` OK and 17 Node tests passed | No packaged installer, GUI/WebView2 launch, live OS vault, real host-agent/TightVNC E2E or packaged-noVNC E2E |
-| Web console (`apps/web`) | React/Vite admin UI, 8 routes, mock-backend tests, bundle budget gate, visual self-check | 123 Vitest tests passed; `npm run build` + bundle gate PASS (first-load JS 107.54 KiB gzip, CSS 7.95 KiB); 36 screenshots with 0 console/page errors | No real control-plane E2E (`SSE` against a real server) or Playwright suite; API types hand-written |
-| Android (`apps/android`) | Kotlin/Compose app logic, JVM tests, AIDL VPN boundary, unsigned debug and release APKs | Per README and owner artifacts: 98 JVM tests passed; `assembleDebug` builds on Windows and Linux (debug APK ≈14 MiB); unsigned R8 release APK 2,091,182 bytes (arm64-v8a, no native libraries) | `libbox` AAR and `libmeshremote.so` not built/linked (paths fail closed); no emulator/device, Android Lint/UI tests or VPN acceptance |
-| HarmonyOS (`apps/harmony`) | ArkTS/ArkUI app, Node-tested core logic, generators, build script | 14 Node logic tests, 13 project checks, i18n/token drift checks pass; unsigned HAP built locally with DevEco Studio (2,343,458 bytes, SHA-256 `ca8e5c81…a740d2234`) | Native NAPI/VPN not linked (fail closed); no device/emulator, HUKS pairing, E2E or release signing |
-| Deployment (`deploy/`) | Compose profiles, image Dockerfiles/entrypoints, env/example configs, host-prep and tmpfiles templates | Compose render/invariant tests in `meshctl`; Dockerfiles now build app/agent sources (egress without vendored HY2/GOST) | Isolated test passed. Image lock remains synthetic and production deployment is unverified |
+| Area | Verified in the reference implementation | Remaining checks |
+|---|---|---|
+| [Control plane](services/control-plane/README.md) and [Web](apps/web/README.md) | Real Headscale enrollment, signed inventory, TLS-pinned traffic collection, SSE and HTTP contract tests for 48 operations | Full browser workflows and operational load |
+| [Linux deployment](deploy/README.md) and [egress](services/egress-agent/README.md) | Two TUN clients, Caddy, per-UID nftables, authenticated Hysteria and SOCKS TCP, SOCKS UDP and attributed byte counts | Clean host, split nodes, public certificates, live rotation and 24-hour stability |
+| [meshctl](tools/meshctl/README.md) | Encrypted snapshot, signed manifest, isolated restart, blocked recovery and successful reconciliation on a copy | Quiesced production backup, offline recipient keys and split recovery |
+| [Desktop](apps/desktop/README.md) and [host agent](services/host-agent/README.md) | Rust shell, SSH, SFTP, read-only file browsing, RFB and a browser pixel check with a test server | Installed desktop workflows, native vault and complete file operations |
+| [Android](apps/android/README.md) and [shared Go engine](packages/remote-go/README.md) | Linked JNI and libbox, ART, offline system VPN consent, TUN startup, revocation and descriptor cleanup on API 35 | Physical devices, online routing, handover and battery testing |
+| [HarmonyOS](apps/harmony/README.md) | Default HAP and separate unsigned native verification and configuration-check packages for two ABIs | Device NAPI, HUKS, VPN lifecycle and networking |
+| [Guards](packages/guards/README.md) and distribution | Policy and recovery logic with test fixtures | Endpoint kernel and WFP tests, installers, release signatures and provenance |
 
 ## What it does
 

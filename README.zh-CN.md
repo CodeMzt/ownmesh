@@ -6,41 +6,29 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 
 [English](README.md) · 简体中文
 
-> **项目状态（2026-12-14）：** v1.0 设计基线已完成——16 份设计文档与 11 份 ADR（均含简体
-> 中文镜像）、品牌体系，以及 4 轮独立的 GPT-6-Astra xhigh 评审。第 4 轮结论为
-> **APPROVE WITH REQUIRED CHANGES**，仅剩 1 项 Major：G4-01（`egress-proxy` 控制套接字
-> 目录所有权）；该问题已在设计、ADR-0004、配置契约与评审/决议记录中修复，设计可按条件冻结。
+> **M0.5 工程预览 · 2026-12-15 UTC**
+> v1.0 设计基线包括 16 份设计文档和 11 份 ADR，均有简体中文镜像。经过四轮独立评审，
+> G4-01 套接字目录所有权问题已修正，设计有条件冻结。软件仍在集成阶段，尚无签名正式版，
+> 请在隔离环境中试用。
 >
-> **M0 基础与 M0.5 参考实现已落地**（contracts、控制面、主机/出口代理、共享 Go 引擎、
-> `meshctl`、guards、Rust 桌面核心 + Tauri 2 外壳 + 补丁版 noVNC、Web 控制台、Android 与
-> HarmonyOS 应用逻辑），各组件均带有组件测试与已记录的限制（见下表）。**OwnMesh 尚未达到
-> 生产可用，也没有发布制品。** 隔离 Compose 已验证真实 Headscale 双客户端加入、地址采纳、
-> 出口注册、指标 TLS 与恢复隔离。完整宿主网络、真实 HY2/GOST 转发、内核防护、移动 VPN、
-> 桌面安装包、24 小时持续测试和发布签名仍待验收。详见
-> [M0.5 发布就绪报告](docs/reviews/release-readiness-m0.5.md) 和
-> [Linux 集成报告 3](docs/reviews/linux-integration-report-3.md)。
+> [发布门槛](docs/reviews/release-readiness-m0.5.md) ·
+> [Linux 集成](docs/reviews/linux-integration-report-4.md) ·
+> [恢复演练](docs/reviews/restore-drill.md) ·
+> [客户端验证](docs/reviews/client-integration.md)
 
 ![OwnMesh 品牌预览](design/brand/shots/social-preview.png)
 
-### 实现快照（2026-12-14）
+### 已验证的范围
 
-M0 基础与 M0.5 参考实现已在仓库中落地。下表的测试数量是本机时间点实测结果，详细命令、证据与
-限制见各组件 README 与发布就绪报告。
-
-| 领域 | 已实现 | 本仓库已验证 | 主要限制 |
-|---|---|---|---|
-| Contracts 与工具 | 版本账本、JSON Schema、引导/配置/tokens/i18n 契约、冻结向量、`tools/check_contracts.py` 与 `tools/check_repo.py` | `check_contracts.py` 5,922 项通过；向量新鲜度通过；`check_repo.py` 通过 | OpenAPI 导出与生成的 TS 类型仍是占位 |
-| 控制面（`services/control-plane`） | M0.5 纵向切片：密封 bundle 存储/门户、认证/CSRF/Fresh/step-up、设备、清单、主机策略/票据、出口认证/注册、ops 冻结、隔离恢复 | Linux pytest **131 通过** | 已接入 Headscale 0.27，仍缺出口采集/流量入库、SSE、后台清理任务、持久化 Idempotency-Key、OpenAPI |
-| `meshctl`（`tools/meshctl`） | 配置校验/渲染、bootstrap、密钥状态/轮换计划、备份/恢复、隔离、host-agent pin 辅助、doctor | Linux **151 通过** | `egress join/register/status` 与 `device`/`target` 为占位命令；备份使用主机本地 AES-256-GCM |
-| Guards（`packages/guards`） | 策略/授权、审计、nonce 存储、恢复计划、nftables/WFP 计划生成、CLI | **189 项单元测试通过** | 内核/WFP 强制执行与 nftables 命名空间测试未运行（**BLOCKED**，需特权 runner） |
-| 主机代理（`services/host-agent`） | 进程内 SSH、白名单 SFTP、`ownmesh-transfer`、RFB 策略守卫、固定 exec 处理、签名主机策略租约、审计 | Windows 上 Go 1.24.5：8 个包 **52 个测试函数**全部通过，`go vet` 无错误 | 真实 TightVNC/TigerVNC、Windows 服务/ACL、系统剪贴板/改密辅助程序与 Linux 运行时复验仍待完成 |
-| 出口代理（`services/egress-agent`） | `egress-ctl` + `egress-proxy`：认证 HTTP/gRPC 适配、注册、流量采样、TLS 管理、metrics、防火墙计划、配置渲染、假子进程监管 | Windows 上 16 个包 **105 个测试函数**全部通过，`go vet` 无错误 | 真实 Hysteria 2.14.0/GOST 3.3.3 二进制、nftables/iptables、跨 UID 套接字与公网 HY2 运行时未验证；镜像未内置上述二进制 |
-| 共享 Go 引擎（`packages/remote-go`） | 信任、locator/bundle/inventory/host-policy、VncAuth/DES、RFB 客户端、传输、加密日志、SSH 客户端、C ABI/JNI 核心 | Windows 上 8 个包 **98 个测试函数**全部通过，`go vet` 无错误 | `-race`、c-shared/JNI 构建、移动端平台适配器与 VPN 集成未在此构建 |
-| 桌面端（`apps/desktop`） | Rust 核心 crate（`trust`、`rfb`、`ssh`、`journal`）、Tauri 2 外壳（`src-tauri`）、固定上游并打补丁的 noVNC 1.7.0 | `cargo test --workspace --locked -j 1`：**111 通过**（核心 78 + Tauri 外壳 33）；noVNC `build.mjs --check` 通过、**17 个 Node 测试**通过 | 无打包安装包、GUI/WebView2 启动、真实 OS 保险库、真实 host-agent/TightVNC 端到端或打包版 noVNC 端到端 |
-| Web 控制台（`apps/web`） | React/Vite 管理台、8 条路由、mock 后端测试、包体预算门禁、视觉自检 | **123 个 Vitest 测试通过**；`npm run build` 与包体门禁通过（首屏 JS 107.54 KiB gzip、CSS 7.95 KiB）；36 张截图、0 控制台/页面错误 | 无真实控制面端到端（真实服务器 SSE）或 Playwright 套件；API 类型为手写 |
-| Android（`apps/android`） | Kotlin/Compose 应用逻辑、JVM 测试、AIDL VPN 边界、未签名 debug 与 release APK | 按 README 与交付产物：**98 个 JVM 测试通过**；Windows 与 Linux 上 `assembleDebug` 构建成功（debug APK 约 14 MiB）；未签名 R8 release APK 2,091,182 字节（arm64-v8a，不含原生库） | `libbox` AAR 与 `libmeshremote.so` 未构建/链接（相关路径 fail closed）；无模拟器/真机、Android Lint/UI 测试或 VPN 验收 |
-| HarmonyOS（`apps/harmony`） | ArkTS/ArkUI 应用、Node 测试的核心逻辑、生成器、构建脚本 | **14 个 Node 逻辑测试**、**13 项工程检查**、i18n/token 漂移检查全部通过；本机用 DevEco Studio 构建出未签名 HAP（2,343,458 字节，SHA-256 `ca8e5c81…a740d2234`） | 原生 NAPI/VPN 未链接（fail closed）；无真机/模拟器、HUKS 配对、端到端或发布签名 |
-| 部署（`deploy/`） | Compose 配置、镜像 Dockerfile/入口脚本、env/示例配置、host-prep 与 tmpfiles 模板 | `meshctl` 中的 Compose 渲染/不变量测试；Dockerfile 已构建应用/代理源码（egress 未内置 HY2/GOST） | 隔离环境验收通过，镜像锁仍为合成占位，完整部署待验证 |
+| 组件 | 参考实现实测 | 仍待验收 |
+|---|---|---|
+| [控制面](services/control-plane/README.md)和 [Web](apps/web/README.md) | 真实 Headscale 加入、签名库存、指标证书绑定、流量采集、SSE 与 48 个操作的 HTTP 契约检查 | 完整浏览器流程和实际负载 |
+| [Linux 部署](deploy/README.md)和[出口](services/egress-agent/README.md) | 双 TUN、Caddy、按 UID 生效的 nftables、Hysteria 与 SOCKS 认证后 TCP、SOCKS UDP、按设备计量 | 干净宿主、分机部署、公网证书、在线轮换与 24 小时稳定性 |
+| [meshctl](tools/meshctl/README.md) | 加密快照、清单验签、隔离重启、故障中断与副本恢复 | 生产停写、离线收件人密钥及分机恢复 |
+| [桌面](apps/desktop/README.md)和[主机代理](services/host-agent/README.md) | Rust 外壳、SSH、SFTP、只读文件浏览、RFB、浏览器对测试服务逐像素验收 | 安装后流程、系统凭据库与完整文件操作 |
+| [Android](apps/android/README.md) 和[共享 Go 引擎](packages/remote-go/README.md) | JNI、libbox、ART、API 35 断网模拟器的系统 VPN 授权、建立 TUN、撤销与描述符回收 | 真机、联网转发、网络切换与耗电 |
+| [HarmonyOS](apps/harmony/README.md) | 默认 HAP 和两种双 ABI 独立未签名原生检查包 | 设备侧 NAPI、HUKS、VPN 生命周期和联网 |
+| [终端防护](packages/guards/README.md)和分发 | 策略与恢复逻辑的测试夹具 | 终端内核与 WFP 实机、安装包、发布签名和来源证明 |
 
 ## 核心能力
 

@@ -8,6 +8,16 @@ All notable changes to OwnMesh are documented in this file. The format follows
 
 ### Added
 
+- Verified a two-client isolated Headscale mesh, authenticated egress TCP and
+  UDP accounting, pinned traffic collection, resumable SSE and startup checks
+  against live nftables output. Added signed snapshot recovery on a second
+  disconnected network.
+- Published generated OpenAPI contracts and HTTP wire checks. Connected the
+  desktop shell to read-only SFTP and RFB sessions with live grant revocation.
+- Added Android JNI and libbox builds, an offline TUN exercise, encrypted
+  cross-process profile handoff, and separate HarmonyOS verification builds
+  with deterministic native source and dependency inventories.
+
 - Complete v1.0 design baseline: 16 design documents (EN), 11 ADRs, self-review rounds and
   independent GPT-6-Astra xhigh review rounds with resolution records.
 - OwnMesh brand identity: name, voice and bilingual terminology, orbit mark, wordmark,
