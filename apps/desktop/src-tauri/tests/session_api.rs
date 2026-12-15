@@ -4,7 +4,8 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use common::*;
 use ownmesh_desktop_lib::core::{ApiRequest, TestHarness};
@@ -19,7 +20,22 @@ struct Sim {
     inventory: Mutex<String>,
     force_401: AtomicBool,
     redirect: AtomicBool,
+    totp_required: AtomicBool,
+    legacy_session_shape: AtomicBool,
+    login_includes_totp_required: AtomicBool,
+    metadata_force_401: AtomicBool,
+    metadata_unauthenticated: AtomicBool,
+    pause_next_session_get: AtomicBool,
+    session_get_gate: Mutex<SessionGetGate>,
+    session_get_entered: Condvar,
+    session_get_release: Condvar,
     expected_origin: Mutex<String>,
+}
+
+#[derive(Default)]
+struct SessionGetGate {
+    entered: bool,
+    released: bool,
 }
 
 impl Sim {
@@ -29,11 +45,48 @@ impl Sim {
             inventory: Mutex::new(inventory),
             force_401: AtomicBool::new(false),
             redirect: AtomicBool::new(false),
+            totp_required: AtomicBool::new(false),
+            legacy_session_shape: AtomicBool::new(false),
+            login_includes_totp_required: AtomicBool::new(false),
+            metadata_force_401: AtomicBool::new(false),
+            metadata_unauthenticated: AtomicBool::new(false),
+            pause_next_session_get: AtomicBool::new(false),
+            session_get_gate: Mutex::new(SessionGetGate::default()),
+            session_get_entered: Condvar::new(),
+            session_get_release: Condvar::new(),
             expected_origin: Mutex::new(String::new()),
         })
     }
     fn set_origin(&self, origin: &str) {
         *self.expected_origin.lock().unwrap() = origin.to_string();
+    }
+    fn arm_session_get_pause(&self) {
+        let mut gate = self.session_get_gate.lock().unwrap();
+        gate.entered = false;
+        gate.released = false;
+        self.pause_next_session_get.store(true, Ordering::SeqCst);
+    }
+    fn wait_for_session_get_pause(&self) {
+        let deadline = Instant::now() + Duration::from_secs(10);
+        let mut gate = self.session_get_gate.lock().unwrap();
+        while !gate.entered {
+            let now = Instant::now();
+            assert!(now < deadline, "timed out waiting for the gated GET /session");
+            let (next, timeout) = self
+                .session_get_entered
+                .wait_timeout(gate, deadline - now)
+                .unwrap();
+            gate = next;
+            assert!(
+                !timeout.timed_out() || gate.entered,
+                "timed out waiting for the gated GET /session"
+            );
+        }
+    }
+    fn release_session_get_pause(&self) {
+        let mut gate = self.session_get_gate.lock().unwrap();
+        gate.released = true;
+        self.session_get_release.notify_all();
     }
 }
 
@@ -51,6 +104,28 @@ fn authed(req: &TestRequest, sim: &Sim) -> bool {
     cookie_ok && csrf_ok && origin_ok && ct_ok
 }
 
+fn last_request_to(admin: &TestServer, method: &str, path: &str) -> TestRequest {
+    admin
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .rev()
+        .find(|req| req.method == method && req.path == path)
+        .cloned()
+        .expect("expected request was not sent")
+}
+
+fn count_requests_to(admin: &TestServer, method: &str, path: &str) -> usize {
+    admin
+        .requests
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|req| req.method == method && req.path == path)
+        .count()
+}
+
 fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send + Sync + 'static {
     move |req| {
         let now = *sim.now.lock().unwrap();
@@ -61,22 +136,30 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 if password == "rate-limit" {
                     return TestResponse::problem(429, "rate_limited", true, Some(30));
                 }
+                let totp_required = sim.totp_required.load(Ordering::SeqCst);
                 let ok = password == GOOD_PASSWORD
-                    && body["code"].as_str() == Some("123456")
+                    && (!totp_required || body["code"].as_str() == Some("123456"))
                     && req.header("origin") == Some(sim.expected_origin.lock().unwrap().as_str());
                 if !ok {
                     return TestResponse::problem(401, "invalid_credentials", false, None);
                 }
+                let mut result = json!({
+                    "authenticated": true,
+                    "csrf": CSRF_TOKEN,
+                    "device": { "id": DEVICE_ID, "name": DEVICE_NAME, "kind": "client", "secret": "device-secret" },
+                    "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
+                    "fresh": true,
+                    "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300),
+                    "session_id": "sess_login_secret",
+                    "access_token": "login-token-secret",
+                    "cookie": "login-cookie-secret"
+                });
+                if sim.login_includes_totp_required.load(Ordering::SeqCst) {
+                    result["totp_required"] = json!(totp_required);
+                }
                 TestResponse::json(
                     200,
-                    json!({
-                        "authenticated": true,
-                        "csrf": CSRF_TOKEN,
-                        "device": { "id": DEVICE_ID, "name": DEVICE_NAME },
-                        "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
-                        "fresh": true,
-                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300)
-                    }),
+                    result,
                 )
                 .with_header(
                     "Set-Cookie",
@@ -95,11 +178,17 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 if password != GOOD_PASSWORD {
                     return TestResponse::problem(403, "step_up_failed", false, None);
                 }
+                if sim.totp_required.load(Ordering::SeqCst) && body["code"].as_str() != Some("123456") {
+                    return TestResponse::problem(403, "step_up_failed", false, None);
+                }
                 TestResponse::json(
                     200,
                     json!({
                         "fresh": true,
-                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300)
+                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300),
+                        "session_id": "sess_stepup_secret",
+                        "csrf": "stepup-csrf-secret",
+                        "access_token": "stepup-token-secret"
                     }),
                 )
             }
@@ -109,15 +198,81 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 }
                 TestResponse::empty(204)
             }
-            ("GET", "/api/v1/session") => TestResponse::json(
-                200,
-                json!({
-                    "authenticated": true,
-                    "csrf": CSRF_TOKEN,
-                    "fresh": false,
-                    "fresh_until": null
-                }),
-            ),
+            ("GET", "/api/v1/session") => {
+                if sim.pause_next_session_get.swap(false, Ordering::SeqCst) {
+                    let mut gate = sim.session_get_gate.lock().unwrap();
+                    gate.entered = true;
+                    sim.session_get_entered.notify_all();
+                    while !gate.released {
+                        gate = sim.session_get_release.wait(gate).unwrap();
+                    }
+                }
+                if sim.metadata_force_401.load(Ordering::SeqCst) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                let totp_required = sim.totp_required.load(Ordering::SeqCst);
+                if sim.metadata_unauthenticated.load(Ordering::SeqCst) {
+                    return TestResponse::json(
+                        200,
+                        json!({
+                            "authenticated": false,
+                            "totp_required": totp_required,
+                            "https": false,
+                            "fresh": false,
+                            "fresh_until": null
+                        }),
+                    );
+                }
+                let cookie_ok = req
+                    .header("cookie")
+                    .map(|c| c.contains(&format!("mesh_admin_session={SESSION_COOKIE}")))
+                    .unwrap_or(false);
+                if !cookie_ok {
+                    return TestResponse::json(
+                        200,
+                        json!({
+                            "authenticated": false,
+                            "totp_required": totp_required,
+                            "https": false,
+                            "fresh": false,
+                            "fresh_until": null
+                        }),
+                    );
+                }
+                if sim.legacy_session_shape.load(Ordering::SeqCst) {
+                    return TestResponse::json(
+                        200,
+                        json!({
+                            "authenticated": true,
+                            "csrf": CSRF_TOKEN,
+                            "device": { "id": DEVICE_ID, "name": DEVICE_NAME },
+                            "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
+                            "fresh": false,
+                            "fresh_until": null,
+                            "session_id": "sess_legacy_1"
+                        }),
+                    );
+                }
+                TestResponse::json(
+                    200,
+                    json!({
+                        "authenticated": true,
+                        "csrf": CSRF_TOKEN,
+                        "device": { "id": DEVICE_ID, "name": DEVICE_NAME, "kind": "client", "secret": "device-secret" },
+                        "totp_required": totp_required,
+                        "https": false,
+                        "fresh": false,
+                        "fresh_until": null,
+                        "session_id": "sess_legacy_secret",
+                        "access_token": "get-token-secret",
+                        "cookie": "get-cookie-secret",
+                        "session": {
+                            "id": "sess_harness_1",
+                            "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800)
+                        }
+                    }),
+                )
+            }
             ("GET", "/api/v1/inventory") => {
                 if sim.force_401.load(Ordering::SeqCst) {
                     return TestResponse::problem(401, "session_invalid", false, None);
@@ -295,7 +450,7 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     assert_eq!(body["fresh"], true);
     assert!(body.get("csrf").is_none(), "csrf must never be returned to the WebView");
     assert!(!serde_json::to_string(&outcome).unwrap().contains(CSRF_TOKEN));
-    let login_req = admin.last_request().unwrap();
+    let login_req = last_request_to(&admin, "POST", "/api/v1/session");
     assert_eq!(login_req.method, "POST");
     assert_eq!(login_req.path, "/api/v1/session");
     assert_eq!(login_req.header("origin"), Some(admin.origin.as_str()));
@@ -689,6 +844,306 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     let again = core.auth_logout().await.unwrap();
     assert!(again.local_cleared);
     assert_eq!(again.server_status, None);
+}
+
+#[tokio::test]
+async fn totp_required_metadata_and_codes_round_trip_to_backend() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+    let expected_expiry = ownmesh_trust::encoding::format_timestamp(now_s() + 28800);
+
+    // TOTP enabled: login carries the code to the backend.
+    sim.totp_required.store(true, Ordering::SeqCst);
+    let rejected = core.auth_login(GOOD_PASSWORD, None).await.unwrap();
+    assert_eq!(rejected.status, 401);
+    assert_eq!(rejected.problem.as_ref().unwrap().code, "invalid_credentials");
+    assert!(rejected.body.is_none());
+    assert!(!core.session_state().session.authenticated);
+    let rejected_req = admin.last_request().unwrap();
+    assert_eq!(rejected_req.path, "/api/v1/session");
+    assert!(rejected_req.json_body().unwrap().get("code").is_none());
+
+    let outcome = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    let login_body = outcome.body.as_ref().unwrap();
+    assert_eq!(login_body["fresh"], true);
+    assert_eq!(login_body["totp_required"], true);
+    assert_eq!(login_body["device"]["id"], DEVICE_ID);
+    assert_eq!(login_body["session"]["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert_eq!(login_body["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert!(login_body["session"].get("id").is_none(), "session id must not cross IPC");
+    assert!(login_body.get("csrf").is_none());
+    let serialized_login = serde_json::to_string(&outcome).unwrap();
+    assert!(!serialized_login.contains(CSRF_TOKEN));
+    assert!(!serialized_login.contains("sess_harness_1"));
+    assert!(!serialized_login.contains("sess_login_secret"));
+    assert!(!serialized_login.contains("login-token-secret"));
+    assert!(!serialized_login.contains("login-cookie-secret"));
+    assert!(!serialized_login.contains("device-secret"));
+    let login_req = last_request_to(&admin, "POST", "/api/v1/session");
+    assert_eq!(login_req.method, "POST");
+    assert_eq!(login_req.path, "/api/v1/session");
+    assert_eq!(login_req.json_body().unwrap()["code"], "123456");
+    let refresh_req = admin.last_request().unwrap();
+    assert_eq!(refresh_req.method, "GET");
+    assert_eq!(refresh_req.path, "/api/v1/session");
+    assert_eq!(
+        refresh_req.header("cookie"),
+        Some(format!("mesh_admin_session={SESSION_COOKIE}").as_str())
+    );
+
+    // The authoritative GET /session snapshot keeps totp_required and nested expiry,
+    // while the Rust boundary strips csrf and the current session id.
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/session".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(outcome.ok);
+    let body = outcome.body.as_ref().unwrap();
+    assert_eq!(body["totp_required"], true);
+    assert_eq!(body["session"]["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert_eq!(body["device"]["id"], DEVICE_ID);
+    assert!(body["session"].get("id").is_none(), "session id must not cross IPC");
+    assert!(body.get("csrf").is_none());
+    let serialized = serde_json::to_string(&outcome).unwrap();
+    assert!(!serialized.contains(CSRF_TOKEN));
+    assert!(!serialized.contains("sess_harness_1"));
+    assert!(!serialized.contains("sess_legacy_secret"));
+    assert!(!serialized.contains("get-token-secret"));
+    assert!(!serialized.contains("get-cookie-secret"));
+    assert!(!serialized.contains("device-secret"));
+    let session_req = admin.last_request().unwrap();
+    assert_eq!(session_req.method, "GET");
+    assert_eq!(session_req.path, "/api/v1/session");
+    assert_eq!(
+        session_req.header("cookie"),
+        Some(format!("mesh_admin_session={SESSION_COOKIE}").as_str())
+    );
+    let view = core.session_state().session;
+    assert_eq!(view.totp_required, Some(true));
+    assert_eq!(view.session.as_ref().map(|s| s.expires_at.as_str()), Some(expected_expiry.as_str()));
+    let view_json = serde_json::to_string(&view).unwrap();
+    assert!(!view_json.contains("sess_harness_1"));
+    assert!(!view_json.contains(CSRF_TOKEN));
+    assert!(!view_json.contains("device-secret"));
+
+    // Missing code is rejected by the backend; the valid session is preserved.
+    let outcome = core.auth_step_up(GOOD_PASSWORD, None).await.unwrap();
+    assert_eq!(outcome.status, 403);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "step_up_failed");
+    assert!(core.session_state().session.authenticated);
+    let missing_code_req = admin.last_request().unwrap();
+    assert_eq!(missing_code_req.path, "/api/v1/session/step-up");
+    assert!(missing_code_req.json_body().unwrap().get("code").is_none());
+
+    // Correct code is forwarded to the step-up endpoint.
+    let outcome = core.auth_step_up(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert!(outcome.ok);
+    let serialized_stepup = serde_json::to_string(&outcome).unwrap();
+    assert!(!serialized_stepup.contains("sess_stepup_secret"));
+    assert!(!serialized_stepup.contains("stepup-token-secret"));
+    assert!(!serialized_stepup.contains("stepup-csrf-secret"));
+    let step_up_req = admin.last_request().unwrap();
+    assert_eq!(step_up_req.path, "/api/v1/session/step-up");
+    assert_eq!(step_up_req.json_body().unwrap()["code"], "123456");
+
+    // Legacy GET /session shape (top-level expiry/session_id/csrf) is accepted;
+    // identifiers and secrets are stripped while expiry and the cached TOTP flag stay.
+    sim.legacy_session_shape.store(true, Ordering::SeqCst);
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/session".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert!(outcome.ok);
+    let body = outcome.body.as_ref().unwrap();
+    assert_eq!(body["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert_eq!(body["session"]["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert!(body.get("session_id").is_none());
+    assert!(body.get("csrf").is_none());
+    assert!(body.get("access_token").is_none());
+    assert!(body.get("cookie").is_none());
+    assert!(body["session"].get("id").is_none());
+    assert_eq!(core.session_state().session.totp_required, Some(true));
+
+    // TOTP disabled: login and step-up omit the code; GET /session reports false.
+    core.auth_logout().await.unwrap();
+    sim.legacy_session_shape.store(false, Ordering::SeqCst);
+    sim.totp_required.store(false, Ordering::SeqCst);
+    let outcome = core.auth_login(GOOD_PASSWORD, None).await.unwrap();
+    assert!(outcome.ok);
+    assert_eq!(outcome.body.as_ref().unwrap()["totp_required"], false);
+    let login_req = last_request_to(&admin, "POST", "/api/v1/session");
+    assert_eq!(login_req.path, "/api/v1/session");
+    assert!(login_req.json_body().unwrap().get("code").is_none());
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: "/api/v1/session".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.body.as_ref().unwrap()["totp_required"], false);
+    assert_eq!(core.session_state().session.totp_required, Some(false));
+
+    harness.clock.advance(400);
+    *sim.now.lock().unwrap() = now_s() + 400;
+    let outcome = core.auth_step_up(GOOD_PASSWORD, None).await.unwrap();
+    assert!(outcome.ok);
+    let step_up_req = admin.last_request().unwrap();
+    assert_eq!(step_up_req.path, "/api/v1/session/step-up");
+    assert!(step_up_req.json_body().unwrap().get("code").is_none());
+}
+
+#[tokio::test]
+async fn login_runs_metadata_fallback_only_when_post_omits_totp_required() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+    let expected_expiry = ownmesh_trust::encoding::format_timestamp(now_s() + 28800);
+    sim.totp_required.store(true, Ordering::SeqCst);
+
+    // Current POST contract omits totp_required, so the GET /session fallback runs.
+    let gets_before = count_requests_to(&admin, "GET", "/api/v1/session");
+    let outcome = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert!(outcome.ok);
+    assert_eq!(outcome.body.as_ref().unwrap()["totp_required"], true);
+    assert_eq!(count_requests_to(&admin, "GET", "/api/v1/session"), gets_before + 1);
+    core.auth_logout().await.unwrap();
+
+    // A newer POST payload carrying totp_required must not trigger a second GET.
+    sim.login_includes_totp_required.store(true, Ordering::SeqCst);
+    let gets_before = count_requests_to(&admin, "GET", "/api/v1/session");
+    let outcome = core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+    assert!(outcome.ok);
+    let body = outcome.body.as_ref().unwrap();
+    assert_eq!(body["totp_required"], true);
+    assert_eq!(body["session"]["expires_at"].as_str(), Some(expected_expiry.as_str()));
+    assert_eq!(count_requests_to(&admin, "GET", "/api/v1/session"), gets_before);
+    assert_eq!(core.session_state().session.totp_required, Some(true));
+    assert_eq!(
+        core.session_state().session.session.as_ref().map(|s| s.expires_at.as_str()),
+        Some(expected_expiry.as_str())
+    );
+}
+
+#[tokio::test]
+async fn login_rejects_invalid_metadata_fallback_snapshot() {
+    for (force_401, unauthenticated) in [(true, false), (false, true)] {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+        sim.totp_required.store(true, Ordering::SeqCst);
+        sim.metadata_force_401.store(force_401, Ordering::SeqCst);
+        sim.metadata_unauthenticated.store(unauthenticated, Ordering::SeqCst);
+
+        let outcome = harness.core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+        assert_eq!(outcome.status, 401);
+        assert!(!outcome.ok);
+        assert_eq!(outcome.problem.as_ref().unwrap().code, "session_invalid");
+        assert!(outcome.session_expired, "invalid metadata must clear the new session");
+        assert!(outcome.body.is_none());
+        let state = harness.core.session_state().session;
+        assert!(!state.authenticated);
+        assert!(state.fresh_until.is_none());
+        assert!(state.session.is_none());
+        assert!(state.totp_required.is_none());
+        assert_eq!(count_requests_to(&admin, "GET", "/api/v1/session"), 1);
+        let req = last_request_to(&admin, "GET", "/api/v1/session");
+        assert_eq!(req.path, "/api/v1/session");
+        assert!(req.header("cookie").is_some());
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_logout_during_metadata_refresh_discards_old_login() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
+    sim.totp_required.store(true, Ordering::SeqCst);
+    sim.arm_session_get_pause();
+
+    let core = harness.core.clone();
+    let login = tokio::spawn(async move { core.auth_login(GOOD_PASSWORD, Some("123456")).await });
+    sim.wait_for_session_get_pause();
+
+    let logout = harness.core.auth_logout().await.unwrap();
+    assert!(logout.local_cleared);
+    assert!(!harness.core.session_state().session.authenticated);
+
+    sim.release_session_get_pause();
+    let outcome = login.await.unwrap();
+    assert_eq!(outcome.unwrap_err().code, "SESSION_CHANGED");
+    let state = harness.core.session_state().session;
+    assert!(!state.authenticated);
+    assert!(state.session.is_none());
+    assert!(state.totp_required.is_none());
+    assert_eq!(count_requests_to(&admin, "POST", "/api/v1/session"), 1);
+    assert_eq!(count_requests_to(&admin, "GET", "/api/v1/session"), 1);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_relogin_during_metadata_refresh_never_mutates_or_returns_new_session() {
+    for stale_invalid in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let (harness, sim, _admin, _portal, _internal, _locator) = setup(&dir).await;
+        sim.totp_required.store(true, Ordering::SeqCst);
+        sim.arm_session_get_pause();
+
+        let core1 = harness.core.clone();
+        let first_login =
+            tokio::spawn(async move { core1.auth_login(GOOD_PASSWORD, Some("123456")).await });
+        sim.wait_for_session_get_pause();
+
+        // A newer login replaces the generation while the old metadata GET is in flight.
+        let second = harness.core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
+        assert!(second.ok);
+        let second_state = harness.core.session_state().session;
+        assert!(second_state.authenticated);
+        assert_eq!(second_state.totp_required, Some(true));
+        let second_fresh_until = second_state.fresh_until.clone();
+
+        if stale_invalid {
+            sim.metadata_unauthenticated.store(true, Ordering::SeqCst);
+        } else {
+            // If stale metadata were applied, the new generation's TOTP flag would flip.
+            sim.totp_required.store(false, Ordering::SeqCst);
+        }
+        sim.release_session_get_pause();
+        let stale = first_login.await.unwrap();
+        assert_eq!(stale.unwrap_err().code, "SESSION_CHANGED");
+        sim.metadata_unauthenticated.store(false, Ordering::SeqCst);
+        sim.totp_required.store(true, Ordering::SeqCst);
+
+        let after = harness.core.session_state().session;
+        assert!(after.authenticated, "stale refresh must not clear the newer session");
+        assert_eq!(after.totp_required, Some(true));
+        assert_eq!(after.fresh_until, second_fresh_until);
+        let still_valid = harness
+            .core
+            .api_request(ApiRequest {
+                method: "GET".into(),
+                path: "/api/v1/session".into(),
+                body: None,
+                idempotency_key: None,
+            })
+            .await
+            .unwrap();
+        assert!(still_valid.ok);
+        assert_eq!(still_valid.body.as_ref().unwrap()["authenticated"], true);
+    }
 }
 
 #[tokio::test]

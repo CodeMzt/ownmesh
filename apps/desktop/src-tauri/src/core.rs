@@ -201,6 +201,8 @@ struct SessionState {
     fresh_until: Option<i64>,
     auth_method: String,
     device: Option<JsonValue>,
+    totp_required: Option<bool>,
+    expires_at: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
@@ -327,6 +329,21 @@ pub struct SessionView {
     pub fresh_until: Option<String>,
     pub auth_method: Option<String>,
     pub device: Option<JsonValue>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp_required: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub session: Option<SessionRefView>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SessionRefView {
+    pub expires_at: String,
+}
+
+enum SessionMetadataRefresh {
+    Applied,
+    Invalid,
+    Unavailable,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -813,6 +830,101 @@ fn strip_sensitive_fields(value: &mut JsonValue) {
     }
 }
 
+fn parse_session_metadata(value: &JsonValue) -> (Option<bool>, Option<i64>) {
+    let totp_required = value.get("totp_required").and_then(JsonValue::as_bool);
+    // GET /session returns the session ref nested under `session`; older responses
+    // carried the absolute expiry at the top level. Prefer the current shape.
+    let expires_at = value
+        .get("session")
+        .and_then(JsonValue::as_object)
+        .and_then(|session| session.get("expires_at"))
+        .and_then(parse_server_timestamp)
+        .or_else(|| value.get("expires_at").and_then(parse_server_timestamp));
+    (totp_required, expires_at)
+}
+
+fn whitelisted_device(value: Option<&JsonValue>) -> Option<JsonValue> {
+    let device = value?.as_object()?;
+    let mut out = serde_json::Map::new();
+    for key in ["id", "name", "kind", "status"] {
+        if let Some(JsonValue::String(text)) = device.get(key) {
+            if !text.is_empty() && text.len() <= 256 {
+                out.insert(key.to_string(), JsonValue::String(text.clone()));
+            }
+        }
+    }
+    (!out.is_empty()).then_some(JsonValue::Object(out))
+}
+
+fn session_view_payload(view: &SessionView) -> JsonValue {
+    let mut map = serde_json::Map::new();
+    map.insert("authenticated".to_string(), json!(view.authenticated));
+    map.insert("fresh".to_string(), json!(view.fresh));
+    map.insert(
+        "fresh_until".to_string(),
+        view.fresh_until.clone().map(JsonValue::String).unwrap_or(JsonValue::Null),
+    );
+    if let Some(device) = view.device.as_ref().and_then(|device| whitelisted_device(Some(device))) {
+        map.insert("device".to_string(), device);
+    }
+    if let Some(totp_required) = view.totp_required {
+        map.insert("totp_required".to_string(), json!(totp_required));
+    }
+    if let Some(session) = &view.session {
+        map.insert("session".to_string(), json!({ "expires_at": session.expires_at }));
+        // Keep the legacy top-level expiry on the login result alongside the
+        // canonical nested session expiry.
+        map.insert("expires_at".to_string(), json!(session.expires_at));
+    }
+    JsonValue::Object(map)
+}
+
+/// Build a safe response from a control-plane session payload. Only documented,
+/// display-safe session fields are copied; untrusted server extras (session id,
+/// CSRF, cookies, tokens, arbitrary nested objects) never cross IPC.
+fn public_session_payload_from_server(value: &JsonValue) -> JsonValue {
+    let authenticated = value.get("authenticated").and_then(JsonValue::as_bool) == Some(true);
+    let (totp_required, expires_at) = parse_session_metadata(value);
+    let mut map = serde_json::Map::new();
+    map.insert("authenticated".to_string(), json!(authenticated));
+    if authenticated {
+        let fresh = value.get("fresh").and_then(JsonValue::as_bool).unwrap_or(false);
+        let fresh_until = value
+            .get("fresh_until")
+            .and_then(parse_server_timestamp)
+            .map(format_timestamp);
+        map.insert("fresh".to_string(), json!(fresh));
+        map.insert(
+            "fresh_until".to_string(),
+            fresh_until.map(JsonValue::String).unwrap_or(JsonValue::Null),
+        );
+        if let Some(device) = whitelisted_device(value.get("device")) {
+            map.insert("device".to_string(), device);
+        }
+        if let Some(totp_required) = totp_required {
+            map.insert("totp_required".to_string(), json!(totp_required));
+        }
+        if let Some(expires_at) = expires_at {
+            let formatted = format_timestamp(expires_at);
+            map.insert("session".to_string(), json!({ "expires_at": formatted }));
+            // Preserve the legacy top-level expiry only when the server used that shape.
+            if value.get("expires_at").is_some() {
+                map.insert("expires_at".to_string(), json!(formatted));
+            }
+        }
+    } else {
+        map.insert("fresh".to_string(), json!(false));
+        map.insert("fresh_until".to_string(), JsonValue::Null);
+        if let Some(totp_required) = totp_required {
+            map.insert("totp_required".to_string(), json!(totp_required));
+        }
+    }
+    if let Some(https) = value.get("https").and_then(JsonValue::as_bool) {
+        map.insert("https".to_string(), json!(https));
+    }
+    JsonValue::Object(map)
+}
+
 fn valid_opaque_token(s: &str) -> bool {
     !s.is_empty()
         && s.len() <= 512
@@ -912,6 +1024,10 @@ impl AppCore {
                 fresh_until: s.fresh_until.map(format_timestamp),
                 auth_method: Some(s.auth_method.clone()),
                 device: s.device.clone(),
+                totp_required: s.totp_required,
+                session: s.expires_at.map(|expires_at| SessionRefView {
+                    expires_at: format_timestamp(expires_at),
+                }),
             },
             None => SessionView {
                 authenticated: false,
@@ -919,6 +1035,8 @@ impl AppCore {
                 fresh_until: None,
                 auth_method: None,
                 device: None,
+                totp_required: None,
+                session: None,
             },
         }
     }
@@ -1696,8 +1814,87 @@ impl AppCore {
         Ok(())
     }
 
+    /// Metadata fallback using the freshly minted Rust session. This is where the
+    /// authoritative `totp_required` flag and nested `session.expires_at` come from
+    /// when POST /session omits them. A `401` or `200 {authenticated:false}` proves
+    /// the just-minted session is invalid; epoch checks prevent stale updates or
+    /// touching a concurrent logout/relogin generation.
+    async fn refresh_session_metadata(
+        &self,
+        client: &reqwest::Client,
+        origin: &str,
+        epoch: u64,
+    ) -> Result<SessionMetadataRefresh, CommandError> {
+        let cookie = {
+            let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            match &rt.session {
+                Some(session) => session.cookie.clone(),
+                None => return Ok(SessionMetadataRefresh::Invalid),
+            }
+        };
+        let headers = vec![
+            ("Accept".to_string(), "application/json".to_string()),
+            ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
+        ];
+        let raw = match send_raw(
+            client,
+            Method::GET,
+            &format!("{origin}/api/v1/session"),
+            &headers,
+            None,
+            MAX_API_BODY_BYTES,
+        )
+        .await
+        {
+            Ok(raw) => raw,
+            Err(_) => {
+                let rt = lock(&self.runtime);
+                rt.check_session(epoch)?;
+                return Ok(SessionMetadataRefresh::Unavailable);
+            }
+        };
+        if raw.status == 401 {
+            let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            return Ok(SessionMetadataRefresh::Invalid);
+        }
+        if raw.status != 200 {
+            let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            return Ok(SessionMetadataRefresh::Unavailable);
+        }
+        let Ok(value) = serde_json::from_slice::<JsonValue>(&raw.body) else {
+            let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            return Ok(SessionMetadataRefresh::Unavailable);
+        };
+        if value.get("authenticated").and_then(JsonValue::as_bool) != Some(true) {
+            let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            return Ok(SessionMetadataRefresh::Invalid);
+        }
+        let (totp_required, expires_at) = parse_session_metadata(&value);
+        let fresh_until = value.get("fresh_until").and_then(parse_server_timestamp);
+        let mut rt = lock(&self.runtime);
+        rt.check_session(epoch)?;
+        let Some(session) = rt.session.as_mut() else {
+            return Ok(SessionMetadataRefresh::Invalid);
+        };
+        if let Some(totp_required) = totp_required {
+            session.totp_required = Some(totp_required);
+        }
+        if let Some(expires_at) = expires_at {
+            session.expires_at = Some(expires_at);
+        }
+        if let Some(fresh_until) = fresh_until {
+            session.fresh_until = Some(fresh_until);
+        }
+        Ok(SessionMetadataRefresh::Applied)
+    }
+
     /// `POST /api/v1/session` login with one-shot password (+ TOTP code). The cookie and CSRF
-    /// token stay in Rust memory; the returned body has `csrf` stripped.
+    /// token stay in Rust memory; only a safe display view is returned.
     pub async fn auth_login(
         &self,
         password: &str,
@@ -1758,43 +1955,64 @@ impl AppCore {
                 _ => return Err(CommandError::coded("INVALID_RESPONSE", false)),
             };
             let fresh_until = parsed.get("fresh_until").and_then(parse_server_timestamp);
-            let sanitized = {
-                let mut body = parsed;
-                strip_sensitive_fields(&mut body);
-                body
-            };
-            let device = sanitized.get("device").cloned();
-            {
+            let (totp_required, expires_at) = parse_session_metadata(&parsed);
+            let needs_metadata_refresh = totp_required.is_none();
+            let device = whitelisted_device(parsed.get("device"));
+            let login_epoch = {
                 let mut rt = lock(&self.runtime);
                 rt.check_session(epoch)?;
                 rt.clear_session();
+                let login_epoch = rt.session_epoch;
                 rt.session = Some(SessionState {
                     cookie: Zeroizing::new(cookie),
                     csrf: Some(Zeroizing::new(csrf)),
                     fresh_until,
                     auth_method: "password".to_string(),
                     device,
+                    totp_required,
+                    expires_at,
                 });
-            }
+                login_epoch
+            };
             self.remotes.disconnect_all("session_replaced").await;
+            // Only fall back to GET /session when POST omitted totp_required; a
+            // newer POST payload keeps the login contract to one request.
+            if needs_metadata_refresh {
+                match self.refresh_session_metadata(&client, &origin, login_epoch).await? {
+                    SessionMetadataRefresh::Invalid => {
+                        self.expire_session(login_epoch).await?;
+                        return Ok(ApiOutcome {
+                            status: 401,
+                            ok: false,
+                            body: None,
+                            problem: Some(session_invalid_problem()),
+                            idempotent_replayed: false,
+                            session_expired: true,
+                        });
+                    }
+                    SessionMetadataRefresh::Applied | SessionMetadataRefresh::Unavailable => {}
+                }
+            }
+            let view = {
+                let rt = lock(&self.runtime);
+                rt.check_session(login_epoch)?;
+                self.session_view(&rt)
+            };
+            let body = session_view_payload(&view);
             Ok(ApiOutcome {
                 status: 200,
                 ok: true,
-                body: Some(sanitized),
+                body: Some(body),
                 problem: None,
                 idempotent_replayed: false,
                 session_expired: false,
             })
         } else {
             let problem = parse_problem(&raw).or_else(|| Some(session_invalid_problem()));
-            let body: Option<JsonValue> = serde_json::from_slice(&raw.body).ok().map(|mut v: JsonValue| {
-                strip_sensitive_fields(&mut v);
-                v
-            });
             Ok(ApiOutcome {
                 status: raw.status,
                 ok: false,
-                body,
+                body: None,
                 problem,
                 idempotent_replayed: false,
                 session_expired: false,
@@ -1864,9 +2082,10 @@ impl AppCore {
             MAX_API_BODY_BYTES,
         )
         .await?;
-        let outcome = self.finalize_api_response(&raw, epoch, false).await?;
+        let mut outcome = self.finalize_api_response(&raw, epoch, false).await?;
         if raw.status == 200 {
             if let Ok(v) = serde_json::from_slice::<JsonValue>(&raw.body) {
+                let fresh = v.get("fresh").and_then(JsonValue::as_bool).unwrap_or(true);
                 let fresh_until = v.get("fresh_until").and_then(parse_server_timestamp);
                 if let Some(fresh_until) = fresh_until {
                     let mut rt = lock(&self.runtime);
@@ -1875,7 +2094,15 @@ impl AppCore {
                         session.fresh_until = Some(fresh_until);
                     }
                 }
+                outcome.body = Some(json!({
+                    "fresh": fresh,
+                    "fresh_until": fresh_until.map(format_timestamp),
+                }));
+            } else {
+                outcome.body = None;
             }
+        } else {
+            outcome.body = None;
         }
         Ok(outcome)
     }
@@ -2121,7 +2348,7 @@ impl AppCore {
                 None => (None, None),
             }
         };
-        if needs_csrf {
+        let mut outcome = if needs_csrf {
             let Some(cookie) = cookie else {
                 return Ok(ApiOutcome {
                     status: 401,
@@ -2164,7 +2391,7 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            self.finalize_api_response(&raw, epoch, requires_key).await
+            self.finalize_api_response(&raw, epoch, requires_key).await?
         } else {
             let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
             if let Some(cookie) = &cookie {
@@ -2179,8 +2406,35 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            self.finalize_api_response(&raw, epoch, requires_key).await
+            self.finalize_api_response(&raw, epoch, requires_key).await?
+        };
+        if !needs_csrf && route.path == "/api/v1/session" {
+            if outcome.ok {
+                let raw_value = outcome.body.take().unwrap_or(JsonValue::Null);
+                if raw_value.get("authenticated").and_then(JsonValue::as_bool) == Some(true) {
+                    let (totp_required, expires_at) = parse_session_metadata(&raw_value);
+                    let fresh_until = raw_value.get("fresh_until").and_then(parse_server_timestamp);
+                    let mut rt = lock(&self.runtime);
+                    if rt.check_session(epoch).is_ok() {
+                        if let Some(session) = rt.session.as_mut() {
+                            if let Some(totp_required) = totp_required {
+                                session.totp_required = Some(totp_required);
+                            }
+                            if let Some(expires_at) = expires_at {
+                                session.expires_at = Some(expires_at);
+                            }
+                            if let Some(fresh_until) = fresh_until {
+                                session.fresh_until = Some(fresh_until);
+                            }
+                        }
+                    }
+                }
+                outcome.body = Some(public_session_payload_from_server(&raw_value));
+            } else {
+                outcome.body = None;
+            }
         }
+        Ok(outcome)
     }
 
     // -----------------------------------------------------------------------------------

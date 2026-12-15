@@ -270,6 +270,8 @@ async fn delivery_binds_signed_bundle_to_approved_device_session_and_purpose() {
                 fresh_until: None,
                 auth_method: "fixture".into(),
                 device: None,
+                totp_required: None,
+                expires_at: None,
             });
             rt.session_epoch
         };
