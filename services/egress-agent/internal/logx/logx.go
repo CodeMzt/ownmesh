@@ -57,11 +57,18 @@ func ParseLevel(s string) Level {
 
 // Logger writes one JSON object per line. It is safe for concurrent use.
 type Logger struct {
-	mu     sync.Mutex
-	w      io.Writer
-	level  Level
-	fields map[string]any
-	now    func() time.Time
+	// mu protects this logger's configuration snapshot only. It is never held
+	// while sanitizing values, calling user callbacks, marshaling JSON, or
+	// writing to the output.
+	mu sync.Mutex
+	// writeMu is shared by the parent and every logger derived through With so
+	// writes to the same output are serialized even when each logger has its own
+	// independent configuration lock.
+	writeMu *sync.Mutex
+	w       io.Writer
+	level   Level
+	fields  map[string]any
+	now     func() time.Time
 }
 
 // New returns a logger writing JSON lines to w.
@@ -70,24 +77,32 @@ func New(w io.Writer, service string, level Level) *Logger {
 		w = os.Stderr
 	}
 	return &Logger{
-		w:      w,
-		level:  level,
-		fields: map[string]any{"service": service},
-		now:    time.Now,
+		writeMu: &sync.Mutex{},
+		w:       w,
+		level:   level,
+		fields:  map[string]any{"service": service},
+		now:     time.Now,
 	}
 }
 
 // With returns a child logger with additional base fields.
 func (l *Logger) With(kv ...any) *Logger {
+	l.mu.Lock()
+	writeMu := l.writeMu
+	if writeMu == nil {
+		writeMu = &sync.Mutex{}
+	}
 	child := &Logger{
-		w:      l.w,
-		level:  l.level,
-		fields: map[string]any{},
-		now:    l.now,
+		writeMu: writeMu,
+		w:       l.w,
+		level:   l.level,
+		fields:  make(map[string]any, len(l.fields)),
+		now:     l.now,
 	}
 	for k, v := range l.fields {
 		child.fields[k] = v
 	}
+	l.mu.Unlock()
 	addKV(child.fields, kv)
 	return child
 }
@@ -129,6 +144,12 @@ func (l *Logger) log(level Level, msg string, kv ...any) {
 	l.mu.Lock()
 	current := l.level
 	now := l.now
+	writer := l.w
+	writeMu := l.writeMu
+	fields := make(map[string]any, len(l.fields))
+	for k, v := range l.fields {
+		fields[k] = v
+	}
 	l.mu.Unlock()
 	if level < current {
 		return
@@ -138,7 +159,7 @@ func (l *Logger) log(level Level, msg string, kv ...any) {
 		"level": level.String(),
 		"msg":   msg,
 	}
-	for k, v := range l.fields {
+	for k, v := range fields {
 		entry[k] = v
 	}
 	addKV(entry, kv)
@@ -146,9 +167,12 @@ func (l *Logger) log(level Level, msg string, kv ...any) {
 	if err != nil {
 		line = []byte(fmt.Sprintf(`{"ts":%q,"level":"error","msg":"log marshal failed"}`, now().UTC().Format(time.RFC3339Nano)))
 	}
-	l.mu.Lock()
-	defer l.mu.Unlock()
-	_, _ = l.w.Write(append(line, '\n'))
+	out := append(line, '\n')
+	if writeMu != nil {
+		writeMu.Lock()
+		defer writeMu.Unlock()
+	}
+	_, _ = writer.Write(out)
 }
 
 func addKV(dst map[string]any, kv []any) {
