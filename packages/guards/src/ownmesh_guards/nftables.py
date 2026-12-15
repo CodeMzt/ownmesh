@@ -484,6 +484,7 @@ _CONNTRACK_FLAG_RE = re.compile(r"^\[[A-Z0-9_]+\]$")
 _CONNTRACK_STATE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
 _CONNTRACK_MAX_PORT_DIGITS = 5
 _CONNTRACK_MAX_U32_DIGITS = 10
+_CONNTRACK_FAMILIES = frozenset({"ipv4", "ipv6"})
 _CONNTRACK_NUMERIC_FIELDS = frozenset(
     {"packets", "bytes", "use", "zone", "secmark", "id", "expires", "delta-time"}
 )
@@ -524,6 +525,28 @@ def _conntrack_record_error(line_no: int, reason: str) -> GuardError:
     )
 
 
+def _validate_conntrack_mark(mark: object) -> int:
+    if isinstance(mark, bool) or not isinstance(mark, int) or not 1 <= mark <= 0xFFFFFFFF:
+        raise GuardError(
+            CONNTRACK_DELETE_FAILED,
+            "conntrack mark filter must be a non-zero unsigned 32-bit integer",
+            details={"reason": "invalid_requested_mark"},
+        )
+    return mark
+
+
+def _validate_conntrack_family(family: object) -> str | None:
+    if family is None:
+        return None
+    if not isinstance(family, str) or family not in _CONNTRACK_FAMILIES:
+        raise GuardError(
+            CONNTRACK_DELETE_FAILED,
+            "conntrack family must be 'ipv4' or 'ipv6'",
+            details={"reason": "invalid_requested_family"},
+        )
+    return family
+
+
 def _strict_conntrack_ip(value: str, line_no: int, reason: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
     if not value or "%" in value or "[" in value or "]" in value:
         raise _conntrack_record_error(line_no, reason)
@@ -547,7 +570,13 @@ def _strict_conntrack_port(value: str, line_no: int, reason: str, *, allow_zero:
     return port
 
 
-def _parse_strict_marked_conntrack_line(line: str, *, expected_mark: int, line_no: int) -> dict[str, Any]:
+def _parse_strict_marked_conntrack_line(
+    line: str,
+    *,
+    expected_mark: int,
+    line_no: int,
+    expected_family: str | None = None,
+) -> dict[str, Any]:
     if "\x00" in line:
         raise _conntrack_record_error(line_no, "control_character")
     tokens = line.split()
@@ -597,6 +626,9 @@ def _parse_strict_marked_conntrack_line(line: str, *, expected_mark: int, line_n
     dst_addr = _strict_conntrack_ip(original["dst"], line_no, "invalid_original_dst")
     if src_addr.version != dst_addr.version:
         raise _conntrack_record_error(line_no, "mixed_original_address_families")
+    record_family = "ipv4" if src_addr.version == 4 else "ipv6"
+    if expected_family is not None and record_family != expected_family:
+        raise _conntrack_record_error(line_no, "family_mismatch")
     sport = _strict_conntrack_port(original["sport"], line_no, "invalid_original_sport")
     dport = _strict_conntrack_port(original["dport"], line_no, "invalid_original_dport")
 
@@ -625,7 +657,9 @@ def _parse_strict_marked_conntrack_line(line: str, *, expected_mark: int, line_n
                 raise _conntrack_record_error(line_no, "mark_mismatch")
             observed_mark = parsed_mark
         elif key in ("src", "dst"):
-            _strict_conntrack_ip(value, line_no, f"invalid_{key}")
+            address = _strict_conntrack_ip(value, line_no, f"invalid_{key}")
+            if address.version != src_addr.version:
+                raise _conntrack_record_error(line_no, "mixed_record_address_families")
         elif key in ("sport", "dport"):
             _strict_conntrack_port(value, line_no, f"invalid_{key}", allow_zero=True)
         elif key in _CONNTRACK_NUMERIC_FIELDS:
@@ -645,7 +679,11 @@ def _parse_strict_marked_conntrack_line(line: str, *, expected_mark: int, line_n
 
 
 def list_marked_connections(
-    mark: int, *, runner: CommandRunner | None = None, conntrack: str | None = None
+    mark: int,
+    *,
+    family: str | None = None,
+    runner: CommandRunner | None = None,
+    conntrack: str | None = None,
 ) -> list[dict[str, Any]]:
     """Enumerate and strictly validate conntrack entries carrying *mark*.
 
@@ -655,16 +693,16 @@ def list_marked_connections(
     matching integer ``mark=`` field. Raw records are never included in errors.
     """
 
-    if isinstance(mark, bool) or not isinstance(mark, int) or not 0 <= mark <= 0xFFFFFFFF:
-        raise GuardError(
-            CONNTRACK_DELETE_FAILED,
-            "conntrack mark filter must be an unsigned 32-bit integer",
-            details={"reason": "invalid_requested_mark"},
-        )
+    _validate_conntrack_mark(mark)
+    family = _validate_conntrack_family(family)
     binary = conntrack or require_conntrack()
     run = runner or subprocess_runner
+    argv = [binary, "-L"]
+    if family is not None:
+        argv.extend(["-f", family])
+    argv.extend(["-m", str(mark)])
     try:
-        result = run([binary, "-L", "-m", str(mark)], input_text=None, timeout=10.0)
+        result = run(argv, input_text=None, timeout=10.0)
     except FileNotFoundError as exc:
         raise GuardError(CONNTRACK_UNAVAILABLE, "conntrack binary could not be executed") from exc
     except subprocess.TimeoutExpired as exc:
@@ -682,18 +720,34 @@ def list_marked_connections(
         line = raw_line.strip()
         if not line:
             continue
-        entries.append(_parse_strict_marked_conntrack_line(line, expected_mark=mark, line_no=line_no))
+        entries.append(
+            _parse_strict_marked_conntrack_line(
+                line,
+                expected_mark=mark,
+                line_no=line_no,
+                expected_family=family,
+            )
+        )
     return entries
 
 
 def delete_marked_connections(
-    mark: int, *, runner: CommandRunner | None = None, conntrack: str | None = None
+    mark: int,
+    *,
+    family: str | None = None,
+    runner: CommandRunner | None = None,
+    conntrack: str | None = None,
 ) -> list[str]:
     """Delete all conntrack entries carrying *mark* (forces marked flows to be torn down)."""
 
+    _validate_conntrack_mark(mark)
+    family = _validate_conntrack_family(family)
     binary = conntrack or require_conntrack()
     run = runner or subprocess_runner
-    argv = [binary, "-D", "-m", str(mark)]
+    argv = [binary, "-D"]
+    if family is not None:
+        argv.extend(["-f", family])
+    argv.extend(["-m", str(mark)])
     try:
         result = run(argv, input_text=None, timeout=10.0)
     except FileNotFoundError as exc:

@@ -64,26 +64,80 @@ def check_isolation(host, name, *, net, hostname, status, interfaces, routes, pi
     return next(iface for iface in interfaces if iface != "lo")
 
 
-def isolated_interface(host, name):
+def check_ipv6_routes(lines):
+    routes = [fields for line in lines if (fields := line.split())]
+    require(routes, "unexpected IPv6 routes")
+    for fields in routes:
+        require(
+            len(fields) == 10
+            and re.fullmatch(r"[0-9a-fA-F]{32}", fields[0])
+            and re.fullmatch(r"[0-9a-fA-F]{2}", fields[1])
+            and re.fullmatch(r"[0-9a-fA-F]{32}", fields[2])
+            and re.fullmatch(r"[0-9a-fA-F]{2}", fields[3])
+            and re.fullmatch(r"[0-9a-fA-F]{32}", fields[4])
+            and all(re.fullmatch(r"[0-9a-fA-F]{8}", field) for field in fields[5:9])
+            and fields[9],
+            "invalid IPv6 route row",
+        )
+        if fields[0].lower() == "0" * 32 and fields[1].lower() == "00":
+            require(
+                fields[2].lower() == "0" * 32
+                and fields[3].lower() == "00"
+                and fields[4].lower() == "0" * 32
+                and fields[8].lower() == "00200200"
+                and fields[9] == "lo",
+                "unexpected IPv6 default route",
+            )
+
+
+def isolated_interface(host, name, *, ipv6=False):
     status = dict(line.split(":", 1) for line in Path("/proc/self/status").read_text().splitlines() if ":" in line)
-    return check_isolation(
+    iface = check_isolation(
         host, name, net=os.readlink("/proc/self/ns/net"), hostname=socket.gethostname(),
         status={key: value.strip() for key, value in status.items()},
         interfaces=[iface for _, iface in socket.if_nameindex()],
         routes=[line.split()[1] for line in Path("/proc/net/route").read_text().splitlines()[1:]],
         pid=os.getpid(), uid=os.geteuid(), docker=Path("/.dockerenv").is_file(),
     )
+    if ipv6:
+        check_ipv6_routes(Path("/proc/net/ipv6_route").read_text().splitlines())
+    return iface
 
 
 def private_address(raw):
+    if ":" in raw:
+        require("%" not in raw, "IPv6 address must not use a zone identifier")
+        try:
+            address = ipaddress.IPv6Address(raw)
+        except ValueError as exc:
+            raise RuntimeError("invalid IPv6 address") from exc
+        require(
+            address in ipaddress.IPv6Network("fc00::/7")
+            and not (address.is_loopback or address.is_link_local or address.is_multicast or address.is_unspecified),
+            "requires an isolated private ULA IPv6 address",
+        )
+        return str(address)
     address = ipaddress.IPv4Address(raw)
     require(any(address in ipaddress.IPv4Network(n) for n in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16")),
             "requires an isolated RFC1918 Docker bridge")
     return str(address)
 
 
+def address_family(host):
+    try:
+        parsed = ipaddress.ip_address(host)
+    except ValueError as exc:
+        raise RuntimeError("invalid IP address") from exc
+    return socket.AF_INET6 if parsed.version == 6 else socket.AF_INET
+
+
+def peer_family(mode):
+    require(mode in ("ipv4", "ipv6"), "unknown fixture mode")
+    return socket.AF_INET6 if mode == "ipv6" else socket.AF_INET
+
+
 def dial(host, port, proto):
-    conn = socket.socket(socket.AF_INET, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
+    conn = socket.socket(address_family(host), socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
     conn.settimeout(0.7)
     try:
         conn.connect((host, port))
@@ -195,9 +249,13 @@ def echo_tcp(conn, remote, callback):
             return
 
 
-def listen(port, proto):
-    sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
-    sock.bind(("0.0.0.0", port))
+def listen(port, proto, family=socket.AF_INET):
+    sock = socket.socket(family, socket.SOCK_STREAM if proto == "tcp" else socket.SOCK_DGRAM)
+    if family == socket.AF_INET6:
+        sock.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
+        sock.bind(("::", port))
+    else:
+        sock.bind(("0.0.0.0", port))
     if proto == "tcp":
         sock.listen()
 
@@ -270,6 +328,10 @@ def client(peer):
     require(re.search(r"^CapEff:\s*0+$", status, re.MULTILINE), "client must have no effective capabilities")
     if os.geteuid() == GUARDED:
         listen(INBOUND, "tcp")
+        # Loopback fixtures remain IPv4; IPv6 mode adds a v6 listener only for
+        # the peer callback path.
+        if address_family(peer) == socket.AF_INET6:
+            listen(INBOUND, "tcp", socket.AF_INET6)
     held = {}
     with socket.socket(socket.AF_UNIX) as control:
         control.settimeout(80)
@@ -342,6 +404,13 @@ def test_grant(policy, key, ttl):
         "issued_at": format_utc(now), "expires_at": format_utc(now + timedelta(seconds=ttl)),
     }
     return {**body, "signature": sign_grant_payload(key, body)}
+
+
+def same_address(left, right):
+    try:
+        return ipaddress.ip_address(left) == ipaddress.ip_address(right)
+    except ValueError:
+        return False
 
 
 def nft(*args, batch=None, rollback=False):
@@ -444,7 +513,7 @@ def recovery_checks(policy, key, expect):
         require(status["event"] == "poll", "grant expired before probes")
         flows = session.supervisor.tracked_connections
         require({f["proto"] for f in flows if f["mark"] == session.window.mark and
-                 f["dst"] == policy.rescue.ip and f["dport"] == RESCUE} == {"tcp", "udp"},
+                 same_address(f["dst"], policy.rescue.ip) and f["dport"] == RESCUE} == {"tcp", "udp"},
                 "missing marked rescue flows")
         print("PASS signed recovery, replay rejection, subject/endpoint scope and marked TCP/UDP")
 
@@ -478,7 +547,7 @@ def recovery_checks(policy, key, expect):
         print("PASS supervisor closed held TCP client fd")
         # Blocked attempts and TCP retransmissions can leave unmarked conntrack
         # rows; only the recovery window mark proves supervisor cleanup.
-        require(not list_marked_connections(session.window.mark, runner=runner),
+        require(not list_marked_connections(session.window.mark, family=session.window.family, runner=runner),
                 "marked conntrack entries remain")
         require(not any("set" in o for o in objects(GUARD)), "baseline missing after expiry")
         expect.state(GUARDED, RESCUE, "open", handle="pre")
@@ -531,22 +600,25 @@ def main():
     signal.alarm(90)
     if role == "peer":
         require(os.geteuid() == OTHER, "peer must be unprivileged")
+        require(len(args) <= 1, "invalid peer arguments")
+        family = peer_family(args[0] if args else "ipv4")
         for port in (RESCUE, DIRECT):
             for proto in ("tcp", "udp"):
-                listen(port, proto)
-        listen(CALLBACK, "tcp")
+                listen(port, proto, family)
+        listen(CALLBACK, "tcp", family)
         signal.pause()
     elif role == "client":
         client(private_address(*args))
     elif role == "probe":
         host, name, peer = args
-        iface = isolated_interface(host, name)
+        peer = private_address(peer)
+        iface = isolated_interface(host, name, ipv6=address_family(peer) == socket.AF_INET6)
         with ExitStack() as stack:
             expect = channels(stack)
             # Do not import the privileged package or invoke command runners
             # until all namespace checks and peer credential checks succeeded.
             try:
-                run(private_address(peer), iface, expect)
+                run(peer, iface, expect)
             except Exception as exc:
                 if hasattr(exc, "details"):
                     print("guard diagnostic:", str(exc.details.get("stderr", ""))[-400:])

@@ -185,9 +185,9 @@ def build_recovery_plan(
             "commands": {
                 "install": ["nft", "--check", "--file", "-"],  # then nft -f -
                 "install_apply": ["nft", "-f", "-"],
-                "poll_connections": ["conntrack", "-L", "-m", str(window.mark)],
+                "poll_connections": ["conntrack", "-L", "-f", window.family, "-m", str(window.mark)],
                 "expiry_guard": ["nft", "-f", "-"],  # stdin expiry_mark_drop_ruleset
-                "delete_marked": ["conntrack", "-D", "-m", str(window.mark)],
+                "delete_marked": ["conntrack", "-D", "-f", window.family, "-m", str(window.mark)],
                 "restore_baseline": ["nft", "-f", "-"],  # stdin baseline_ruleset
             },
             "mark": window.mark_hex,
@@ -198,9 +198,9 @@ def build_recovery_plan(
         }
         plan["wfp"] = None
         plan["teardown_plan"] = {
-            "tcp": "remove allow; conntrack -D -m <mark> deletes marked entries; if deletion fails keep the ct-mark drop guard active until it succeeds",
+            "tcp": f"remove allow; conntrack -D -f {window.family} -m <mark> deletes marked entries; if deletion fails keep the ct-mark drop guard active until it succeeds",
             "udp": udp_residual_note(),
-            "tracking": ["conntrack", "-L", "-m", str(window.mark)],
+            "tracking": ["conntrack", "-L", "-f", window.family, "-m", str(window.mark)],
             "expiry_guard_rule": f"ct mark {window.mark_hex} drop (rendered before reply-direction accept)",
         }
     elif policy.platform == "windows":
@@ -305,7 +305,12 @@ class LinuxRecoveryAdapter:
         self.phases.append("recovery_allow_installed")
 
     def poll_connections(self, window: RecoveryWindow) -> list[dict[str, Any]]:
-        entries = list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
+        entries = list_marked_connections(
+            window.mark,
+            family=window.family,
+            runner=self.runner,
+            conntrack=self.conntrack,
+        )
         if self._revoked:
             self._final_entries = [dict(entry) for entry in entries]
         return entries
@@ -338,11 +343,31 @@ class LinuxRecoveryAdapter:
                 exit_code=exc.exit_code,
                 details=details,
             ) from exc
-        delete_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
-        remaining = list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
+        delete_marked_connections(
+            window.mark,
+            family=window.family,
+            runner=self.runner,
+            conntrack=self.conntrack,
+        )
+        remaining = list_marked_connections(
+            window.mark,
+            family=window.family,
+            runner=self.runner,
+            conntrack=self.conntrack,
+        )
         if remaining:
-            delete_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
-            remaining = list_marked_connections(window.mark, runner=self.runner, conntrack=self.conntrack)
+            delete_marked_connections(
+                window.mark,
+                family=window.family,
+                runner=self.runner,
+                conntrack=self.conntrack,
+            )
+            remaining = list_marked_connections(
+                window.mark,
+                family=window.family,
+                runner=self.runner,
+                conntrack=self.conntrack,
+            )
         if remaining:
             raise GuardError(
                 CONNTRACK_DELETE_FAILED,

@@ -149,6 +149,7 @@ class FakeLinuxRunner:
         self.fail_conntrack_delete = False
         self.fail_conntrack_list_calls: set[int] = set()
         self.conntrack_list_calls = 0
+        self.clear_outputs_on_delete = True
 
     def __call__(self, argv, *, input_text=None, timeout=15.0):
         argv = list(argv)
@@ -164,8 +165,9 @@ class FakeLinuxRunner:
         if argv[0] == "conntrack" and "-D" in argv:
             if self.fail_conntrack_delete:
                 return CompletedCommand(argv=list(argv), returncode=1, stderr="delete failed")
-            self.conntrack_output = ""
-            self.conntrack_outputs.clear()
+            if self.clear_outputs_on_delete:
+                self.conntrack_output = ""
+                self.conntrack_outputs.clear()
             return CompletedCommand(argv=list(argv), returncode=0, stdout="1 flow entries have been deleted")
         return CompletedCommand(argv=list(argv), returncode=0)
 
@@ -216,7 +218,23 @@ def test_linux_recovery_plan_dry_run_contains_timeout_mark_and_teardown(linux_po
     assert "ownmesh-guard-recovery-expired-marked-drop" in nft["expiry_mark_drop_ruleset"]
     assert "recovery_allow" not in nft["expiry_mark_drop_ruleset"]
     assert "recovery_allow" not in nft["baseline_ruleset"]
-    assert nft["commands"]["delete_marked"] == ["conntrack", "-D", "-m", str(recovery_mark(grant["nonce"]))]
+    assert nft["commands"]["poll_connections"] == [
+        "conntrack",
+        "-L",
+        "-f",
+        "ipv4",
+        "-m",
+        str(recovery_mark(grant["nonce"])),
+    ]
+    assert nft["commands"]["delete_marked"] == [
+        "conntrack",
+        "-D",
+        "-f",
+        "ipv4",
+        "-m",
+        str(recovery_mark(grant["nonce"])),
+    ]
+    assert plan["teardown_plan"]["tracking"] == nft["commands"]["poll_connections"]
     assert plan["teardown_plan"]["udp"]["instant_teardown_claimed"] is False
     assert plan["wfp"] is None
     assert any("VERIFIED" in line for line in plan["summary"])
@@ -425,15 +443,21 @@ def test_linux_adapter_real_command_plan_with_fake_runner(linux_policy, grant_fa
     assert argvs[1] == ["nft", "-f", "-"]
     install_rules = runner.calls[1][1]
     assert "elements = { 100.64.0.10 . 22 };" in install_rules and "ct mark set" in install_rules
-    assert ["conntrack", "-L", "-m", str(window.mark)] in argvs
+    list_argv = ["conntrack", "-L", "-f", "ipv4", "-m", str(window.mark)]
+    delete_argv = ["conntrack", "-D", "-f", "ipv4", "-m", str(window.mark)]
+    assert list_argv in argvs
     # One tick poll, one post-revoke final sweep and one post-delete verification only.
-    assert argvs.count(["conntrack", "-L", "-m", str(window.mark)]) == 3
-    assert ["conntrack", "-D", "-m", str(window.mark)] in argvs
-    delete_idx = argvs.index(["conntrack", "-D", "-m", str(window.mark)])
+    assert argvs.count(list_argv) == 3
+    assert delete_argv in argvs
+    conntrack_argvs = [argv for argv in argvs if argv[0] == "conntrack"]
+    assert conntrack_argvs and all(
+        argv[argv.index("-f") + 1] == "ipv4" and "ipv6" not in argv for argv in conntrack_argvs
+    )
+    delete_idx = argvs.index(delete_argv)
     revoke_apply_idx = max(i for i, a in enumerate(argvs[:delete_idx]) if a == ["nft", "-f", "-"])
     revoke_rules = runner.calls[revoke_apply_idx][1]
     assert f"ct mark {window.mark_hex} drop" in revoke_rules and "recovery_allow" not in revoke_rules
-    delete_event = "cmd:conntrack -D -m " + str(window.mark)
+    delete_event = "cmd:conntrack -D -f ipv4 -m " + str(window.mark)
     assert events[0] == "snapshot"
     assert events.index("snapshot") < events.index("cmd:nft --check --file -")
     assert events.index("close_marked") < events.index(delete_event)
@@ -446,6 +470,116 @@ def test_linux_adapter_real_command_plan_with_fake_runner(linux_policy, grant_fa
         "marked_conntrack_deleted",
         "baseline_restored",
     ]
+
+
+def test_linux_adapter_ipv6_window_uses_only_ipv6_family_for_conntrack(
+    policy_factory, grant_factory
+) -> None:
+    policy = policy_factory("linux", rescue={"ip": "fd00::10", "port": 443})
+    window = _window(policy, grant_factory(policy))
+    assert window.family == "ipv6"
+    runner = FakeLinuxRunner()
+    runner.conntrack_output = tcp_conntrack_line(
+        src="fd00::2", dst="fd00::10", sport=50000, dport=443
+    )
+    sockets = FakeRecoverySockets(runner=runner)
+    adapter = LinuxRecoveryAdapter(
+        policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256)
+    summary = supervisor.run(
+        now_fn=iter([NOW, NOW + timedelta(seconds=30), window.expires_at]).__next__,
+        sleep_fn=lambda _: None,
+    )
+    assert summary["ok"] is True
+    assert summary["tracked_count"] == 1 and summary["teardown"]["tcp_sockets_closed"] == 1
+    list_argv = ["conntrack", "-L", "-f", "ipv6", "-m", str(window.mark)]
+    delete_argv = ["conntrack", "-D", "-f", "ipv6", "-m", str(window.mark)]
+    argvs = [argv for argv, _ in runner.calls]
+    assert argvs.count(list_argv) == 3
+    assert delete_argv in argvs
+    conntrack_argvs = [argv for argv in argvs if argv[0] == "conntrack"]
+    assert conntrack_argvs and all(
+        argv[argv.index("-f") + 1] == "ipv6" and "ipv4" not in argv for argv in conntrack_argvs
+    )
+    assert runner.conntrack_list_calls == 3
+
+
+@pytest.mark.parametrize("window_family", ["ipv4", "ipv6"])
+def test_linux_adapter_rejects_conntrack_record_from_wrong_family(
+    window_family, policy_factory, grant_factory
+) -> None:
+    if window_family == "ipv6":
+        policy = policy_factory("linux", rescue={"ip": "fd00::10", "port": 443})
+        wrong_line = tcp_conntrack_line(
+            src="100.64.0.2", dst="100.64.0.10", sport=50000, dport=443
+        )
+    else:
+        policy = policy_factory("linux")
+        wrong_line = tcp_conntrack_line(
+            src="fd00::2", dst="fd00::10", sport=50000, dport=22
+        )
+    window = _window(policy, grant_factory(policy))
+    assert window.family == window_family
+    runner = FakeLinuxRunner()
+    runner.conntrack_output = wrong_line
+    sockets = FakeRecoverySockets(runner=runner)
+    adapter = LinuxRecoveryAdapter(
+        policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    cleared: list[bool] = []
+    supervisor = ExpirySupervisor(
+        adapter,
+        window,
+        policy_fingerprint=lambda: window.policy_sha256,
+        clear_active_state=lambda: cleared.append(True),
+    )
+    supervisor.start(NOW)
+    summary = supervisor.tick(window.expires_at)
+    assert summary["ok"] is False and summary["event"] == "finalized"
+    assert summary["errors"][0]["phase"] == "final_sweep"
+    assert summary["errors"][0]["code"] == CONNTRACK_DELETE_FAILED
+    assert summary["errors"][0]["details"] == {"line": 1, "reason": "family_mismatch"}
+    assert "src=" not in str(summary["errors"][0])
+    assert sockets.close_calls == []
+    assert cleared == []
+    assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    assert conntrack_argvs and all(
+        argv[argv.index("-f") + 1] == window_family for argv in conntrack_argvs
+    )
+
+
+def test_linux_adapter_family_used_on_delete_retry_and_verification(
+    policy_factory, grant_factory
+) -> None:
+    policy = policy_factory("linux", rescue={"ip": "fd00::10", "port": 443})
+    window = _window(policy, grant_factory(policy))
+    runner = FakeLinuxRunner()
+    runner.clear_outputs_on_delete = False
+    runner.conntrack_outputs = [
+        tcp_conntrack_line(src="fd00::2", dst="fd00::10", sport=50001, dport=443),
+        tcp_conntrack_line(src="fd00::2", dst="fd00::10", sport=50002, dport=443),
+        tcp_conntrack_line(src="fd00::2", dst="fd00::10", sport=50002, dport=443),
+        "",
+    ]
+    sockets = FakeRecoverySockets(runner=runner)
+    adapter = LinuxRecoveryAdapter(
+        policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256)
+    supervisor.start(NOW)
+    first = supervisor.tick(NOW + timedelta(seconds=10))
+    assert first["tracked_count"] == 1
+    summary = supervisor.tick(window.expires_at)
+    assert summary["ok"] is True
+    assert runner.conntrack_list_calls == 4
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    list_argv = ["conntrack", "-L", "-f", "ipv6", "-m", str(window.mark)]
+    delete_argv = ["conntrack", "-D", "-f", "ipv6", "-m", str(window.mark)]
+    assert conntrack_argvs.count(list_argv) == 4
+    assert conntrack_argvs.count(delete_argv) == 2
+    assert all(argv[argv.index("-f") + 1] == "ipv6" for argv in conntrack_argvs)
 
 
 def test_linux_adapter_keeps_mark_drop_guard_when_conntrack_delete_fails(linux_policy, grant_factory) -> None:
@@ -469,6 +603,10 @@ def test_linux_adapter_keeps_mark_drop_guard_when_conntrack_delete_fails(linux_p
     nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
     assert len(nft_applies) == 2
     assert "recovery_allow" not in nft_applies[-1] and f"ct mark {window.mark_hex} drop" in nft_applies[-1]
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    assert conntrack_argvs and all(
+        argv[argv.index("-f") + 1] == "ipv4" for argv in conntrack_argvs
+    )
 
 
 def test_linux_adapter_snapshot_failure_blocks_install(linux_policy, grant_factory) -> None:
@@ -515,6 +653,10 @@ def test_linux_adapter_closes_only_latest_post_revoke_sweep_entries(
     assert sockets.close_calls[0][0] == window
     assert [entry["sport"] for entry in sockets.close_calls[0][1]] == expected_sports
     assert runner.conntrack_list_calls == 3  # tick poll, final sweep, post-delete verify
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    assert conntrack_argvs and all(
+        argv[argv.index("-f") + 1] == "ipv4" for argv in conntrack_argvs
+    )
 
 
 def test_linux_adapter_teardown_rejects_stale_tracked_tuples(linux_policy, grant_factory) -> None:
@@ -575,6 +717,8 @@ def test_final_sweep_failure_keeps_mark_drop_and_active_state(
     failed = next(event for event in events if event["event"] == "recovery_final_sweep_failed")
     assert failed["reason"] == "expired" and failed["phase"] == "final_sweep"
     assert failed["error_code"] == CONNTRACK_UNAVAILABLE
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    assert conntrack_argvs == [["conntrack", "-L", "-f", "ipv4", "-m", str(window.mark)]]
 
 
 def test_linux_adapter_rejects_wrong_conntrack_mark_without_destroying(
@@ -607,7 +751,8 @@ def test_linux_adapter_rejects_wrong_conntrack_mark_without_destroying(
     assert cleared == []
     assert runner.conntrack_list_calls == 1
     assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
-    assert ["conntrack", "-L", "-m", str(window.mark)] in [argv for argv, _ in runner.calls]
+    list_argv = ["conntrack", "-L", "-f", "ipv4", "-m", str(window.mark)]
+    assert list_argv in [argv for argv, _ in runner.calls]
     nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
     assert len(nft_applies) == 2
     assert "recovery_allow" not in nft_applies[-1] and f"ct mark {window.mark_hex} drop" in nft_applies[-1]
@@ -646,6 +791,10 @@ def test_socket_close_failure_keeps_mark_drop_and_active_state(
     assert "recovery_teardown_complete" not in names
     failed = next(event for event in events if event["event"] == "recovery_teardown_failed")
     assert failed["phase"] == "teardown" and failed["error_code"] == "tcp_socket_close_failed"
+    conntrack_argvs = [argv for argv, _ in runner.calls if argv[0] == "conntrack"]
+    assert conntrack_argvs == [
+        ["conntrack", "-L", "-f", "ipv4", "-m", str(session.window.mark)]
+    ]
 
 
 def test_prepare_recovery_apply_end_to_end_with_fake_runner(tmp_path: Path, linux_policy, grant_factory) -> None:

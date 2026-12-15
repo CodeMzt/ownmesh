@@ -361,6 +361,159 @@ def test_conntrack_parsing_and_commands() -> None:
 
 
 @pytest.mark.parametrize(
+    ("family", "line", "expected_src", "expected_dst"),
+    [
+        (
+            "ipv4",
+            "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1",
+            "100.64.0.2",
+            "100.64.0.10",
+        ),
+        (
+            "ipv4",
+            "udp 17 29 src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=53 mark=123456 use=1",
+            "100.64.0.2",
+            "100.64.0.10",
+        ),
+        (
+            "ipv6",
+            "tcp 6 431999 ESTABLISHED src=fd00::2 dst=fd00::10 sport=50000 dport=443 "
+            "src=fd00::10 dst=fd00::2 sport=443 dport=50000 [ASSURED] mark=123456 use=1",
+            "fd00::2",
+            "fd00::10",
+        ),
+        (
+            "ipv6",
+            "udp 17 29 src=2001:db8::2 dst=2001:db8::10 sport=50000 dport=53 mark=123456 use=1",
+            "2001:db8::2",
+            "2001:db8::10",
+        ),
+    ],
+)
+def test_list_marked_connections_explicit_family_argv_and_matching_records(
+    family: str, line: str, expected_src: str, expected_dst: str
+) -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        calls.append(list(argv))
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=line + "\n")
+
+    entries = list_marked_connections(123456, family=family, runner=runner, conntrack="conntrack")
+    assert calls == [["conntrack", "-L", "-f", family, "-m", "123456"]]
+    assert len(entries) == 1
+    assert entries[0]["src"] == expected_src and entries[0]["dst"] == expected_dst
+    assert entries[0]["mark"] == 123456
+
+
+def test_delete_marked_connections_explicit_family_argv() -> None:
+    def make_runner(recorded: list[list[str]]):
+        def runner(argv, *, input_text=None, timeout=15.0):
+            recorded.append(list(argv))
+            return CompletedCommand(argv=list(argv), returncode=0, stdout="1 flow entries have been deleted")
+
+        return runner
+
+    for family in ("ipv4", "ipv6"):
+        calls: list[list[str]] = []
+        argv = delete_marked_connections(
+            123456, family=family, runner=make_runner(calls), conntrack="conntrack"
+        )
+        assert argv == ["conntrack", "-D", "-f", family, "-m", "123456"]
+        assert calls == [argv]
+
+
+@pytest.mark.parametrize(
+    ("family", "line"),
+    [
+        (
+            "ipv4",
+            "tcp 6 431999 ESTABLISHED src=fd00::2 dst=fd00::10 sport=50000 dport=22 "
+            "src=fd00::10 dst=fd00::2 sport=22 dport=50000 [ASSURED] mark=123456 use=1",
+        ),
+        (
+            "ipv6",
+            "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1",
+        ),
+        (
+            "ipv6",
+            "udp 17 29 src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=53 mark=123456 use=1",
+        ),
+        (
+            "ipv4",
+            "udp 17 29 src=2001:db8::2 dst=2001:db8::10 sport=50000 dport=53 mark=123456 use=1",
+        ),
+    ],
+)
+def test_list_marked_connections_rejects_family_mismatch(family: str, line: str) -> None:
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=line + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, family=family, runner=runner, conntrack="conntrack")
+    error = exc.value
+    assert error.code == CONNTRACK_DELETE_FAILED
+    assert error.details == {"line": 1, "reason": "family_mismatch"}
+    assert "src=" not in str(error)
+    assert "src=" not in repr(error.details)
+
+
+def test_list_marked_connections_family_is_all_or_nothing() -> None:
+    ipv4_line = (
+        "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+        "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+    )
+    ipv6_line = (
+        "tcp 6 431999 ESTABLISHED src=fd00::2 dst=fd00::10 sport=50000 dport=443 "
+        "src=fd00::10 dst=fd00::2 sport=443 dport=50000 [ASSURED] mark=123456 use=1"
+    )
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=ipv4_line + "\n" + ipv6_line + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, family="ipv4", runner=runner, conntrack="conntrack")
+    assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert exc.value.details == {"line": 2, "reason": "family_mismatch"}
+
+
+def test_list_marked_connections_rejects_mixed_reply_tuple_family() -> None:
+    line = (
+        "tcp 6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+        "src=fd00::10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+    )
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=line + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, family="ipv4", runner=runner, conntrack="conntrack")
+    assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert exc.value.details == {"line": 1, "reason": "mixed_record_address_families"}
+
+
+@pytest.mark.parametrize("bad_family", ["ip", "IPv4", "ipv6 ", "", 4, True, ["ipv4"]])
+def test_conntrack_family_validation_rejects_invalid_values(bad_family) -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        calls.append(list(argv))
+        return CompletedCommand(argv=list(argv), returncode=0, stdout="")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, family=bad_family, runner=runner, conntrack="conntrack")
+    assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert exc.value.details == {"reason": "invalid_requested_family"}
+    with pytest.raises(GuardError) as exc2:
+        delete_marked_connections(123456, family=bad_family, runner=runner, conntrack="conntrack")
+    assert exc2.value.code == CONNTRACK_DELETE_FAILED
+    assert exc2.value.details == {"reason": "invalid_requested_family"}
+    assert calls == []
+
+
+@pytest.mark.parametrize(
     "line,expected_proto,expected_state",
     [
         (
@@ -539,10 +692,35 @@ def test_list_marked_connections_rejects_invalid_request_mark_before_running() -
         calls.append(list(argv))
         return CompletedCommand(argv=list(argv), returncode=0, stdout="")
 
-    for bad_mark in (True, False, -1, 0x100000000, "123456", None):
+    for bad_mark in (True, False, -1, 0, 0x100000000, "123456", None):
         with pytest.raises(GuardError) as exc:
             list_marked_connections(bad_mark, runner=runner, conntrack="conntrack")
         assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert calls == []
+
+
+def test_zero_mark_rejected_before_runner_or_conntrack_lookup(monkeypatch) -> None:
+    import ownmesh_guards.nftables as nft_mod
+
+    calls: list[list[str]] = []
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        calls.append(list(argv))
+        return CompletedCommand(argv=list(argv), returncode=0, stdout="")
+
+    def forbidden_which(name):
+        raise AssertionError("conntrack binary lookup must not run for zero mark")
+
+    def forbidden_require():
+        raise AssertionError("require_conntrack must not run for zero mark")
+
+    monkeypatch.setattr(nft_mod.shutil, "which", forbidden_which)
+    monkeypatch.setattr(nft_mod, "require_conntrack", forbidden_require)
+    for helper in (list_marked_connections, delete_marked_connections):
+        with pytest.raises(GuardError) as exc:
+            helper(0, runner=runner)
+        assert exc.value.code == CONNTRACK_DELETE_FAILED
+        assert exc.value.details == {"reason": "invalid_requested_mark"}
     assert calls == []
 
 
