@@ -7,8 +7,7 @@ import pytest
 from fastapi.routing import APIRoute
 from jsonschema import Draft202012Validator
 from sqlalchemy import update
-from support import mutation_headers
-from support import make_harness, make_p256
+from support import make_harness, make_p256, mutation_headers
 from test_egress_ops import _egress_headers, _ops_headers, _register, _setup_infra, make_egress_cert
 from test_hostpolicy import _challenge, _policy
 from test_hostpolicy import _setup as setup_trust

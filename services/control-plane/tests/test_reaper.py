@@ -7,8 +7,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import select, update
-from support import mutation_headers
-from support import make_harness
+from support import make_harness, mutation_headers
 
 from app.db import schema as s
 from app.services import ops, reaper

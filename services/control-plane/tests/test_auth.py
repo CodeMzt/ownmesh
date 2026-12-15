@@ -5,22 +5,22 @@ from __future__ import annotations
 import hashlib
 
 from sqlalchemy import delete, select, update
-
-from app.db import schema
-from app.domain.crypto import compute_csrf
-from app.domain.password import hash_password, legacy_scrypt_hash
-from app.services import auth as auth_service
-from support import mutation_headers
 from support import (
-    overwrite_secret,
     ADMIN_ORIGIN,
     ADMIN_PASSWORD,
     Harness,
     make_harness,
     make_p256,
+    mutation_headers,
+    overwrite_secret,
     reopen_harness,
     totp_now,
 )
+
+from app.db import schema
+from app.domain.crypto import compute_csrf
+from app.domain.password import hash_password, legacy_scrypt_hash
+from app.services import auth as auth_service
 
 
 def _count(table, where=None) -> int:
@@ -162,7 +162,6 @@ def test_get_devices_requires_auth_and_session_expiry_revocation(tmp_path):
     login3 = h.admin_login(client=client3)
     r = client3.get("/api/v1/sessions", headers={"X-Forwarded-For": "100.64.0.10"})
     assert r.status_code == 200
-    ids = [s["id"] for s in r.json()["sessions"]]
     assert any(s["current"] for s in r.json()["sessions"])
     sid = [s["id"] for s in r.json()["sessions"] if s["current"]][0]
     r = client3.delete(f"/api/v1/sessions/{sid}", headers=h.admin_headers(login3["csrf"]))
@@ -662,4 +661,3 @@ def _login_with_totp(self: Harness):
 
 
 Harness.login_admin_and_get_csrf_with_totp = _login_with_totp  # type: ignore[attr-defined]
-

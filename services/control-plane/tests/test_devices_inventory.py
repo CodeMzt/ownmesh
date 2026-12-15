@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-
 import pytest
 from sqlalchemy import select, update
+from support import Harness, make_harness, mutation_headers
 
 from app.db import schema
 from app.domain.canonical import canonical_bytes
@@ -17,8 +17,6 @@ from app.services.keys import (
     transition_authority,
 )
 from app.services.store import get_rev, verify_audit_chain
-from support import mutation_headers
-from support import Harness, make_harness
 
 XFF_A = "100.64.0.10"
 XFF_B = "100.64.0.11"
@@ -175,7 +173,7 @@ def test_access_rules_direction_eligibility_and_revisions(tmp_path):
     h.seed_device("pending-pc", kind="client", status="pending", ipv4=None)
     h.seed_device("infra-node", kind="infrastructure", status="active", ipv4="100.64.0.3")
     h.seed_device("proxy-x", kind="proxy_only", status="active", ipv4=None)
-    plain_client = h.seed_device("plain-client", kind="client", status="active", ipv4="100.64.0.31")
+    h.seed_device("plain-client", kind="client", status="active", ipv4="100.64.0.31")
     with h.db.read() as conn:
         revs0 = {k: get_rev(conn, k) for k in ("access_rev", "policy_rev", "inventory_rev")}
     # Grant phone-a -> work-pc; clipboard defaults to true for control.
@@ -508,7 +506,8 @@ def test_inventory_per_subject_cache_304_and_isolation(tmp_path):
     # Revoking the target bumps inventory_rev and lists it under revoked_targets.
     r = _action(h, client, csrf, target["id"], "revoke", confirmation="work-pc")
     assert r.status_code == 200
-    rev2 = r.json()["device"]["status"] == "revoked" and h.runtime.hub.events[-1]["rev"]["inventory"]
+    assert r.json()["device"]["status"] == "revoked"
+    assert h.runtime.hub.events[-1]["rev"]["inventory"] == rev1 + 1
     r = b_client.get("/api/v1/inventory", headers={"X-Forwarded-For": XFF_B})
     env_b3 = r.json()
     assert env_b3["payload"]["targets"] == []
@@ -637,7 +636,7 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     with pytest.raises(ValueError):
         promote_authority(h.db, h.runtime.secrets, "ta_a1")
     # Another successor cycle proves the active key cannot jump directly to retired.
-    n2 = announce_next_authority(h.db, h.runtime.secrets)
+    announce_next_authority(h.db, h.runtime.secrets)
 
     # Signing keys in the DB are public-only (32 bytes), private seeds live in 0400 files.
     rows = _rows(h, schema.signing_keys)
@@ -689,4 +688,3 @@ def test_inventory_service_expiry_refresh_keeps_digest_and_does_not_touch_others
     r2 = verify_inventory(env2, r1["trust_state"], subject_device_id=subject_a, now=iso_ts_to_epoch(env2["payload"]["issued_at"]))
     assert r1["accepted"] and r2["accepted"], (r1, r2)
     assert r1["content_digest"] == r2["content_digest"]
-

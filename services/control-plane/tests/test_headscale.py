@@ -10,8 +10,7 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import select
-from support import mutation_headers
-from support import make_harness
+from support import make_harness, mutation_headers
 
 from app.adapters.headscale import HeadscaleClient, PreauthSubmission, user_for_device
 from app.config import make_test_config

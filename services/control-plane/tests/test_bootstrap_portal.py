@@ -6,7 +6,16 @@ import hashlib
 import json
 
 import pytest
+from cryptography.exceptions import InvalidTag
 from sqlalchemy import select, update
+from support import (
+    ADMIN_ORIGIN,
+    PORTAL_ORIGIN,
+    Harness,
+    make_harness,
+    mutation_headers,
+    reopen_harness,
+)
 
 from app.db import schema
 from app.domain.canonical import canonical_bytes
@@ -22,14 +31,6 @@ from app.services import bundles as bundles_service
 from app.services.keys import (
     announce_next_authority,
     promote_authority,
-)
-from support import mutation_headers
-from support import (
-    ADMIN_ORIGIN,
-    PORTAL_ORIGIN,
-    Harness,
-    make_harness,
-    reopen_harness,
 )
 
 XFF = "100.64.0.10"
@@ -168,7 +169,7 @@ def test_enroll_bundle_sealed_store_lookup_and_locator(tmp_path):
             nonce=bytes(row["bundle_nonce"]),
         )
         kwargs.update(bad)
-        with pytest.raises(Exception):
+        with pytest.raises(InvalidTag):
             open_bootstrap_bytes(**kwargs)
 
     # --- Public non-consuming lookup --------------------------------------------------
@@ -577,7 +578,7 @@ def test_enable_invalid_node_requires_reset_enrollment_then_pending(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
     dev = _create_device(h, client, csrf, "phone-i", "client", "android")
-    out = _action(h, client, csrf, dev["id"], "enroll").json()
+    assert _action(h, client, csrf, dev["id"], "enroll").status_code == 200
     h.runtime.fake_headscale.register_node(dev["id"], "100.64.0.13")
     assert _action(h, client, csrf, dev["id"], "recheck").json()["device"]["status"] == "active"
     # Enroll a target on it with a grant from phone-a so reset-enrollment must clean up.

@@ -13,13 +13,12 @@ from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.x509.oid import NameOID
 from sqlalchemy import select, update
+from support import Harness, make_harness, mutation_headers, reopen_harness
 
 from app.db import schema
 from app.domain.crypto import b64url_encode, derive_egress_credential, iso_ts_to_epoch
 from app.services import ops as ops_service
 from app.services.reaper import reap_once
-from support import mutation_headers
-from support import Harness, make_harness, reopen_harness
 
 XFF_ADMIN = "100.64.0.10"
 XFF_TARGET = "100.64.0.20"
@@ -56,6 +55,7 @@ def make_egress_cert(ips: list[str], now: int):
 
 def test_metrics_certificate_without_ip_sans_rejected():
     import pytest
+
     from app.errors import ProblemError
     from app.services.egress import validate_egress_certificate
     from app.services.store import now_s

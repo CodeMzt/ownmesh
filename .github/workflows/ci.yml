@@ -74,6 +74,8 @@ jobs:
           python-version: "3.12"
       - name: Install dev requirements
         run: python -m pip install --disable-pip-version-check --no-input -r requirements-dev.txt
+      - name: Run Ruff lint
+        run: python -m ruff check app tests
       - name: Verify offline OpenAPI documents
         run: python ../../tools/export_openapi.py --check
       - name: Run control-plane tests

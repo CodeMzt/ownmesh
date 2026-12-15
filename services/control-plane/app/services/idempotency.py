@@ -2,10 +2,10 @@
 
 from __future__ import annotations
 
-from dataclasses import dataclass
 import hashlib
 import json
 import re
+from dataclasses import dataclass
 from typing import Any
 
 from sqlalchemy import delete, select, update
@@ -13,7 +13,6 @@ from sqlalchemy import delete, select, update
 from app.db.schema import idempotency_keys as receipts
 from app.domain.canonical import canonical_bytes
 from app.errors import ProblemError
-
 
 KEY_PATTERN = r"^[A-Za-z0-9_-]{8,128}$"
 RETENTION = 24 * 60 * 60

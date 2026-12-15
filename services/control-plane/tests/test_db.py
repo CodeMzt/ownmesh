@@ -8,7 +8,7 @@ import threading
 
 import pytest
 from sqlalchemy import select, text, update
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import IntegrityError, OperationalError
 
 from app.db import migrate, schema
 from app.db.database import Database
@@ -111,7 +111,7 @@ def test_sqlite_operating_pragmas(tmp_path):
             assert conn.exec_driver_sql("PRAGMA synchronous").scalar() == 2
         with db.read() as conn:
             assert conn.exec_driver_sql("PRAGMA query_only").scalar() == 1
-            with pytest.raises(Exception):
+            with pytest.raises(OperationalError):
                 conn.execute(schema.settings.insert().values(key="x", value="1", updated_at=0))
         # writer connection is writable again after read-only usage
         with db.write() as conn:

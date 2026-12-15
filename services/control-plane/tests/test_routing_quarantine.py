@@ -6,13 +6,12 @@ import hashlib
 import secrets
 
 from sqlalchemy import select
+from support import Harness, make_harness, mutation_headers, reopen_harness
 
 from app.db import schema
 from app.domain.crypto import derive_egress_credential, iso_ts_to_epoch
 from app.domain.trust import verify_host_policy
 from app.services import ops as ops_service
-from support import mutation_headers
-from support import Harness, make_harness, reopen_harness
 
 XFF_ADMIN = "100.64.0.10"
 XFF_TARGET = "100.64.0.20"

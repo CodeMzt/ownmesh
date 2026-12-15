@@ -3,18 +3,17 @@
 from __future__ import annotations
 
 import asyncio
-from concurrent.futures import ThreadPoolExecutor
 import json
+from concurrent.futures import ThreadPoolExecutor
 from threading import Event
 
-import pytest
 from sqlalchemy import select, update
+from support import make_harness, mutation_headers
 
 from app.db import schema
 from app.errors import ProblemError
 from app.services import devices, ops
 from app.services.idempotency import PENDING_STALE_AFTER_S, RETENTION
-from support import make_harness, mutation_headers
 
 
 def setup(tmp_path):

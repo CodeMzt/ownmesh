@@ -8,8 +8,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from fastapi.testclient import TestClient
 from cryptography.hazmat.primitives import serialization
+from fastapi.testclient import TestClient
 
 from app.app import create_app
 from app.config import make_test_config

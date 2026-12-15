@@ -8,20 +8,20 @@ restore quarantine status/entry/reconciliation, and serving one listener.
 from __future__ import annotations
 
 import argparse
-from contextlib import contextmanager
 import getpass
 import json
 import os
 import sys
-from typing import Sequence
+from collections.abc import Sequence
+from contextlib import contextmanager
 
 from app.config import ConfigError, Settings, load_config
 from app.db import migrate
 from app.db.database import Database
 from app.services import keys as keys_service
 from app.services import ops as ops_service
-from app.services.store import get_revisions, now_s
 from app.services.secrets import SecretsError
+from app.services.store import get_revisions, now_s
 
 
 def _load(args) -> Settings:
@@ -210,6 +210,7 @@ def _control_socket(path: str):
 
 def _cmd_serve(args) -> int:
     import asyncio
+
     import uvicorn
 
     settings = _load(args)

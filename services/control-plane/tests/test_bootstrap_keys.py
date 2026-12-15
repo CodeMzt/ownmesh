@@ -11,7 +11,7 @@ from app.db.database import Database
 from app.domain.crypto import b64url_encode, generate_ed25519_keypair, iso_utc
 from app.services.bootstrap_keys import import_bootstrap_keys
 from app.services.keys import KeyService
-from app.services.secrets import SecretStore, SecretsError
+from app.services.secrets import SecretsError, SecretStore
 from app.services.store import now_s
 
 

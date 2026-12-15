@@ -7,8 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import select, update
-from support import mutation_headers
-from support import make_harness, make_settings
+from support import make_harness, make_settings, mutation_headers
 
 from app.db import schema
 from app.domain.crypto import b64url_encode

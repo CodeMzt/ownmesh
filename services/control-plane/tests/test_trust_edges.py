@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import copy
 
+from conftest import load_vector
 from sqlalchemy import update
+from support import Harness, make_harness, mutation_headers
 
 from app.db import schema
 from app.domain.crypto import (
@@ -18,9 +20,6 @@ from app.domain.trust import (
     verify_inventory,
     verify_ticket_response,
 )
-from conftest import load_vector
-from support import mutation_headers
-from support import Harness, make_harness
 
 XFF_A = "100.64.0.10"
 FP_B = "SHA256:" + "A" * 43 + "="

@@ -7,6 +7,7 @@ import hashlib
 import secrets
 
 from sqlalchemy import select, update
+from support import Harness, make_harness, make_p256, mutation_headers
 
 from app.db import schema
 from app.domain.canonical import canonical_bytes
@@ -22,8 +23,6 @@ from app.domain.trust import verify_host_policy, verify_ticket_response
 from app.services import ops as ops_service
 from app.services.keys import activate_host_key, add_host_key, retire_host_key
 from app.services.store import get_rev
-from support import mutation_headers
-from support import Harness, make_harness, make_p256
 
 FP_B = "SHA256:" + "A" * 43 + "="
 XFF_ADMIN = "100.64.0.10"
@@ -263,7 +262,7 @@ def test_host_policy_ttl_configuration(tmp_path):
 def test_host_policy_dual_sign_overlap_and_old_host_learns_new_keys(tmp_path):
     h = make_harness(tmp_path)
     ctx = _setup(h)
-    client, csrf = ctx["client"], ctx["csrf"]
+    client = ctx["client"]
     r, _ = _policy(h)
     assert r.status_code == 200
     pins_before = _pins(h)
@@ -408,7 +407,7 @@ def test_host_policy_drain_for_disabled_and_revoked_targets(tmp_path):
 
 def test_host_policy_quarantine_returns_short_empty_lease(tmp_path):
     h = make_harness(tmp_path)
-    ctx = _setup(h)
+    _setup(h)
     ops_service.enter_quarantine(h.db, backup_id="backup_test")
     r, _ = _policy(h)
     assert r.status_code == 200, r.text
@@ -465,7 +464,7 @@ def test_desktop_password_ticket_authorize_and_verify(tmp_path):
     r = _challenge(h, client, csrf, purpose="desktop-password", target="work-pc", challenge=challenge)
     assert r.status_code == 200, r.text
     ch = r.json()
-    expected_msg = f"OwnMesh v1\nhttps://admin.example.test\ndesktop-password\n"
+    expected_msg = "OwnMesh v1\nhttps://admin.example.test\ndesktop-password\n"
     assert ch["message"].startswith(expected_msg)
     assert ch["message"].endswith(f"\n{target_id}\n{challenge}")
     assert len(ch["nonce"]) == 43

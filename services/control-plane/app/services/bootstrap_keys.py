@@ -8,7 +8,7 @@ from sqlalchemy import select
 from app.db import schema
 from app.db.database import Database
 from app.domain.crypto import b64url_encode, ed25519_public_raw, parse_iso_utc
-from app.services.keys import KeyService, LABEL_PURPOSE
+from app.services.keys import LABEL_PURPOSE, KeyService
 from app.services.secrets import SecretsError, SecretStore
 from app.services.store import now_s
 
