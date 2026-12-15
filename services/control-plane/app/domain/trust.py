@@ -12,6 +12,7 @@ vectors. Failure reasons are stable strings used by tests and audit logs.
 from __future__ import annotations
 
 import copy
+import hashlib
 import re
 from datetime import UTC, datetime
 from typing import Any
@@ -808,6 +809,29 @@ def verify_inventory(
             if not isinstance(key, dict) or not isinstance(key.get("kid"), str):
                 raise TrustError("invalid_trust_state", "trust_state key is malformed")
             state_keys[key["kid"]] = dict(key)
+        prior_subject = trust_state.get("subject_device_id")
+        if prior_subject is not None:
+            if not isinstance(prior_subject, str) or not UID_RE.fullmatch(prior_subject):
+                raise TrustError("invalid_trust_state", "trust_state.subject_device_id is malformed")
+            if prior_subject != subject:
+                raise TrustError("subject_mismatch", "inventory subject differs from persisted subject")
+            if subject_device_id is not None and prior_subject != subject_device_id:
+                raise TrustError("subject_mismatch", "inventory subject differs from the trusted device")
+        prior_payload_sha = trust_state.get("last_payload_sha256")
+        if prior_payload_sha is not None:
+            if not isinstance(prior_payload_sha, str) or not HEX64_RE.fullmatch(prior_payload_sha):
+                raise TrustError("invalid_trust_state", "trust_state.last_payload_sha256 is malformed")
+        prior_payload_canonical = trust_state.get("last_payload_canonical")
+        if prior_payload_canonical is not None:
+            if not isinstance(prior_payload_canonical, str):
+                raise TrustError("invalid_trust_state", "trust_state.last_payload_canonical is malformed")
+            if prior_payload_sha is not None:
+                try:
+                    canonical_sha = hashlib.sha256(prior_payload_canonical.encode("utf-8")).hexdigest()
+                except UnicodeEncodeError:
+                    canonical_sha = None
+                if canonical_sha != prior_payload_sha:
+                    raise TrustError("invalid_trust_state", "trust_state replay fields conflict")
         payload_keys: dict[str, dict[str, Any]] = {k["kid"]: k for k in authority_keys}
 
         # Binding immutability for every pre-existing kid present in the payload.
@@ -874,6 +898,12 @@ def verify_inventory(
 
         # Sequence, revision and content-digest rules.
         digest = inventory_content_digest(payload)
+        try:
+            payload_bytes = canonical_bytes(payload)
+        except CanonicalJSONError as exc:
+            raise TrustError("invalid_payload", f"payload is not canonical JSON: {exc}") from None
+        payload_canonical = payload_bytes.decode("utf-8")
+        payload_sha256 = hashlib.sha256(payload_bytes).hexdigest()
         highest_sequence = trust_state.get("highest_sequence")
         highest_revision = trust_state.get("highest_revision")
         prev_digest = trust_state.get("content_digest")
@@ -886,11 +916,12 @@ def verify_inventory(
         if seq == highest_sequence:
             # Identical replay of the stored canonical bytes is idempotent; a
             # different document at the same sequence is equivocation.
-            last_canon = trust_state.get("last_payload_canonical")
-            current_canon = canonical_bytes(payload).decode("utf-8")
-            if last_canon is not None and last_canon == current_canon:
-                pass
-            else:
+            proofs: list[bool] = []
+            if prior_payload_sha is not None:
+                proofs.append(prior_payload_sha == payload_sha256)
+            if prior_payload_canonical is not None:
+                proofs.append(prior_payload_canonical == payload_canonical)
+            if not proofs or not all(proofs):
                 raise TrustError("sequence_not_advanced", "sequence must be strictly higher than the persisted highest")
         if rev < highest_revision:
             raise TrustError("revision_rollback", "revision is lower than the persisted highest")
@@ -966,24 +997,60 @@ def verify_inventory(
             if k.get("purpose") == "target-authority" and k.get("status") in ("active", "retiring", "verify_only")
         ]
         cert_verified: dict[str, Any] | None = None
-        target_revisions = trust_state.get("target_revisions") or {}
-        if not isinstance(target_revisions, dict):
-            raise TrustError("invalid_trust_state", "trust_state.target_revisions must be an object")
+        raw_target_revisions = trust_state.get("target_revisions")
+        prior_targets: dict[str, tuple[int, str | None, str | None]] = {}
+        if raw_target_revisions is not None:
+            if not isinstance(raw_target_revisions, dict):
+                raise TrustError("invalid_trust_state", "trust_state.target_revisions must be an object")
+            for target_id, raw in raw_target_revisions.items():
+                if not isinstance(target_id, str) or not target_id:
+                    raise TrustError("invalid_trust_state", "trust_state.target_revisions key is malformed")
+                if _is_int(raw):
+                    if raw < 1:
+                        raise TrustError(
+                            "invalid_trust_state", "trust_state.target_revisions revision is malformed"
+                        )
+                    prior_targets[target_id] = (raw, None, None)
+                    continue
+                if not isinstance(raw, dict):
+                    raise TrustError(
+                        "invalid_trust_state", "trust_state.target_revisions entry is malformed"
+                    )
+                revision = raw.get("revision")
+                if not _is_int(revision) or revision < 1:
+                    raise TrustError(
+                        "invalid_trust_state", "trust_state.target_revisions revision is malformed"
+                    )
+                cid_raw = raw.get("certificate_id")
+                if cid_raw is not None and not isinstance(cid_raw, str):
+                    raise TrustError(
+                        "invalid_trust_state", "trust_state.target_revisions certificate_id is malformed"
+                    )
+                sha_raw = raw.get("document_sha256")
+                if sha_raw is not None and not isinstance(sha_raw, str):
+                    raise TrustError(
+                        "invalid_trust_state", "trust_state.target_revisions document_sha256 is malformed"
+                    )
+                cid = cid_raw if isinstance(cid_raw, str) and HEX32_RE.fullmatch(cid_raw) else None
+                sha = sha_raw if isinstance(sha_raw, str) and HEX64_RE.fullmatch(sha_raw) else None
+                prior_targets[target_id] = (revision, cid, sha)
+        # Keep every previously accepted target high-water mark, including for
+        # targets that are temporarily absent from this payload (e.g. revoked
+        # or disabled), so they cannot later reappear at a lower revision.
         new_target_revisions: dict[str, Any] = {}
+        for target_id, (revision, cid, sha) in prior_targets.items():
+            entry = {"revision": revision}
+            if cid is not None:
+                entry["certificate_id"] = cid
+            if sha is not None:
+                entry["document_sha256"] = sha
+            new_target_revisions[target_id] = entry
         for entry in payload["targets"]:
             _check_target_certificate_consistency(entry)
             cert = entry["certificate"]
             doc = cert["document"]
             if not isinstance(doc, dict):
                 raise TrustError("certificate_invalid", "certificate document must be an object", target_id=entry["target_id"])
-            prev = target_revisions.get(entry["target_id"])
-            prev_rev: int | None = None
-            prev_cid: str | None = None
-            if isinstance(prev, dict):
-                prev_rev = prev.get("revision") if isinstance(prev.get("revision"), int) else None
-                prev_cid = prev.get("certificate_id") if isinstance(prev.get("certificate_id"), str) else None
-            elif isinstance(prev, int):
-                prev_rev = prev
             res = verify_target_certificate(
                 doc,
                 cert["signature"],
@@ -993,17 +1060,41 @@ def verify_inventory(
                 allowed_statuses=("active", "retiring", "verify_only"),
                 expected_target_id=entry["target_id"],
             )
-            if res["valid"] and prev_rev is not None:
-                # Strict per-target ordering: an equal revision is only valid
-                # as the identical certificate (expiry-only refresh).
-                if res["revision"] < prev_rev:
-                    res = {"valid": False, "reason": "certificate_revision_replay", "detail": "certificate revision went backwards"}
-                elif res["revision"] == prev_rev and prev_cid is not None and res["certificate_id"] != prev_cid:
-                    res = {
-                        "valid": False,
-                        "reason": "certificate_revision_replay",
-                        "detail": "reissued certificate must use a higher revision",
-                    }
+            document_sha256: str | None = None
+            if res["valid"]:
+                document_sha256 = hashlib.sha256(canonical_bytes(doc)).hexdigest()
+                prev = prior_targets.get(entry["target_id"])
+                if prev is not None:
+                    prev_rev, prev_cid, prev_sha = prev
+                    # Strict per-target ordering: a higher revision advances;
+                    # an equal revision is valid only as a byte-identical
+                    # canonical document replay under previously verified state.
+                    if res["revision"] < prev_rev:
+                        res = {
+                            "valid": False,
+                            "reason": "certificate_revision_replay",
+                            "detail": "certificate revision went backwards",
+                        }
+                    elif res["revision"] == prev_rev:
+                        if prev_sha is None or prev_cid is None:
+                            res = {
+                                "valid": False,
+                                "reason": "certificate_revision_replay",
+                                "detail": (
+                                    "legacy trust state has no trusted document_sha256 and certificate_id "
+                                    "for this target; an equal certificate revision cannot be verified and "
+                                    "must be reissued at a higher revision (re-bootstrap or migrate trust state)"
+                                ),
+                            }
+                        elif res["certificate_id"] != prev_cid or document_sha256 != prev_sha:
+                            res = {
+                                "valid": False,
+                                "reason": "certificate_revision_replay",
+                                "detail": (
+                                    "same certificate revision must replay the identical canonical "
+                                    "certificate document"
+                                ),
+                            }
             if not res["valid"]:
                 fail = TrustError(
                     "certificate_invalid",
@@ -1015,6 +1106,7 @@ def verify_inventory(
             new_target_revisions[entry["target_id"]] = {
                 "revision": res["revision"],
                 "certificate_id": res["certificate_id"],
+                "document_sha256": document_sha256,
             }
             if cert_verified is None:
                 cert_verified = {
@@ -1024,9 +1116,11 @@ def verify_inventory(
                 }
 
         new_state: dict[str, Any] = {
+            "subject_device_id": subject,
             "content_digest": digest,
             "highest_revision": rev,
             "highest_sequence": seq,
+            "last_payload_sha256": payload_sha256,
             "keys": list(new_keys.values()),
         }
         if new_target_revisions:

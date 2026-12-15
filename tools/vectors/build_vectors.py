@@ -5,6 +5,7 @@ This script owns the fixed TEST-ONLY Ed25519 seeds and generates:
   contracts/protocol/vectors/test-keys.json
   contracts/protocol/vectors/target-certificate.json
   contracts/protocol/vectors/inventory.json
+  contracts/protocol/vectors/inventory-history.json
   contracts/protocol/vectors/host-policy.json
   contracts/protocol/vectors/desktop-password.json
   contracts/protocol/vectors/bootstrap.json
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import argparse
 import base64
+import copy
 import hashlib
 import json
 import re
@@ -890,6 +892,258 @@ def build_inventory_vectors() -> dict[str, Any]:
     }
 
 
+def build_inventory_history_vectors() -> dict[str, Any]:
+    """Sequential signed-inventory regression after the shared initial_issuance seed.
+
+    Each step is verified against the last trusted state (failures do not advance or
+    mutate it); the synthetic clock is the candidate payload's own issued_at, while
+    the local trusted subject is fixed to dev_phone_a. Expectations describe the
+    trusted state after the step.
+    """
+    inventory = build_inventory_vectors()
+    seed = next(vector for vector in inventory["vectors"] if vector["id"] == "initial_issuance")
+    seed_payload = seed["envelope"]["payload"]
+    ssh_fp = target_fingerprint("dev_work_pc")
+    cert7 = seed_payload["targets"][0]["certificate"]
+    assert cert7["document"]["revision"] == 7
+    assert cert7["document"]["certificate_id"] == "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d"
+
+    def cert_document_sha256(certificate: dict[str, Any]) -> str:
+        return sha256_hex(canonical_json(certificate["document"]).encode("utf-8"))
+
+    hash7 = cert_document_sha256(cert7)
+
+    # Same revision 7 with genuine signatures, but a shortened or extended not_after.
+    # The extended candidate keeps a 180-day validity window by moving not_before too,
+    # so it is structurally valid and only fails the per-target revision replay rule.
+    cert7_short = make_target_cert(
+        "dev_work_pc", ["100.64.0.10"], "exchange", ssh_fp, 7,
+        "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d", "ta_k0",
+        not_before="2026-01-01T00:00:00Z", not_after="2026-06-01T00:00:00Z",
+    )
+    cert7_extended = make_target_cert(
+        "dev_work_pc", ["100.64.0.10"], "exchange", ssh_fp, 7,
+        "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d", "ta_k0",
+        not_before="2026-01-01T00:30:00Z", not_after="2026-06-30T00:30:00Z",
+    )
+    assert cert7_short["document"]["not_after"] < cert7["document"]["not_after"]
+    assert cert7_extended["document"]["not_after"] > cert7["document"]["not_after"]
+
+    cert8 = make_target_cert(
+        "dev_work_pc", ["100.64.0.10"], "exchange", ssh_fp, 8,
+        "b1c2d3e4f5a60718293a4b5c6d7e8f90", "ta_k0",
+    )
+    hash8 = sha256_hex(canonical_json(cert8["document"]).encode("utf-8"))
+    assert hash8 != hash7
+
+    def payload(
+        revision: int,
+        sequence: int,
+        issued_at: str,
+        expires: str,
+        certificate: dict[str, Any] | None,
+        subject: str = "dev_phone_a",
+    ) -> dict[str, Any]:
+        out = copy.deepcopy(seed_payload)
+        out["revision"] = revision
+        out["sequence"] = sequence
+        out["issued_at"] = issued_at
+        out["expires"] = expires
+        out["subject_device_id"] = subject
+        out["targets"] = [target_entry(certificate)] if certificate is not None else []
+        out["revoked_targets"] = []
+        return out
+
+    def step(
+        step_id: str,
+        candidate: dict[str, Any],
+        *,
+        accepted: bool,
+        reason: str | None,
+        highest_sequence: int,
+        highest_revision: int,
+        certificate_revision: int,
+        document_sha256: str,
+        target_present: bool,
+    ) -> dict[str, Any]:
+        return {
+            "id": step_id,
+            "envelope": {
+                "payload": candidate,
+                "signatures": signed_envelope(PREFIX_INVENTORY, candidate, ["ta_k0"]),
+            },
+            "expect": {
+                "accepted": accepted,
+                "reason": reason,
+                "highest_sequence": highest_sequence,
+                "highest_revision": highest_revision,
+                "certificate_revision": certificate_revision,
+                "document_sha256": document_sha256,
+                "target_present": target_present,
+            },
+        }
+
+    steps: list[dict[str, Any]] = []
+
+    # 1. Same certificate revision 7 replay: identical canonical document and ID at a
+    #    newer inventory revision/sequence is accepted.
+    steps.append(
+        step(
+            "same_revision_identical_replay",
+            payload(129, 43, "2026-01-01T00:15:00Z", "2026-01-01T00:30:00Z", cert7),
+            accepted=True,
+            reason=None,
+            highest_sequence=43,
+            highest_revision=129,
+            certificate_revision=7,
+            document_sha256=hash7,
+            target_present=True,
+        )
+    )
+
+    # 2-3. Same certificate revision 7 with a genuinely re-signed changed not_after
+    #      (shortened, then extended). Both use the same candidate inventory sequence
+    #      and revision; rejection leaves the trusted state at step 1.
+    steps.append(
+        step(
+            "same_revision_not_after_shortened_rejected",
+            payload(130, 44, "2026-01-01T00:30:00Z", "2026-01-01T00:45:00Z", cert7_short),
+            accepted=False,
+            reason="certificate_revision_replay",
+            highest_sequence=43,
+            highest_revision=129,
+            certificate_revision=7,
+            document_sha256=hash7,
+            target_present=True,
+        )
+    )
+    steps.append(
+        step(
+            "same_revision_not_after_extended_rejected",
+            payload(130, 44, "2026-01-01T00:45:00Z", "2026-01-01T01:00:00Z", cert7_extended),
+            accepted=False,
+            reason="certificate_revision_replay",
+            highest_sequence=43,
+            highest_revision=129,
+            certificate_revision=7,
+            document_sha256=hash7,
+            target_present=True,
+        )
+    )
+
+    # 4. Temporary removal with empty targets (no explicit revocation) at the SAME
+    #    sequence/revision as the two rejected attempts: accepted, proving rejection
+    #    did not advance counters, while the certificate high-water remains cached.
+    steps.append(
+        step(
+            "temporary_target_removal",
+            payload(130, 44, "2026-01-01T01:00:00Z", "2026-01-01T01:15:00Z", None),
+            accepted=True,
+            reason=None,
+            highest_sequence=44,
+            highest_revision=130,
+            certificate_revision=7,
+            document_sha256=hash7,
+            target_present=False,
+        )
+    )
+
+    # 5. Target reappears with identical rev7 document while the high-water is kept.
+    steps.append(
+        step(
+            "target_reappearance_rev7_replay",
+            payload(131, 45, "2026-01-01T01:15:00Z", "2026-01-01T01:30:00Z", cert7),
+            accepted=True,
+            reason=None,
+            highest_sequence=45,
+            highest_revision=131,
+            certificate_revision=7,
+            document_sha256=hash7,
+            target_present=True,
+        )
+    )
+
+    # 6. Legitimate higher certificate revision 8 with a changed certificate_id.
+    steps.append(
+        step(
+            "higher_revision_rev8_new_certificate_id",
+            payload(132, 46, "2026-01-01T01:30:00Z", "2026-01-01T01:45:00Z", cert8),
+            accepted=True,
+            reason=None,
+            highest_sequence=46,
+            highest_revision=132,
+            certificate_revision=8,
+            document_sha256=hash8,
+            target_present=True,
+        )
+    )
+
+    # 7. Rollback to rev7 is rejected as certificate_revision_replay; state and
+    #    certificate high-water stay at rev8.
+    steps.append(
+        step(
+            "rollback_to_rev7_rejected",
+            payload(133, 47, "2026-01-01T01:45:00Z", "2026-01-01T02:00:00Z", cert7),
+            accepted=False,
+            reason="certificate_revision_replay",
+            highest_sequence=46,
+            highest_revision=132,
+            certificate_revision=8,
+            document_sha256=hash8,
+            target_present=True,
+        )
+    )
+
+    # 8. Validly signed envelope bound to a different subject is rejected with
+    #    subject_mismatch; the fixed local trusted subject remains dev_phone_a.
+    steps.append(
+        step(
+            "wrong_subject_dev_phone_b_rejected",
+            payload(133, 47, "2026-01-01T02:00:00Z", "2026-01-01T02:15:00Z", cert8, subject="dev_phone_b"),
+            accepted=False,
+            reason="subject_mismatch",
+            highest_sequence=46,
+            highest_revision=132,
+            certificate_revision=8,
+            document_sha256=hash8,
+            target_present=True,
+        )
+    )
+
+    # 9. Recovery after rejections at the same candidate sequence/revision as steps
+    #    7-8: accepted because failures neither advanced nor poisoned the trusted state.
+    steps.append(
+        step(
+            "recovery_after_rejections_same_sequence",
+            payload(133, 47, "2026-01-01T02:15:00Z", "2026-01-01T02:30:00Z", cert8),
+            accepted=True,
+            reason=None,
+            highest_sequence=47,
+            highest_revision=133,
+            certificate_revision=8,
+            document_sha256=hash8,
+            target_present=True,
+        )
+    )
+
+    return {
+        "schema": 1,
+        "protocol": "ownmesh-inventory-history-v1",
+        "description": (
+            "Sequential signed inventory history seeded by inventory.json initial_issuance. "
+            "Verify the seed, pass the last trusted state to each step, use payload.issued_at "
+            "as the synthetic clock and dev_phone_a as the fixed local trusted subject; "
+            "expectations are the trusted state after each step (rejections do not advance)."
+        ),
+        "seed_vector_id": "initial_issuance",
+        "subject_device_id": "dev_phone_a",
+        "target_id": "dev_work_pc",
+        "signing_prefix": PREFIX_INVENTORY,
+        "test_only_keys": TEST_ONLY_WARNING,
+        "steps": steps,
+    }
+
+
 def build_target_certificate_vectors() -> dict[str, Any]:
     ssh_fp = target_fingerprint("dev_work_pc")
     cert_k0 = make_target_cert(
@@ -1589,6 +1843,7 @@ def build_all() -> dict[Path, str]:
     files[VECTORS_DIR / "test-keys.json"] = pretty_json(build_test_keys())
     files[VECTORS_DIR / "target-certificate.json"] = pretty_json(build_target_certificate_vectors())
     files[VECTORS_DIR / "inventory.json"] = pretty_json(build_inventory_vectors())
+    files[VECTORS_DIR / "inventory-history.json"] = pretty_json(build_inventory_history_vectors())
     files[VECTORS_DIR / "host-policy.json"] = pretty_json(build_host_policy_vectors())
     files[VECTORS_DIR / "desktop-password.json"] = pretty_json(build_desktop_password_vectors())
     bootstrap = build_bootstrap_vectors()

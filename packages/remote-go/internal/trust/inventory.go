@@ -18,7 +18,10 @@ const (
 	InventoryValidationWindow = 20 * time.Minute
 )
 
-var deviceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
+var (
+	deviceNamePattern = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,31}$`)
+	sha256HexPattern  = regexp.MustCompile(`^[0-9a-f]{64}$`)
+)
 
 // TargetCertState records the last accepted certificate revision and
 // canonical-document digest for one target (strict per-target revision rule).
@@ -82,8 +85,8 @@ func UnmarshalTrustState(data []byte) (*TrustState, error) {
 	st.Keys = keys
 	if v, ok := obj["subject_device_id"]; ok {
 		s, e := asString(v, CodeInvalidPayload)
-		if e != nil {
-			return nil, e
+		if e != nil || !deviceIDPattern.MatchString(s) {
+			return nil, newError(CodeInvalidPayload, "invalid subject_device_id")
 		}
 		st.SubjectDeviceID = s
 	}
@@ -101,6 +104,9 @@ func UnmarshalTrustState(data []byte) (*TrustState, error) {
 		}
 		st.TargetCerts = make(map[string]TargetCertState, len(m))
 		for tid, cv := range m {
+			if !deviceIDPattern.MatchString(tid) {
+				return nil, newError(CodeInvalidPayload, "invalid target_certs target_id")
+			}
 			co, e := asObject(cv, CodeInvalidPayload)
 			if e != nil {
 				return nil, e
@@ -112,12 +118,12 @@ func UnmarshalTrustState(data []byte) (*TrustState, error) {
 				return nil, e
 			}
 			rev, e := asInt(co["revision"], CodeInvalidPayload)
-			if e != nil || rev < 0 {
+			if e != nil || rev < 1 {
 				return nil, newError(CodeInvalidPayload, "invalid target_certs revision")
 			}
 			sum, e := asString(co["sha256"], CodeInvalidPayload)
-			if e != nil {
-				return nil, e
+			if e != nil || !sha256HexPattern.MatchString(sum) {
+				return nil, newError(CodeInvalidPayload, "invalid target_certs sha256")
 			}
 			st.TargetCerts[tid] = TargetCertState{Revision: uint64(rev), SHA256: sum}
 		}
@@ -282,7 +288,7 @@ func parseInventoryPayload(p *map[string]any) (*parsedInventory, *Error) {
 		return nil, newError(CodeInvalidPayload, "expires must be after issued_at")
 	}
 	subject, e := asString(obj["subject_device_id"], CodeInvalidPayload)
-	if e != nil || subject == "" {
+	if e != nil || !deviceIDPattern.MatchString(subject) {
 		return nil, newError(CodeInvalidPayload, "invalid subject_device_id")
 	}
 	authKeys, e := ParseAuthorityKeys(obj["authority_keys"])
@@ -639,11 +645,21 @@ func VerifyInventory(envelopeData []byte, state *TrustState, opts InventoryOptio
 	if payload.expiresAt.Sub(payload.issuedAt) > window {
 		return nil, newError(CodeInventoryWindowExceeded, "inventory validity exceeds validation window")
 	}
-	if opts.SubjectDeviceID != "" && payload.subject != opts.SubjectDeviceID {
-		return nil, newError(CodeSubjectMismatch, "inventory subject does not match this device")
+	if state.SubjectDeviceID != "" {
+		if !deviceIDPattern.MatchString(state.SubjectDeviceID) {
+			return nil, newError(CodeInvalidPayload, "invalid trust state subject_device_id")
+		}
+		if payload.subject != state.SubjectDeviceID {
+			return nil, newError(CodeSubjectMismatch, "inventory subject differs from persisted subject")
+		}
 	}
-	if state.SubjectDeviceID != "" && payload.subject != state.SubjectDeviceID {
-		return nil, newError(CodeSubjectMismatch, "inventory subject differs from persisted subject")
+	if opts.SubjectDeviceID != "" {
+		if payload.subject != opts.SubjectDeviceID {
+			return nil, newError(CodeSubjectMismatch, "inventory subject does not match this device")
+		}
+		if state.SubjectDeviceID != "" && state.SubjectDeviceID != opts.SubjectDeviceID {
+			return nil, newError(CodeSubjectMismatch, "inventory subject differs from persisted subject")
+		}
 	}
 
 	// Step 4: monotonic counters and content digest.
@@ -763,7 +779,7 @@ func VerifyInventory(envelopeData []byte, state *TrustState, opts InventoryOptio
 			if c.Revision < prev.Revision {
 				return nil, newError(CodeCertificateRollback, "certificate revision %d is lower than accepted %d for target %q", c.Revision, prev.Revision, t.targetID)
 			}
-			if c.Revision == prev.Revision && prev.SHA256 != "" && prev.SHA256 != certHex {
+			if c.Revision == prev.Revision && prev.SHA256 != certHex {
 				return nil, newError(CodeCertificateRollback, "same certificate revision %d with different document for target %q", c.Revision, t.targetID)
 			}
 		}

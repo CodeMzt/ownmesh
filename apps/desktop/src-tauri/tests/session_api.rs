@@ -769,7 +769,23 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     assert_eq!(err.details.as_ref().unwrap()["fail_closed"], false);
     assert!(core.trust_status().fail_closed.is_none());
 
+    // expires == now is already expired and must never be accepted.
+    let mut boundary_spec = spec.clone();
+    boundary_spec.sequence = 2;
+    boundary_spec.expires = now_s();
+    let err = core.inventory_verify(&boundary_spec.envelope()).await.unwrap_err();
+    assert_eq!(err.code, "POLICY_INVALID");
+    assert_eq!(err.details.as_ref().unwrap()["reason"], "inventory_expired");
+    assert_eq!(err.details.as_ref().unwrap()["fail_closed"], false);
+    assert!(core.trust_status().fail_closed.is_none());
+    assert_eq!(
+        core.instance_current().verified_inventory.unwrap().sequence,
+        1,
+        "boundary-expired inventory must not advance state"
+    );
+
     // --- subject binding ---
+    let persisted_before = std::fs::read(dir.path().join("instance.json")).unwrap();
     let mut wrong_subject = spec.clone();
     wrong_subject.subject = "dev_other".into();
     wrong_subject.sequence = 2;
@@ -777,9 +793,23 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     let err = core.inventory_verify(&wrong_subject.envelope()).await.unwrap_err();
     assert_eq!(err.code, "TRUST_ANCHOR_MISMATCH");
     assert_eq!(
+        err.details.as_ref(),
+        Some(&json!({ "reason": "inventory_subject_mismatch" })),
+        "external mismatch shape must stay stable and carry no device identifiers"
+    );
+    let serialized = serde_json::to_string(&err).unwrap();
+    assert!(!serialized.contains("dev_other"));
+    assert!(!serialized.contains(DEVICE_ID));
+    assert!(core.trust_status().fail_closed.is_none());
+    assert_eq!(
         core.instance_current().verified_inventory.unwrap().sequence,
         1,
         "rejected inventory must not advance state"
+    );
+    assert_eq!(
+        std::fs::read(dir.path().join("instance.json")).unwrap(),
+        persisted_before,
+        "rejected wrong-subject candidate must not be persisted"
     );
 
     // --- unpinned/wrong signature -> fail closed, sessions blocked, latch until reset ---

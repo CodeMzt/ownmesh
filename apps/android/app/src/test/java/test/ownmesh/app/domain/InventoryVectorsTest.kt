@@ -4,6 +4,8 @@ package test.ownmesh.app.domain
 import java.io.File
 import java.time.Instant
 import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonNull
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.jsonArray
@@ -31,6 +33,11 @@ class InventoryVectorsTest {
     private val doc: JsonObject = Json.parseToJsonElement(
         File(root, "contracts/protocol/vectors/inventory.json").readText(Charsets.UTF_8),
     ).jsonObject
+    private val historyDoc: JsonObject by lazy {
+        Json.parseToJsonElement(
+            File(root, "contracts/protocol/vectors/inventory-history.json").readText(Charsets.UTF_8),
+        ).jsonObject
+    }
 
     private data class VectorResult(
         val vector: JsonObject,
@@ -74,12 +81,12 @@ class InventoryVectorsTest {
             )
             assertEquals("$id content_digest", vector.str("content_digest"), InventoryTrust.contentDigest(payload))
 
-            val prior = trustState(payload, vector.getValue("trust_state").jsonObject)
+            val prior = trustState(vector.getValue("trust_state").jsonObject)
             val now = Instant.parse(payload.str("issued_at"))
             val result = InventoryTrust.evaluate(
                 envelope.toString(),
                 prior,
-                payload.str("subject_device_id"),
+                TRUSTED_SUBJECT,
                 now,
                 JcaEd25519Verify,
             )
@@ -108,6 +115,175 @@ class InventoryVectorsTest {
         assertEquals("every vector must be evaluated", vectors.size, results.size)
     }
 
+    @Test
+    fun sharedInventoryHistoryContinuesFromSeedAndNeverAdvancesOnRejection() {
+        val history = historyDoc
+        assertEquals("history schema", 1L, history.long("schema"))
+        assertEquals("history protocol", "ownmesh-inventory-history-v1", history.str("protocol"))
+        assertEquals("history trusted subject", TRUSTED_SUBJECT, history.str("subject_device_id"))
+        assertEquals("history signing prefix", InventoryTrust.SIGNING_PREFIX, history.str("signing_prefix"))
+        val targetId = history.str("target_id").takeIf { it.isNotBlank() }
+            ?: error("history target_id must not be blank")
+        val seedId = history.str("seed_vector_id").takeIf { it.isNotBlank() }
+            ?: error("history seed_vector_id must not be blank")
+
+        // Independently verify the designated seed vector from inventory.json, then cache its state.
+        val seedVector = doc.getValue("vectors").jsonArray.map { it.jsonObject }
+            .firstOrNull { it.str("id") == seedId }
+            ?: error("history seed vector '$seedId' not found in inventory.json")
+        val seedEnvelope = seedVector.getValue("envelope").jsonObject
+        val seedPayload = seedEnvelope.getValue("payload").jsonObject
+        val seedClock = Instant.parse(seedPayload.str("issued_at"))
+        val seedResult = InventoryTrust.evaluate(
+            seedEnvelope.toString(),
+            trustState(seedVector.getValue("trust_state").jsonObject),
+            TRUSTED_SUBJECT,
+            seedClock,
+            JcaEd25519Verify,
+        )
+        val seedVerified = seedResult as? InventoryVerification.Verified
+            ?: error("history seed vector '$seedId' was rejected: $seedResult")
+        val seedTarget = requireNotNull(seedVerified.newState.targets[targetId]) {
+            "seed vector '$seedId' does not contain target $targetId"
+        }
+        val seedHighWater = requireNotNull(seedVerified.newState.targetCertificates[targetId]) {
+            "seed vector '$seedId' has no certificate high-water for $targetId"
+        }
+        assertEquals("seed trust subject", TRUSTED_SUBJECT, seedVerified.newState.subjectDeviceId)
+        assertEquals("seed certificate revision", seedTarget.certificateRevision, seedHighWater.revision)
+        assertEquals("seed certificate digest", seedTarget.certificateDocumentSha256, seedHighWater.documentSha256)
+        var lastTrustedState = seedVerified.newState
+
+        val steps = history.getValue("steps").jsonArray.map { it.jsonObject }
+        assertTrue("history steps must not be empty", steps.isNotEmpty())
+        val stepIds = steps.map { it.str("id") }
+        assertTrue("history step ids must not be blank", stepIds.all { it.isNotBlank() })
+        assertEquals("history step ids must be unique", stepIds.size, stepIds.toSet().size)
+
+        for (step in steps) {
+            val id = step.str("id")
+            val envelope = step.getValue("envelope").jsonObject
+            val payload = envelope.getValue("payload").jsonObject
+            val expect = step.getValue("expect").jsonObject
+            for (field in REQUIRED_HISTORY_EXPECT_FIELDS) {
+                assertTrue("$id expect is missing $field", expect.containsKey(field))
+            }
+            val expectedAccepted = expect.str("accepted").toBooleanStrict()
+            val expectedDigest = expect.str("document_sha256")
+            assertTrue("$id document_sha256 must be 64 lowercase hex", SHA256_HEX.matches(expectedDigest))
+            val now = Instant.parse(payload.str("issued_at"))
+            val before = lastTrustedState
+            val beforeTargets = before.targets.toMap()
+            val beforeRevisions = before.targetRevisions.toMap()
+            val beforeCertificates = before.targetCertificates.toMap()
+            val candidate = InventoryTrust.evaluate(
+                envelope.toString(),
+                before,
+                TRUSTED_SUBJECT,
+                now,
+                JcaEd25519Verify,
+            )
+            when (candidate) {
+                is InventoryVerification.Verified -> {
+                    assertTrue("$id was verified but expects rejection", expectedAccepted)
+                    assertEquals("$id accepted reason must be null", JsonNull, expect["reason"])
+                    val after = candidate.newState
+                    assertTrustedHistoryState(id, expect, after, targetId)
+                    assertEquals(
+                        "$id lastAcceptedCanonical",
+                        CanonicalJson.encode(payload),
+                        String(requireNotNull(after.lastAcceptedCanonical), Charsets.UTF_8),
+                    )
+                    lastTrustedState = after
+                }
+                is InventoryVerification.Rejected -> {
+                    assertFalse("$id was rejected (${candidate.code}) but expects acceptance", expectedAccepted)
+                    val reasonElement = expect["reason"]
+                    assertTrue(
+                        "$id rejected reason must be a non-empty string",
+                        reasonElement is JsonPrimitive && reasonElement.isString && reasonElement.content.isNotBlank(),
+                    )
+                    val reason = (reasonElement as JsonPrimitive).content
+                    val expectedLocal = mapHistoryReason(id, reason, before, payload, targetId)
+                    assertEquals("$id rejection reason", expectedLocal, candidate.code)
+                    assertTrustedHistoryState(id, expect, before, targetId)
+                    assertEquals("$id rejection must not mutate targets", beforeTargets, before.targets)
+                    assertEquals("$id rejection must not mutate targetRevisions", beforeRevisions, before.targetRevisions)
+                    assertEquals("$id rejection must not mutate targetCertificates", beforeCertificates, before.targetCertificates)
+                    assertTrue("$id rejection must not advance the cached trusted state", lastTrustedState === before)
+                }
+            }
+        }
+        val finalExpect = steps.last().getValue("expect").jsonObject
+        assertTrustedHistoryState("final trusted state", finalExpect, lastTrustedState, targetId)
+    }
+
+    private fun assertTrustedHistoryState(
+        id: String,
+        expect: JsonObject,
+        state: InventoryTrustState,
+        targetId: String,
+    ) {
+        assertEquals("$id subject", TRUSTED_SUBJECT, state.subjectDeviceId)
+        assertEquals("$id highest_sequence", expect.long("highest_sequence"), state.highestSequence)
+        assertEquals("$id highest_revision", expect.long("highest_revision"), state.highestRevision)
+        val expectedPresent = expect.str("target_present").toBooleanStrict()
+        val visible = state.targets[targetId]
+        assertEquals("$id target_present", expectedPresent, visible != null)
+        val expectedCertRevision = expect.long("certificate_revision")
+        val expectedDigest = expect.str("document_sha256")
+        val highWater = requireNotNull(state.targetCertificates[targetId]) {
+            "$id missing trusted certificate high-water for $targetId"
+        }
+        assertEquals("$id certificate_revision", expectedCertRevision, highWater.revision)
+        assertEquals("$id document_sha256", expectedDigest, highWater.documentSha256)
+        assertEquals("$id targetRevisions high-water", expectedCertRevision, state.targetRevisions[targetId])
+        if (expectedPresent) {
+            val target = requireNotNull(visible) { "$id expected visible target $targetId" }
+            assertEquals("$id visible target_id", targetId, target.targetId)
+            assertEquals("$id visible certificate revision", expectedCertRevision, target.certificateRevision)
+            assertEquals("$id visible certificate digest", expectedDigest, target.certificateDocumentSha256)
+            assertEquals("$id visible certificate id", highWater.certificateId, target.certificateId)
+        } else {
+            assertNull("$id target must not be visible", visible)
+            assertFalse("$id target must not be active", state.targets.containsKey(targetId))
+        }
+    }
+
+    private fun mapHistoryReason(
+        id: String,
+        reason: String,
+        prior: InventoryTrustState,
+        candidatePayload: JsonObject,
+        targetId: String,
+    ): String = when (reason) {
+        "subject_mismatch" -> "inventory_subject_mismatch"
+        "certificate_revision_replay" -> {
+            val priorRevision = prior.targetCertificates[targetId]?.revision ?: prior.targetRevisions[targetId]
+            val candidateRevision = candidateCertificateRevision(candidatePayload, targetId)
+            if (priorRevision != null && candidateRevision != null && candidateRevision < priorRevision) {
+                "inventory_certificate_rollback"
+            } else {
+                "inventory_certificate_equivocation"
+            }
+        }
+        else -> error("$id has unknown inventory history reason '$reason'")
+    }
+
+    private fun candidateCertificateRevision(payload: JsonObject, targetId: String): Long? {
+        val targets = payload["targets"] as? JsonArray ?: return null
+        for (element in targets) {
+            val target = element as? JsonObject ?: continue
+            if (target.optString("target_id") != targetId) continue
+            val certificate = target["certificate"] as? JsonObject ?: return null
+            val document = certificate["document"] as? JsonObject ?: return null
+            val revision = document["revision"] as? JsonPrimitive ?: return null
+            if (revision.isString) return null
+            return revision.content.toLongOrNull()
+        }
+        return null
+    }
+
     private fun verifyAccepted(
         id: String,
         entry: VectorResult,
@@ -117,7 +293,7 @@ class InventoryVectorsTest {
         val payload = entry.payload
         val state = verified.newState
         val expect = entry.vector.getValue("expect").jsonObject
-        assertEquals("$id subject", payload.str("subject_device_id"), state.subjectDeviceId)
+        assertEquals("$id subject", TRUSTED_SUBJECT, state.subjectDeviceId)
         assertEquals("$id sequence", payload.long("sequence"), state.highestSequence)
         assertEquals("$id revision", payload.long("revision"), state.highestRevision)
         assertEquals("$id content_digest", entry.vector.str("content_digest"), state.contentDigest)
@@ -177,11 +353,23 @@ class InventoryVectorsTest {
             assertEquals("$id target $targetId certificate kid", certificate.str("kid"), stored.certificateKid)
             assertEquals("$id target $targetId certificate revision", certDoc.long("revision"), stored.certificateRevision)
             assertEquals("$id target $targetId certificate id", certDoc.str("certificate_id"), stored.certificateId)
+            val documentSha256 = Hex.sha256Hex(CanonicalJson.encodeBytes(certDoc))
+            assertEquals(
+                "$id target $targetId certificate document sha256",
+                documentSha256,
+                stored.certificateDocumentSha256,
+            )
             assertEquals(
                 "$id target $targetId target revision high-water",
                 certDoc.long("revision"),
                 state.targetRevisions[targetId],
             )
+            val certificateHighWater = requireNotNull(state.targetCertificates[targetId]) {
+                "$id target $targetId certificate high-water missing"
+            }
+            assertEquals("$id target $targetId high-water revision", certDoc.long("revision"), certificateHighWater.revision)
+            assertEquals("$id target $targetId high-water certificate id", certDoc.str("certificate_id"), certificateHighWater.certificateId)
+            assertEquals("$id target $targetId high-water document sha256", documentSha256, certificateHighWater.documentSha256)
             val grant = target.getValue("grant").jsonObject
             assertEquals(
                 "$id target $targetId grant",
@@ -265,7 +453,7 @@ class InventoryVectorsTest {
         }
     }
 
-    private fun trustState(payload: JsonObject, trust: JsonObject): InventoryTrustState {
+    private fun trustState(trust: JsonObject): InventoryTrustState {
         val highestSequence = trust.getValue("highest_sequence").jsonPrimitive.content.toLong()
         val highestRevision = trust.getValue("highest_revision").jsonPrimitive.content.toLong()
         val keys = trust.getValue("keys").jsonArray.associate { element ->
@@ -284,7 +472,7 @@ class InventoryVectorsTest {
             )
         }
         return InventoryTrustState(
-            subjectDeviceId = payload.str("subject_device_id"),
+            subjectDeviceId = TRUSTED_SUBJECT,
             highestSequence = highestSequence,
             highestRevision = highestRevision,
             contentDigest = trust.optString("content_digest"),
@@ -311,6 +499,18 @@ class InventoryVectorsTest {
     }
 
     private companion object {
+        const val TRUSTED_SUBJECT = "dev_phone_a"
+        val SHA256_HEX = Regex("^[0-9a-f]{64}$")
+        val REQUIRED_HISTORY_EXPECT_FIELDS = setOf(
+            "accepted",
+            "reason",
+            "highest_sequence",
+            "highest_revision",
+            "certificate_revision",
+            "document_sha256",
+            "target_present",
+        )
+
         /** Key protocol scenarios that must remain present; the file may freely add more vectors. */
         val REQUIRED_KEY_SCENARIOS: Set<String> = setOf(
             "initial_issuance",

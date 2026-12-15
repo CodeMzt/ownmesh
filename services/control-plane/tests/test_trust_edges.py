@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import copy
+import hashlib
 
 from conftest import load_vector
 from sqlalchemy import update
@@ -88,11 +89,17 @@ def test_inventory_envelope_edges():
     state["highest_revision"] = 128
     state["content_digest"] = "f" * 64
     assert verify_inventory(env, state, now=now)["reason"] == "content_digest_mismatch"
-    # Identical replay of stored canonical bytes at the same sequence is idempotent.
+    # Legacy state with only last_payload_canonical remains replayable and
+    # upgrades to the confirmed subject binding and payload SHA-256.
     from app.domain.canonical import canonical_bytes
 
     replay_state = dict(trust, last_payload_canonical=canonical_bytes(env["payload"]).decode("utf-8"))
-    assert verify_inventory(env, replay_state, now=now)["accepted"]
+    replay = verify_inventory(env, replay_state, subject_device_id=subject, now=now)
+    assert replay["accepted"], replay
+    assert replay["trust_state"]["subject_device_id"] == subject
+    assert replay["trust_state"]["last_payload_sha256"] == hashlib.sha256(
+        canonical_bytes(env["payload"])
+    ).hexdigest()
     # Key binding change for a pre-existing kid fails closed.
     rebind = copy.deepcopy(env)
     # Use the overlap vector with a modified (and re-signed) payload is covered by vectors;

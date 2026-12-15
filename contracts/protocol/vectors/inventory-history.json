@@ -1,0 +1,862 @@
+{
+  "description": "Sequential signed inventory history seeded by inventory.json initial_issuance. Verify the seed, pass the last trusted state to each step, use payload.issued_at as the synthetic clock and dev_phone_a as the fixed local trusted subject; expectations are the trusted state after each step (rejections do not advance).",
+  "protocol": "ownmesh-inventory-history-v1",
+  "schema": 1,
+  "seed_vector_id": "initial_issuance",
+  "signing_prefix": "OwnMesh inventory v1\n",
+  "steps": [
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T00:30:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:15:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 129,
+          "revoked_targets": [],
+          "sequence": 43,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "lvQG9Tny73dUIqN9vSZIilsUu5yHmBi8IvGNSncVpt4vG91sWucMSpmO_h2qSC2dpnyfyM3kuzjBl92dDTeBAw"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "certificate_revision": 7,
+        "document_sha256": "4bf745a294d128a10f49972ac975ed8cde23a7522dccdfdfe93420ed682e7231",
+        "highest_revision": 129,
+        "highest_sequence": 43,
+        "reason": null,
+        "target_present": true
+      },
+      "id": "same_revision_identical_replay"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T00:45:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:30:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 130,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-01T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "Qo-ur8rsWWh5Z4mhw1BwsBP1U_cRPscCqMnVdgLWWp4CKwvPE543AXLj-SjB13Rroke4jSab2obWX_26La37CQ"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "dZPL61sdUqV3Qt2pY8ASnjq5BvHulv8Q7A_Nl4Xtz-7bnLG1eSy0B4oNSRRtFY5NJ8Eezy_5TnBpx5Pe0rapCg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "certificate_revision": 7,
+        "document_sha256": "4bf745a294d128a10f49972ac975ed8cde23a7522dccdfdfe93420ed682e7231",
+        "highest_revision": 129,
+        "highest_sequence": 43,
+        "reason": "certificate_revision_replay",
+        "target_present": true
+      },
+      "id": "same_revision_not_after_shortened_rejected"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T01:00:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T00:45:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 130,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:30:00Z",
+                  "not_before": "2026-01-01T00:30:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "hsRX844brUhQSdTPRjiid1zyRh7vjwIkk_BKVhIR1sfeDkKnbM2VyvChGYuqNkNei7SnZaD7PlFMLRVhMl7wCQ"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "pazZqdeFvipCOeGwmG6g0PB9PMOfmiEHBqwLICzdvJZ3fhwVC1EX2aiamMXwH_UtldjRGvAduyH7C9XrcK18Bg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "certificate_revision": 7,
+        "document_sha256": "4bf745a294d128a10f49972ac975ed8cde23a7522dccdfdfe93420ed682e7231",
+        "highest_revision": 129,
+        "highest_sequence": 43,
+        "reason": "certificate_revision_replay",
+        "target_present": true
+      },
+      "id": "same_revision_not_after_extended_rejected"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T01:15:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:00:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 130,
+          "revoked_targets": [],
+          "sequence": 44,
+          "subject_device_id": "dev_phone_a",
+          "targets": [],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "tmjO4-76tUhSTpn2J-I9tVVQsigA0RC23jceAn0lKOcYIxa9vl8uS2QzMNIxtJs0j4NMoBcf_Va3N5w0ETV2Dg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "certificate_revision": 7,
+        "document_sha256": "4bf745a294d128a10f49972ac975ed8cde23a7522dccdfdfe93420ed682e7231",
+        "highest_revision": 130,
+        "highest_sequence": 44,
+        "reason": null,
+        "target_present": false
+      },
+      "id": "temporary_target_removal"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T01:30:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:15:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 131,
+          "revoked_targets": [],
+          "sequence": 45,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "SH0pkbDk6AoRHGDTjLh9bKUWVUdWwKiUU4Z6cSSOtcktskhhr0TA52maynE4Oxw4pe25jLqUAZmmscbqh1HqDw"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "certificate_revision": 7,
+        "document_sha256": "4bf745a294d128a10f49972ac975ed8cde23a7522dccdfdfe93420ed682e7231",
+        "highest_revision": 131,
+        "highest_sequence": 45,
+        "reason": null,
+        "target_present": true
+      },
+      "id": "target_reappearance_rev7_replay"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T01:45:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:30:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 132,
+          "revoked_targets": [],
+          "sequence": 46,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "A6Q_EWoavccT2elgC9HSda-bLbR2MbIrFdcIM4IR2zyQ2ksPXiPNv-_apgeQGWpmntrJPh22dNHAN9h-QLMEDA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "XtVR5MvXL0IQC7iQ6gK6a8efYGPul9PmtLYPtS68QH8q-gcsmDxsyB-LpIz5v9bTkNTm31XbiEIy7yMv2N-xBg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "certificate_revision": 8,
+        "document_sha256": "77eb5cb1f10490f4e091e3bc869c2a2a9f9438b3f926767b2e976c06114307c5",
+        "highest_revision": 132,
+        "highest_sequence": 46,
+        "reason": null,
+        "target_present": true
+      },
+      "id": "higher_revision_rev8_new_certificate_id"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T02:00:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T01:45:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 133,
+          "revoked_targets": [],
+          "sequence": 47,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "9f2c1d7a4b6e8f0a1c3d5e7f9b2a4c6d",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 7,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "8iE6rDe2hQzoAlE8QHUqWDlM4001qZa20xCjH2QEVvu-4bSs3Uyu1FZzd0P1rUf5Ku8u4y6jWLTKh1tHnyyeAg"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "DM8wNU2nXYylXPTwWFY6tMIOUdjFZ-tBf5FinD72ZAg3KZ8-e-4SMUz4ZRxXD9iFr0CFWFQXVgFDO8MyG5IUDg"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "certificate_revision": 8,
+        "document_sha256": "77eb5cb1f10490f4e091e3bc869c2a2a9f9438b3f926767b2e976c06114307c5",
+        "highest_revision": 132,
+        "highest_sequence": 46,
+        "reason": "certificate_revision_replay",
+        "target_present": true
+      },
+      "id": "rollback_to_rev7_rejected"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T02:15:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T02:00:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 133,
+          "revoked_targets": [],
+          "sequence": 47,
+          "subject_device_id": "dev_phone_b",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "A6Q_EWoavccT2elgC9HSda-bLbR2MbIrFdcIM4IR2zyQ2ksPXiPNv-_apgeQGWpmntrJPh22dNHAN9h-QLMEDA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "qf7DSvS3zf9fv59JA0e0M-c6QT2Q-pu_mrZbC7N7pplHWMzFkhqg3kItJtJHarpcZ1JOxXcZXptwQBIs3lJeAw"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": false,
+        "certificate_revision": 8,
+        "document_sha256": "77eb5cb1f10490f4e091e3bc869c2a2a9f9438b3f926767b2e976c06114307c5",
+        "highest_revision": 132,
+        "highest_sequence": 46,
+        "reason": "subject_mismatch",
+        "target_present": true
+      },
+      "id": "wrong_subject_dev_phone_b_rejected"
+    },
+    {
+      "envelope": {
+        "payload": {
+          "authority_keys": [
+            {
+              "kid": "ta_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "XJxt8mHJy4QEdXdqrvzZRLQFMo-rKPmzqV70BJDT3oQ",
+              "purpose": "target-authority",
+              "status": "active"
+            },
+            {
+              "kid": "ta_k1",
+              "not_after": "2028-01-01T00:00:00Z",
+              "not_before": "2026-01-01T00:00:00Z",
+              "public_key": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+              "purpose": "target-authority",
+              "status": "next"
+            }
+          ],
+          "expires": "2026-01-01T02:30:00Z",
+          "host_policy_keys": [
+            {
+              "kid": "hp_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+              "purpose": "host-policy"
+            }
+          ],
+          "issued_at": "2026-01-01T02:15:00Z",
+          "password_ticket_keys": [
+            {
+              "kid": "pt_k0",
+              "not_after": "2027-01-01T00:00:00Z",
+              "not_before": "2025-01-01T00:00:00Z",
+              "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+              "purpose": "password-ticket"
+            }
+          ],
+          "revision": 133,
+          "revoked_targets": [],
+          "sequence": 47,
+          "subject_device_id": "dev_phone_a",
+          "targets": [
+            {
+              "addresses": [
+                "100.64.0.10"
+              ],
+              "certificate": {
+                "document": {
+                  "addresses": [
+                    "100.64.0.10"
+                  ],
+                  "certificate_id": "b1c2d3e4f5a60718293a4b5c6d7e8f90",
+                  "not_after": "2026-06-30T00:00:00Z",
+                  "not_before": "2026-01-01T00:00:00Z",
+                  "revision": 8,
+                  "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+                  "target_id": "dev_work_pc",
+                  "transport": "exchange",
+                  "v": 1
+                },
+                "kid": "ta_k0",
+                "signature": "A6Q_EWoavccT2elgC9HSda-bLbR2MbIrFdcIM4IR2zyQ2ksPXiPNv-_apgeQGWpmntrJPh22dNHAN9h-QLMEDA"
+              },
+              "grant": {
+                "clipboard": true,
+                "files": "read",
+                "remote": "control"
+              },
+              "name": "work-pc",
+              "ssh_host_fingerprint": "SHA256:esqOr1izuomIuejyf9GUEWNgWTw1ZaxCHkV6uq39rIU=",
+              "target_id": "dev_work_pc",
+              "transport": "exchange"
+            }
+          ],
+          "v": 1
+        },
+        "signatures": [
+          {
+            "kid": "ta_k0",
+            "signature": "i3IQTqiP8T-XIJ_xKNuhIwlegox9OkZfZvP3Tuylrw5SYiwDrodVVXKBSOqXh3_8XnV41eJxQSO6QtHfcX3pBQ"
+          }
+        ]
+      },
+      "expect": {
+        "accepted": true,
+        "certificate_revision": 8,
+        "document_sha256": "77eb5cb1f10490f4e091e3bc869c2a2a9f9438b3f926767b2e976c06114307c5",
+        "highest_revision": 133,
+        "highest_sequence": 47,
+        "reason": null,
+        "target_present": true
+      },
+      "id": "recovery_after_rejections_same_sequence"
+    }
+  ],
+  "subject_device_id": "dev_phone_a",
+  "target_id": "dev_work_pc",
+  "test_only_keys": "FIXED TEST-ONLY KEYS. These seeds are public, deterministic, and used only to reproduce contract vectors. Never use them in any deployment, bundle, or test of production trust."
+}

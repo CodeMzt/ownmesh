@@ -5,8 +5,14 @@ import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.add
+import kotlinx.serialization.json.buildJsonArray
+import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.put
 import java.security.MessageDigest
 import java.time.Instant
+import java.time.ZoneOffset
+import java.time.format.DateTimeFormatter
 
 /**
  * Per-subject signed inventory verification (docs/design/09 §2.3, 04 §3.3, ADR-0011,
@@ -38,6 +44,16 @@ data class TrustedTarget(
     val certificateNotAfter: Instant,
     val certificateKid: String,
     val grant: AccessGrant,
+    /** SHA-256 of the verified canonical certificate document (no signature envelope). */
+    val certificateDocumentSha256: String? = null,
+)
+
+/** Persisted per-target certificate high-water, including targets absent from the latest payload. */
+data class AcceptedTargetCertificate(
+    val revision: Long,
+    val certificateId: String,
+    val documentSha256: String,
+    val kid: String,
 )
 
 data class InventoryTrustState(
@@ -51,6 +67,7 @@ data class InventoryTrustState(
     val targets: Map<String, TrustedTarget> = emptyMap(),
     val revokedTargetIds: Set<String> = emptySet(),
     val targetRevisions: Map<String, Long> = emptyMap(),
+    val targetCertificates: Map<String, AcceptedTargetCertificate> = emptyMap(),
 )
 
 sealed interface InventoryVerification {
@@ -65,6 +82,8 @@ object InventoryTrust {
     const val MAX_VALIDATION_WINDOW_SECONDS = 1200L
     const val MAX_CLOCK_SKEW_SECONDS = 300L
     const val INVENTORY_ETAG_PREFIX = "rev-"
+    private val WIRE_INSTANT: DateTimeFormatter =
+        DateTimeFormatter.ofPattern("yyyy-MM-dd'T'HH:mm:ss'Z'").withZone(ZoneOffset.UTC)
 
     private val KID_REGEX = Regex("^[a-z0-9_-]{1,32}$")
     private val DEVICE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
@@ -152,7 +171,12 @@ object InventoryTrust {
         if (payload.long("v") != 1L) return reject("inventory_version_invalid")
         val subject = payload.text("subject_device_id")?.takeIf { DEVICE_ID_REGEX.matches(it) }
             ?: return reject("inventory_subject_invalid")
-        if (subject != expectedSubjectDeviceId) return reject("inventory_subject_mismatch")
+        val priorSubject = prior.subjectDeviceId?.takeIf { it.isNotEmpty() }
+        if (subject != expectedSubjectDeviceId ||
+            (priorSubject != null && (priorSubject != expectedSubjectDeviceId || priorSubject != subject))
+        ) {
+            return reject("inventory_subject_mismatch")
+        }
         val sequence = payload.long("sequence") ?: return reject("inventory_sequence_invalid")
         val revision = payload.long("revision") ?: return reject("inventory_revision_invalid")
         if (sequence < 1) return reject("inventory_sequence_invalid")
@@ -241,6 +265,22 @@ object InventoryTrust {
         val targetsArray = payload["targets"] as? JsonArray ?: return reject("inventory_targets_invalid")
         val newTargets = LinkedHashMap(prior.targets)
         val newTargetRevisions = HashMap(prior.targetRevisions)
+        // Resolve every prior high-water once per evaluation, not once per current target.
+        val priorHighWaters = priorHighWaterMap(prior)
+        // Carry forward every previously accepted certificate high-water, including targets
+        // temporarily absent from the payload. Legacy states with a verified TrustedTarget but
+        // no digest map can reconstruct the canonical document hash from those prior fields only.
+        val newTargetCertificates = LinkedHashMap<String, AcceptedTargetCertificate>()
+        for ((priorTargetId, high) in priorHighWaters) {
+            if (high.documentSha256 != null && high.certificateId != null) {
+                newTargetCertificates[priorTargetId] = AcceptedTargetCertificate(
+                    revision = high.revision,
+                    certificateId = high.certificateId,
+                    documentSha256 = high.documentSha256,
+                    kid = high.kid ?: prior.targets[priorTargetId]?.certificateKid ?: "",
+                )
+            }
+        }
         var relevantChange = false
         val seenTargetIds = HashSet<String>()
         for (item in targetsArray) {
@@ -301,25 +341,40 @@ object InventoryTrust {
             if (!certValid) return reject("inventory_certificate_signature_invalid")
 
             val previousTarget = prior.targets[targetId]
-            val knownRevision = newTargetRevisions[targetId]
-            if (knownRevision != null) {
-                // The grant is not part of the signed certificate document, so access-rule changes
-                // may accompany the same certificate revision; any other difference at an equal
-                // revision is equivocation.
-                val sameDocument = previousTarget != null && previousTarget.certificateRevision == certRevision &&
-                    previousTarget.certificateId == certId &&
-                    previousTarget.addresses == addresses && previousTarget.sshHostFingerprint == sshFp
-                if (certRevision < knownRevision) return reject("inventory_certificate_rollback")
-                if (certRevision == knownRevision && !sameDocument) return reject("inventory_certificate_equivocation")
+            val documentSha256 = Hex.sha256Hex(CanonicalJson.encodeBytes(doc))
+            val priorHigh = priorHighWaters[targetId]
+            if (priorHigh != null) {
+                if (certRevision < priorHigh.revision) return reject("inventory_certificate_rollback")
+                if (certRevision == priorHigh.revision) {
+                    // Same target/revision is valid only for the exact previously verified
+                    // canonical certificate document. A legacy high-water without a trusted
+                    // digest cannot be satisfied by this candidate's own digest.
+                    val knownDigest = priorHigh.documentSha256
+                    val sameDocument = knownDigest != null &&
+                        knownDigest == documentSha256 &&
+                        (priorHigh.certificateId == null || priorHigh.certificateId == certId)
+                    if (!sameDocument) return reject("inventory_certificate_equivocation")
+                }
             }
             val trusted = TrustedTarget(
                 targetId, name, addresses, transport, sshFp, certRevision, certId, notBefore, notAfter, certKid, grant,
+                certificateDocumentSha256 = documentSha256,
             )
             if (previousTarget != null && PermissionPolicy.relevantChange(previousTarget.toBinding(), trusted.toBinding())) {
                 relevantChange = true
             }
             newTargets[targetId] = trusted
             newTargetRevisions[targetId] = certRevision
+            val sameAccepted = priorHigh != null &&
+                priorHigh.revision == certRevision &&
+                priorHigh.certificateId == certId &&
+                priorHigh.documentSha256 == documentSha256
+            newTargetCertificates[targetId] = AcceptedTargetCertificate(
+                revision = certRevision,
+                certificateId = certId,
+                documentSha256 = documentSha256,
+                kid = if (sameAccepted) (priorHigh?.kid ?: certKid) else certKid,
+            )
         }
         // Targets absent from a newer document or explicitly revoked are removed and count as a
         // relevant change (active sessions to them must close).
@@ -344,6 +399,7 @@ object InventoryTrust {
             targets = newTargets,
             revokedTargetIds = effectiveRevoked,
             targetRevisions = newTargetRevisions,
+            targetCertificates = newTargetCertificates,
         )
         return InventoryVerification.Verified(newState, relevantChange)
     }
@@ -359,6 +415,98 @@ object InventoryTrust {
         !now.isBefore(key.notBefore) && now.isBefore(key.notAfter)
 
     private fun reject(code: String): InventoryVerification = InventoryVerification.Rejected(code)
+
+    private data class PriorCertificateHighWater(
+        val revision: Long,
+        val certificateId: String?,
+        val documentSha256: String?,
+        val kid: String?,
+    )
+
+    private fun priorHighWaterMap(prior: InventoryTrustState): Map<String, PriorCertificateHighWater> {
+        val ids = prior.targets.keys + prior.targetRevisions.keys + prior.targetCertificates.keys
+        if (ids.isEmpty()) return emptyMap()
+        val highWaters = LinkedHashMap<String, PriorCertificateHighWater>(ids.size)
+        for (id in ids) {
+            priorCertificateHighWater(prior, id)?.let { highWaters[id] = it }
+        }
+        return highWaters
+    }
+
+    /**
+     * Resolve the accepted certificate high-water for a target from persisted trust state only.
+     * Never uses the current candidate to fill a missing digest. Legacy states that have a
+     * verified [TrustedTarget] can reconstruct the canonical document SHA-256 from those prior
+     * verified fields; legacy revision-only entries stay digest-less and reject same-revision
+     * candidates until a strictly higher certificate revision is accepted.
+     */
+    private fun priorCertificateHighWater(
+        prior: InventoryTrustState,
+        targetId: String,
+    ): PriorCertificateHighWater? {
+        val target = prior.targets[targetId]
+        val stored = prior.targetCertificates[targetId]
+        val revisions = listOfNotNull(
+            prior.targetRevisions[targetId],
+            target?.certificateRevision,
+            stored?.revision,
+        )
+        if (revisions.isEmpty()) return null
+        val highRevision = revisions.maxOrNull() ?: return null
+        var certificateId: String? = null
+        var documentSha256: String? = null
+        var kid: String? = null
+
+        val targetAtHigh = target?.takeIf { it.certificateRevision == highRevision }
+        if (targetAtHigh != null) {
+            val reconstructed = reconstructCertificateDocumentSha256(targetAtHigh)
+            val stated = targetAtHigh.certificateDocumentSha256
+            if (stated != null && (reconstructed == null || stated != reconstructed)) {
+                return PriorCertificateHighWater(highRevision, null, null, null)
+            }
+            if (reconstructed != null && Hex.isLowerHex(targetAtHigh.certificateId, 32)) {
+                certificateId = targetAtHigh.certificateId
+                documentSha256 = reconstructed
+                kid = targetAtHigh.certificateKid
+            }
+        }
+
+        val storedAtHigh = stored?.takeIf { it.revision == highRevision }
+        if (storedAtHigh != null) {
+            val validStored = Hex.isLowerHex(storedAtHigh.certificateId, 32) &&
+                Hex.isLowerHex(storedAtHigh.documentSha256, 64) &&
+                KID_REGEX.matches(storedAtHigh.kid)
+            if (!validStored) return PriorCertificateHighWater(highRevision, null, null, null)
+            if (documentSha256 != null &&
+                (documentSha256 != storedAtHigh.documentSha256 || certificateId != storedAtHigh.certificateId)
+            ) {
+                return PriorCertificateHighWater(highRevision, null, null, null)
+            }
+            certificateId = storedAtHigh.certificateId
+            documentSha256 = storedAtHigh.documentSha256
+            kid = storedAtHigh.kid
+        }
+        return PriorCertificateHighWater(highRevision, certificateId, documentSha256, kid)
+    }
+
+    private fun reconstructCertificateDocumentSha256(target: TrustedTarget): String? {
+        val document = buildJsonObject {
+            put("v", 1)
+            put("target_id", target.targetId)
+            put("addresses", buildJsonArray { target.addresses.forEach { add(it) } })
+            put("transport", target.transport)
+            put("ssh_host_fingerprint", target.sshHostFingerprint)
+            put("not_before", WIRE_INSTANT.format(target.certificateNotBefore))
+            put("not_after", WIRE_INSTANT.format(target.certificateNotAfter))
+            put("revision", target.certificateRevision)
+            put("certificate_id", target.certificateId)
+        }
+        return try {
+            Hex.sha256Hex(CanonicalJson.encodeBytes(document))
+        } catch (_: Exception) {
+            null
+        }
+    }
 
     /** 02 §4.6 / OpenAPI RevokedTarget: exact object {target_id, revoked_at}, unique IDs. */
     private fun parseRevokedTargets(element: JsonElement?): Set<String>? {

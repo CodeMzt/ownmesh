@@ -775,9 +775,11 @@ fn verify_sig_with_binding(
 
 /// Verify an inventory envelope against pre-existing trust.
 ///
-/// `now`, when provided, additionally enforces freshness (`issued_at <= now + 300 s`,
-/// `expires >= now`). Structural, signature, high-water and status-transition checks always
-/// run. On error no state is modified and no partial transition is reported.
+/// This is the unbound entry point; when the caller knows the local trusted subject device,
+/// use [`verify_inventory_for_subject`]. `now`, when provided, additionally enforces freshness
+/// (`issued_at <= now + 300 s`, `expires > now`, so `expires == now` is already expired).
+/// Structural, signature, high-water and status-transition checks always run. On error no
+/// state is modified and no partial transition is reported.
 pub fn verify_inventory(
     envelope: &Envelope,
     state: &TrustState,
@@ -797,7 +799,7 @@ pub fn verify_inventory(
         if payload.issued_at > now + 300 {
             return Err(TrustError::InventoryNotYetValid);
         }
-        if payload.expires < now {
+        if payload.expires <= now {
             return Err(TrustError::InventoryExpired);
         }
     }
@@ -1081,6 +1083,29 @@ pub fn verify_inventory(
         certificates_verified,
         new_state,
     })
+}
+
+/// Verify an inventory envelope and bind its signed subject to the expected local device.
+///
+/// Runs the same verification and freshness rules as [`verify_inventory`], including
+/// `expires > now`, and only returns success when the authenticated payload's
+/// `subject_device_id` equals `expected_subject_device_id`. A validly signed document for
+/// another subject fails with `TrustError::SubjectMismatch` (`reason_code = "subject_mismatch"`,
+/// stable code `TRUST_ANCHOR_MISMATCH`) without advancing or mutating `state`.
+pub fn verify_inventory_for_subject(
+    envelope: &Envelope,
+    state: &TrustState,
+    expected_subject_device_id: &str,
+    now: Option<i64>,
+) -> Result<VerifiedInventory, TrustError> {
+    let verified = verify_inventory(envelope, state, now)?;
+    if verified.payload.subject_device_id != expected_subject_device_id {
+        return Err(TrustError::SubjectMismatch {
+            expected: expected_subject_device_id.to_string(),
+            got: verified.payload.subject_device_id.clone(),
+        });
+    }
+    Ok(verified)
 }
 
 /// Convenience helper for tooling: find a target by `target_id` in a verified payload.

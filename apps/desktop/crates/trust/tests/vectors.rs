@@ -17,12 +17,13 @@ use ownmesh_trust::desktop_password::{
 };
 use ownmesh_trust::encoding::{parse_timestamp, validate_kid};
 use ownmesh_trust::envelope::Envelope;
-use ownmesh_trust::error::TrustError;
+use ownmesh_trust::error::{ErrorCode, TrustError};
 use ownmesh_trust::host_policy::{
     verify_host_policy_value, HostPolicyContext, HOST_POLICY_TTL_MAX_S,
 };
 use ownmesh_trust::inventory::{
-    content_digest_input, verify_inventory, AcceptedCertificate, TrustState, TrustedKey,
+    content_digest_input, verify_inventory, verify_inventory_for_subject, AcceptedCertificate,
+    TrustState, TrustedKey,
 };
 use ownmesh_trust::json::{parse_json, to_canonical_string, Value};
 use ownmesh_trust::keys::{
@@ -366,12 +367,143 @@ fn inventory_sequential_chain_and_replays() {
     assert_eq!(r2.new_state.highest_sequence, Some(44));
     assert_eq!(r2.new_state.highest_revision, Some(129));
 
-    // Replaying expiry_only_refresh after overlap is a sequence rollback (43 < 44).
+    // At now2 == env1.expires, the replay is already expired before high-water checks.
     let err = verify_inventory(&env1, &r2.new_state, Some(now2)).unwrap_err();
+    assert_eq!(err.reason_code(), "inventory_expired");
+    // Before expiry, replaying expiry_only_refresh after overlap is a sequence rollback (43 < 44).
+    let err = verify_inventory(&env1, &r2.new_state, Some(now1)).unwrap_err();
     assert_eq!(err.reason_code(), "sequence_rollback");
     // Replaying initial_issuance after overlap is also a rollback.
     let err = verify_inventory(&env0, &r2.new_state, Some(now0)).unwrap_err();
     assert_eq!(err.reason_code(), "sequence_rollback");
+}
+
+#[test]
+fn inventory_history_sequential_consumption() {
+    let history = load_vector_file("inventory-history.json");
+    assert_eq!(vi(&history, "schema"), 1);
+    assert_eq!(vs(&history, "protocol"), "ownmesh-inventory-history-v1");
+    let history_steps = varr(&history, "steps");
+    assert!(!history_steps.is_empty(), "inventory history has no steps");
+    let trusted_subject = vs(&history, "subject_device_id");
+    let target_id = vs(&history, "target_id");
+    let seed_id = vs(&history, "seed_vector_id");
+    let vbool = |v: &Value, key: &str| match v.get(key) {
+        Some(Value::Bool(value)) => *value,
+        _ => panic!("missing bool field {key}"),
+    };
+    let vopt_str = |v: &Value, key: &str| match v.get(key) {
+        Some(Value::Null) => None,
+        Some(Value::Str(value)) => Some(value.clone()),
+        _ => panic!("missing nullable string field {key}"),
+    };
+
+    // Independently verify the inventory.json seed before consuming history steps.
+    let inventory = load_vector_file("inventory.json");
+    let seed_vec = varr(&inventory, "vectors")
+        .iter()
+        .find(|v| vs(v, "id") == seed_id)
+        .unwrap_or_else(|| panic!("seed vector {seed_id} missing"));
+    let seed_env = Envelope::from_value(vobj(seed_vec, "envelope")).unwrap();
+    let seed_fixture = TrustState::from_fixture(vobj(seed_vec, "trust_state")).unwrap();
+    let seed_payload = vobj(vobj(seed_vec, "envelope"), "payload");
+    let seed_now = parse_timestamp(vs(seed_payload, "issued_at")).unwrap();
+    let seed_result = verify_inventory_for_subject(&seed_env, &seed_fixture, trusted_subject, Some(seed_now))
+        .unwrap_or_else(|err| panic!("seed vector {seed_id} rejected: {err} ({})", err.reason_code()));
+    assert_eq!(seed_result.payload.subject_device_id, trusted_subject, "seed subject");
+    assert_eq!(seed_result.new_state.highest_sequence, Some(vi(seed_payload, "sequence") as u64));
+    assert_eq!(seed_result.new_state.highest_revision, Some(vi(seed_payload, "revision") as u64));
+    let seed_expect = vobj(seed_vec, "expect");
+    assert!(vbool(seed_expect, "accepted"), "seed expectation must be accepted");
+    let seed_cert_expect = vobj(seed_expect, "certificate_verified");
+    assert!(
+        seed_result.certificates_verified.iter().any(|cert| {
+            cert.target_id == vs(seed_cert_expect, "target_id")
+                && cert.kid == vs(seed_cert_expect, "kid")
+                && cert.revision == vi(seed_cert_expect, "revision") as u64
+        }),
+        "seed certificate result mismatch"
+    );
+
+    let mut state = seed_result.new_state.clone();
+    let mut last_success = seed_result;
+    for step in history_steps {
+        let id = vs(step, "id");
+        let expect = vobj(step, "expect");
+        let expected_accepted = vbool(expect, "accepted");
+        let expected_reason = vopt_str(expect, "reason");
+        if expected_accepted {
+            assert!(expected_reason.is_none(), "{id}: accepted step must have null reason");
+        } else {
+            assert!(expected_reason.is_some(), "{id}: rejected step must have a reason");
+        }
+        let envelope_value = vobj(step, "envelope");
+        let payload_value = vobj(envelope_value, "payload");
+        let envelope = Envelope::from_value(envelope_value)
+            .unwrap_or_else(|err| panic!("{id}: invalid envelope: {err}"));
+        let now = parse_timestamp(vs(payload_value, "issued_at")).unwrap();
+        let before = state.clone();
+        let outcome = verify_inventory_for_subject(&envelope, &state, trusted_subject, Some(now));
+        match outcome {
+            Ok(result) => {
+                assert!(
+                    expected_accepted,
+                    "{id}: verifier accepted candidate (subject {}, trusted subject {trusted_subject}) \
+                     but shared vector expects rejection reason {:?}",
+                    vs(payload_value, "subject_device_id"),
+                    expected_reason
+                );
+                state = result.new_state.clone();
+                last_success = result;
+            }
+            Err(err) => {
+                assert!(
+                    !expected_accepted,
+                    "{id}: verifier rejected with {} ({err}) but shared vector expects acceptance",
+                    err.reason_code()
+                );
+                let shared_reason = expected_reason.as_deref().expect("checked above");
+                let mapped = match shared_reason {
+                    "certificate_revision_replay" => {
+                        matches!(
+                            err.reason_code(),
+                            "certificate_revision_stale" | "certificate_revision_conflict"
+                        ) && err.stable_code() == ErrorCode::CertRevisionStale
+                    }
+                    "subject_mismatch" => {
+                        err.reason_code() == "subject_mismatch"
+                            && err.stable_code() == ErrorCode::TrustAnchorMismatch
+                    }
+                    other => panic!("{id}: unknown shared rejection reason {other}; refusing to map it"),
+                };
+                assert!(
+                    mapped,
+                    "{id}: shared reason {shared_reason} not matched by local {} ({err})",
+                    err.reason_code()
+                );
+                assert_eq!(state, before, "{id}: rejected candidate must not advance trusted state");
+            }
+        }
+
+        assert_eq!(state.highest_sequence, Some(vi(expect, "highest_sequence") as u64), "{id}: highest_sequence");
+        assert_eq!(state.highest_revision, Some(vi(expect, "highest_revision") as u64), "{id}: highest_revision");
+        let cert = state
+            .certificates
+            .get(target_id)
+            .unwrap_or_else(|| panic!("{id}: cached certificate for {target_id} missing"));
+        assert_eq!(cert.revision, vi(expect, "certificate_revision") as u64, "{id}: certificate_revision");
+        assert_eq!(cert.document_sha256, vs(expect, "document_sha256"), "{id}: document_sha256");
+        let target_present = last_success
+            .payload
+            .targets
+            .iter()
+            .any(|target| target.target_id == target_id);
+        assert_eq!(
+            target_present,
+            vbool(expect, "target_present"),
+            "{id}: target visibility must come from the last trusted result"
+        );
+    }
 }
 
 #[test]
@@ -569,6 +701,23 @@ fn inventory_high_water_and_digest_rules() {
     )
     .unwrap_err();
     assert_eq!(err.reason_code(), "inventory_expired");
+    for result in [
+        verify_inventory(
+            &Envelope::from_value(vobj(v0, "envelope")).unwrap(),
+            &state0,
+            Some(expires),
+        ),
+        verify_inventory_for_subject(
+            &Envelope::from_value(vobj(v0, "envelope")).unwrap(),
+            &state0,
+            vs(&payload0, "subject_device_id"),
+            Some(expires),
+        ),
+    ] {
+        let err = result.unwrap_err();
+        assert_eq!(err.reason_code(), "inventory_expired");
+        assert_eq!(err.stable_code(), ErrorCode::PolicyInvalid);
+    }
 
     // Certificate revision monotonicity (stale and conflicting revisions).
     let env2 = Envelope::from_value(vobj(v2, "envelope")).unwrap();

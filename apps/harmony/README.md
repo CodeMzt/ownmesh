@@ -15,7 +15,7 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 | Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (13 checks) |
 | Unsigned debug HAP compile (`assembleHap`) | **Built locally on 2026-12-15** | Default 2,432,965 bytes; OpenHarmony verifier 8,762,862 bytes and offline checker 128,512,047 bytes from the earlier optional builds |
 | ArkUI pages: onboarding, sign-in, overview, devices, security, remote, files, settings + overlays | Implemented, compiled | `entry/src/main/ets/features/*`, `components/*` |
-| Pure domain logic, including profile validation and materialization | Node tests with frozen contract vectors and synthetic profiles | `tests/core.test.mjs` (34 tests, 34 pass) |
+| Pure domain logic, including profile validation, materialization, and signed-inventory golden vectors | Node/TS tests with frozen contract vectors and synthetic profiles | `tests/*.test.mjs` (`node --import ./tests/register.mjs --test "tests/*.test.mjs"`) |
 | i18n (en + zh-CN, 595 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
 | Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier | `services/BootstrapVerifier.ets`, `entry/src/main/cpp/` |
@@ -320,14 +320,14 @@ Commands and results (run from `apps/harmony` unless noted):
 
 | Command | Result |
 |---|---|
-| `node --import ./tests/register.mjs --test tests/core.test.mjs` | **34 tests, 34 pass, 0 fail** |
+| `node --import ./tests/register.mjs --test "tests/*.test.mjs"` | Node/TS suite; see the latest local run/review report for current results |
 | Control-plane renderer piped to `tests/profile-compat.mjs` | Dual-stack and IPv4-only, 10 valid profiles, 4 tampered profiles rejected |
 | `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
 | `node tools/gen-i18n.mjs --check` | **ok: 595 logical strings, 2 plural families, 7 files current** |
 | `node tools/gen-tokens.mjs --check` | **token check ok** |
 | `ohpm install --all` | exit 0 (no external dependencies) |
 | `hvigorw.bat --mode module -p product=default -p module=entry@default --no-daemon assembleHap` | **BUILD SUCCESSFUL** (CompileArkTS, CompileResource, PackageHap, SignHap skipped: unsigned) |
-| `tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `entry/build/default/outputs/default/entry-default-unsigned.hap`, **2,432,965 bytes**, SHA-256 `4f35f4702eb0ca96ec035b54613d7c1c47d81624d2eae5ae3ca8618f4f458c4c` |
+| `tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `entry/build/default/outputs/default/entry-default-unsigned.hap`, **2,432,965 bytes**, SHA-256 `1d0d54a635debbcea118e6bf486a7ab374cc9de94b3b7fc95b6f5a80ff5ffdaa` |
 | `python tools/check-trust-abi.py` | Windows host C ABI passed both vectors, a newly signed bundle, invalid signatures, fingerprints, expiry, invalid arguments and concurrent calls |
 | `python tools/build-verifier-hap.py --ohos-go <checkout>` | `build/openharmony-verifier/ownmesh-verifier-unsigned.hap`, **8,762,862 bytes**, SHA-256 `e9f87c7cf475752b8c595bc4579736969001fcfb05e87ce64d63bf6e73a3874a` |
 | `python tools/build-verifier-hap.py --mode kernel-check --ohos-go <checkout> --reference <singbox_harmony>` | `build/openharmony-kernel/ownmesh-kernel-check-unsigned.hap`, **128,512,047 bytes**, SHA-256 `11227c9980009864df0c371bda7c54943043fffa936f5ce7380afa6ef62cd5fb` |
@@ -353,7 +353,7 @@ compiled HAP is proof of compilation and packaging only, not of runtime behavior
 
 ```powershell
 # Pure logic tests (Node 22.15+/24; uses a test-only ESM resolve hook for extensionless .ts imports)
-node --import ./tests/register.mjs --test tests/core.test.mjs
+node --import ./tests/register.mjs --test "tests/*.test.mjs"
 
 # From apps/harmony with the control-plane [dev] Python environment active.
 # The stream contains disposable fixture values. Keep it out of logs.
@@ -372,7 +372,7 @@ The compatibility check runs the production Python renderer against disposable
 control-plane state. It checks join, read-only polling, overlay-only final, HY2
 and SOCKS preferences, and rejects damaged pin and DNS data. It runs offline.
 
-`tests/core.test.mjs` covers SHA-256 vectors, canonical JSON, **all frozen locator
+`tests/*.test.mjs` covers SHA-256 vectors, canonical JSON, **all frozen locator
 vectors (valid and invalid)**, **all frozen bundle vectors** (fingerprint, signing
 input, canonical bytes, locator binding, manual mode), negative bundle cases (tamper,
 unknown fields, expiry, oversize, missing/extra conditional fields, duplicate kids,
@@ -385,10 +385,15 @@ pixel format/encodings/cadence/auto hysteresis, transfer queue conflicts/reselec
 concurrency/host-temp rules, device-write intent key contract/format, retry retention,
 replay-secret suppression and session cleanup, localized replay omission notices for
 enroll/rotate-token, case-insensitive replay header parsing, single-flight action
-attempt invalidation across close/reopen/device switch/logout, polling
+attempt invalidation across close/reopen/device switch/logout, signed-inventory
+golden vectors with injected Node crypto Ed25519/SHA-256, strict object shapes,
+revocation, trust-state transitions, time and tamper/mutation invariants, polling
 backoff/Retry-After/staleness/one-in-flight, and formatters. HarmonyOS device unit
 tests (Hypium) are not added or run because they
 require a device/emulator and the `@ohos/hypium` dependency was deliberately not fetched.
+The inventory runner is **Node/TS-only** evidence of the pure `core/inventoryTrust.ts`
+logic using injected `node:crypto`; it is not wired into the production ArkTS runtime/trust
+state, and ArkTS runtime/device execution is not yet verified.
 
 ## Not done / not verified (honest gaps)
 

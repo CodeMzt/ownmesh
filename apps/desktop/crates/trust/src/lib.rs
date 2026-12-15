@@ -50,8 +50,8 @@ pub use host_policy::{
     HostPolicyPayload, HostPolicyPeer, VerifiedHostPolicy,
 };
 pub use inventory::{
-    verify_inventory, VerifiedInventory, TrustState, TrustedKey, InventoryPayload, Grant,
-    RemoteAccess, FileAccess,
+    verify_inventory, verify_inventory_for_subject, VerifiedInventory, TrustState, TrustedKey,
+    InventoryPayload, Grant, RemoteAccess, FileAccess,
 };
 pub use keys::{
     AuthorityKey, AuthorityStatus, KeyBinding, PURPOSE_HOST_POLICY, PURPOSE_PASSWORD_TICKET,

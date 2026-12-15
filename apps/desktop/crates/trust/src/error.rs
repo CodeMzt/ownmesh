@@ -186,6 +186,8 @@ pub enum TrustError {
     InventoryNotYetValid,
     #[error("signed inventory is expired")]
     InventoryExpired,
+    #[error("signed inventory subject {got} does not match trusted subject {expected}")]
+    SubjectMismatch { expected: String, got: String },
 
     // --- target certificates ---
     #[error("invalid target certificate for {target_id}: {detail}")]
@@ -321,6 +323,7 @@ impl TrustError {
             RevisionDigestUnchanged => "revision_digest_unchanged",
             InventoryNotYetValid => "inventory_not_yet_valid",
             InventoryExpired => "inventory_expired",
+            SubjectMismatch { .. } => "subject_mismatch",
             CertificateInvalid { .. } => "certificate_invalid",
             CertificateSignatureInvalid { .. } => "certificate_signature_invalid",
             CertificateStaleRevision { .. } => "certificate_revision_stale",
@@ -415,6 +418,7 @@ impl TrustError {
             | PinStateBindingConflict { .. }
             | PinStateResurrection { .. }
             | RetiredKeyReannounced { .. } => ErrorCode::TrustEquivocation,
+            SubjectMismatch { .. } => ErrorCode::TrustAnchorMismatch,
             NoPinnedSignature
             | NoPreExistingEligibleSigner
             | UnknownSignatureKid { .. }

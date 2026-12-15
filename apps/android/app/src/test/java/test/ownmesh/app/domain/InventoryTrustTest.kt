@@ -65,6 +65,10 @@ class InventoryTrustTest {
         certKey: TestKey = k0,
         certKid: String = certKey.kid,
         certRevision: Long = 1,
+        certificateId: String = "0123456789abcdef0123456789abcdef",
+        certNotBefore: String = "2025-06-01T00:00:00Z",
+        certNotAfter: String = "2026-06-01T00:00:00Z",
+        transport: String = "linux-ssh",
         remote: String = "control",
         files: String = "read",
         clipboard: Boolean = true,
@@ -74,19 +78,19 @@ class InventoryTrustTest {
             put("v", 1)
             put("target_id", targetId)
             put("addresses", buildJsonArray { add("100.64.0.20") })
-            put("transport", "linux-ssh")
+            put("transport", transport)
             put("ssh_host_fingerprint", "SHA256:target-fingerprint")
-            put("not_before", "2025-06-01T00:00:00Z")
-            put("not_after", "2026-06-01T00:00:00Z")
+            put("not_before", certNotBefore)
+            put("not_after", certNotAfter)
             put("revision", certRevision)
-            put("certificate_id", "0123456789abcdef0123456789abcdef")
+            put("certificate_id", certificateId)
         }
         val certSig = certKey.signB64(InventoryTrust.CERTIFICATE_PREFIX + CanonicalJson.encode(doc))
         return buildJsonObject {
             put("target_id", targetId)
             put("name", name)
             put("addresses", buildJsonArray { add("100.64.0.20") })
-            put("transport", "linux-ssh")
+            put("transport", transport)
             put("ssh_host_fingerprint", "SHA256:target-fingerprint")
             put("certificate", buildJsonObject {
                 put("document", doc)
@@ -147,6 +151,12 @@ class InventoryTrustTest {
             put("signatures", signatures)
         }.toString()
     }
+
+    private fun certificateDocument(target: JsonObject): JsonObject =
+        target.getValue("certificate").jsonObject.getValue("document").jsonObject
+
+    private fun certificateDocumentSha(target: JsonObject): String =
+        Hex.sha256Hex(CanonicalJson.encodeBytes(certificateDocument(target)))
 
     private fun revokedTargetJson(
         targetId: String = "dev_target",
@@ -228,6 +238,30 @@ class InventoryTrustTest {
             "inventory_unknown_field",
             InventoryTrust.evaluate(envelope(keys, listOf(k0)).replace("\"payload\"", "\"unknown\":1,\"payload\""), seedK0(), subject, now),
         )
+    }
+
+    @Test
+    fun priorSubjectBindingMismatchIsRejectedAndUnboundSeedInitializes() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        val valid = envelope(keys, listOf(k0), sequence = 1, revision = 1)
+
+        // A non-empty prior binding for another device must not be carried into this subject,
+        // even when the signed payload and expected subject agree with each other.
+        val wrongPrior = seedK0().copy(subjectDeviceId = "dev_other")
+        assertRejected("inventory_subject_mismatch", InventoryTrust.evaluate(valid, wrongPrior, subject, now))
+        assertEquals("dev_other", wrongPrior.subjectDeviceId)
+
+        // A prior bound to the trusted subject cannot consume a payload for another subject.
+        val otherPayload = envelope(keys, listOf(k0), subjectId = "dev_other", sequence = 1, revision = 1)
+        assertRejected("inventory_subject_mismatch", InventoryTrust.evaluate(otherPayload, seedK0(), subject, now))
+        // A prior bound to the trusted subject also cannot satisfy another caller's expected subject.
+        assertRejected("inventory_subject_mismatch", InventoryTrust.evaluate(otherPayload, seedK0(), "dev_other", now))
+
+        // Unbound legacy seeds initialize the local subject binding after successful verification.
+        for (unbound in listOf(seedK0().copy(subjectDeviceId = null), seedK0().copy(subjectDeviceId = ""))) {
+            val initialized = verified(InventoryTrust.evaluate(valid, unbound, subject, now))
+            assertEquals(subject, initialized.newState.subjectDeviceId)
+        }
     }
 
     @Test
@@ -595,5 +629,184 @@ class InventoryTrustTest {
             ),
             s2.newState, subject, now,
         ))
+    }
+
+    @Test
+    fun certificateDocumentDigestIsStableAndSameRevisionChangesAreRejected() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        val baseTarget = targetJson(certRevision = 1)
+        val expectedDigest = certificateDocumentSha(baseTarget)
+        val s1 = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(baseTarget), sequence = 1, revision = 1),
+            seedK0(), subject, now,
+        )).newState
+        val stored = s1.targets.getValue("dev_target")
+        assertEquals(expectedDigest, stored.certificateDocumentSha256)
+        assertEquals(expectedDigest, certificateDocumentSha(baseTarget))
+        val highWater = s1.targetCertificates.getValue("dev_target")
+        assertEquals(1L, highWater.revision)
+        assertEquals("0123456789abcdef0123456789abcdef", highWater.certificateId)
+        assertEquals(expectedDigest, highWater.documentSha256)
+        assertEquals("k0", highWater.kid)
+        assertEquals(1L, s1.targetRevisions.getValue("dev_target"))
+
+        // Global inventory advances while the original canonical certificate document replays.
+        val replay = InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(baseTarget), sequence = 2, revision = 2),
+            s1, subject, now,
+        )
+        val replayVerified = verified(replay)
+        assertFalse(replayVerified.relevantChange)
+        val s2 = replayVerified.newState
+        assertEquals(expectedDigest, s2.targets.getValue("dev_target").certificateDocumentSha256)
+        assertEquals(highWater, s2.targetCertificates.getValue("dev_target"))
+        assertEquals(1L, s2.targetCertificates.getValue("dev_target").revision)
+
+        // A validly signed same-revision/id certificate with changed validity, transport or id is rejected.
+        val changed = listOf(
+            "not_after" to targetJson(certRevision = 1, certNotAfter = "2026-07-01T00:00:00Z"),
+            "not_before" to targetJson(certRevision = 1, certNotBefore = "2025-07-01T00:00:00Z"),
+            "transport" to targetJson(certRevision = 1, transport = "exchange"),
+            "certificate_id" to targetJson(certRevision = 1, certificateId = "b".repeat(32)),
+        )
+        val priorTargets = s1.targets.toMap()
+        val priorRevisions = s1.targetRevisions.toMap()
+        val priorCertificates = s1.targetCertificates.toMap()
+        for ((label, candidate) in changed) {
+            assertNotEquals("$label must change the document digest", expectedDigest, certificateDocumentSha(candidate))
+            val rejected = InventoryTrust.evaluate(
+                envelope(keys, listOf(k0), targets = listOf(candidate), sequence = 2, revision = 2),
+                s1, subject, now,
+            )
+            assertRejected("inventory_certificate_equivocation", rejected)
+            // Rejection never mutates or fills the prior trust state.
+            assertEquals(priorTargets, s1.targets)
+            assertEquals(priorRevisions, s1.targetRevisions)
+            assertEquals(priorCertificates, s1.targetCertificates)
+        }
+
+        // Higher certificate revision remains allowed after rejected candidates and records its new digest.
+        val higherTarget = targetJson(
+            certRevision = 2,
+            certificateId = "c".repeat(32),
+            certNotAfter = "2026-07-01T00:00:00Z",
+            transport = "exchange",
+        )
+        val higher = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(higherTarget), sequence = 2, revision = 2),
+            s1, subject, now,
+        ))
+        assertTrue(higher.relevantChange)
+        val higherDigest = certificateDocumentSha(higherTarget)
+        val higherStored = higher.newState.targets.getValue("dev_target")
+        assertEquals(2L, higherStored.certificateRevision)
+        assertEquals(higherDigest, higherStored.certificateDocumentSha256)
+        val higherHighWater = higher.newState.targetCertificates.getValue("dev_target")
+        assertEquals(2L, higherHighWater.revision)
+        assertEquals("c".repeat(32), higherHighWater.certificateId)
+        assertEquals(higherDigest, higherHighWater.documentSha256)
+        assertEquals(2L, higher.newState.targetRevisions.getValue("dev_target"))
+    }
+
+    @Test
+    fun certificateHighWaterSurvivesAbsenceAndLegacyStatesFailClosed() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        val certV2 = targetJson(certRevision = 2, certificateId = "a".repeat(32))
+        val digest = certificateDocumentSha(certV2)
+        val s1 = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(certV2), sequence = 1, revision = 1),
+            seedK0(), subject, now,
+        )).newState
+
+        // Target temporarily disappears: accepted high-water survives though targets map is empty.
+        val removed = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = emptyList(), sequence = 2, revision = 2),
+            s1, subject, now,
+        ))
+        assertTrue(removed.relevantChange)
+        val s2 = removed.newState
+        assertTrue(s2.targets.isEmpty())
+        assertEquals(2L, s2.targetRevisions.getValue("dev_target"))
+        assertEquals(digest, s2.targetCertificates.getValue("dev_target").documentSha256)
+
+        // Reappearing with the exact original canonical document is accepted.
+        val reappeared = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(certV2), sequence = 3, revision = 3),
+            s2, subject, now,
+        ))
+        assertEquals(digest, reappeared.newState.targets.getValue("dev_target").certificateDocumentSha256)
+        assertEquals(digest, reappeared.newState.targetCertificates.getValue("dev_target").documentSha256)
+        assertEquals(2L, reappeared.newState.targetCertificates.getValue("dev_target").revision)
+
+        // Reappearing with same revision but changed document or lower revision is rejected.
+        assertRejected("inventory_certificate_equivocation", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson(certRevision = 2, certificateId = "a".repeat(32), certNotAfter = "2026-07-01T00:00:00Z")),
+                sequence = 3, revision = 3,
+            ),
+            s2, subject, now,
+        ))
+        assertRejected("inventory_certificate_rollback", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson(certRevision = 1, certificateId = "d".repeat(32))),
+                sequence = 3, revision = 3,
+            ),
+            s2, subject, now,
+        ))
+
+        // Legacy verified target without stored digest reconstructs from prior trusted fields only.
+        val legacyPresent = s1.copy(
+            targets = mapOf("dev_target" to s1.targets.getValue("dev_target").copy(certificateDocumentSha256 = null)),
+            targetCertificates = emptyMap(),
+        )
+        val legacyReplay = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(certV2), sequence = 2, revision = 2),
+            legacyPresent, subject, now,
+        ))
+        assertEquals(digest, legacyReplay.newState.targets.getValue("dev_target").certificateDocumentSha256)
+        assertEquals(digest, legacyReplay.newState.targetCertificates.getValue("dev_target").documentSha256)
+        assertRejected("inventory_certificate_equivocation", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson(certRevision = 2, certificateId = "a".repeat(32), transport = "exchange")),
+                sequence = 2, revision = 2,
+            ),
+            legacyPresent, subject, now,
+        ))
+        // Legacy target disappearance materializes its reconstructed digest before removal.
+        val legacyRemoved = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = emptyList(), sequence = 2, revision = 2),
+            legacyPresent, subject, now,
+        )).newState
+        assertEquals(digest, legacyRemoved.targetCertificates.getValue("dev_target").documentSha256)
+        assertEquals(digest, verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(certV2), sequence = 3, revision = 3),
+            legacyRemoved, subject, now,
+        )).newState.targets.getValue("dev_target").certificateDocumentSha256)
+
+        // Legacy revision-only high-water has no trusted digest and must not trust the candidate's digest.
+        val legacyAbsent = s2.copy(targets = emptyMap(), targetCertificates = emptyMap())
+        assertRejected("inventory_certificate_equivocation", InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(certV2), sequence = 3, revision = 3),
+            legacyAbsent, subject, now,
+        ))
+        assertTrue(legacyAbsent.targetCertificates.isEmpty())
+        val higherTarget = targetJson(certRevision = 3, certificateId = "e".repeat(32))
+        val higher = verified(InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(higherTarget), sequence = 3, revision = 3),
+            legacyAbsent, subject, now,
+        ))
+        assertEquals(3L, higher.newState.targetCertificates.getValue("dev_target").revision)
+        assertEquals(
+            certificateDocumentSha(higherTarget),
+            higher.newState.targetCertificates.getValue("dev_target").documentSha256,
+        )
+        assertEquals(
+            mapOf("dev_target" to s1.targets.getValue("dev_target").copy(certificateDocumentSha256 = null)),
+            legacyPresent.targets,
+        )
+        assertTrue(legacyPresent.targetCertificates.isEmpty())
     }
 }

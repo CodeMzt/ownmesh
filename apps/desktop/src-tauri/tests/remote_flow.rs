@@ -378,6 +378,24 @@ async fn remote_control_session_full_flow_and_policy_closure() {
     reader.send(&full_repaint).await.unwrap();
     wait_for_new_bytes(&fx.agent.shared, baseline, &full_repaint).await;
 
+    // --- wrong-subject inventory is rejected and must not disconnect the active session ---
+    let mut wrong_subject = fx.base_spec.clone();
+    wrong_subject.subject = "dev_other".into();
+    wrong_subject.revision = 3;
+    wrong_subject.sequence = 4;
+    wrong_subject.issued_at = now_s();
+    wrong_subject.expires = now_s() + 86_400;
+    let err = core.inventory_verify(&wrong_subject.envelope()).await.unwrap_err();
+    assert_eq!(err.code, "TRUST_ANCHOR_MISMATCH");
+    let details = err.details.as_ref().unwrap();
+    assert_eq!(details["reason"], "inventory_subject_mismatch");
+    assert_eq!(details.as_object().unwrap().len(), 1);
+    assert_eq!(core.session_state().remote_sessions.len(), 1);
+    assert_eq!(core.session_state().remote_sessions[0].session_id, session_id);
+    let baseline = rfb_received_len(&fx.agent.shared);
+    reader.send(&full_repaint).await.unwrap();
+    wait_for_new_bytes(&fx.agent.shared, baseline, &full_repaint).await;
+
     // --- relevant change (grant downgraded to view, clipboard removed) ends the session ---
     let mut changed = fx.base_spec.clone();
     changed.revision = 3;

@@ -38,7 +38,7 @@ use ownmesh_trust::host_policy::{
     verify_host_policy, HostPolicyContext, VerifiedHostPolicy, HOST_POLICY_TTL_MAX_S,
 };
 use ownmesh_trust::inventory::{
-    verify_inventory, Grant, RemoteAccess, TrustState, VerifiedInventory,
+    verify_inventory_for_subject, Grant, RemoteAccess, TrustState, VerifiedInventory,
 };
 use ownmesh_trust::keys::AuthorityKey;
 use ownmesh_trust::pin_state::{
@@ -1314,8 +1314,17 @@ impl AppCore {
             Ok(e) => e,
             Err(e) => return Err(CommandError::from_trust(&e)),
         };
-        let verified = match verify_inventory(&parsed, &trust_state, Some(now)) {
+        let verified = match verify_inventory_for_subject(
+            &parsed,
+            &trust_state,
+            &instance.device.id,
+            Some(now),
+        ) {
             Ok(v) => v,
+            Err(TrustError::SubjectMismatch { .. }) => {
+                return Err(CommandError::coded("TRUST_ANCHOR_MISMATCH", false)
+                    .with_details(json!({ "reason": "inventory_subject_mismatch" })));
+            }
             Err(e) => {
                 let code = e.stable_code();
                 let critical = matches!(
@@ -1358,10 +1367,6 @@ impl AppCore {
                 return Err(CommandError::coded(code.as_str(), false).with_details(details));
             }
         };
-        if verified.payload.subject_device_id != instance.device.id {
-            return Err(CommandError::coded("TRUST_ANCHOR_MISMATCH", false)
-                .with_details(json!({ "reason": "inventory_subject_mismatch" })));
-        }
         let snapshot = build_snapshot(&verified)?;
         // Persist the advanced trust state before applying any authorization from it.
         let mut updated = instance.clone();
