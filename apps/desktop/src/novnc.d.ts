@@ -9,6 +9,9 @@ declare module '*/novnc/core/rfb.js' {
     resizeSession: boolean;
     focusOnClick: boolean;
     disconnect(): void;
+    setRequestPacing(preset: string): void;
+    readonly requestPacingPreset: string;
+    readonly requestedUpdatesPerSecond: number;
     _url: string | null;
     _canvas?: HTMLCanvasElement;
     _display?: { _backbuffer?: HTMLCanvasElement; _renderQ?: unknown[] };

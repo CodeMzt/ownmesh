@@ -3,10 +3,11 @@ import { useRouter } from '@/app/router';
 import { useI18n } from '@/i18n';
 import { Button } from '@/components/ui/Button';
 import { StatusPill } from '@/components/ui/Badge';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { Icon } from '@/components/icons';
-import { codeOf, desktop, type Inventory, type Target } from './bridge';
+import { codeOf, desktop, type Inventory, type RemotePacing, type Target } from './bridge';
 import { Files } from './Files';
-import { openViewer } from './screen';
+import { openViewer, type ViewerHandle } from './screen';
 
 export function errorText(error: unknown, zh: boolean) {
   switch (codeOf(error)) {
@@ -26,25 +27,34 @@ export function errorText(error: unknown, zh: boolean) {
 }
 
 function Viewer({ target }: { target: Target }) {
-  const zh = useI18n().locale === 'zh-CN';
+  const { t, locale } = useI18n();
+  const zh = locale === 'zh-CN';
   const area = useRef<HTMLDivElement>(null);
-  const stop = useRef<(() => void) | null>(null);
+  const viewer = useRef<ViewerHandle | null>(null);
+  const [pacing, setPacing] = useState<RemotePacing>('balanced');
   const [state, setState] = useState<'idle' | 'starting' | 'connected' | 'closed' | 'failed'>('idle');
   const [error, setError] = useState('');
-  useLayoutEffect(() => () => stop.current?.(), []);
+  useLayoutEffect(() => () => {
+    viewer.current?.stop();
+    viewer.current = null;
+  }, []);
   const start = () => {
-    if (!area.current || stop.current) return;
+    if (!area.current || viewer.current) return;
     setState('starting');
-    stop.current = openViewer(area.current, target.target_id, (next, err) => {
-      if (next !== 'connected') stop.current = null;
+    viewer.current = openViewer(area.current, target.target_id, (next, err) => {
+      if (next !== 'connected') viewer.current = null;
       if (next === 'failed') setError(errorText(err, zh));
       setState(next);
-    });
+    }, { preset: pacing });
   };
   const close = () => {
-    stop.current?.();
-    stop.current = null;
+    viewer.current?.stop();
+    viewer.current = null;
     setState('closed');
+  };
+  const changePacing = (next: RemotePacing) => {
+    setPacing(next);
+    viewer.current?.setPacing(next);
   };
   const active = state === 'starting' || state === 'connected';
   return <>
@@ -52,9 +62,27 @@ function Viewer({ target }: { target: Target }) {
       <StatusPill tone={state === 'connected' ? 'ok' : 'neutral'} icon="eye">
         {zh ? '仅观看' : 'View only'}
       </StatusPill>
-      {active
-        ? <Button size="sm" icon="x" onClick={close}>{zh ? '断开' : 'Disconnect'}</Button>
-        : <Button variant="primary" size="sm" icon="monitor" onClick={start}>{zh ? '查看桌面' : 'View screen'}</Button>}
+      <div className="desk-bar__actions">
+        {active
+          ? <Button size="sm" icon="x" onClick={close}>{zh ? '断开' : 'Disconnect'}</Button>
+          : <Button variant="primary" size="sm" icon="monitor" onClick={start}>{zh ? '查看桌面' : 'View screen'}</Button>}
+        <div className="desk-pacing" data-testid="remote-pacing" data-pacing={pacing}>
+          <span className="desk-pacing__label">{t('remote.pacingLabel')}</span>
+          <SegmentedControl<RemotePacing>
+            size="sm"
+            className="desk-pacing__control"
+            ariaLabel={t('remote.pacingAriaLabel')}
+            value={pacing}
+            onChange={changePacing}
+            options={[
+              { value: 'smooth', label: t('remote.pacingSmooth') },
+              { value: 'balanced', label: t('remote.pacingBalanced') },
+              { value: 'low', label: t('remote.pacingLow') },
+            ]}
+          />
+          <span className="desk-pacing__hint">{t('remote.pacingHint')}</span>
+        </div>
+      </div>
     </div>
     <div className="desk-stage" aria-busy={state === 'starting'}>
       <div ref={area} className="desk-display" hidden={state !== 'connected'} />

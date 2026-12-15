@@ -290,8 +290,17 @@ it('clears visible pixels immediately on teardown, including during lazy loading
   const holder = document.createElement('div');
   const canvas = document.createElement('canvas');
   holder.append(canvas);
-  const stop = openViewer(holder, 'dev_target', vi.fn());
-  stop();
+  const viewer = openViewer(holder, 'dev_target', vi.fn());
+  viewer.stop();
   expect(canvas.width + canvas.height).toBe(0);
   expect(holder.childElementCount).toBe(0);
+});
+
+it('forwards remote quality presets only through the scoped remote_quality command', async () => {
+  native.invoke.mockResolvedValueOnce({
+    session_id: 'session', preset: 'low', requested_updates_per_s: 15,
+    interval_ms: 66.66666666666667, continuous_updates: false, enforced_by: 'test',
+  });
+  await desktop.setQuality('session', 'low');
+  expect(native.invoke).toHaveBeenCalledWith('remote_quality', { session_id: 'session', preset: 'low' });
 });

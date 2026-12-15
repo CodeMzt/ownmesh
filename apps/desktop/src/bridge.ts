@@ -30,7 +30,28 @@ export interface FileEntry {
 export interface FileSession { session_id: string; remote_root_id: string; target_id: string; read_only: boolean }
 interface DesktopSession { session_id: string; effective_mode: string; target_id: string; host_key_verified: boolean }
 interface Bridge { session_id: string; ws_url: string; port: number; single_use: boolean }
-interface State { configured: boolean; session: { authenticated: boolean }; fail_closed?: unknown }
+export type RemotePacing = 'smooth' | 'balanced' | 'low';
+export interface RemoteQualityOutcome {
+  session_id: string;
+  preset: string;
+  requested_updates_per_s: number;
+  interval_ms: number;
+  continuous_updates: boolean;
+  enforced_by: string;
+}
+interface State {
+  configured: boolean;
+  session: {
+    authenticated: boolean;
+    fresh?: boolean;
+    fresh_until?: string | null;
+    auth_method?: string | null;
+    device?: unknown;
+    totp_required?: boolean;
+    session?: { expires_at?: string } | null;
+  };
+  fail_closed?: unknown;
+}
 interface ProblemInfo { code: string; retryable?: boolean; retry_after_s?: number; recovery?: string }
 interface Outcome { status: number; ok: boolean; idempotent_replayed?: boolean; body?: unknown; problem?: ProblemInfo | null }
 
@@ -43,6 +64,8 @@ export const desktop = {
   closeFiles: (session_id: string) => invoke<void>('files_disconnect', { session_id }),
   openScreen: (target_id: string) => invoke<DesktopSession>('remote_connect', { target_id, mode: 'view' }),
   start: (session_id: string) => invoke<Bridge>('remote_start_rfb', { session_id }),
+  setQuality: (session_id: string, preset: RemotePacing) =>
+    invoke<RemoteQualityOutcome>('remote_quality', { session_id, preset }),
   closeScreen: (session_id: string) => invoke<void>('remote_disconnect', { session_id }),
   onDisconnect: (handler: (session_id: string) => void) =>
     listen<{ session_id: string }>('remote-session-ended', ({ payload }) => handler(payload.session_id)),
@@ -132,6 +155,9 @@ export const desktopFetch: typeof fetch = async (input, init = {}) => {
     let outcome: Outcome;
     let deviceWrite = false;
     if (req === 'GET session') {
+      // Rust-built whitelist view only: cookie, CSRF and the session id never
+      // cross IPC. Keep the local snapshot so reload/restore does not add a
+      // network round trip or change the Web console boot behaviour.
       const { session } = await desktop.state();
       return Response.json({ ...session, https: true });
     } else if (req === 'POST session' || req === 'POST session/step-up') {

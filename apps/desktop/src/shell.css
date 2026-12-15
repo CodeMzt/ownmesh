@@ -63,6 +63,22 @@
 .desk-target:disabled { color: var(--om-ink-disabled); cursor: not-allowed; }
 .desk-bar { margin-block-end: var(--om-space-4); }
 .desk-bar > div { display: flex; gap: var(--om-space-2); }
+.desk-bar__actions { flex-wrap: wrap; justify-content: flex-end; align-items: center; }
+.desk-pacing {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--om-space-2);
+}
+.desk-pacing__label {
+  color: var(--om-ink-secondary);
+  font-size: var(--om-text-caption-size);
+  white-space: nowrap;
+}
+.desk-pacing__hint {
+  color: var(--om-ink-tertiary);
+  font-size: var(--om-text-micro-size);
+}
 .desk-empty {
   min-height: 240px;
   display: grid;
