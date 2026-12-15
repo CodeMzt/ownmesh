@@ -22,13 +22,16 @@ from app.domain.crypto import (
 from app.errors import ProblemError
 from app.services.bundles import issue_bundle, supersede_open_bundles
 from app.services.store import (
+    ENROLL_INTENT_NOT_BEFORE_S,
     activate_egress_credential,
     active_egress_credential,
     append_audit,
     bump_rev,
+    consume_outbox_intent,
     enqueue_outbox,
     iso,
     next_credential_epoch,
+    release_outbox_intent,
     retire_active_credentials,
 )
 
@@ -577,8 +580,9 @@ async def prepare_action(
     if did in runtime.enrolling or did in runtime.cleaning_headscale:
         raise ProblemError("idempotency_in_progress", retry_after_s=1)
     runtime.enrolling.add(did)
+    intent: str | None = None
+    intent_not_before: int | None = None
     try:
-        intent = None
         user = device["headscale_user"]
         if not runtime.settings.development.fake_headscale:
             if not runtime.settings.headscale.base_url:
@@ -586,22 +590,82 @@ async def prepare_action(
             user = user or user_for_device(did)
             # Commit compensation BEFORE sending a non-idempotent request. If
             # the API times out or the local commit fails, cleanup survives.
+            intent_not_before = now + ENROLL_INTENT_NOT_BEFORE_S
             with runtime.db.write() as conn:
                 intent = enqueue_outbox(
-                    conn, "headscale_expire", did, {"user": user, "orphan_expiry": now + 900}, now=now
+                    conn,
+                    "headscale_expire",
+                    did,
+                    {"user": user, "orphan_expiry": now + 900},
+                    now=now,
+                    not_before=intent_not_before,
                 )
             submission.intent_id = intent
-        if isinstance(runtime.headscale, HeadscaleClient):
-            preauth = await runtime.headscale.create_preauth_key(
-                did, now, user=user, submission=submission
-            )
-        else:
-            # An unknown adapter cannot report whether it sent the request.
-            submission.mark_sent()
-            preauth = await runtime.headscale.create_preauth_key(did, now, user=user)
-        yield {"preauth": preauth, "intent": intent}
+        try:
+            if isinstance(runtime.headscale, HeadscaleClient):
+                preauth = await runtime.headscale.create_preauth_key(
+                    did, now, user=user, submission=submission
+                )
+            else:
+                # An unknown adapter cannot report whether it sent the request.
+                submission.mark_sent()
+                preauth = await runtime.headscale.create_preauth_key(did, now, user=user)
+        except BaseException:
+            if intent is not None and intent_not_before is not None:
+                _release_enrollment_intent(
+                    runtime,
+                    intent=intent,
+                    device_id=did,
+                    not_before=intent_not_before,
+                    now=now,
+                    discard=not submission.may_have_sent,
+                )
+            raise
+        try:
+            yield {
+                "preauth": preauth,
+                "intent": intent,
+                "intent_not_before": intent_not_before,
+            }
+        except BaseException as exc:
+            if not isinstance(exc, GeneratorExit) and intent is not None and intent_not_before is not None:
+                _release_enrollment_intent(
+                    runtime,
+                    intent=intent,
+                    device_id=did,
+                    not_before=intent_not_before,
+                    now=now,
+                    discard=False,
+                )
+            raise
     finally:
         runtime.enrolling.discard(did)
+
+
+def _release_enrollment_intent(
+    runtime,
+    *,
+    intent: str,
+    device_id: str,
+    not_before: int,
+    now: int,
+    discard: bool,
+) -> None:
+    """Best-effort prompt compensation release; the persisted lease is the backstop."""
+    try:
+        with runtime.db.write() as conn:
+            release_outbox_intent(
+                conn,
+                intent,
+                device_id=device_id,
+                not_before=not_before,
+                now=now,
+                discard=discard,
+            )
+    except Exception:
+        # Preserve the original enrollment failure; the not-before lease still
+        # makes the persisted intent reclaimable after a crash or DB error.
+        pass
 
 
 def reconcile_device(runtime, conn, device: dict[str, Any], now: int, request_id: str = "", *, node: dict | None) -> bool:
@@ -707,7 +771,8 @@ def _revoke_tokens(conn, device_id: str, now: int) -> int:
 
 
 def action_enroll(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
-                  *, preauth: dict | None = None, intent: str | None = None) -> dict[str, Any]:
+                  *, preauth: dict | None = None, intent: str | None = None,
+                  intent_not_before: int | None = None) -> dict[str, Any]:
     if device["status"] != "pending":
         raise ProblemError("device_state_invalid", "enroll requires a pending device")
     membership_key: str | None = None
@@ -716,7 +781,14 @@ def action_enroll(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
         if preauth is None:
             raise ProblemError("headscale_unavailable")
         if intent:
-            conn.execute(delete(schema.outbox_jobs).where(schema.outbox_jobs.c.id == intent))
+            if not consume_outbox_intent(
+                conn,
+                intent,
+                device_id=device["id"],
+                not_before=intent_not_before,
+                now=now,
+            ):
+                raise ProblemError("conflict", "enrollment intent was claimed or expired")
             values["headscale_user"] = preauth["user"]
         membership_key = preauth["key"]
         if device.get("headscale_preauth_id"):

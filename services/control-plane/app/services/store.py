@@ -19,6 +19,14 @@ from app.domain.crypto import iso_utc
 
 GENESIS_HASH = b"\x00" * 32
 
+# Headscale preauth writes are bounded at 2s by the adapter, and the
+# idempotency reservation treats a pending device mutation as stale after 30s.
+# Use the same bounded window for the pre-commit compensation intent and for a
+# dispatcher's finite claim lease. Explicit failures release the intent
+# immediately; a crashed process leaves it recoverable after this window.
+ENROLL_INTENT_NOT_BEFORE_S = 30
+OUTBOX_CLAIM_LEASE_S = 30
+
 
 class SigningUnavailable(RuntimeError):
     pass
@@ -193,8 +201,10 @@ def enqueue_outbox(
     payload: dict[str, Any] | None = None,
     *,
     now: int | None = None,
+    not_before: int | None = None,
 ) -> str:
     ts = now_s() if now is None else now
+    due = ts if not_before is None else not_before
     job_id = "job_" + uuid.uuid4().hex
     conn.execute(
         schema.outbox_jobs.insert().values(
@@ -204,13 +214,68 @@ def enqueue_outbox(
             payload_json=canonical_json(payload or {}),
             state="pending",
             attempts=0,
-            next_attempt_at=ts,
+            next_attempt_at=due,
             last_error=None,
             created_at=ts,
             updated_at=ts,
         )
     )
     return job_id
+
+
+def consume_outbox_intent(
+    conn: Connection,
+    intent_id: str,
+    *,
+    device_id: str,
+    now: int,
+    not_before: int | None = None,
+    kind: str = "headscale_expire",
+) -> bool:
+    """Conditionally consume the exact unclaimed, unexpired intent on commit."""
+    jobs = schema.outbox_jobs
+    conditions = [
+        jobs.c.id == intent_id,
+        jobs.c.kind == kind,
+        jobs.c.device_id == device_id,
+        jobs.c.state == "pending",
+        jobs.c.attempts == 0,
+        jobs.c.next_attempt_at > now,
+    ]
+    if not_before is not None:
+        conditions.append(jobs.c.next_attempt_at == not_before)
+    result = conn.execute(delete(jobs).where(*conditions))
+    return result.rowcount == 1
+
+
+def release_outbox_intent(
+    conn: Connection,
+    intent_id: str,
+    *,
+    device_id: str,
+    now: int,
+    not_before: int | None = None,
+    kind: str = "headscale_expire",
+    discard: bool = False,
+) -> bool:
+    """Release only this still-unclaimed intent, discarding it on pre-send failure."""
+    jobs = schema.outbox_jobs
+    conditions = [
+        jobs.c.id == intent_id,
+        jobs.c.kind == kind,
+        jobs.c.device_id == device_id,
+        jobs.c.state == "pending",
+        jobs.c.attempts == 0,
+    ]
+    if not_before is not None:
+        conditions.append(jobs.c.next_attempt_at == not_before)
+    if discard:
+        result = conn.execute(delete(jobs).where(*conditions))
+    else:
+        result = conn.execute(
+            update(jobs).where(*conditions).values(next_attempt_at=now, updated_at=now)
+        )
+    return result.rowcount == 1
 
 
 def pending_outbox(conn: Connection, device_id: str) -> list[dict[str, Any]]:
