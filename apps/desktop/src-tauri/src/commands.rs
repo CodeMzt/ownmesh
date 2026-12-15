@@ -20,6 +20,7 @@ use crate::core::{
     TrustStatusView,
 };
 use crate::error::CommandError;
+use crate::core::files::{DirectoryEntry, FileConnection, FolderSelection};
 use crate::http::ApiOutcome;
 use crate::remote::{ConnectOutcome, DisconnectOutcome, QualityOutcome, StartRfbOutcome};
 
@@ -134,7 +135,7 @@ pub async fn inventory_verify(
     envelope_json: String,
 ) -> Result<InventoryView, CommandError> {
     let core = core_of(&state);
-    core.inventory_verify(&envelope_json).await
+    core.inventory_verify_for_session(&envelope_json).await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -239,6 +240,20 @@ pub fn remote_prepare(
 }
 
 #[tauri::command(rename_all = "snake_case")]
+pub async fn save_device_bundle(
+    app: tauri::AppHandle, window: tauri::WebviewWindow,
+    state: State<'_, AppState>, target_id: String, action: String, idempotency_key: String,
+) -> Result<ApiOutcome, CommandError> {
+    let outcome = core_of(&state)
+        .save_device_bundle(window, &target_id, &action, &idempotency_key)
+        .await?;
+    if outcome.session_expired {
+        let _ = app.emit("auth-state-expired", json!({ "reason": "session_invalid" }));
+    }
+    Ok(outcome)
+}
+
+#[tauri::command(rename_all = "snake_case")]
 pub async fn remote_connect(
     state: State<'_, AppState>,
     target_id: String,
@@ -297,8 +312,15 @@ pub fn remote_forget_password(
 // ---------------------------------------------------------------------------------------
 
 #[tauri::command(rename_all = "snake_case")]
-pub fn files_register_root(state: State<'_, AppState>, path: String) -> Result<RootView, CommandError> {
-    state.core.files_register_root(&path)
+pub async fn files_pick_local_folder(
+    state: State<'_, AppState>, window: tauri::WebviewWindow, root_id: Option<String>,
+) -> Result<Option<FolderSelection>, CommandError> {
+    core_of(&state).pick_folder(window, root_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_register_root(state: State<'_, AppState>, selection_id: String) -> Result<RootView, CommandError> {
+    state.core.register_selection(&selection_id, None)
 }
 
 #[tauri::command]
@@ -315,9 +337,28 @@ pub fn files_remove_root(state: State<'_, AppState>, root_id: String) -> Result<
 pub fn files_reselect_root(
     state: State<'_, AppState>,
     root_id: String,
-    new_path: String,
+    selection_id: String,
 ) -> Result<RootView, CommandError> {
-    state.core.files_reselect_root(&root_id, &new_path)
+    state.core.register_selection(&selection_id, Some(&root_id))
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_connect(
+    state: State<'_, AppState>, target_id: String,
+) -> Result<FileConnection, CommandError> {
+    core_of(&state).files_connect(&target_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_list(
+    state: State<'_, AppState>, session_id: String, root_id: String, path: String,
+) -> Result<Vec<DirectoryEntry>, CommandError> {
+    core_of(&state).files_list(&session_id, &root_id, &path).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_disconnect(state: State<'_, AppState>, session_id: String) -> Result<(), CommandError> {
+    state.core.files_disconnect(&session_id)
 }
 
 #[tauri::command]
@@ -354,14 +395,10 @@ macro_rules! not_implemented_command {
     };
 }
 
-not_implemented_command!(files_connect, "files.connect", target_id: String);
-not_implemented_command!(files_list, "files.list", session_id: String, root_id: String, path: String);
 not_implemented_command!(files_enqueue, "files.enqueue", request: JsonValue);
 not_implemented_command!(files_control, "files.control", transfer_id: String, action: String);
 not_implemented_command!(files_manage, "files.manage", action: String, payload: Option<JsonValue>);
 not_implemented_command!(files_set_rate_limit, "files.set_rate_limit", transfer_id: String, preset: String);
-not_implemented_command!(files_pick_local_folder, "files.pick_local_folder");
-not_implemented_command!(files_disconnect, "files.disconnect", session_id: String);
 not_implemented_command!(remote_send_clipboard, "remote.send_clipboard", session_id: String, text: String);
 not_implemented_command!(remote_read_clipboard, "remote.read_clipboard", session_id: String);
 not_implemented_command!(remote_reset_password, "remote.reset_password", target_id: String);
@@ -414,6 +451,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         auth_step_up,
         auth_logout,
         api_request,
+        save_device_bundle,
         remote_prepare,
         remote_connect,
         remote_start_rfb,

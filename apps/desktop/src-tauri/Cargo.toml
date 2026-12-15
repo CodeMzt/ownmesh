@@ -44,11 +44,17 @@ subtle = { workspace = true }
 thiserror = { workspace = true }
 futures-util = { workspace = true }
 tokio-tungstenite = { workspace = true }
+russh-sftp = "=4.0.0"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["fmt", "env-filter"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation"] }
+windows-sys = { version = "0.61", features = ["Win32_Security_Credentials", "Win32_Foundation", "Win32_Security_Authorization", "Win32_Storage_FileSystem"] }
+rfd = { version = "=0.16.0", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+gtk = "0.19"
+rustix = { version = "1", features = ["fs", "process"] }
 
 [dev-dependencies]
 tempfile = "3"

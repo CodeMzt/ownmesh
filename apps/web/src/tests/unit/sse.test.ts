@@ -2,6 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { consumeSse, createSseParser, type SseEvent } from '@/api/sse';
 
 describe('SSE parser (08 §4.3)', () => {
+  it('keeps event names, JSON and IDs together across split CRLF terminators', () => {
+    const events: SseEvent[] = [];
+    const parser = createSseParser((e) => events.push(e));
+    for (const ch of 'id: 12\r\nevent: traffic\r\ndata: {"a":\r\ndata: 42}\r\n\r\n') parser.push(ch);
+    expect(events).toEqual([{ event: 'traffic', data: '{"a":\n42}', id: '12', retry: null }]);
+  });
+
+  it('rejects proxy HTML returned with HTTP 200 instead of accepting a live stream', async () => {
+    await expect(consumeSse(new Response('<html>'), () => undefined)).rejects.toThrow('invalid SSE response');
+  });
+
   it('parses events split across arbitrary chunks, CRLF, comments, multi-line data, id and retry', () => {
     const events: SseEvent[] = [];
     const parser = createSseParser((e) => events.push(e));

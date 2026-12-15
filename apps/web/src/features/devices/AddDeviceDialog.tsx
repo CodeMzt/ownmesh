@@ -88,6 +88,15 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
     try {
       const result: DeviceActionResponse = await stepUp.run(() => api.devices.action(device.id, { action: 'enroll' }, key));
       invalidateDeviceQueries(queryClient);
+      if (result.nativeDelivery === 'saved') {
+        toasts.success('bundle.delivery.saved');
+        onClose();
+        return true;
+      }
+      if (result.nativeDelivery) {
+        setErrorKey('bundle.delivery.' + result.nativeDelivery);
+        return false;
+      }
       if (result.bundle) {
         toasts.success('devices.enrolled');
         onBundleReady(result.bundle, result.device ?? device);

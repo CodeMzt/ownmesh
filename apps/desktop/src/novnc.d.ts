@@ -1,0 +1,19 @@
+// The only supported renderer is the pinned MPL-2.0 tree in third_party/novnc.
+declare module '*/novnc/core/rfb.js' {
+  export default class RFB extends EventTarget {
+    constructor(element: HTMLElement, url: string, options: {
+      shared: boolean; ownmeshClipboardGranted: boolean; ownmeshPacingPreset: string;
+    });
+    viewOnly: boolean;
+    scaleViewport: boolean;
+    resizeSession: boolean;
+    focusOnClick: boolean;
+    disconnect(): void;
+    _url: string | null;
+    _canvas?: HTMLCanvasElement;
+    _display?: { _backbuffer?: HTMLCanvasElement; _renderQ?: unknown[] };
+  }
+}
+declare module '*/novnc/core/util/logging.js' {
+  export function initLogging(level: 'none'): void;
+}

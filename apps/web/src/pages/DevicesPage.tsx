@@ -2,7 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type
 import { makeIdempotencyKey } from '@/api/client';
 import { errorMessageKey, isApiError } from '@/api/errors';
 import { invalidateDeviceQueries, useDevicesQuery, useRestoreStatusQuery } from '@/api/queries';
-import type { BundleEnvelope, DeviceActionName, NormalizedDevice } from '@/api/types';
+import type { BundleEnvelope, DeviceActionBody, DeviceActionResponse, NormalizedDevice } from '@/api/types';
 import { BundlePanel, kindLabelKey } from '@/components/BundlePanel';
 import { DeviceGlyph } from '@/components/DeviceGlyph';
 import { Icon } from '@/components/icons';
@@ -414,7 +414,7 @@ function LifecycleDialogs({
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
   const [fingerprint, setFingerprint] = useState('');
-  const [transport, setTransport] = useState('exchange');
+  const [transport, setTransport] = useState<'exchange' | 'linux-ssh'>('exchange');
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [enabledOutcome, setEnabledOutcome] = useState(false);
   const [rotatingBundle, setRotatingBundle] = useState(false);
@@ -448,9 +448,19 @@ function LifecycleDialogs({
     setErrorKey(errorMessageKey(error));
   };
 
+  const handledNativeDelivery = (result: DeviceActionResponse) => {
+    if (!result.nativeDelivery) return false;
+    if (result.nativeDelivery === 'saved') {
+      toasts.success('bundle.delivery.saved');
+      onClose();
+    } else {
+      setErrorKey('bundle.delivery.' + result.nativeDelivery);
+    }
+    return true;
+  };
+
   const runAction = async (
-    action: DeviceActionName,
-    extra: Record<string, unknown> = {},
+    body: DeviceActionBody,
     handlers: {
       onOk?: (envelope: BundleEnvelope | null) => void;
       onRecovery?: () => void;
@@ -461,10 +471,10 @@ function LifecycleDialogs({
     setErrorKey(null);
     const key = makeIdempotencyKey();
     try {
-      const result = await stepUp.run(() => api.devices.action(device.id, { action, ...extra }, key));
+      const result = await stepUp.run(() => api.devices.action(device.id, body, key));
       invalidateDeviceQueries(queryClient);
       setBusy(false);
-      handlers.onOk?.(result.bundle);
+      if (!handledNativeDelivery(result)) handlers.onOk?.(result.bundle);
     } catch (error) {
       setBusy(false);
       handleError(error, handlers.onRecovery);
@@ -484,7 +494,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('enroll', {}, {
+            void runAction({ action: 'enroll' }, {
               onOk: (bundle) => {
                 if (bundle) {
                   toasts.success('devices.enrolled');
@@ -512,7 +522,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('disable', {}, {
+            void runAction({ action: 'disable' }, {
               onOk: () => {
                 toasts.success('devices.disabledToast');
                 onClose();
@@ -545,6 +555,7 @@ function LifecycleDialogs({
                 .then((result) => {
                   invalidateDeviceQueries(queryClient);
                   setRotatingBundle(false);
+                  if (handledNativeDelivery(result)) return;
                   if (result.bundle) {
                     toasts.success('devices.rotated');
                     onBundle(result.bundle, result.device ?? device);
@@ -573,7 +584,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('enable', {}, {
+            void runAction({ action: 'enable' }, {
               onOk: () => {
                 toasts.success('devices.enabledToast');
                 setEnabledOutcome(true);
@@ -601,7 +612,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('reset-enrollment', {}, {
+            void runAction({ action: 'reset-enrollment' }, {
               onOk: () => {
                 toasts.success('devices.resetDone');
                 onClose();
@@ -628,7 +639,7 @@ function LifecycleDialogs({
           onCancel={onClose}
           onConfirm={() => {
             if (!matches) return;
-            void runAction('revoke', { confirmation: device.name }, {
+            void runAction({ action: 'revoke', confirmation: device.name }, {
               onOk: () => {
                 toasts.success('devices.revokedToast');
                 onClose();
@@ -664,7 +675,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('rotate-token', {}, {
+            void runAction({ action: 'rotate-token' }, {
               onOk: (bundle) => {
                 if (bundle) {
                   toasts.success('devices.rotated');
@@ -693,7 +704,7 @@ function LifecycleDialogs({
           open
           onCancel={onClose}
           onConfirm={() =>
-            void runAction('rotate-credential', {}, {
+            void runAction({ action: 'rotate-credential' }, {
               onOk: () => {
                 toasts.success('devices.credentialRotated');
                 onClose();
@@ -726,8 +737,7 @@ function LifecycleDialogs({
         }
         setFieldError(null);
         void runAction(
-          kind,
-          isEnrollTarget ? { transport, ssh_host_fingerprint: value } : { transport, ssh_host_fingerprint: value },
+          { action: kind, transport, ssh_host_fingerprint: value },
           {
             onOk: () => {
               toasts.success(isEnrollTarget ? 'devices.targetEnrolled' : 'devices.hostKeyRotated');
@@ -748,7 +758,12 @@ function LifecycleDialogs({
         >
           <form id={`host-form-${kind}`} className="om-form" onSubmit={submit} noValidate>
             {errorNotice}
-            <SelectField label={t('devices.transport')} value={transport} onChange={(event) => setTransport(event.target.value)} disabled={busy}>
+            <SelectField
+              label={t('devices.transport')}
+              value={transport}
+              onChange={(event) => setTransport(event.target.value === 'linux-ssh' ? 'linux-ssh' : 'exchange')}
+              disabled={busy}
+            >
               <option value="exchange">{t('devices.transportExchange')}</option>
               <option value="linux-ssh">{t('devices.transportLinuxSsh')}</option>
             </SelectField>

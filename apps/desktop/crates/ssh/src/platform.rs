@@ -53,6 +53,7 @@ impl<B: VaultSignerBackend> OsVaultSigner<B> {
         }
         let public_key_openssh = backend.public_key_openssh(&key_id)?;
         let public_key_b64url = backend.public_key_b64url(&key_id)?;
+        crate::signer::verify_key_binding(&public_key_b64url, &public_key_openssh)?;
         Ok(OsVaultSigner {
             backend,
             key_id,

@@ -1,4 +1,4 @@
-import { errorDiagnostic, isAbortError } from '@/api/errors';
+import { isAbortError, isApiError } from '@/api/errors';
 import { normalizeTrafficLive } from '@/api/normalize';
 import type { SseEvent } from '@/api/sse';
 import type { TrafficLive, TrafficLiveSnapshot } from '@/api/types';
@@ -25,6 +25,7 @@ export interface LiveTrafficTransport {
   }) => Promise<void>;
   onInvalidate?: (resources: string[], rev: unknown) => void;
   onReset?: () => void;
+  onSessionInvalid?: () => void;
 }
 
 export interface LiveTrafficOptions {
@@ -61,7 +62,6 @@ export class LiveTrafficStore {
   private readonly transport: LiveTrafficTransport;
   private readonly now: () => number;
   private readonly pollIntervalMs: number;
-  private readonly expectedTickMs: number;
   private readonly staleAfterMs: number;
   private readonly reconnectDelaysMs: number[];
   private started = false;
@@ -73,14 +73,14 @@ export class LiveTrafficStore {
   private pollInFlight: AbortController | null = null;
   private lastEventId: string | null = null;
   private lastFreshAt: number | null = null;
+  private retryMs = 0;
   private readonly onVisibility = () => this.handleVisibility();
 
   constructor(options: LiveTrafficOptions) {
     this.transport = options.transport;
     this.now = options.now ?? (() => Date.now());
     this.pollIntervalMs = options.pollIntervalMs ?? 2000;
-    this.expectedTickMs = options.expectedTickMs ?? 2000;
-    this.staleAfterMs = options.staleAfterMs ?? Math.max(4500, this.expectedTickMs * 2.5);
+    this.staleAfterMs = options.staleAfterMs ?? (options.expectedTickMs ?? 2000) * 2;
     this.reconnectDelaysMs = options.reconnectDelaysMs ?? RECONNECT_DELAYS;
   }
 
@@ -127,6 +127,7 @@ export class LiveTrafficStore {
     this.teardownTimers();
     this.lastEventId = null;
     this.lastFreshAt = null;
+    this.retryMs = 0;
     this.set({ current: null, stale: false, source: 'idle', lastEventAt: null, reconnectAttempt: 0, errorCode: null });
   }
 
@@ -150,8 +151,6 @@ export class LiveTrafficStore {
     this.abortStream();
     this.clearPolling();
     this.clearReconnect();
-    this.pollInFlight?.abort();
-    this.pollInFlight = null;
     this.set({ source: 'paused' });
   }
 
@@ -191,22 +190,32 @@ export class LiveTrafficStore {
 
   private handleStreamClosed(gen: number, error?: unknown): void {
     if (gen !== this.generation || !this.started || this.isHidden()) return;
-    this.streamAbort = null;
+    this.abortStream();
+    if (isApiError(error) && error.isSessionInvalid) {
+      this.expire();
+      return;
+    }
     const attempt = this.state.reconnectAttempt + 1;
-    this.set({ reconnectAttempt: attempt, errorCode: error ? errorDiagnostic(error) : this.state.errorCode });
+    this.set({ reconnectAttempt: attempt, errorCode: isApiError(error) ? error.code : this.state.errorCode });
     // Fall back to polling immediately with a visible indicator while SSE reconnects.
     this.startPolling('reconnecting');
     const base = this.reconnectDelaysMs[Math.min(attempt - 1, this.reconnectDelaysMs.length - 1)] ?? 30000;
-    const jitter = Math.min(500, attempt * 97);
+    const retryAfter = isApiError(error) ? (error.retryAfterS ?? 0) * 1000 : 0;
+    const jitter = Math.random() * 500;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
       this.connect();
-    }, base + jitter);
+    }, Math.max(base, this.retryMs, retryAfter) + jitter);
+  }
+
+  private expire(): void {
+    this.stop();
+    this.transport.onSessionInvalid?.();
   }
 
   private handleEvent(event: SseEvent, gen: number): void {
     if (gen !== this.generation || !this.started) return;
-    if (event.id) this.lastEventId = event.id;
+    if (event.retry !== null) this.retryMs = Math.min(event.retry, 30000);
     switch (event.event) {
       case 'traffic': {
         let parsed: unknown;
@@ -216,22 +225,10 @@ export class LiveTrafficStore {
           return;
         }
         const live = normalizeTrafficLive(parsed);
-        // The SSE payload is a live snapshot; accept either {current:{...}} or bare rates.
-        const snapshot: TrafficLive =
-          live.uploadBps === null && live.downloadBps === null && parsed && typeof parsed === 'object'
-            ? normalizeTrafficLive({ current: parsed, stale: (parsed as Record<string, unknown>).stale })
-            : live;
-        const now = this.now();
-        if (!snapshot.stale) this.lastFreshAt = now;
+        if (live.uploadBps === null && live.downloadBps === null && !live.at && !live.stale) return;
+        if (event.id && /^\d{1,16}$/.test(event.id)) this.lastEventId = event.id;
         this.clearPolling();
-        this.set({
-          current: { uploadBps: snapshot.uploadBps, downloadBps: snapshot.downloadBps, at: snapshot.at, stale: snapshot.stale, raw: snapshot.raw },
-          stale: snapshot.stale,
-          source: 'sse',
-          lastEventAt: now,
-          reconnectAttempt: 0,
-          errorCode: null,
-        });
+        this.accept(live, true);
         break;
       }
       case 'invalidate': {
@@ -246,6 +243,9 @@ export class LiveTrafficStore {
       }
       case 'reset':
         this.lastEventId = null;
+        this.lastFreshAt = null;
+        this.clearPolling();
+        this.set({ current: null, stale: true, lastEventAt: null });
         this.transport.onReset?.();
         void this.refreshNow();
         break;
@@ -257,7 +257,11 @@ export class LiveTrafficStore {
         } catch {
           /* keep generic code */
         }
-        this.set({ errorCode: code });
+        if (code === 'session_invalid') this.expire();
+        else {
+          this.set({ errorCode: code });
+          this.handleStreamClosed(gen);
+        }
         break;
       }
       default:
@@ -271,33 +275,8 @@ export class LiveTrafficStore {
       return;
     }
     this.set({ source });
-    const tick = async () => {
-      if (!this.started || this.isHidden()) return;
-      this.pollInFlight?.abort();
-      const controller = new AbortController();
-      this.pollInFlight = controller;
-      try {
-        const live = await this.transport.fetchLive(controller.signal);
-        if (!this.started || this.isHidden() || controller.signal.aborted) return;
-        const now = this.now();
-        if (!live.stale) this.lastFreshAt = now;
-        this.set({
-          current: { uploadBps: live.uploadBps, downloadBps: live.downloadBps, at: live.at, stale: live.stale, raw: live.raw },
-          stale: live.stale || (this.lastFreshAt !== null && now - this.lastFreshAt > this.staleAfterMs),
-          errorCode: null,
-        });
-      } catch (error) {
-        if (isAbortError(error)) return;
-        const staleByTime = this.lastFreshAt !== null && this.now() - this.lastFreshAt > this.expectedTickMs * 2;
-        this.set({
-          errorCode: errorDiagnostic(error),
-          stale: this.state.stale || staleByTime || this.lastFreshAt === null,
-          source: this.transport.openStream ? 'reconnecting' : 'error',
-        });
-      }
-    };
-    void tick();
-    this.pollTimer = setInterval(() => void tick(), this.pollIntervalMs);
+    void this.refreshNow();
+    this.pollTimer = setInterval(() => void this.refreshNow(), this.pollIntervalMs);
   }
 
   private clearPolling(): void {
@@ -341,28 +320,44 @@ export class LiveTrafficStore {
     }
   }
 
-  /** One-off refresh of the live snapshot (keeps the current transport label). */
+  private accept(live: TrafficLive, streamed: boolean): void {
+    const now = this.now();
+    const last = this.state.current;
+    // Replayed samples can predate the concurrent GET response on reconnect.
+    if (last?.at && live.at && Date.parse(live.at) < Date.parse(last.at)) return;
+    const empty = live.uploadBps === null && live.downloadBps === null;
+    if (!empty && !live.stale && (this.lastFreshAt === null || !live.at || live.at !== last?.at)) this.lastFreshAt = now;
+    const stale = empty || live.stale || this.lastFreshAt === null || now - this.lastFreshAt > this.staleAfterMs;
+    const current = empty ? (last && { ...last, stale: true }) : { ...live, stale };
+    const recovered = !stale && (this.state.errorCode === 'traffic_unavailable' || (last && this.state.stale));
+    this.set({
+      current, stale,
+      errorCode: current ? null : 'traffic_unavailable',
+      source: streamed ? 'sse' : !this.transport.openStream ? 'polling' : this.state.source,
+      ...(streamed ? { lastEventAt: now, reconnectAttempt: 0 } : {}),
+    });
+    if (recovered) this.transport.onInvalidate?.(['traffic'], null);
+  }
+
+  /** GETs are single-flight; a stream event, pause, or logout cancels any older GET. */
   async refreshNow(): Promise<void> {
-    if (!this.started || this.isHidden()) return;
+    if (!this.started || this.isHidden() || this.pollInFlight || this.state.source === 'paused') return;
+    const controller = new AbortController();
+    this.pollInFlight = controller;
     try {
-      const live = await this.transport.fetchLive();
-      if (!this.started || this.isHidden()) return;
-      const now = this.now();
-      if (!live.stale) this.lastFreshAt = now;
-      const source =
-        !this.transport.openStream && (this.state.source === 'reconnecting' || this.state.source === 'paused')
-          ? 'polling'
-          : this.state.source;
-      this.set({
-        current: { uploadBps: live.uploadBps, downloadBps: live.downloadBps, at: live.at, stale: live.stale, raw: live.raw },
-        stale: live.stale || (this.lastFreshAt !== null && now - this.lastFreshAt > this.staleAfterMs),
-        errorCode: null,
-        source,
-      });
+      const live = await this.transport.fetchLive(controller.signal);
+      if (!controller.signal.aborted) this.accept(live, false);
     } catch (error) {
-      if (isAbortError(error)) return;
-      const staleByTime = this.lastFreshAt !== null && this.now() - this.lastFreshAt > this.expectedTickMs * 2;
-      this.set({ errorCode: errorDiagnostic(error), stale: this.state.stale || staleByTime || this.lastFreshAt === null });
+      if (isAbortError(error) || controller.signal.aborted) return;
+      if (isApiError(error) && error.isSessionInvalid) return this.expire();
+      const code = isApiError(error) ? error.code : 'network_error';
+      this.set({
+        errorCode: code,
+        stale: this.state.stale || code === 'traffic_unavailable' || this.lastFreshAt === null || this.now() - this.lastFreshAt > this.staleAfterMs,
+        source: this.transport.openStream ? this.state.source : 'error',
+      });
+    } finally {
+      if (this.pollInFlight === controller) this.pollInFlight = null;
     }
   }
 }

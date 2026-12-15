@@ -11,15 +11,16 @@ import { Button } from '@/components/ui/Button';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Skeleton, SkeletonRows } from '@/components/ui/Skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/States';
-import { formatClock, formatDateTime, formatRate } from '@/i18n/format';
-import { useI18n  } from '@/i18n';
+import { formatBytes, formatClock, formatDateTime, formatRate } from '@/i18n/format';
+import { useI18n } from '@/i18n';
 import { egressPhaseLabel, egressPhaseTone, serviceStatusLabel } from '@/app/layout/AppShell';
 import { PageHeader } from '@/app/layout/PageHeader';
 import { Link } from '@/app/router';
-import { useLiveTrafficState, useToasts } from '@/app/providers/runtime';
+import { useLiveTrafficSelector, useLiveTrafficState, useRuntime, useToasts } from '@/app/providers/runtime';
 import { ORBIT_COMPACT, ORBIT_DESKTOP, orbitPositions } from '@/lib/orbit';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { kindLabelKey } from '@/components/BundlePanel';
+import { liveStatus } from './liveStatus';
 import './overview.css';
 
 function orderOf(device: NormalizedDevice): number {
@@ -61,41 +62,52 @@ function pickHub(devices: NormalizedDevice[]): { hub: NormalizedDevice | null; r
 /* ------------------------------------------------------------------------- */
 /* Live traffic card (only this card re-renders on live ticks)                */
 /* ------------------------------------------------------------------------- */
-function useLiveSpark(value: number | null, limit = 28): Array<number | null> {
-  const [points, setPoints] = useState<Array<number | null>>(() => [value]);
+function useLiveSpark(value: number | null, at: string | null, limit = 28): Array<number | null> {
+  const [points, setPoints] = useState<Array<number | null>>([]);
   useEffect(() => {
     setPoints((prev) => {
       const next = [...prev, value];
       return next.length > limit ? next.slice(next.length - limit) : next;
     });
-  }, [value, limit]);
+  }, [value, at, limit]);
   return points;
 }
 
-function liveChip(state: ReturnType<typeof useLiveTrafficState>, t: ReturnType<typeof useI18n>['t']): { tone: PillTone; label: string; dot: 'solid' | 'hollow' } {
-  if (state.stale) return { tone: 'warn', label: t('common.stale'), dot: 'solid' };
-  switch (state.source) {
-    case 'sse':
-      return { tone: 'ok', label: t('traffic.liveChip'), dot: 'solid' };
-    case 'polling':
-      return { tone: 'info', label: t('traffic.pollingChip'), dot: 'solid' };
-    case 'reconnecting':
-    case 'connecting':
-      return { tone: 'warn', label: t('traffic.reconnecting'), dot: 'solid' };
-    case 'paused':
-    case 'error':
-      return { tone: 'warn', label: t('traffic.pausedChip'), dot: 'solid' };
-    default:
-      return { tone: 'neutral', label: t('common.loading'), dot: 'hollow' };
-  }
+function RateMetrics({ traffic }: { traffic?: Overview['traffic'] }) {
+  const { t, locale } = useI18n();
+  const live = useLiveTrafficState();
+  const status = liveStatus(live, t);
+  const subtitle = (bytes: number | null | undefined) =>
+    traffic?.available && !traffic.stale && traffic.range === '5m' && bytes != null && live.current && !live.stale
+      ? `${t('traffic.range5m')} · ${formatBytes(bytes, locale)}`
+      : status.label;
+  return (
+    <>
+      <MetricCard
+        label={t('overview.liveDownload')}
+        value={formatRate(live.current?.downloadBps, locale)}
+        sub={subtitle(traffic?.downloadBytes)}
+        icon="arrow-down"
+        tone={live.stale ? 'warn' : 'info'}
+      />
+      <MetricCard
+        label={t('overview.liveUpload')}
+        value={formatRate(live.current?.uploadBps, locale)}
+        sub={subtitle(traffic?.uploadBytes)}
+        icon="arrow-up"
+        tone={status.tone}
+      />
+    </>
+  );
 }
 
 function LiveTrafficCard() {
   const { t, locale } = useI18n();
   const live = useLiveTrafficState();
-  const history = useLiveSpark(live.current?.downloadBps ?? null);
-  const uploadHistory = useLiveSpark(live.current?.uploadBps ?? null);
-  const chip = liveChip(live, t);
+  const point = live.stale ? null : live.current;
+  const history = useLiveSpark(point?.downloadBps ?? null, point?.at ?? null);
+  const uploadHistory = useLiveSpark(point?.uploadBps ?? null, point?.at ?? null);
+  const chip = liveStatus(live, t);
   const stale = live.stale;
   const hasCurrent = live.current !== null;
   return (
@@ -518,7 +530,10 @@ export default function OverviewPage() {
   const { t, locale } = useI18n();
   const overviewQuery = useOverviewQuery();
   const devicesQuery = useDevicesQuery();
-  const live = useLiveTrafficState();
+  const { liveTraffic } = useRuntime();
+  const flowing = useLiveTrafficSelector((live) =>
+    !live.stale && live.source !== 'paused' && ((live.current?.downloadBps ?? 0) > 0 || (live.current?.uploadBps ?? 0) > 0),
+  );
   const [selectedId, setSelectedId] = useState<string | null>(null);
   const [focusTick, setFocusTick] = useState(0);
 
@@ -552,12 +567,11 @@ export default function OverviewPage() {
   const initialLoading = (overviewQuery.isLoading && !overview) || (devicesQuery.isLoading && !devicesQuery.data);
   const bothFailed = !overview && !devicesQuery.data && (overviewQuery.isError || devicesQuery.isError);
   const egressPhase = overview?.egress.phase ?? 'unknown';
-  const totalRate = (live.current?.downloadBps ?? 0) + (live.current?.uploadBps ?? 0);
-  const flowing = !live.stale && live.source !== 'paused' && totalRate > 0;
 
   const refreshAll = () => {
     void overviewQuery.refetch();
     void devicesQuery.refetch();
+    void liveTraffic.refreshNow();
     setFocusTick((n) => n + 1);
   };
 
@@ -623,20 +637,7 @@ export default function OverviewPage() {
               icon="globe"
               tone={egressPhaseTone(egressPhase)}
             />
-            <MetricCard
-              label={t('overview.liveDownload')}
-              value={formatRate(live.current?.downloadBps ?? null)}
-              sub={egressPhase === 'pending' ? t('overview.egressPending') : t('overview.liveTraffic')}
-              icon="arrow-down"
-              tone="info"
-            />
-            <MetricCard
-              label={t('overview.liveUpload')}
-              value={formatRate(live.current?.uploadBps ?? null)}
-              sub={live.stale ? t('common.stale') : t('overview.liveTraffic')}
-              icon="arrow-up"
-              tone={live.stale ? 'warn' : 'ok'}
-            />
+            <RateMetrics traffic={overview?.traffic} />
           </section>
 
           <div className="ov-layout">

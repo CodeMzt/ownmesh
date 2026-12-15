@@ -116,10 +116,12 @@ displaying a subscription token.
   first-load bundle under budget.
 - **Live traffic** (`src/stores/liveTraffic.ts`, `src/api/sse.ts`): fetch-based SSE parser
   (ReadableStream + TextDecoder, no native EventSource) with `Last-Event-ID`, backoff
-  1/2/5/15/30 s + jitter, polling fallback every 2 s of `range=live` with a visible
-  "Live updates paused · retrying" chip, stale detection by missed ticks or `stale: true`,
-  hidden-tab pause/abort and reconnect on visibility, `invalidate`/`reset`/`error` handling.
-  Components select state slices so live ticks never re-render the shell.
+  1/2/5/15/30 s plus jitter, server retry hints, and a 2 s single-flight polling fallback.
+  The store pauses on hidden tabs. Repeated timestamps age out even when polling succeeds.
+  A `session_invalid` frame clears the session and cached queries. A `reset` frame refetches
+  history and the live snapshot. The first sample after an outage also refreshes history
+  and overview. The chart and device list do not subscribe to rate ticks. Source and device
+  filters scope history, while the live cards show network-wide rates in bytes per second.
 - **Endpoints used** (`src/api/endpoints.ts`, `normalize.ts`, `types.ts`):
   `GET/POST/DELETE /session`, `POST /session/step-up`, `GET /restore/status`, `GET /overview`,
   `GET/POST /devices`, `POST /devices/{id}/actions` (enroll, disable, enable, revoke,
@@ -128,9 +130,12 @@ displaying a subscription token.
   `GET /traffic/stream`, `GET /sessions`, `DELETE /sessions/{id}`, `GET /trusted-devices`,
   `DELETE /trusted-devices/{id}`, `GET /well-known/mesh`, `GET /bootstrap/{id}` (portal lookup),
   `POST /pairing/challenge`, `POST /pairing` (login proof / register).
-  Because `contracts/api/openapi.json` is not present yet, wire types follow
-  `docs/design/02` and normalizers accept documented field names plus defensive aliases; raw
-  server detail text is never rendered.
+  The [admin OpenAPI contract](../../contracts/api/README.md) supplies the login,
+  device action, device patch and access request types and the overview and traffic
+  response types. Run `npm run generate:api` after an API export and `npm run check:api`
+  to verify `src/api/generated.ts`. Run `npm run check:api-wire` with the control-plane
+  dev environment to type-check live ASGI samples in memory. These imports are
+  type-only. Response normalizers map wire names and defensive aliases into view models.
 
 ## Bundle budgets (measured, not estimated)
 
@@ -139,21 +144,19 @@ budget or web-only violations. Latest run (`dist/bundle-report.json`):
 
 | Metric | Measured (gzip) | Raw | Budget |
 |---|---|---|---|
-| First-load JS (`index` + `vendor`: React 19 + react-dom + entry app/shell/en catalog) | **107.54 KiB** | 345.44 KiB | ≤ 110 KiB |
+| First-load JS (`index` + `vendor`, React 19 + react-dom + entry app/shell/en catalog) | **107.80 KiB** | 346.12 KiB | ≤ 110 KiB |
 | First-load CSS (`index-*.css`: tokens, base, shared components, shell) | **7.95 KiB** | 44.04 KiB | ≤ 16 KiB |
-| Lazy zh-CN catalog chunk (loaded before first paint for zh-CN users) | 12.29 KiB | — | — |
-| Lazy route chunks (gzip) | Devices 7.90, Overview 5.85, Traffic 5.81, Permissions 3.94, Security 3.88, Settings 2.89, Login 2.69, Onboarding 2.65, BundlePanel 4.58 KiB | — | — |
+| Lazy zh-CN catalog chunk (loaded before first paint for zh-CN users) | 12.30 KiB | — | — |
+| Lazy route chunks (gzip) | Devices 7.89, Overview 5.90, Traffic 5.79, Permissions 3.94, Security 3.88, Settings 2.89, Login 2.69, Onboarding 2.65, BundlePanel 4.58 KiB | — | — |
 
 The gate also asserts zero `@tauri-apps` strings, zero remote/files/novnc chunks, no
 `@font-face` or external CSS/HTML asset URLs, and no external font/CDN references.
-Notes: the 110 KiB number counts the entry graph only (English catalog inlined); a zh-CN
-user fetches the 12.29 KiB catalog chunk before first render (≈119.8 KiB gzip JS total).
-Without removing TanStack Query and lazily splitting the zh catalog/StepUp/Toast layers the
-build measured 131.9 KiB and failed the budget; these four changes brought it to 107.54 KiB.
+The 110 KiB gate counts the entry graph with the English catalog inlined. A zh-CN user
+fetches the 12.30 KiB catalog before first render (≈120.1 KiB gzip JS total).
 
 ## Tests
 
-`npm test` → **13 files, 123 tests passing** (Vitest + Testing Library + jsdom):
+`npm test` runs 128 tests by default. The optional control-plane test brings the total to 129.
 
 - **Unit**: QR encoder round-trip through jsQR (versions 1–10 incl. locator), locator grammar
   vectors, fingerprint/canonical JSON/SHA-256, i18n parity + fixtures + lazy locale switch,
@@ -178,8 +181,23 @@ build measured 131.9 KiB and failed the budget; these four changes brought it to
   settings instance/theme/language/about/diagnostics, onboarding steps/lookup error states,
   404, desktop-only, quarantine, boot-error retry.
 
-The mock backend is a fixture only: **real control-plane integration was not run here** and
-is left to the lead's integration pass.
+### Control-plane traffic integration
+
+From `apps/web`, point `OWNMESH_CONTROL_PYTHON` to a Python environment with the
+control-plane test dependencies installed. Run the test in PowerShell with
+
+```powershell
+$env:OWNMESH_CONTROL_PYTHON = (Resolve-Path ../../services/control-plane/.venv/Scripts/python.exe).Path
+npm test -- src/tests/integration/traffic-control.test.tsx
+```
+
+On Linux, use `OWNMESH_CONTROL_PYTHON=/path/to/venv/bin/python npm test` to include it.
+The test starts Uvicorn on a temporary loopback port, migrates a temporary SQLite DB,
+logs in, and renders the traffic page in jsdom. It checks the initial 503 and empty
+history, a real SSE update, upload/download rates and byte totals, device and source
+filters, overview, and session revocation on an open stream. The fixture supplies a
+test admin vhost and overlay address, fake Headscale membership and synthetic counter
+readings through the production ingestion path. It does not contact a deployed instance.
 
 ## Visual self-check
 
@@ -191,10 +209,8 @@ errors, 0 horizontal overflow** at 1440×940 (light/dark/en/zh-CN), 390×844 and
 
 ## Known limitations / not done here
 
-- **No OpenAPI yet** (`contracts/api/openapi.json` absent): request/response types are
-  hand-written from `docs/design/02` + tolerant normalizers. Field names for device
-  projections (`target_identity` vs `targets`), bundle fingerprint/locator extras, traffic
-  `total`/`devices` shape and activity items are inferred; verify against the real backend.
+- **API typing.** The Web client consumes the admin snapshot. The public portal has a
+  separate contract. Normalizers still handle partial and older responses.
 - **`/api/v1/settings/instance` does not exist in the design contract**: instance info is read
   from the documented public discovery endpoint `GET /api/v1/well-known/mesh`; egress comes
   from `/overview`; TOTP/HTTPS flags from `/sessions`. There is no settings write API in v1.
@@ -221,9 +237,9 @@ errors, 0 horizontal overflow** at 1440×940 (light/dark/en/zh-CN), 390×844 and
   because the stores/modal layers intentionally use render-time ref bookkeeping and spec-
   mandated password autofocus; `rules-of-hooks`, `exhaustive-deps` and all jsx-a11y rules stay
   on. Stylelint token rules remain fully enforced.
-- **SSE against a real server** was not exercised; the parser/store are unit-tested and the
-  visual mock streams `event: traffic` frames, while polling fallback is covered by tests.
-- Bundle headroom is small (107.54 / 110 KiB gzip); new entry-level dependencies or large
+- **Browser + proxy verification** remains open. The loopback SSE test runs in jsdom
+  and bypasses Caddy, browser TLS and the external egress metrics transport.
+- Bundle headroom is small (107.80 / 110 KiB gzip); new entry-level dependencies or large
   English strings will trip `scripts/check-bundle.mjs` unless placed behind a lazy route.
 
 ## Directory map

@@ -1,0 +1,98 @@
+.desk-nav, .desk-nav a, .desk-heading, .desk-bar, .desk-target, .desk-breadcrumb,
+.desk-breadcrumb span, .desk-table button, .desk-table td span {
+  display: flex;
+  align-items: center;
+  gap: var(--om-space-2);
+}
+
+.desk-nav {
+  width: fit-content;
+  margin-block-end: var(--om-space-5);
+  padding: var(--om-space-1);
+  border-radius: var(--om-radius-md);
+  background: var(--om-surface-subtle);
+}
+
+.desk-nav a, .desk-breadcrumb button, .desk-table button {
+  color: var(--om-ink-secondary);
+  font-size: var(--om-text-subhead-size);
+  font-weight: 520;
+  border: 0;
+  background: transparent;
+  cursor: pointer;
+  text-decoration: none;
+}
+
+.desk-nav a {
+  padding: var(--om-space-2) var(--om-space-4);
+  border-radius: var(--om-radius-sm);
+}
+
+.desk-nav [aria-current] {
+  color: var(--om-ink-primary);
+  background: var(--om-surface-card);
+  box-shadow: var(--om-shadow-card);
+}
+
+.desk-heading, .desk-bar { justify-content: space-between; }
+.desk-heading { margin-bottom: var(--om-space-5); }
+.desk-heading h1 { font-size: var(--om-text-title1-size); margin: 0; }
+.desk h2 { font-size: var(--om-text-headline-size); margin: 0 0 var(--om-space-3); overflow-wrap: anywhere; }
+.desk-grid { display: grid; grid-template-columns: minmax(180px, 24%) minmax(0, 1fr); gap: var(--om-space-4); }
+.desk-devices { padding: var(--om-space-3); align-self: start; max-height: 65vh; overflow-y: auto; }
+.desk-devices h2 { padding: var(--om-space-2); color: var(--om-ink-secondary); font-size: var(--om-text-subhead-size); }
+.desk-workspace { min-width: 0; padding: var(--om-space-5); }
+.desk-target {
+  display: flex;
+  width: 100%;
+  box-sizing: border-box;
+  text-align: start;
+  background: transparent;
+  border: 0;
+  border-radius: var(--om-radius-md);
+  padding: var(--om-space-3);
+  color: inherit;
+  cursor: pointer;
+}
+.desk-target span { min-width: 0; display: grid; gap: var(--om-space-1); }
+.desk-target svg { flex: none; }
+.desk-target bdi, .desk-table bdi, .desk-breadcrumb bdi { overflow-wrap: anywhere; }
+.desk-target small { color: var(--om-ink-secondary); font-size: var(--om-text-caption-size); }
+.desk-target:hover:not(:disabled) { background: var(--om-surface-hover); }
+.desk-target[aria-pressed=true]:enabled { background: var(--om-accent-soft); color: var(--om-accent); }
+.desk-target:disabled { color: var(--om-ink-disabled); cursor: not-allowed; }
+.desk-bar { margin-block-end: var(--om-space-4); }
+.desk-bar > div { display: flex; gap: var(--om-space-2); }
+.desk-empty {
+  min-height: 240px;
+  display: grid;
+  place-content: center;
+  justify-items: center;
+  gap: var(--om-space-4);
+  padding: var(--om-space-5);
+  text-align: center;
+  color: var(--om-ink-secondary);
+  font-size: var(--om-text-callout-size);
+}
+.desk-stage { border-radius: var(--om-radius-md); background: var(--om-surface-subtle); overflow: hidden; }
+.desk-display { width: 100%; height: max(260px, 55vh); }
+.desk-display[hidden] { display: none; }
+.desk-error { color: var(--om-status-danger); }
+.desk-breadcrumb { flex-wrap: wrap; padding-block: var(--om-space-3); border-block-start: 1px solid var(--om-border-subtle); }
+.desk-breadcrumb button:enabled, .desk-table button { color: var(--om-accent); }
+.desk-breadcrumb button:disabled { cursor: default; }
+.desk-table { overflow: auto; max-height: 52vh; }
+.desk-table table { border-collapse: collapse; width: 100%; font-size: var(--om-text-subhead-size); text-align: start; }
+.desk-table th { position: sticky; top: 0; background: var(--om-surface-subtle); text-align: start; }
+.desk-table th, .desk-table td { padding: var(--om-space-3); border-bottom: 1px solid var(--om-border-subtle); }
+.desk-table button { text-align: start; padding: 0; min-height: var(--om-space-6); }
+.desk-table td:not(:first-child) { color: var(--om-ink-secondary); font-size: var(--om-text-caption-size); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.desk-table th:nth-child(2), .desk-table td:nth-child(2) { text-align: end; }
+.desk-table svg { flex: none; }
+.desk button:focus-visible, .desk-nav a:focus-visible { outline: 2px solid var(--om-accent); outline-offset: 2px; }
+
+@media (max-width: 760px) {
+  .desk-grid { grid-template-columns: minmax(0, 1fr); }
+  .desk-devices { max-height: 200px; }
+  .desk-workspace { padding: var(--om-space-3); }
+}

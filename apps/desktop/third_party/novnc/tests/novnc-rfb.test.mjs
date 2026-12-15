@@ -526,6 +526,29 @@ test("patched RFB clipboard is gated by the grant (ClientCutText not sent when d
     assert.deepEqual(sock.calls, [6, 0, 0, 0, 0, 0, 0, 2, 0x68, 0x69]);
 });
 
+test("ServerInit transitions out of connecting before the first full frame request", () => {
+    const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement });
+    const words = [800, 600, 255, 255, 255];
+    const bytes = [32, 24, 0, 1, 16, 8, 0];
+    Object.assign(sock, {
+        rQwait: () => false,
+        rQshift16: () => words.shift(),
+        rQshift8: () => bytes.shift(),
+        rQshift32: () => 0,
+        rQshiftStr: () => "",
+        rQskipBytes: () => {},
+    });
+    rfb._rfbConnectionState = "connecting";
+    rfb._viewOnly = true;
+    rfb._setDesktopName = () => {};
+    rfb._resize = () => {};
+    rfb._updateConnectionState = state => { rfb._rfbConnectionState = state; };
+    sock.calls.length = 0;
+    assert.equal(rfb._negotiateServerInit(), true);
+    assert.equal(rfb._rfbConnectionState, "connected");
+    assert.deepEqual(sock.calls.slice(-10), [3, 0, 0, 0, 0, 0, 0x03, 0x20, 0x02, 0x58]);
+});
+
 test("patched RFB FramebufferUpdateRequest bytes and incremental/full forms", () => {
     const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement });
     sock.calls.length = 0;

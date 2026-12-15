@@ -1048,6 +1048,11 @@ File transfer data flow:
 
 ### 9.4 Security hardening and reliability
 
+File browsing has its own SSH connection and requires a current signed inventory with `files=read` or `files=write`. The desktop only opens SFTP for browsing. A `remote_root_id` is scoped to that session and cannot select local roots. The client checks the target and permission before and after each listing and discards results on withdrawal, expiry, logout or reset. A listing is limited to 4,096 entries and 12 seconds. Paths use the host agent's portable relative-name rules.
+
+Local folder registration starts in the native directory picker. Its one-use `selection_id` expires after 120 seconds and binds either a new root or a specific existing `root_id` for reselection. The renderer submits the receipt to obtain the persistent opaque local root identifier. No renderer-supplied absolute path authorizes access.
+
+
 - Tauri capabilities are empty/least-privilege; no shell, HTTP, FS, dialog plugins exposed to
   WebView beyond explicit commands. The production CSP allows only self, data/blob images,
   IPC, and the loopback WebSocket RFB bridge. CSP:

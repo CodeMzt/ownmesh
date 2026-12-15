@@ -1,4 +1,5 @@
 import type { ApiClient, RequestOptions } from './client';
+import type { components, paths } from './generated';
 import {
   clientError,
 } from './errors';
@@ -25,7 +26,7 @@ import type {
   AccessRuleWrite,
   Bundle,
   CreateDeviceRequest,
-  DeviceActionName,
+  DeviceActionBody,
   DeviceActionResponse,
   DeviceListResult,
   InstanceInfo,
@@ -33,6 +34,7 @@ import type {
   Overview,
   PairingChallenge,
   RestoreStatus,
+  LoginRequest,
   SessionInfo,
   SessionsResponse,
   StepUpResponse,
@@ -45,14 +47,7 @@ import type {
 
 const enc = encodeURIComponent;
 
-export interface DeviceActionBody {
-  action: DeviceActionName;
-  display_title?: string;
-  egress_pref?: string;
-  confirmation?: string;
-  transport?: string;
-  ssh_host_fingerprint?: string;
-}
+export type { DeviceActionBody } from './types';
 
 export interface TrafficQuery {
   range: TrafficRange;
@@ -75,7 +70,7 @@ export class OwnMeshApi {
     get: (signal?: AbortSignal): Promise<SessionInfo> =>
       this.req('/session', { signal }).then(normalizeSession),
     login: async (
-      body: { password?: string; code?: string; proof?: { nonce: string; public: string; signature: string } },
+      body: LoginRequest,
       signal?: AbortSignal,
     ): Promise<SessionInfo> => {
       const raw = await this.req<Record<string, unknown>>('/session', {
@@ -103,7 +98,8 @@ export class OwnMeshApi {
   };
 
   readonly overview = {
-    get: (signal?: AbortSignal): Promise<Overview> => this.req('/overview', { signal }).then(normalizeOverview),
+    get: (signal?: AbortSignal): Promise<Overview> =>
+      this.req<components['schemas']['Overview']>('/overview', { signal }).then(normalizeOverview),
   };
 
   readonly pairing = {
@@ -140,10 +136,12 @@ export class OwnMeshApi {
       this.req(`/devices/${enc(id)}`, { signal }).then(normalizeDevice),
     create: (body: CreateDeviceRequest, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> =>
       this.req('/devices', { method: 'POST', body, idempotencyKey, signal }).then(normalizeDevice),
-    patch: (id: string, body: Record<string, unknown>, signal?: AbortSignal): Promise<NormalizedDevice> =>
+    patch: (id: string, body: components['schemas']['PatchDevice'], signal?: AbortSignal): Promise<NormalizedDevice> =>
       this.req(`/devices/${enc(id)}`, { method: 'PATCH', body, signal }).then(normalizeDevice),
     action: (id: string, body: DeviceActionBody, idempotencyKey: string, signal?: AbortSignal): Promise<DeviceActionResponse> =>
-      this.req(`/devices/${enc(id)}/actions`, { method: 'POST', body, idempotencyKey, signal }).then(normalizeDeviceAction),
+      this.req<paths['/api/v1/devices/{device}/actions']['post']['responses'][200]['content']['application/json']>(
+        `/devices/${enc(id)}/actions`, { method: 'POST', body, idempotencyKey, signal },
+      ).then(normalizeDeviceAction),
     remove: (id: string, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> =>
       this.req(`/devices/${enc(id)}`, { method: 'DELETE', idempotencyKey, signal }).then(normalizeDevice),
   };
@@ -158,12 +156,12 @@ export class OwnMeshApi {
 
   readonly traffic = {
     history: (query: TrafficQuery, signal?: AbortSignal): Promise<TrafficHistory> =>
-      this.req('/traffic', {
+      this.req<components['schemas']['History']>('/traffic', {
         signal,
         query: { range: query.range, source: query.source && query.source !== 'all' ? query.source : undefined, device: query.device || undefined },
       }).then((raw) => normalizeTrafficHistory(raw, { range: query.range, source: query.source ?? 'all', device: query.device ?? null })),
     live: (signal?: AbortSignal): Promise<TrafficLive> =>
-      this.req('/traffic', { signal, query: { range: 'live' } }).then(normalizeTrafficLive),
+      this.req<components['schemas']['Live']>('/traffic', { signal, query: { range: 'live' } }).then(normalizeTrafficLive),
   };
 
   readonly sessions = {

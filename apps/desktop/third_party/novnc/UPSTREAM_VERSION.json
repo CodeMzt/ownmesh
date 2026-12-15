@@ -19,9 +19,9 @@
   "patched_source_dir": "patched/noVNC-1.7.0",
   "dist_dir": "dist/novnc",
   "upstream_tree_sha256": "a3a2b7023352babf72cb4fd1c0552e835cc2e22897f38a617cab42ccd3dc97ca",
-  "patched_tree_sha256": "a0e9f2bf7b781f277c7c81f1d94436bf5e0447d5aaa0a5e9382671bc81caccb9",
-  "patch_sha256": "01e8cbdd08e9d1739b5c551802819043bc2810fc652ec59ef756ff9549816798",
-  "dist_tree_sha256": "38186c0d01a34bea9fddd70f799455d5a8515bf7a272866a2cc69592cd65a7be",
+  "patched_tree_sha256": "ff27a9f8580479eb2ccb1a6028fa846111cc6c9b343302a2f0cb343205ca0986",
+  "patch_sha256": "b64f850c192f130979fae18be70cba357d9236841dc16ca40b194cbc5aa094b6",
+  "dist_tree_sha256": "93fdcd28e06d82ebfb4b2b88b3a055bca96fa0c4cf44d1d8dc4116b682c5c9fe",
   "patch_scope": [
     "SetPixelFormat: fixed canonical 32bpp/depth24/little-endian/true-colour/maxima 255/shifts 16,8,0 with zero padding",
     "Display decoding: red/blue swap for canonical shifts 16/8/0 at blitImage and _setFillColor choke points",

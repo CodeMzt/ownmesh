@@ -18,10 +18,21 @@ apps/desktop/
   README.md                  # this file
 ```
 
-Still not present (tracked follow-ups, see "Not implemented here"): a packaged installer and
-GUI/WebView verification, the full files/transfer/clipboard/rotate/updater commands, the
-desktop remote/files routes in the WebView, live OS-vault backends, and the `apps/web`
-desktop adapter / noVNC injection.
+The desktop entry point in `src/` reuses the web console UI. It adds a
+view-only remote desktop route and read-only SFTP browser for provisioned
+instances. A fresh install still needs enrollment, a device signer and a
+vault-backed credential before it can open a live remote session.
+
+The signed inventory drives device selection. The user explicitly starts
+each session. Both routes withdraw access when hidden, unmounted or denied.
+The viewer loads the pinned noVNC bundle on demand. It erases the visible
+and offscreen canvases and discards queued drawing work when the session
+ends. Keyboard, pointer and clipboard sharing stay disabled.
+
+Enroll and Rotate token open a native **Save As** dialog before requesting
+new credentials. Choose a new JSON file in a private local directory.
+The renderer receives only a delivery status. See the [desktop adapter
+notes](src-tauri/README.md#frontend-integration-desktop-adapter).
 
 ## Building and testing
 
@@ -35,7 +46,15 @@ $env:CARGO_HOME  = '<path-to-cargo-home>'
 $env:PATH        = '<path-to-cargo-bin>;<path-to-mingw-bin>;' + $env:PATH
 cd apps/desktop
 
-# Core crates only (78 tests: 20+4+12 trust, 16+8 rfb, 6+6 ssh, 6 journal)
+# Install shared console dependencies and generate its design assets.
+npm --prefix ../web ci
+npm --prefix ../web run prebuild
+npm ci
+npm test
+npm run build
+npm run check:webview  # requires Edge/Chromium, or set EDGE_PATH
+
+# Core crates only
 cargo test -p ownmesh-trust -p ownmesh-rfb -p ownmesh-ssh -p ownmesh-journal
 
 # Individual crates
@@ -44,15 +63,20 @@ cargo test -p ownmesh-rfb          # unit + loopback WebSocket bridge integratio
 cargo test -p ownmesh-ssh          # unit + in-process russh server integration tests
 cargo test -p ownmesh-journal      # unit + journal integration tests
 
-# Tauri 2 shell (33 tests; needs a built apps/web/dist for the frontendDist context,
-# see src-tauri/README.md; -j 1 avoids Windows commit-limit failures when linking Tauri
-# test binaries in parallel)
+# Tauri 2 shell uses the desktop dist/ from npm run build.
+# Serial linking reduces peak Windows memory use.
 cargo test -p ownmesh-desktop -j 1
 
-# Whole workspace = core crates + Tauri shell (78 + 33 = 111 tests)
+# Whole workspace = core crates + Tauri shell
 cargo test --workspace --locked -j 1
 
-# Patched noVNC: deterministic pin/patch/build verification + Node behavior tests
+# Optional test with the Go host-agent (requires Go and the module cache)
+cargo test --locked -p ownmesh-desktop --test remote_flow -- go_host_agent_files_rfb_and_revocation --ignored
+
+# Optional Linux test using a fresh isolated Xtigervnc server
+cargo test --locked -p ownmesh-desktop --test remote_flow -j 1 -- go_host_agent_tigervnc_loopback --ignored
+
+# Patched noVNC deterministic pin/patch/build verification and Node tests
 cd third_party/novnc
 node build.mjs --check
 node --test tests/novnc-rfb.test.mjs
@@ -66,10 +90,8 @@ opt-level = 2` keeps 600k-iteration PBKDF2 and Ed25519/P-256 tests fast.
 
 Integration tests read the shared golden vectors directly from
 `contracts/protocol/vectors/{inventory,host-policy,desktop-password,bootstrap,target-certificate,test-keys}.json`.
-They are owned by the M0 contracts agent and were **not modified**; vector files that grow
-new cases are exercised automatically (e.g. the current 9 inventory vectors including
-`verify_only_active_resurrection_rejected`). If those files are absent, trust vector tests
-fail rather than pass vacuously.
+The host-policy vectors include a test-only uncompressed SEC1 P-256 point.
+The trust tests reject missing files and check both valid and invalid inputs.
 
 ## Crates and implemented capabilities
 
@@ -188,7 +210,7 @@ the desktop-facing `ErrorCode` enum (`TRUST_ROLLBACK`, `TRUST_EQUIVOCATION`,
 
 * `signer` — `DeviceSigner` trait (P-256 only) with SSH wire string/mpint encoding;
   `SoftwareP256Signer` (deterministic RFC 6979 P-256 ECDSA test signer; zeroized seed;
-  produces OpenSSH public key line, 32-byte X-coordinate base64url matching host-policy
+  produces OpenSSH public key line, full 65-byte SEC1 point as unpadded base64url matching host-policy
   grant `public_key`, and SSH signature blob `string(alg)||string(mpint r||mpint s)`).
 * `platform` — `VaultSignerBackend` trait + `OsVaultSigner<B>` wrapper; `MemoryVaultBackend`
   for tests; platform cfg modules `windows_cng::WindowsCngBackend` (planned NCrypt handle
@@ -196,12 +218,9 @@ the desktop-facing `ErrorCode` enum (`TRUST_ROLLBACK`, `TRUST_EQUIVOCATION`,
   Secret Service → zeroized memory). Native OS-vault calls are **not wired** yet and fail
   closed with `VaultUnavailable`; no code path writes temporary key files.
 * `channels` — strict allowlist: subsystems `ownmesh-rfb`, `sftp`, `ownmesh-transfer`; fixed
-  exec commands `file-op`, `clipboard-stdio`, `rotate-password` (no arguments). No shell,
+  exec commands `ownmesh-fileop-v1`, `ownmesh-clipboard-v1`, `ownmesh-rotate-v1` (no arguments). No shell,
   PTY, X11, agent forwarding, remote forwarding, direct-tcpip, or arbitrary exec API exists.
-  **Host-agent alignment note:** the exact fixed-exec request names live in
-  `crates/ssh/src/channels.rs` (`EXEC_FILE_OP`, `EXEC_CLIPBOARD_STDIO`,
-  `EXEC_ROTATE_PASSWORD`); if `services/host-agent` uses different literal names, update
-  these constants (single place).
+  The Go host agent and `crates/ssh/src/channels.rs` share these wire names.
 * `client` — `russh` 0.54 client: host key pinned to the target certificate
   `ssh_host_fingerprint` (`HostKeyMismatch` before authentication on mismatch; no TOFU /
   known_hosts fallback), publickey-only auth through `russh::Signer` adapter over
@@ -233,7 +252,7 @@ the desktop-facing `ErrorCode` enum (`TRUST_ROLLBACK`, `TRUST_EQUIVOCATION`,
 ### Patched noVNC (`third_party/novnc`)
 
 See `third_party/novnc/README.md` for pin hashes, patch scope, reproduction commands and
-the 17 Node tests. Summary: pinned upstream v1.7.0 archive (SHA-256 verified) + narrow
+the 18 Node tests. Summary: pinned upstream v1.7.0 archive (SHA-256 verified) + narrow
 patch touching `core/rfb.js`, `core/display.js`, new `core/ownmesh.js`; canonical
 `SetPixelFormat`/RGB decoding, guard encoding allowlist with clipboard-only text extension,
 Continuous Updates removed/disabled, 60/30/15 request pacing, `shared=0` default, clipboard
@@ -242,19 +261,26 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
 
 ## Test results (this environment)
 
-* `cargo test --workspace --locked -j 1` — **111 passed, 0 failed** (debug profile,
-  2026-12-14).
-  - Core crates **78 passed**: `ownmesh-trust` 20 unit + 4 `pin_state` + 12 `vectors`;
+* `cargo test --workspace --locked -j 1` — **120 passed, 0 failed, 1 ignored**
+  (Windows GNU debug profile, 2026-12-14).
+  - Core crates **80 passed**: `ownmesh-trust` 22 unit + 4 `pin_state` + 12 `vectors`;
     `ownmesh-rfb` 16 unit + 8 `bridge` integration; `ownmesh-ssh` 6 unit + 6 `local_server`
     integration (real in-process russh server on loopback with host-key mismatch, wrong key,
     software signer, OS-vault architecture, fixed channel requests, data echo, signed policy
     grant key match); `ownmesh-journal` 6 integration tests. The four core crates also passed
     **78 / 78** under `cargo test --workspace --release` earlier.
-  - Tauri 2 shell (`ownmesh-desktop`, `src-tauri/`) **33 passed**: 16 unit + 7 `core_flows` +
-    1 `http_hardening` + 2 `journal_roots` + 5 `remote_flow` + 2 `session_api`.
-    `src-tauri/README.md` records the same 33 shell tests and the 111-test workspace run.
+  - Tauri 2 shell (`ownmesh-desktop`, `src-tauri/`) **40 passed** with 21 unit,
+    7 `core_flows`, 1 `http_hardening`, 2 `journal_roots`, 7 `remote_flow`
+    and 2 `session_api`. These include logout during SSH authentication,
+    native expiration, exclusive file creation, rollback of partial writes
+    and binding a signed bundle to its device, purpose and session.
+    The additional Go host-agent test is ignored in this run and passed when explicitly enabled.
 * `node build.mjs --check` — passed (archive/patch/patched-tree/dist hashes match the pin).
-* `node --test tests/novnc-rfb.test.mjs` — **17 passed, 0 failed**, including the real
+* `npm test` — **9 passed**. `npm run check:webview` also passed in headless
+  Edge with a temporary browser context, simulated native IPC and test-only
+  RFB frames. It checked the first pixel, input rejection, withdrawal
+  cleanup and the release CSP.
+* `node --test tests/novnc-rfb.test.mjs` — **18 passed, 0 failed**, including the real
   patched `Display`/`RawDecoder` RGB pipeline and real patched `RFB` class wire outputs.
 * Vector coverage: all 9 inventory vectors (accepted + rejected expectations including
   K0-only catch-up, mandatory multi-signing, witness-only rejection, tombstone
@@ -264,36 +290,34 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
 
 ## Not implemented here / honest gaps
 
-* **Tauri 2 shell / packaged app**: the shell exists under `src-tauri/` and its 33 tests run
-  here (validated IPC command surface, Rust-owned admin HTTP session, verified inventory and
-  host-policy handling, in-process SSH + Rust VncAuth + loopback RFB bridge, CSP/navigation
-  guard, logging redaction, fail-closed vault modules). Not yet done: launching the GUI/WebView
-  with the production CSP, installer bundling (NSIS/WiX/`.deb`), Windows Authenticode, Linux
-  WebKitGTK build, native password dialog, tray/single-instance/updater, live OS-vault
-  round-trips, and a real host-agent + TightVNC/TigerVNC + packaged-noVNC end-to-end run.
+* **Packaging and native integration**. Windows installer, signing, Linux
+  WebKitGTK verification, native password dialog, tray, updater and a packaged
+  WebView connected to a real server remain release checks.
 * **OS vault live backends**: Windows CNG non-exportable P-256 signing and Linux Secret
   Service keyring integration are architecture/trait + fail-closed cfg modules only. No
   light/real-vault test was run on this machine; no temporary key files are written.
-* **Real host-agent + real VNC E2E**: the `ownmesh-rfb` bridge was exercised against an
-  in-process fake RFB backend (including real VncAuth + None-security handshake), and SSH
-  was exercised against an in-process russh server; connecting to the real Go host-agent
-  `:22380`, the real host RFB policy guard, real TightVNC/TigerVNC servers, and running
-  the packaged patched noVNC inside a release Tauri WebView with production CSP remain
-  integration gates for the lead/M3. `ownmesh-transfer`/SFTP/file-op protocol payloads are
-  not implemented in the Rust crates yet (only channel allowlist + opening).
+* **Host-agent and VNC integration**. The opt-in loopback test compiles a separate
+  Go test peer running the production host-agent SSH listener, policy verifier,
+  SFTP service and RFB guard. It checks rejected keys and channels, read-only SFTP,
+  a VncAuth handshake, a framebuffer update through the Tauri WebSocket bridge,
+  and closure on withdrawal. Test fixtures supply signed policies, a temporary
+  file root, a synthetic VNC backend and a WebSocket client.
+  The second opt-in test on Linux requires `tigervnc-standalone-server` and
+  `tigervnc-tools`. It starts a dedicated headless server with a white root
+  window and a private Unix socket. It does not attach to an existing X or
+  VNC display. This variant has not run on the Windows development machine.
+  See [the host-agent fixture](../../services/host-agent/README.md#tests).
 * **Transport wiring**: the SSH channel from `ownmesh-ssh` to the `ownmesh-rfb` bridge is
   glued only by the `src-tauri` remote manager (`RemoteManager`); the core crates keep
   `RfbStream` generic over any `AsyncRead+AsyncWrite`. Pacing in the Rust bridge relies on the
   patched noVNC request cadence + validator; the host guard remains authoritative.
-* **Admin HTTP client, trust-state persistence, root registry and journal scan/cleanup** are
-  implemented in `src-tauri` (`http.rs`, `core.rs`, `remote.rs`). OS clipboard integration,
-  transfer/SFTP/file-op payloads, the password-ticket rotation helper, updater and the
-  remote/files WebView UI are not implemented (`NOT_IMPLEMENTED` commands fail closed).
+* **Admin HTTP client, trust-state persistence, read-only SFTP listing, native folder
+  picker, root registry and journal scan/cleanup** are implemented in `src-tauri`.
+  OS clipboard integration, transfer/file operations, the password-ticket
+  rotation helper and updater remain unavailable.
 * **Windows ACL restriction** of `%ProgramData%\OwnMesh\host-agent\policy-keys.json` is an
   installer/service concern; the Rust code writes with temp+fsync+rename and sets
   `0600`/`0700` on Unix only.
-* **Host-agent exec names** need to be reconciled with the parallel host-agent work (see
-  `channels.rs` note above).
 * Real Windows CNG/Linux Secret Service tests, Tauri packaging (`package-windows.ps1`,
   `build-linux.sh`), and Windows code signing are out of scope for this run.
 

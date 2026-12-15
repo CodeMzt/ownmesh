@@ -433,6 +433,8 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     );
 
     // --- only 401 session_invalid clears the Rust session ---
+    core.inventory_fetch_verified().await.unwrap();
+    assert!(core.remote_prepare(TARGET_ID, "view").is_ok());
     sim.force_401.store(true, Ordering::SeqCst);
     let outcome = core
         .api_request(ApiRequest {
@@ -446,6 +448,7 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     assert_eq!(outcome.status, 401);
     assert_eq!(outcome.problem.as_ref().unwrap().code, "session_invalid");
     assert!(outcome.session_expired);
+    assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_REQUIRED");
     assert!(!core.session_state().session.authenticated);
     assert!(core.session_state().session.fresh_until.is_none());
 
@@ -653,6 +656,8 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     assert_eq!(err.code, "SESSION_INVALID");
     assert_eq!(err.details.as_ref().unwrap()["session_expired"], true);
     assert!(!core.session_state().session.authenticated);
+    assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_REQUIRED");
+    assert!(core.inventory_verify_for_session(&spec.envelope()).await.is_err());
 
     // Malformed inventory supplied directly is rejected as an invalid document.
     let err = core.inventory_verify("{not-json").await.unwrap_err();

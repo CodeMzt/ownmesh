@@ -20,6 +20,9 @@
     "test:watch": "vitest",
     "generate:tokens": "node scripts/generate-tokens.mjs",
     "generate:i18n": "node scripts/merge-i18n.mjs",
+    "generate:api": "openapi-typescript ../../contracts/api/openapi.json --default-non-nullable false -o src/api/generated.ts",
+    "check:api": "npm run generate:api -- --check",
+    "check:api-wire": "node scripts/check-api-wire.mjs",
     "verify:contracts": "node scripts/verify-sync.mjs",
     "check:bundle": "node scripts/check-bundle.mjs",
     "check:visual": "node scripts/visual-check.mjs"
@@ -43,6 +46,7 @@
     "globals": "^17.15.0",
     "jsdom": "^31.3.0",
     "jsqr": "^1.4.0",
+    "openapi-typescript": "7.13.0",
     "stylelint": "^16.26.1",
     "typescript": "~5.9.3",
     "typescript-eslint": "^8.75.0",

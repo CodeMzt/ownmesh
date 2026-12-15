@@ -210,6 +210,7 @@ pub fn message_for_code(code: &str) -> &'static str {
         "POLICY_VIOLATION" => "The request was rejected by policy.",
         "RFB_PROTOCOL_ERROR" => "The remote desktop protocol exchange failed.",
         "SESSION_ACTIVE" => "A remote desktop session is already active.",
+        "FILES_BUSY" => "A file session or folder selection is already active.",
         "SESSION_NOT_FOUND" => "The remote desktop session does not exist.",
         "BRIDGE_ALREADY_STARTED" => {
             "The loopback RFB bridge is already running for this session."

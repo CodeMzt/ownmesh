@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useMemo } from 'react';
 import { useQuery } from '@/api/queryClient';
 import { isApiError } from '@/api/errors';
 import { queryKeys, useDevicesQuery } from '@/api/queries';
@@ -7,7 +7,7 @@ import { DeviceGlyph } from '@/components/DeviceGlyph';
 import { RateChart } from '@/components/charts/RateChart';
 import { Icon } from '@/components/icons';
 import { Notice } from '@/components/ui/Alert';
-import { StatusPill, type PillTone } from '@/components/ui/Badge';
+import { StatusPill } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { Skeleton } from '@/components/ui/Skeleton';
@@ -19,6 +19,7 @@ import { PageHeader } from '@/app/layout/PageHeader';
 import { useRouter, useSearchParams } from '@/app/router';
 import { useLiveTrafficState, useRuntime } from '@/app/providers/runtime';
 import { useMediaQuery } from '@/lib/useMediaQuery';
+import { liveStatus } from './liveStatus';
 import './traffic.css';
 
 const RANGES: readonly TrafficRange[] = ['5m', '24h', '7d', '30d'];
@@ -32,40 +33,70 @@ const RANGE_KEYS: Record<TrafficRange, string> = {
 
 type HistoryResult = TrafficHistory & { filterDegraded?: boolean };
 
-function liveChip(
-  state: { stale: boolean; source: string },
-  t: ReturnType<typeof useI18n>['t'],
-): { tone: PillTone; label: string; dot: 'solid' | 'hollow' } {
-  if (state.stale) return { tone: 'warn', label: t('common.stale'), dot: 'solid' };
-  switch (state.source) {
-    case 'sse':
-      return { tone: 'ok', label: t('traffic.liveChip'), dot: 'solid' };
-    case 'polling':
-      return { tone: 'info', label: t('traffic.pollingChip'), dot: 'solid' };
-    case 'reconnecting':
-    case 'connecting':
-      return { tone: 'warn', label: t('traffic.reconnecting'), dot: 'solid' };
-    case 'paused':
-      return { tone: 'warn', label: t('traffic.pausedChip'), dot: 'solid' };
-    case 'error':
-      return { tone: 'warn', label: t('traffic.offlineChip'), dot: 'solid' };
-    default:
-      return { tone: 'neutral', label: t('common.loading'), dot: 'hollow' };
-  }
+function LiveBadge() {
+  const { t } = useI18n();
+  const chip = liveStatus(useLiveTrafficState(), t);
+  return <StatusPill tone={chip.tone} dot={chip.dot}>{chip.label}</StatusPill>;
+}
+
+function StaleNotice() {
+  const { t, locale } = useI18n();
+  const { stale, current } = useLiveTrafficState();
+  if (!stale || !current) return null;
+  const time = current.at ? formatClock(Date.parse(current.at), locale, true) : '—';
+  return <Notice tone="warn" icon="clock" live>{t('traffic.staleData', { time })}</Notice>;
+}
+
+function LiveMetrics({ filtered }: { filtered: boolean }) {
+  const { t, locale } = useI18n();
+  const liveState = useLiveTrafficState();
+  const status = liveStatus(liveState, t);
+  // SSE is global. Only the history endpoint is scoped to the selected filters.
+  const hint = filtered ? t('traffic.allTraffic') : status.label;
+  return (
+    <>
+      <div className={`om-card tr-metric ${liveState.stale ? 'is-stale' : ''}`}>
+        <span className="tr-metric__label">
+          <span className="tr-metric__icon tr-metric__icon--down" aria-hidden="true">
+            <Icon name="arrow-down" size={15} />
+          </span>
+          {t('traffic.downloadRate')}
+        </span>
+        <span className="tr-metric__value om-num" data-testid="traffic-live-download">
+          {formatRate(liveState.current?.downloadBps ?? null, locale)}
+        </span>
+        <span className="tr-metric__sub">{hint}</span>
+      </div>
+      <div className={`om-card tr-metric ${liveState.stale ? 'is-stale' : ''}`}>
+        <span className="tr-metric__label">
+          <span className="tr-metric__icon tr-metric__icon--up" aria-hidden="true">
+            <Icon name="arrow-up" size={15} />
+          </span>
+          {t('traffic.uploadRate')}
+        </span>
+        <span className="tr-metric__value om-num" data-testid="traffic-live-upload">
+          {formatRate(liveState.current?.uploadBps ?? null, locale)}
+        </span>
+        <span className="tr-metric__sub">{hint}</span>
+      </div>
+    </>
+  );
 }
 
 function useDeviceLabel(devices: NormalizedDevice[], name: string): NormalizedDevice | null {
   return useMemo(() => devices.find((d) => d.name === name || d.id === name || d.title === name) ?? null, [devices, name]);
 }
 
-function UsageRow({ usage, devices, totalObserved }: { usage: { device: string; uploadBytes: number | null; downloadBytes: number | null }; devices: NormalizedDevice[]; totalObserved: number }) {
+function measuredBytes({ uploadBytes, downloadBytes }: TrafficHistory['total']): number | null {
+  return uploadBytes === null || downloadBytes === null ? null : uploadBytes + downloadBytes;
+}
+
+function UsageRow({ usage, devices, totalObserved }: { usage: TrafficHistory['devices'][number]; devices: NormalizedDevice[]; totalObserved: number | null }) {
   const { t, locale } = useI18n();
   const device = useDeviceLabel(devices, usage.device);
-  const up = usage.uploadBytes ?? 0;
-  const down = usage.downloadBytes ?? 0;
-  const total = up + down;
-  const share = totalObserved > 0 ? total / totalObserved : 0;
-  const pct = Math.round(share * 100);
+  const total = measuredBytes(usage);
+  const share = total !== null && totalObserved !== null && totalObserved > 0 ? total / totalObserved : null;
+  const pct = share === null ? 0 : Math.round(share * 100);
   return (
     <li className="traffic-usage__row">
       <DeviceGlyph kind={device?.kind ?? 'client'} status={device?.status} online={device?.online} size="sm" />
@@ -83,7 +114,7 @@ function UsageRow({ usage, devices, totalObserved }: { usage: { device: string; 
             {t('traffic.upload')} {formatBytes(usage.uploadBytes, locale)}
           </span>
         </div>
-        <div
+        {share !== null && <div
           className="traffic-meter"
           role="progressbar"
           aria-valuemin={0}
@@ -92,7 +123,7 @@ function UsageRow({ usage, devices, totalObserved }: { usage: { device: string; 
           aria-label={t('traffic.deviceShare', { percent: formatPercent(share, locale, 1) })}
         >
           <span className="traffic-meter__fill" style={{ width: `${Math.min(100, Math.max(0, pct))}%` }} />
-        </div>
+        </div>}
       </div>
     </li>
   );
@@ -103,11 +134,9 @@ export default function TrafficPage() {
   const { navigate } = useRouter();
   const params = useSearchParams();
   const { api, liveTraffic, queryClient } = useRuntime();
-  const liveState = useLiveTrafficState();
   const compact = useMediaQuery('(max-width: 839px)');
   const devicesQuery = useDevicesQuery();
   const devices = devicesQuery.data?.devices ?? [];
-  const [nowMs] = useState(() => Date.now());
 
   const rangeParam = params.get('range');
   const range: TrafficRange = RANGES.includes(rangeParam as TrafficRange) ? (rangeParam as TrafficRange) : '5m';
@@ -133,7 +162,7 @@ export default function TrafficPage() {
       } catch (error) {
         // Graceful degradation: older servers may not accept source/device filters yet.
         const filtered = source !== 'all' || device !== '';
-        if (filtered && isApiError(error) && [400, 404, 422].includes(error.status)) {
+        if (filtered && isApiError(error) && error.status === 400 && error.code === 'invalid_request') {
           const fallback = await api.traffic.history({ range, source: 'all' }, signal);
           return { ...fallback, filterDegraded: true };
         }
@@ -145,15 +174,11 @@ export default function TrafficPage() {
     refetchInterval: 30000,
   });
 
-  const data = historyQuery.data;
+  const data = historyQuery.isError && historyQuery.isPlaceholderData ? undefined : historyQuery.data;
   const placeholderLoading = historyQuery.isPlaceholderData && historyQuery.isFetching;
-  const chip = liveChip(liveState, t);
-  const updatedAt = liveState.current?.at ?? null;
-  const staleTime = updatedAt ? formatClock(Date.parse(updatedAt), locale, true) : formatClock(nowMs, locale, true);
   const total = data?.total ?? { uploadBytes: null, downloadBytes: null };
   const usage = data?.devices ?? [];
-  const totalObserved = (total.uploadBytes ?? 0) + (total.downloadBytes ?? 0);
-  const liveRatesStale = liveState.stale;
+  const totalObserved = measuredBytes(total);
 
   const refresh = () => {
     void historyQuery.refetch();
@@ -167,9 +192,7 @@ export default function TrafficPage() {
         subtitle={t('traffic.subtitle')}
         actions={
           <>
-            <StatusPill tone={chip.tone} dot={chip.dot}>
-              {chip.label}
-            </StatusPill>
+            <LiveBadge />
             <Button variant="secondary" icon="refresh" onClick={refresh} loading={historyQuery.isFetching && !placeholderLoading} loadingLabel={t('common.loading')}>
               {t('common.refresh')}
             </Button>
@@ -178,30 +201,7 @@ export default function TrafficPage() {
       />
 
       <section className={`tr-summary ${placeholderLoading ? 'is-loading' : ''}`} aria-label={t('traffic.usage')}>
-        <div className={`om-card tr-metric ${liveRatesStale ? 'is-stale' : ''}`}>
-          <span className="tr-metric__label">
-            <span className="tr-metric__icon tr-metric__icon--down" aria-hidden="true">
-              <Icon name="arrow-down" size={15} />
-            </span>
-            {t('traffic.downloadRate')}
-          </span>
-          <span className="tr-metric__value om-num" data-testid="traffic-live-download">
-            {formatRate(liveState.current?.downloadBps ?? null, locale)}
-          </span>
-          <span className="tr-metric__sub">{liveRatesStale ? t('traffic.staleHint') : t('traffic.liveChip')}</span>
-        </div>
-        <div className={`om-card tr-metric ${liveRatesStale ? 'is-stale' : ''}`}>
-          <span className="tr-metric__label">
-            <span className="tr-metric__icon tr-metric__icon--up" aria-hidden="true">
-              <Icon name="arrow-up" size={15} />
-            </span>
-            {t('traffic.uploadRate')}
-          </span>
-          <span className="tr-metric__value om-num" data-testid="traffic-live-upload">
-            {formatRate(liveState.current?.uploadBps ?? null, locale)}
-          </span>
-          <span className="tr-metric__sub">{liveRatesStale ? t('traffic.staleHint') : t('traffic.liveChip')}</span>
-        </div>
+        <LiveMetrics filtered={source !== 'all' || !!device} />
         <div className="om-card tr-metric">
           <span className="tr-metric__label">
             <span className="tr-metric__icon" aria-hidden="true">
@@ -228,11 +228,7 @@ export default function TrafficPage() {
         </div>
       </section>
 
-      {liveRatesStale && liveState.current ? (
-        <Notice tone="warn" icon="clock" live>
-          {t('traffic.staleData', { time: staleTime })}
-        </Notice>
-      ) : null}
+      <StaleNotice />
 
       <section className="om-card tr-chart-card" aria-labelledby="traffic-chart-title">
         <div className="tr-chart__head">
@@ -241,11 +237,8 @@ export default function TrafficPage() {
               {t('traffic.chartTitle')}
             </h2>
             <p className="om-card__subtitle">
-              {data?.generatedAt
-                ? t('traffic.generatedAt', { time: formatDateTime(data.generatedAt, locale) })
-                : data?.stale
-                  ? t('common.stale')
-                  : t('traffic.rangeLabel')}
+              {data?.stale && data.hasData ? `${t('common.stale')} · ` : ''}
+              {data?.generatedAt ? t('traffic.generatedAt', { time: formatDateTime(data.generatedAt, locale) }) : t('traffic.rangeLabel')}
             </p>
           </div>
           <SegmentedControl
@@ -301,7 +294,7 @@ export default function TrafficPage() {
           </Notice>
         ) : null}
 
-        {historyQuery.isError ? (
+        {historyQuery.isError && data ? (
           <Notice
             tone="warn"
             live

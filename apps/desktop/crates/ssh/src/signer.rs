@@ -19,7 +19,7 @@ use crate::SshError;
 pub const SSH_ECDSA_P256_ALGORITHM: &str = "ecdsa-sha2-nistp256";
 pub const SSH_ECDSA_P256_CURVE: &str = "nistp256";
 
-/// Supported device key algorithms. Only P-256 ECDSA is accepted by the host agent.
+/// Current desktop pairing uses P-256 ECDSA.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SshKeyAlgorithm {
     EcdsaP256,
@@ -39,7 +39,7 @@ pub trait DeviceSigner: Send + Sync {
     fn algorithm(&self) -> SshKeyAlgorithm;
     /// OpenSSH public key line (`ecdsa-sha2-nistp256 AAAA...`).
     fn public_key_openssh(&self) -> String;
-    /// 32-byte P-256 public X coordinate as canonical unpadded base64url (the value
+    /// Complete 65-byte SEC1 P-256 point as canonical unpadded base64url (the value
     /// carried in signed host-policy grant `public_key` fields).
     fn public_key_b64url(&self) -> String;
     /// Produce an SSH signature blob `string(alg) || string(sig)` over `data`.
@@ -75,7 +75,10 @@ pub fn ssh_write_mpint(out: &mut Vec<u8>, unsigned_be: &[u8]) {
 
 /// Build the ECDSA P-256 public key blob and OpenSSH line for an uncompressed point.
 pub fn p256_public_key_blob(uncompressed_point: &[u8]) -> Result<Vec<u8>, SshError> {
-    if uncompressed_point.len() != 65 || uncompressed_point[0] != 0x04 {
+    if uncompressed_point.len() != 65
+        || uncompressed_point[0] != 0x04
+        || p256::PublicKey::from_sec1_bytes(uncompressed_point).is_err()
+    {
         return Err(SshError::Signer("P-256 point must be 65-byte uncompressed SEC1".into()));
     }
     let mut blob = Vec::with_capacity(104);
@@ -83,6 +86,20 @@ pub fn p256_public_key_blob(uncompressed_point: &[u8]) -> Result<Vec<u8>, SshErr
     ssh_write_string(&mut blob, SSH_ECDSA_P256_CURVE.as_bytes());
     ssh_write_string(&mut blob, uncompressed_point);
     Ok(blob)
+}
+
+/// Verify that vault metadata and the OpenSSH wire identity refer to exactly
+/// the same P-256 point before presenting either to a peer.
+pub(crate) fn verify_key_binding(point: &str, openssh: &str) -> Result<(), SshError> {
+    let raw = URL_SAFE_NO_PAD
+        .decode(point)
+        .map_err(|_| SshError::Signer("invalid device key encoding".into()))?;
+    let blob = p256_public_key_blob(&raw)?;
+    let expected = format!("{SSH_ECDSA_P256_ALGORITHM} {}", STANDARD.encode(blob));
+    if expected != openssh || URL_SAFE_NO_PAD.encode(raw) != point {
+        return Err(SshError::Signer("inconsistent device key binding".into()));
+    }
+    Ok(())
 }
 
 /// Encode a raw 64-byte ECDSA signature (`r || s`) as an SSH ECDSA signature blob:
@@ -127,13 +144,7 @@ impl SoftwareP256Signer {
             "{SSH_ECDSA_P256_ALGORITHM} {}",
             STANDARD.encode(&blob)
         );
-        // P-256 x coordinate: bytes 1..33 of the uncompressed SEC1 point (0x04 || X || Y).
-        let point = signing.verifying_key().to_encoded_point(false);
-        let raw_point = point.as_bytes();
-        if raw_point.len() != 65 {
-            return Err(SshError::Signer("unexpected P-256 point length".into()));
-        }
-        let public_key_b64url = URL_SAFE_NO_PAD.encode(&raw_point[1..33]);
+        let public_key_b64url = URL_SAFE_NO_PAD.encode(point);
         Ok(SoftwareP256Signer {
             seed,
             public_key_openssh,
@@ -203,7 +214,17 @@ mod tests {
         // Parse as an actual ssh-key public key and compare fingerprints.
         let parsed = russh::keys::PublicKey::from_openssh(&openssh).unwrap();
         assert_eq!(parsed.to_bytes().unwrap(), blob);
-        assert_eq!(signer.public_key_b64url().len(), 43);
+        assert_eq!(signer.public_key_b64url().len(), 87);
+        let point = URL_SAFE_NO_PAD.decode(signer.public_key_b64url()).unwrap();
+        assert_eq!(point[0], 4);
+        assert_eq!(p256_public_key_blob(&point).unwrap(), signer.public_key_blob);
+        verify_key_binding(&signer.public_key_b64url(), &openssh).unwrap();
+        let other = SoftwareP256Signer::from_seed([8u8; 32]).unwrap();
+        assert!(verify_key_binding(&other.public_key_b64url(), &openssh).is_err());
+        assert!(verify_key_binding(&URL_SAFE_NO_PAD.encode(&point[1..33]), &openssh).is_err());
+        let mut invalid = [0u8; 65];
+        invalid[0] = 4;
+        assert!(p256_public_key_blob(&invalid).is_err());
         // Deterministic for the same seed, different across seeds.
         let again = SoftwareP256Signer::from_seed([7u8; 32]).unwrap();
         assert_eq!(again.public_key_b64url(), signer.public_key_b64url());

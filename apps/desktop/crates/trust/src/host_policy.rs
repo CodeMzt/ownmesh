@@ -10,7 +10,7 @@
 use std::sync::Arc;
 
 use crate::crypto::{verify_raw, HOST_POLICY_PREFIX};
-use crate::encoding::{b64url_decode_32, is_lower_hex, validate_kid};
+use crate::encoding::{b64url_decode, is_lower_hex, validate_kid};
 use crate::envelope::Envelope;
 use crate::error::TrustError;
 use crate::inventory::{FileAccess, Grant, RemoteAccess};
@@ -89,12 +89,46 @@ pub struct HostPolicyPeer {
 pub struct HostPolicyGrant {
     pub source_id: String,
     pub name: String,
-    /// Uncompressed-or-compressed P-256 public key material carried in the grant, encoded
-    /// as canonical unpadded base64url of 32 bytes (the X coordinate in SSH P-256 keys).
+    /// Unpadded base64url of the complete uncompressed SEC1 P-256 point.
+    /// The legacy 32-byte form is exclusively an Ed25519 key.
     pub public_key: String,
     pub remote: RemoteAccess,
     pub files: FileAccess,
     pub clipboard: bool,
+}
+
+fn validate_grant_key(value: &str) -> Result<(), TrustError> {
+    let raw = b64url_decode(value)?;
+    let valid = match raw.as_slice() {
+        [4, rest @ ..] if rest.len() == 64 => p256::PublicKey::from_sec1_bytes(&raw).is_ok(),
+        bytes if bytes.len() == 32 => ed25519_dalek::VerifyingKey::try_from(bytes)
+            .is_ok_and(|key| !key.is_weak()),
+        _ => false,
+    };
+    if !valid {
+        return Err(TrustError::InvalidField {
+            field: "grants[].public_key".into(),
+            detail: "expected an uncompressed P-256 point or legacy Ed25519 public key".into(),
+        });
+    }
+    Ok(())
+}
+
+#[test]
+fn grant_point_encoding_is_unambiguous() {
+    use crate::encoding::b64url_encode;
+    use p256::elliptic_curve::sec1::ToEncodedPoint;
+
+    let p256 = p256::SecretKey::from_slice(&[9; 32]).unwrap().public_key();
+    let point = b64url_encode(p256.to_encoded_point(false).as_bytes());
+    assert!(validate_grant_key(&point).is_ok());
+    assert!(validate_grant_key(&(point + "=")).is_err());
+    assert!(validate_grant_key(&b64url_encode(p256.to_encoded_point(true).as_bytes())).is_err());
+    let mut invalid = [0; 65];
+    invalid[0] = 4;
+    assert!(validate_grant_key(&b64url_encode(&invalid)).is_err());
+    let legacy = ed25519_dalek::SigningKey::from_bytes(&[3; 32]).verifying_key();
+    assert!(validate_grant_key(&b64url_encode(legacy.as_bytes())).is_ok());
 }
 
 impl HostPolicyGrant {
@@ -244,6 +278,7 @@ impl HostPolicyPayload {
 
         let mut grants = Vec::new();
         let mut grant_sources = std::collections::BTreeSet::new();
+        let mut grant_keys = std::collections::BTreeSet::new();
         for g in schema::array(obj, "grants")? {
             let go = schema::object(g, "grant")?;
             schema::only_fields(
@@ -284,10 +319,24 @@ impl HostPolicyPayload {
                 });
             }
             let public_key = schema::str(go, "public_key")?.to_string();
-            b64url_decode_32(&public_key, "grants[].public_key")?;
+            validate_grant_key(&public_key)?;
+            if !grant_keys.insert(public_key.clone())
+                || !peers.iter().any(|p| p.id == source_id && p.name == name)
+            {
+                return Err(TrustError::InvalidField {
+                    field: "grants".into(),
+                    detail: "duplicate SSH key or inconsistent peer binding".into(),
+                });
+            }
             let remote = RemoteAccess::parse(schema::str(go, "remote")?)?;
             let files = FileAccess::parse(schema::str(go, "files")?)?;
             let clipboard = schema::bool(go, "clipboard")?;
+            if remote == RemoteAccess::Deny && files == FileAccess::Deny {
+                return Err(TrustError::InvalidField {
+                    field: "grants".into(),
+                    detail: "grant has no permitted channel".into(),
+                });
+            }
             if clipboard && remote != RemoteAccess::Control {
                 return Err(TrustError::InvalidField {
                     field: "grants[].clipboard".into(),

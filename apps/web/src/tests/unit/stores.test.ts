@@ -89,6 +89,74 @@ describe('diagnostics + auth stores', () => {
 });
 
 describe('live traffic store (SSE primary, polling fallback, visibility pause)', () => {
+  it('keeps late GETs from overriding SSE, resumes from valid IDs, and expires an invalid session', async () => {
+    vi.useFakeTimers();
+    let reply!: (value: TrafficLive) => void;
+    const fetchLive = vi.fn(() => new Promise<TrafficLive>((resolve) => { reply = resolve; }));
+    const onReset = vi.fn();
+    const onSessionInvalid = vi.fn();
+    const openStream = vi.fn((_options: { signal: AbortSignal; onEvent: (event: SseEvent) => void; lastEventId: string | null }) =>
+      new Promise<void>(() => {}));
+    const store = createLiveTrafficStore({ transport: { fetchLive, openStream, onReset, onSessionInvalid } });
+    store.start();
+    const first = openStream.mock.calls[0][0];
+    first.onEvent({ event: 'traffic', data: '{"current":{"upload_bps":0,"download_bps":120}}', id: '41', retry: 3000 });
+    reply(live(7, 8));
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState().current).toMatchObject({ uploadBps: 0, downloadBps: 120 });
+    first.onEvent({ event: 'traffic', data: 'incomplete', id: '42', retry: null });
+    first.onEvent({ event: 'error', data: '{"code":"stream_overflow"}', id: null, retry: null });
+    expect(first.signal.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(2900);
+    expect(openStream).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(700);
+    const second = openStream.mock.calls[1][0];
+    expect(second.lastEventId).toBe('41');
+    second.onEvent({ event: 'reset', data: '{}', id: null, retry: null });
+    expect(onReset).toHaveBeenCalledTimes(1);
+    expect(store.getState().current).toBeNull();
+    second.onEvent({ event: 'error', data: '{"code":"session_invalid"}', id: null, retry: null });
+    reply(live(1, 2));
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(onSessionInvalid).toHaveBeenCalledOnce();
+    expect(store.getState()).toMatchObject({ source: 'idle', current: null });
+    expect(openStream).toHaveBeenCalledTimes(2);
+  });
+
+  it('respects stream limits while polling and ages repeated samples even if GET succeeds', async () => {
+    vi.useFakeTimers();
+    const openStream = vi.fn(async () => { throw new ApiError({ status: 429, code: 'stream_limit_reached', retryAfterS: 8 }); });
+    const fetchLive = vi.fn(async () => live(1, 2));
+    const store = createLiveTrafficStore({ transport: { fetchLive, openStream } });
+    store.start();
+    await vi.advanceTimersByTimeAsync(7500);
+    expect(openStream).toHaveBeenCalledTimes(1);
+    expect(fetchLive.mock.calls.length).toBeGreaterThan(2);
+    expect(store.getState()).toMatchObject({ stale: true, source: 'reconnecting' });
+    expect(store.getState().current?.downloadBps).toBe(2);
+    await vi.advanceTimersByTimeAsync(1200);
+    expect(openStream).toHaveBeenCalledTimes(2);
+    store.stop();
+  });
+
+  it('distinguishes unavailability from real zeros, preserving the last readings during a stale interval', async () => {
+    vi.useFakeTimers();
+    const fetchLive = vi.fn(async () => live(null, null, true))
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: 'traffic_unavailable' }))
+      .mockResolvedValueOnce(live(0, 0));
+    const onInvalidate = vi.fn();
+    const store = createLiveTrafficStore({ transport: { fetchLive, onInvalidate } });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    expect(store.getState()).toMatchObject({ current: null, errorCode: 'traffic_unavailable' });
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.getState()).toMatchObject({ stale: false, current: { uploadBps: 0, downloadBps: 0 } });
+    expect(onInvalidate).toHaveBeenCalledWith(['traffic'], null);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(store.getState()).toMatchObject({ stale: true, current: { uploadBps: 0, downloadBps: 0 } });
+    store.stop();
+  });
+
   it('streams events, handles invalidate, marks stale after missed ticks and stops cleanly', async () => {
     vi.useFakeTimers();
     const now = 1000;

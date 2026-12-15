@@ -1,9 +1,6 @@
-// Wire + view types for the OwnMesh control-plane API v1.
-// Source of truth: docs/design/02-control-plane-data-api.md 搂4.2, 搂4.4, 搂7.2, 搂7.3.
-// NOTE: contracts/api/openapi.json is not present yet (contracts/api/README.md), so these
-// types follow the design document. Response normalizers (normalize.ts) accept documented
-// field names and a few defensive aliases so the console degrades cleanly when the real
-// control plane returns a subset or an endpoint is not implemented yet.
+// Generated wire contracts are type-only. Keep tolerant response normalizers
+// and camelCase view models separate from the API payloads.
+import type { components, paths } from './generated';
 
 export interface ProblemDetails {
   type?: string;
@@ -38,11 +35,7 @@ export interface SessionInfo {
   session: { id: string; expiresAt: string | null } | null;
 }
 
-export interface LoginRequest {
-  password?: string;
-  code?: string;
-  proof?: { nonce: string; public: string; signature: string };
-}
+export type LoginRequest = paths['/api/v1/session']['post']['requestBody']['content']['application/json'];
 
 export interface StepUpResponse {
   fresh: boolean;
@@ -52,7 +45,7 @@ export interface StepUpResponse {
 /* ------------------------------------------------------------------------- */
 /* Overview                                                                   */
 /* ------------------------------------------------------------------------- */
-export type EgressPhase = 'pending' | 'active' | 'degraded';
+export type EgressPhase = components['schemas']['Egress']['phase'];
 
 export interface OverviewService {
   id: string;
@@ -105,9 +98,9 @@ export interface Overview {
 /* ------------------------------------------------------------------------- */
 /* Devices                                                                    */
 /* ------------------------------------------------------------------------- */
-export type DeviceStatus = 'pending' | 'active' | 'disabled' | 'revoked';
-export type DeviceKind = 'client' | 'target' | 'infrastructure' | 'proxy_only';
-export type EgressPref = 'hy2' | 'mesh-socks';
+export type DeviceStatus = components['schemas']['Device']['status'];
+export type DeviceKind = components['schemas']['Device']['kind'];
+export type EgressPref = components['schemas']['Device']['egress_pref'];
 
 export interface AccessGrant {
   remote: 'deny' | 'view' | 'control' | string;
@@ -154,19 +147,10 @@ export interface DeviceListResult {
   inventory: { revision: string | number | null; stale: boolean };
 }
 
-export type DeviceActionName =
-  | 'enroll'
-  | 'disable'
-  | 'enable'
-  | 'revoke'
-  | 'reset-enrollment'
-  | 'rotate-token'
-  | 'rotate-credential'
-  | 'enroll-target'
-  | 'rotate-host-key'
-  | 'recheck'
-  | 'set-egress'
-  | 'rename';
+type DeviceAction = paths['/api/v1/devices/{device}/actions']['post']['requestBody']['content']['application/json'];
+// Certificate issuance uses the dedicated host tooling.
+export type DeviceActionBody = Exclude<DeviceAction, { action: 'issue-certificate' }>;
+export type DeviceActionName = DeviceActionBody['action'];
 
 export interface BundleDevice {
   id: string | null;
@@ -198,6 +182,8 @@ export interface BundleEnvelope {
 }
 
 export interface DeviceActionResponse {
+  /** Set only by the native desktop command. Never inferred from a server response. */
+  nativeDelivery?: 'saved' | 'cancelled' | 'unsafe_destination' | 'delivery_failed' | 'unknown';
   ok: boolean;
   device: NormalizedDevice | null;
   bundle: BundleEnvelope | null;
@@ -219,8 +205,8 @@ export interface CreateDeviceRequest {
 /* ------------------------------------------------------------------------- */
 /* Access / permissions                                                       */
 /* ------------------------------------------------------------------------- */
-export type RemotePermission = 'deny' | 'view' | 'control';
-export type FilesPermission = 'deny' | 'read' | 'write';
+export type RemotePermission = components['schemas']['Grant']['remote'];
+export type FilesPermission = components['schemas']['Grant']['files'];
 
 export interface AccessParty {
   id: string | null;
@@ -246,11 +232,7 @@ export interface AccessMatrix {
   policyRevision: string | number | null;
 }
 
-export interface AccessRuleWrite {
-  remote: RemotePermission;
-  files: FilesPermission;
-  clipboard: boolean;
-}
+export type AccessRuleWrite = Required<components['schemas']['GrantInput']>;
 
 export interface AccessRuleSaveResponse {
   rule: AccessRule | null;
@@ -304,8 +286,8 @@ export interface PairingChallenge {
 /* ------------------------------------------------------------------------- */
 /* Traffic                                                                    */
 /* ------------------------------------------------------------------------- */
-export type TrafficRange = '5m' | '24h' | '7d' | '30d';
-export type TrafficSource = 'all' | 'hy2' | 'socks';
+export type TrafficRange = components['schemas']['History']['range'];
+export type TrafficSource = components['schemas']['History']['source'];
 
 export interface TrafficPoint {
   at: string | null;

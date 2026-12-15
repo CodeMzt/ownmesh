@@ -9,6 +9,7 @@ description = "OwnMesh desktop trusted core: canonical JSON, signed trust docume
 [dependencies]
 base64.workspace = true
 ed25519-dalek.workspace = true
+p256.workspace = true
 sha2.workspace = true
 zeroize.workspace = true
 subtle.workspace = true

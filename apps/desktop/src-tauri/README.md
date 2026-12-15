@@ -6,9 +6,8 @@ command surface, Rust-owned admin HTTP session, signed inventory/host-policy ver
 in-process SSH + Rust-terminated VncAuth + loopback WebSocket RFB bridge, local root
 registry and encrypted journal integration, logging redaction, CSP and navigation guard.
 
-Everything in this directory is new. The only change outside it is adding `"src-tauri"` to
-`apps/desktop/Cargo.toml` workspace members (plus the resulting `Cargo.lock` update).
-`apps/web` and `third_party/novnc` were not modified.
+The renderer is built in `apps/desktop`. It reuses web console components
+and bundles the pinned, locally patched noVNC client.
 
 ```text
 src-tauri/
@@ -34,10 +33,9 @@ src-tauri/
 
 ## Environment and build
 
-Requirements: Rust 1.80+ (verified with 1.100.1 on the Windows GNU toolchain), a MinGW-w64
-`windres`/`ar`/`gcc` on `PATH` for Tauri's Windows resources, Node.js 22+ only for building
-`apps/web`, and WebView2 at runtime. Point the toolchain environment variables at your own
-installation before building:
+On Windows the current tests use Rust 1.100.1 GNU, MinGW-w64, Node.js 22+
+and WebView2. The Linux build requires GTK 3 and WebKitGTK 4.1 development
+packages. Set toolchain paths for your environment.
 
 ```powershell
 # Use placeholder paths that match your machine / CI image.
@@ -46,10 +44,13 @@ $env:CARGO_HOME  = '<cargo-home>'
 $env:PATH        = '<cargo-home>\bin;<mingw64>\bin;' + $env:PATH
 cd apps\desktop
 
-cargo check -p ownmesh-desktop
-cargo build -p ownmesh-desktop -j 1        # debug binary: target\debug\ownmesh-desktop.exe
-cargo test  -p ownmesh-desktop -j 1        # 33 tests (unit + integration)
-cargo test  --workspace -j 1               # core crates (78) + desktop shell (33)
+npm --prefix ../web ci
+npm --prefix ../web run prebuild
+npm ci
+npm run build
+cargo check --locked -p ownmesh-desktop
+cargo build --locked -p ownmesh-desktop -j 1
+cargo test --locked --workspace -j 1
 ```
 
 Notes:
@@ -67,32 +68,18 @@ Notes:
 
 ### Frontend bundle dependency
 
-`tauri.conf.json` sets `"frontendDist": "../../web/dist"` (relative to `src-tauri/`, i.e.
-`apps/web/dist`). The web console is built separately in `apps/web` (`npm run build`);
-nothing from `dist` is copied into `src-tauri`. If `apps/web/dist` is missing, regenerate it
-first or `tauri_build` / `generate_context!` will fail. `beforeBuildCommand` and
-`beforeDevCommand` are intentionally empty so this build never mutates `apps/web`.
+`tauri.conf.json` uses `../dist`, the dedicated desktop Vite build.
+`cargo tauri dev` starts `npm run dev` on port 5173.
+`cargo tauri build` invokes `npm run build`. Both require the Web assets
+and JS dependencies from the preceding setup steps.
 
-### Dev run
+## Verification
 
-`cargo tauri dev` requires the Tauri CLI (`cargo install tauri-cli --version "^2"`; not
-installed in this environment). The dev URL is `http://localhost:5173`, so start the web dev
-server in `apps/web` (`npm run dev`) first. Without the CLI, `cargo run -p ownmesh-desktop`
-launches the debug binary using the embedded `apps/web/dist` bundle. No installer was
-produced here (`cargo tauri build` / NSIS / WiX / `.deb` packaging was not run).
-
-## Verified results in this environment
-
-Environment: Windows x86_64, Rust/Cargo 1.100.1 GNU toolchain, Tauri 2.13.1 / tauri-build
-2.8.1, Tauri bundled `apps/web/dist` (`frontendDist: "../../web/dist"`).
-
-| Command | Result |
-|---|---|
-| `cargo check -p ownmesh-desktop -j 1` | **passed**, exit 0, 0 warnings from `ownmesh-desktop` (only the upstream `russh 0.54.5` future-incompat notice) |
-| `cargo test -p ownmesh-desktop -j 1` | **33 passed, 0 failed**: 16 unit (error mapping, validation, logging redaction, cookies/problems, JSON conversion, TLS pin handshake, navigation allowlist, vault) + 7 `core_flows` + 2 `session_api` + 1 `http_hardening` + 2 `journal_roots` + 5 `remote_flow`; 0 tests in `main.rs` |
-| `cargo build -p ownmesh-desktop -j 1` | **passed**, exit 0 (cold build 5m45s with `-j 1`; incremental 40s). Produced `target/debug/ownmesh-desktop.exe` (debug symbols, ~386 MB). One non-fatal GNU `ld` warning: `.rsrc merge failure: multiple non-default manifests` |
-| `cargo test --workspace -j 1` | **111 passed, 0 failed**, exit 0: 78 core (`ownmesh-trust` 20+4+12, `ownmesh-rfb` 16+8, `ownmesh-ssh` 6+6, `ownmesh-journal` 6) + 33 desktop shell |
-| GUI smoke launch (debug exe, manual) | process stayed alive; a main window titled `OwnMesh · 自有组网` was created, WebView2 initialised its `EBWebView` profile under the Tauri app-local data dir, and the redacted log file contained `INFO ownmesh_desktop_lib: OwnMesh desktop started code="app_started" version="1.0.0"`. The process was then stopped. Page rendering/CSP console behaviour inside the WebView was **not** automatically asserted |
+See [desktop test commands and results](../README.md#building-and-testing)
+for the Rust suite, opt-in Go peer, Linux headless TigerVNC fixture,
+renderer checks and release gaps. The headless browser test runs against
+the desktop distribution with simulated IPC and an isolated RFB server.
+It does not exercise a packaged native WebView.
 
 `remote_flow` runs the real stack in-process: signed inventory → `remote_connect` →
 `russh` SSH to a fake host-agent server on loopback (Ed25519 host key pinned from the target
@@ -110,10 +97,10 @@ completes the request while a wrong pin fails in the handshake with `TLS_PIN_MIS
 Not verified here (honest gaps): WebView page rendering/interactive IPC with the production
 CSP, installer bundling (`cargo tauri build`, NSIS/WiX/deb), live Windows Credential Manager
 round-trip (tests use `MemoryVault`/`UnavailableVault`; no real secret was written to the
-user vault), Linux WebKitGTK build, real host-agent / TightVNC / TigerVNC servers, and the
-patched noVNC talking through this bridge inside the packaged app. The non-fatal GNU `ld`
-manifest-merge warning above means the embedded Windows manifest should be re-checked (or the
-build moved to MSVC) before release packaging.
+user vault), Linux WebKitGTK build, TightVNC / TigerVNC servers, and the
+patched noVNC talking through this bridge inside the packaged app.
+An earlier Windows debug build produced a non-fatal GNU `ld` manifest-merge
+warning. Recheck the embedded Windows manifest before packaging.
 
 ## Tauri configuration
 
@@ -150,10 +137,11 @@ object-src 'none'; frame-src 'none'; base-uri 'none'; form-action 'none'; frame-
 * `'unsafe-inline'` in `style-src` is the documented exception for React inline style
   attributes (design 08 §6) and Tauri's own style handling; no inline script is allowed by
   the CSP declaration. Tauri CSP processing stays enabled
-  (`dangerousDisableAssetCspModification: false`), so Tauri adds hashes for the bundled
-  `index.html` pre-paint script; `script-src` never includes `'unsafe-inline'`/`'unsafe-eval'`.
-* `devCsp` adds only `http://localhost:5173` / `ws://localhost:5173` for the Vite dev server
-  in addition to the same loopback-RFB and IPC allowances; it is used only in dev mode.
+  (`dangerousDisableAssetCspModification: false`). Production `script-src`
+  omits both `'unsafe-inline'` and `'unsafe-eval'`.
+* Development mode adds HTTP and WebSocket access to the Vite server on
+  localhost port 5173 and permits inline development scripts. Use only
+  the trusted local dev server for a debug WebView.
 
 ## Command surface
 
@@ -181,7 +169,8 @@ type ApiOutcome = {
 | `bootstrap_lookup` | `bundle.fetch` | `locator` | Non-consuming `GET <s>/api/v1/bootstrap/<b>` (no cookie/token/body, no redirect, ≤8 KiB, 404 → `BUNDLE_FETCH_FAILED`), then full verification against the locator. Persists nothing; explicit user action required. |
 | `bundle_apply_trust` | partial `bundle.apply` | `bundle_json`, `confirm`, `locator?`, `replace_existing?` | Trust-seed only: verifies bundle, seeds authority `TrustState`, stores subscription URL/token in the OS vault, initializes managed-host pins on first boot, persists `<app-data>/instance.json` atomically. Does **not** consume `/sub`, join overlay, switch profiles or configure networking (`network_profile_applied: false`). |
 | `inventory_fetch_verified` | `inventory.get_verified` | — | `GET /api/v1/inventory` through the Rust admin session, `ownmesh_trust::verify_inventory` under persisted trust state with current time, atomic high-water persistence, returns verified targets/grants/certificates. Rejects with fail-closed latch on rollback/equivocation/unknown-key/stale-cert; closes remote sessions on relevant change. |
-| `inventory_verify` | — | `envelope_json` | Same verification/persistence without HTTP. |
+| `inventory_verify` | — | `envelope_json` | Same verification and persistence without HTTP. IPC requires a current login. |
+| `save_device_bundle` | — | `target_id`, `action`, `idempotency_key` | Native dialog and private output for `enroll` and `rotate-token`. Returns only a delivery receipt or a sanitized problem. |
 | `host_policy_verify` | managed-host policy | `envelope_json`, `expected_nonce` | `ownmesh_trust::verify_host_policy` under persisted pre-existing pins bound to this device id, nonce, in-memory last `policy_revision` and signed TTL ≤300 s; persists updated pins atomically **before** returning grants. |
 | `host_policy_fetch_verified` | managed-host policy | `nonce` | `GET <internal_origin>/internal/v1/host-policy?nonce=<32hex>` (no cookies) → verify → persist pins. |
 | `host_policy_status` | — | — | Pin summary + last applied policy metadata. |
@@ -195,27 +184,33 @@ type ApiOutcome = {
 | `remote_disconnect` | `remote.disconnect` | `session_id` | Closes bridge, drops RFB channel, disconnects SSH, emits `remote-session-ended`. |
 | `remote_quality` | `remote.quality` | `session_id`, `preset` (`smooth`/`balanced`/`low`) | Records requested update cadence (60/30/15 per second); never Continuous Updates. Auto is resolved client-side. |
 | `remote_forget_password` | `remote.forget_password` | `target_id` | Deletes the stored credential for the verified target/host-key/signer binding from the OS vault. |
-| `files_register_root` | (native picker replacement, see gaps) | `path` | Validates an existing absolute folder path, registers an opaque `root_<32hex>` in `<app-data>/roots.json`; returns `{ root_id, display_name }` (never the full path). |
-| `files_list_roots` / `files_remove_root` / `files_reselect_root` | `files.reselect_root` | `root_id`, `new_path?` | Manage the root registry (display names only). |
+| `files_pick_local_folder` | `files.pick_local_folder` | Optional existing `root_id` to reselect | Native chooser on the main thread. Returns `null` on cancellation or `{ selection_id, display_name }` on confirmation. |
+| `files_register_root` / `files_reselect_root` | Local folder registration | `selection_id` and, for replacement only, the original `root_id` | Redeems a one-use native selection within 120 s. Returns `{ root_id, display_name }`. Absolute paths stay in Rust. |
+| `files_list_roots` / `files_remove_root` | Local roots | `root_id` for removal | Manage the local root registry using opaque IDs. |
+| `files_connect` | `files.connect` | `target_id` | Requires verified inventory, a current target certificate, files read or write and the device signer. Returns `{ session_id, target_id, remote_root_id, read_only: true }`. |
+| `files_list` | `files.list` | `session_id`, `root_id`, `path` | Use the session's `remote_root_id`. Empty path or `.` selects its root. Returns up to 4,096 entries with name, directory flag, optional decimal size and modification time. |
+| `files_disconnect` | `files.disconnect` | `session_id` | Ends the SFTP session and invalidates its remote root. |
 | `journal_scan` | journals | — | Scans `<app-data>/transfers-v1/*.json`; returns summaries + count of quarantined corrupt entries (no names/paths). |
 | `journal_cleanup` | journals | — | Removes journals older than 7 days. |
 | `journal_validate_for_resume` | `files.reselect_root` resume check | `journal_id` | Requires vault-held AEAD key; decrypts locators, resolves opaque roots, verifies binding hash/size/mtime/prefix digest; returns `ready`/`needs_reselect`/`restart_required` (no paths). `needs_reselect` is persisted on the record. |
 | `app_version`, `prefs_get`, `prefs_set`, `diagnostics_summary` | `app.version`, `prefs.*`, `diagnostics.copy` | — | Non-secret prefs (≤16 KiB, secret-looking keys rejected); redacted diagnostics JSON suitable for copy/support. |
-| `files_connect`, `files_list`, `files_enqueue`, `files_control`, `files_manage`, `files_set_rate_limit`, `files_pick_local_folder`, `files_disconnect`, `remote_send_clipboard`, `remote_read_clipboard`, `remote_reset_password`, `remote_set_capture`, `updater_check`, `network_status`, `network_refresh` | files/transfer/clipboard/rotate/updater/network | declared | Always return structured `NOT_IMPLEMENTED` (`{ code: "NOT_IMPLEMENTED", details: { feature } }`); never fake success. |
+| `files_enqueue`, `files_control`, `files_manage`, `files_set_rate_limit`, `remote_send_clipboard`, `remote_read_clipboard`, `remote_reset_password`, `remote_set_capture`, `updater_check`, `network_status`, `network_refresh` | transfer/clipboard/rotate/updater/network | declared | Always return structured `NOT_IMPLEMENTED` (`{ code: "NOT_IMPLEMENTED", details: { feature } }`). |
 
 ### Allowlisted `api_request` routes
 
 `GET /api/v1/session`, `DELETE /api/v1/session`, `GET /api/v1/overview`,
 `GET|POST /api/v1/devices`, `GET|PATCH|DELETE /api/v1/devices/{device}`,
-`POST /api/v1/devices/{device}/actions` (body `action` must be one of `enroll`, `disable`,
-`enable`, `revoke`, `reset-enrollment`, `rotate-token`, `rotate-credential`,
+`POST /api/v1/devices/{device}/actions` (body `action` must be one of `disable`,
+`enable`, `revoke`, `reset-enrollment`, `rotate-credential`,
 `enroll-target`, `rotate-host-key`, `issue-certificate`, `recheck`, `set-egress`, `rename`),
 `GET /api/v1/access`, `PUT|DELETE /api/v1/access/rules/{source}/{target}`,
 `GET /api/v1/capabilities`, `GET /api/v1/sessions`, `DELETE /api/v1/sessions/{id}`,
 `GET /api/v1/trusted-devices`, `DELETE /api/v1/trusted-devices/{id}`,
 `GET /api/v1/restore/status`.
 
-Paths must start with `/api/v1/`, ≤512 bytes, no `?`, `#`, `%`, `//`, backslash, whitespace or
+`GET /api/v1/traffic` accepts `range=live` alone or `range=5m|24h|7d|30d`
+with optional `source=hy2|socks` then `device`. This is the only query route.
+Other paths must start with `/api/v1/`, ≤512 bytes, no `?`, `#`, `%`, `//`, backslash, whitespace or
 control characters; dynamic segments are `[A-Za-z0-9_.-]{1,128}` (no `.`/`..`). Bodies are
 JSON objects ≤64 KiB (≤4 KiB for access rules, ≤16 KiB for device PATCH); `GET`/`DELETE`
 carry no body. `/api/v1/session` creation/step-up and `/api/v1/inventory` are intentionally
@@ -297,53 +292,30 @@ credentials in Rust).
 
 ## Frontend integration (desktop adapter)
 
-`apps/web` was not modified. In a Tauri 2 WebView the IPC primitive is
-`window.__TAURI_INTERNALS__.invoke(command, args)` (or `invoke` from `@tauri-apps/api/core`
-once added to `apps/web`). The desktop-only adapter can expose only these validated
-commands, for example:
+The dedicated Vite entry in `../src/main.tsx` mounts the shared console
+for provisioned instances. `bridge.ts` relies on typed IPC and a small
+list of management routes. The WebView never receives session cookies,
+CSRF, VNC passwords or subscription credentials. Login and step-up pass
+the entered password to Rust once. Local logout clears pending access and
+closes bridges before attempting the best-effort server request. A stale
+reply cannot resurrect verified inventory for a previous session.
 
-```ts
-// Planned M3 frontend adapter (documented here; not added to apps/web by this task).
-const call = <T>(cmd: string, args?: Record<string, unknown>) =>
-  (window as any).__TAURI_INTERNALS__.invoke(cmd, args ?? {}) as Promise<T>;
+For Enroll and Rotate token, `save_device_bundle` asks the user to choose
+a **new** local JSON file in a native dialog. It reserves a private,
+exclusive handle before submitting the action. The generic API proxy
+rejects these actions. On success Rust verifies the signed bundle against
+its locator, expected device, purpose and configured instance before saving.
+The renderer receives only a delivery status. A cancelled chooser does
+not issue a request. If issuance succeeds but saving fails, request a
+replacement. Keep the saved file private, transfer it securely and delete
+it after import. Use a private directory on Linux with kernel support for
+`openat2`, or a local Windows volume with persistent ACLs.
 
-(window as any).__OWNMESH_DESKTOP__ = {
-  version: 1,
-  isDesktop: true,
-  currentInstance: () => call('instance_current'),
-  sessionState: () => call('session_state'),
-  bootstrapInspect: (bundle_json: string, locator?: string) =>
-    call('bootstrap_inspect', { bundle_json, locator }),
-  bootstrapLookup: (locator: string) => call('bootstrap_lookup', { locator }),
-  inventoryFetchVerified: () => call('inventory_fetch_verified'),
-  authLogin: (password: string, code?: string) => call('auth_login', { password, code }),
-  authStepUp: (password: string, code?: string) => call('auth_step_up', { password, code }),
-  apiRequest: (request: { method: string; path: string; body?: unknown; idempotency_key?: string }) =>
-    call('api_request', { request }),
-  remotePrepare: (target_id: string, mode: 'view' | 'control') =>
-    call('remote_prepare', { target_id, mode }),
-  remoteConnect: (target_id: string, mode: 'view' | 'control') =>
-    call('remote_connect', { target_id, mode }),
-  remoteStartRfb: (session_id: string) => call('remote_start_rfb', { session_id }),
-  remoteDisconnect: (session_id: string) => call('remote_disconnect', { session_id }),
-  remoteQuality: (session_id: string, preset: 'smooth' | 'balanced' | 'low') =>
-    call('remote_quality', { session_id, preset }),
-  // ...same pattern for files_*, journal_*, auth_logout, trust_status, etc.
-};
-```
-
-Integration notes for M3:
-
-* Map `ApiOutcome.problem.code` / `CommandError.code` to the localized copy already used by
-  the web console. On `session_expired: true` or the `auth-state-expired` event, return to
-  sign-in; on `step_up_failed`/`rate_limited`/`fresh_login_required`, keep drafts and open
-  the step-up dialog.
-* Desktop-only routes (Remote, Files, local network status) remain frontend work; the
-  remote viewport must load only the bundled patched noVNC from
-  `apps/desktop/third_party/novnc/dist` and connect it with `None` security to the
-  `ws_url` returned by `remote_start_rfb` (never passing credentials). The noVNC bundle is
-  not yet injected into `apps/web/dist`.
-* List bootstrap origins/summary fields are already sanitised for direct display.
+`/remote` requests view-only access. The patched noVNC client receives
+a single-use loopback URL after Rust completes VncAuth. The renderer
+clears visible and offscreen frames on disconnect, withdrawal or hide.
+`/files` displays a read-only SFTP listing tied to one approved target.
+Both routes refresh signed inventory every 15 seconds while visible.
 
 ## Remaining work / not implemented in this milestone
 
@@ -363,20 +335,16 @@ Integration notes for M3:
    from the OS vault into zeroized memory and uses `SoftwareP256Signer`; the CNG handle
    backend in `ownmesh-ssh` remains unwired. Linux Secret Service vault/signer are unwired
    (fail closed).
-4. **Files / transfer / clipboard / password rotation.** `ownmesh-transfer` RPC, SFTP/file-op
-   flows, transfer queue, rate limiting, Tauri Channels for progress, native folder picker,
-   OS clipboard adapter and the password-ticket (`rotate-password`) flow are declared but
-   return `NOT_IMPLEMENTED`. Root registry + journal scan/cleanup/resume validation are real.
-5. **Background trust refresh and lease loop.** No SSE/polling subscription; inventory must
-   be refreshed via commands. `LeaseTracker` / monotonic lease refresh for the managed-host
-   role is not wired into the desktop shell (host-policy verification is on-demand and
-   stateless between calls apart from in-memory last revision); policy-lease expiry therefore
-   does not yet close desktop-side sessions (the host agent remains authoritative). The
-   client-side `inventory.subscribe_updates` event and relevant-diff events are not emitted.
-6. **Shell features.** Tray icon/menu, close-to-tray confirmation, single-instance plugin,
-   native dialogs, OS sleep/lock hooks, input capture/focus hooks, updater (`updater_check`
-   returns `NOT_IMPLEMENTED`), reconnect state machine and remote route UI are not
-   implemented. Closing the window exits the app.
+4. **Files / transfer / clipboard / password rotation.** The read-only SFTP browser uses
+   `russh-sftp` on the pinned SSH connection. Production transfer, file modification,
+   rate limiting, progress reporting, clipboard and password rotation remain unavailable.
+   Native folder confirmation requires manual platform verification.
+5. **Background trust refresh.** Visible remote and file routes poll.
+   An SSE subscription, OS sleep/lock notifications and background
+   managed-host lease refresh remain outstanding. Native file and RFB
+   sessions are capped by the original signed authorization deadline.
+6. **Shell features.** Tray, single-instance support, updater, interactive
+   remote input and automatic reconnect remain unavailable.
 7. **Bridge pacing.** `remote_quality` records the requested cadence and the patched noVNC
    performs 60/30/15 request pacing; the Rust bridge validates every client message but does
    not itself throttle request rates.

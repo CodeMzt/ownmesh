@@ -203,7 +203,7 @@ index 0000000..2046763
 +    return url.replace(/([?&]token=)[^&#\s]*/g, "$1[REDACTED]");
 +}
 diff --git a/core/rfb.js b/core/rfb.js
-index 80011e4..559fdd3 100644
+index 80011e4..871fe45 100644
 --- a/core/rfb.js
 +++ b/core/rfb.js
 @@ -1,3 +1,6 @@
@@ -310,7 +310,7 @@ index 80011e4..559fdd3 100644
          Log.Debug("<< RFB.disconnect");
      }
  
-@@ -2210,63 +2261,56 @@ export default class RFB extends EventTargetMixin {
+@@ -2210,63 +2261,55 @@ export default class RFB extends EventTargetMixin {
  
          if (!this._viewOnly) { this._keyboard.grab(); }
  
@@ -328,12 +328,12 @@ index 80011e4..559fdd3 100644
 +        OwnMesh.sendSetPixelFormat(this._sock);
          this._sendEncodings();
 -        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+-
 +        this._ownmeshNextFburAllowed = 0;
 +        clearTimeout(this._ownmeshPacingTimer);
 +        this._ownmeshPacingTimer = null;
-+        this._sendFramebufferUpdateRequest(false);
- 
          this._updateConnectionState('connected');
++        this._sendFramebufferUpdateRequest(false);
          return true;
      }
  
@@ -413,7 +413,7 @@ index 80011e4..559fdd3 100644
      }
  
      /* RFB protocol initialization states:
-@@ -2564,13 +2608,13 @@ export default class RFB extends EventTargetMixin {
+@@ -2564,13 +2607,13 @@ export default class RFB extends EventTargetMixin {
              msgType = this._sock.rQshift8();
          }
  
@@ -431,7 +431,7 @@ index 80011e4..559fdd3 100644
                  }
                  return ret;
  
-@@ -2588,17 +2632,8 @@ export default class RFB extends EventTargetMixin {
+@@ -2588,17 +2631,8 @@ export default class RFB extends EventTargetMixin {
                  return this._handleServerCutText();
  
              case 150: // EndOfContinuousUpdates
@@ -451,7 +451,7 @@ index 80011e4..559fdd3 100644
                  return true;
  
              case 248: // ServerFence
-@@ -2992,13 +3027,6 @@ export default class RFB extends EventTargetMixin {
+@@ -2992,13 +3026,6 @@ export default class RFB extends EventTargetMixin {
          }
      }
  
@@ -465,7 +465,7 @@ index 80011e4..559fdd3 100644
      // Handle resize-messages from the server
      _resize(width, height) {
          this._fbWidth = width;
-@@ -3010,8 +3038,6 @@ export default class RFB extends EventTargetMixin {
+@@ -3010,8 +3037,6 @@ export default class RFB extends EventTargetMixin {
          this._updateClip();
          this._updateScale();
  
@@ -474,7 +474,7 @@ index 80011e4..559fdd3 100644
          // Keep this size until browser client size changes
          this._saveExpectedClientSize();
      }
-@@ -3297,56 +3323,10 @@ RFB.messages = {
+@@ -3297,56 +3322,10 @@ RFB.messages = {
          sock.flush();
      },
  

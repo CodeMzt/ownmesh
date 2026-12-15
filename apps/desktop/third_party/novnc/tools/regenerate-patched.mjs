@@ -174,6 +174,8 @@ rfb = replaceOnce(
         RFB.messages.pixelFormat(this._sock, this._fbDepth, true);
         this._sendEncodings();
         RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
+
+        this._updateConnectionState('connected');
 `,
     `        // OwnMesh patch: fixed canonical format (32bpp/depth24/LE/true-colour/maxima 255,
         // shifts 16/8/0). No low-colour AMT mode. Order: SetPixelFormat, SetEncodings, then
@@ -184,6 +186,7 @@ rfb = replaceOnce(
         this._ownmeshNextFburAllowed = 0;
         clearTimeout(this._ownmeshPacingTimer);
         this._ownmeshPacingTimer = null;
+        this._updateConnectionState('connected');
         this._sendFramebufferUpdateRequest(false);
 `,
     "server init format/encodings ordering",

@@ -513,7 +513,7 @@ export function normalizeTrustedDevices(raw: unknown): TrustedDevicesResponse {
 /* ------------------------------------------------------------------------- */
 function bps(v: unknown): number | null {
   const n = num(v);
-  return n === null ? null : Math.max(0, n);
+  return n === null || n < 0 ? null : n;
 }
 
 export function normalizeTrafficHistory(
@@ -559,14 +559,14 @@ export function normalizeTrafficHistory(
 
 export function normalizeTrafficLive(raw: unknown): TrafficLive {
   const o = asObj(raw);
-  const cur = isObj(o.current) ? o.current : isObj(o.live) ? o.live : null;
+  const cur = isObj(o.current) ? o.current : isObj(o.live) ? o.live : o;
   return {
     range: 'live',
     generatedAt: timestamp(o.generated_at),
-    stale: o.stale === true || (cur !== null && cur.stale === true),
-    uploadBps: cur ? bps(cur.upload_bps ?? cur.upload) : null,
-    downloadBps: cur ? bps(cur.download_bps ?? cur.download) : null,
-    at: cur ? timestamp(cur.at ?? cur.time) ?? timestamp(o.generated_at) : null,
+    stale: o.stale === true || cur.stale === true,
+    uploadBps: bps(cur.upload_bps ?? cur.upload),
+    downloadBps: bps(cur.download_bps ?? cur.download),
+    at: timestamp(cur.at ?? cur.time) ?? timestamp(o.generated_at),
     raw: o,
   };
 }

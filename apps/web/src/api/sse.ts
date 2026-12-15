@@ -19,22 +19,19 @@ export function createSseParser(onEvent: (event: SseEvent) => void): SseParser {
   let dataLines: string[] = [];
   let lastId: string | null = null;
   let retry: number | null = null;
-  let hasFields = false;
+  let skipLF = false;
 
   const dispatch = () => {
     if (dataLines.length === 0) {
       eventName = '';
-      hasFields = false;
       return;
     }
     onEvent({ event: eventName || 'message', data: dataLines.join('\n'), id: lastId, retry });
     eventName = '';
     dataLines = [];
-    hasFields = false;
   };
 
-  const processLine = (rawLine: string) => {
-    const line = rawLine.endsWith('\r') ? rawLine.slice(0, -1) : rawLine;
+  const processLine = (line: string) => {
     if (line === '') {
       dispatch();
       return;
@@ -47,11 +44,9 @@ export function createSseParser(onEvent: (event: SseEvent) => void): SseParser {
     switch (field) {
       case 'event':
         eventName = value;
-        hasFields = true;
         break;
       case 'data':
         dataLines.push(value);
-        hasFields = true;
         break;
       case 'id':
         if (!value.includes('\0')) lastId = value;
@@ -67,8 +62,11 @@ export function createSseParser(onEvent: (event: SseEvent) => void): SseParser {
 
   return {
     push(chunk: string) {
-      buffer += chunk;
-      const normalized = buffer.replace(/\r\n/g, '\n').replace(/\r(?!\n)/g, '\n');
+      if (!chunk) return;
+      // A CRLF split across reads is a single line ending, never an event boundary.
+      if (skipLF && chunk.startsWith('\n')) chunk = chunk.slice(1);
+      skipLF = chunk.endsWith('\r');
+      const normalized = buffer + chunk.replace(/\r\n?/g, '\n');
       const lines = normalized.split('\n');
       buffer = lines.pop() ?? '';
       for (const line of lines) processLine(line);
@@ -79,7 +77,6 @@ export function createSseParser(onEvent: (event: SseEvent) => void): SseParser {
         buffer = '';
       }
       dispatch();
-      void hasFields;
     },
   };
 }
@@ -91,23 +88,35 @@ export async function consumeSse(
   signal?: AbortSignal,
 ): Promise<void> {
   if (!response.body) throw new Error('stream has no body');
+  if (response.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'text/event-stream') {
+    void response.body.cancel().catch(() => undefined);
+    throw new Error('invalid SSE response');
+  }
   const parser = createSseParser(onEvent);
   const reader = response.body.getReader();
   const decoder = new TextDecoder('utf-8');
   const onAbort = () => {
     void reader.cancel().catch(() => undefined);
   };
+  // Heartbeats arrive every 15 s, even before the collector has a sample.
+  // Cancel a half-open reader so the store can resume polling and reconnect.
+  let idleTimer: ReturnType<typeof setTimeout> | undefined;
   signal?.addEventListener('abort', onAbort, { once: true });
   try {
-    for (;;) {
+    while (!signal?.aborted) {
+      idleTimer = setTimeout(onAbort, 35000);
       const { done, value } = await reader.read();
+      clearTimeout(idleTimer);
       if (done) break;
       parser.push(decoder.decode(value, { stream: true }));
       if (signal?.aborted) break;
     }
-    parser.push(decoder.decode());
-    parser.flush();
+    if (!signal?.aborted) {
+      parser.push(decoder.decode());
+      parser.flush();
+    }
   } finally {
+    clearTimeout(idleTimer);
     signal?.removeEventListener('abort', onAbort);
     try {
       reader.releaseLock();

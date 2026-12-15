@@ -40,6 +40,9 @@ const INVALIDATION_KEYS: Record<string, string[][]> = {
   overview: [['overview']],
   access: [['access'], ['devices']],
   policy: [['access'], ['overview']],
+  subscription: [['devices'], ['overview']],
+  targets: [['devices'], ['access']],
+  traffic: [['traffic'], ['overview']],
   sessions: [['sessions']],
   'trusted-devices': [['trusted-devices']],
 };
@@ -52,18 +55,19 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
   const stepUpManager = new StepUpManager();
   let liveRef: LiveTrafficStore | null = null;
 
+  const expireSession = () => {
+    authStore.expire('session_expired');
+    stepUpManager.abort();
+    liveRef?.stop();
+    queryClient.clear();
+  };
+
   const apiClient =
     options.apiClient ??
     createApiClient({
       fetchImpl: options.fetchImpl,
       getCsrfToken: authStore.getCsrfToken,
-      onSessionInvalid: () => {
-        // Only a real 401 reaches this callback (never 403 step_up_failed / 429 rate_limited).
-        authStore.expire('session_expired');
-        stepUpManager.abort();
-        liveRef?.stop();
-        queryClient.clear();
-      },
+      onSessionInvalid: expireSession,
       onError: (error, info) => diagnostics.record(error, info),
     });
   const api = options.api ?? createApi(apiClient);
@@ -72,6 +76,7 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
     options.liveTraffic ??
     createLiveTrafficStore({
       transport: {
+        onSessionInvalid: expireSession,
         fetchLive: (signal) => api.traffic.live(signal),
         openStream: async ({ signal, lastEventId, onEvent }) => {
           const response = await api.trafficStream.open({ signal, lastEventId });

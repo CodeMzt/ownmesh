@@ -142,7 +142,7 @@ impl TargetCertificate {
     }
 }
 
-/// Parse `SHA256:<standard base64 of 32 bytes>` (padding optional). Returns the 32-byte
+/// Parse `SHA256:<standard base64 of 32 bytes>` (padding required). Returns the 32-byte
 /// digest.
 pub fn ssh_fingerprint_digest(fingerprint: &str) -> Option<[u8; 32]> {
     let b64 = fingerprint.strip_prefix("SHA256:")?;

@@ -5,6 +5,9 @@
 //! Every Tauri command in `commands.rs` is a thin wrapper over a method on [`AppCore`];
 //! all logic here is unit/integration testable without a Tauri runtime or WebView.
 
+pub mod files;
+mod enrollment;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicI64, Ordering};
@@ -262,6 +265,10 @@ impl InventorySnapshot {
 
 #[derive(Default)]
 struct Runtime {
+    files: files::FileState,
+    // Reject late replies from a previous login or a superseded grant.
+    session_epoch: u64,
+    inventory_epoch: u64,
     instance: Option<InstanceRecord>,
     trust_state: TrustState,
     admin_client: Option<reqwest::Client>,
@@ -271,6 +278,34 @@ struct Runtime {
     host_last_revision: Option<u64>,
     host_policy: Option<HostPolicyLast>,
     fail_closed: Option<FailClosed>,
+}
+
+impl Runtime {
+    fn clear_inventory(&mut self) {
+        self.inventory_epoch = self.inventory_epoch.wrapping_add(1);
+        self.verified_inventory = None;
+        self.files.clear();
+    }
+
+    fn clear_session(&mut self) {
+        self.session_epoch = self.session_epoch.wrapping_add(1);
+        self.session = None;
+        self.clear_inventory();
+    }
+
+    fn check_session(&self, expected: u64) -> Result<(), CommandError> {
+        if expected != self.session_epoch {
+            return Err(CommandError::coded("SESSION_CHANGED", false));
+        }
+        Ok(())
+    }
+
+    fn check_inventory(&self, expected: u64) -> Result<(), CommandError> {
+        if expected != self.inventory_epoch {
+            return Err(CommandError::coded("INVENTORY_CHANGED", false));
+        }
+        Ok(())
+    }
 }
 
 #[derive(Clone)]
@@ -676,6 +711,8 @@ pub struct ApiRequest {
 // ---------------------------------------------------------------------------------------
 
 pub struct AppCore {
+    files_connecting: tokio::sync::Mutex<()>,
+    folder_picker: tokio::sync::Mutex<()>,
     config: CoreConfig,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn SecretVault>,
@@ -741,7 +778,15 @@ fn session_invalid_problem() -> Problem {
 fn strip_sensitive_fields(value: &mut JsonValue) {
     match value {
         JsonValue::Object(map) => {
-            map.remove("csrf");
+            // Only display data may leave the Rust HTTP boundary. Enrollment
+            // material and server-side session credentials stay out of IPC.
+            map.retain(|key, _| !matches!(
+                key.to_ascii_lowercase().as_str(),
+                "csrf" | "csrf_token" | "cookie" | "set-cookie" | "authorization"
+                    | "token" | "auth_key" | "membership_key" | "subscription_url"
+                    | "password" | "private_key" | "secret" | "bundle" | "bundle_json"
+                    | "locator" | "bundle_locator" | "bootstrap_bundle" | "subscription_token" | "bootstrap_token" | "access_token"
+            ));
             for (_, v) in map.iter_mut() {
                 strip_sensitive_fields(v);
             }
@@ -800,6 +845,8 @@ impl AppCore {
             };
         }
         Arc::new(AppCore {
+            files_connecting: tokio::sync::Mutex::new(()),
+            folder_picker: tokio::sync::Mutex::new(()),
             config,
             clock,
             vault,
@@ -1205,8 +1252,7 @@ impl AppCore {
             rt.trust_state = seed_state;
             rt.admin_client = Some(admin_client);
             rt.internal_client = Some(internal_client);
-            rt.session = None;
-            rt.verified_inventory = None;
+            rt.clear_session();
             rt.host_policy = None;
             rt.host_last_revision = None;
             rt.fail_closed = None;
@@ -1233,12 +1279,15 @@ impl AppCore {
     // Inventory
     // -----------------------------------------------------------------------------------
 
-    async fn verify_inventory_text(&self, envelope_json: &str) -> Result<InventoryView, CommandError> {
+    async fn verify_inventory_text(
+        &self, envelope_json: &str, expected: u64,
+    ) -> Result<InventoryView, CommandError> {
         if envelope_json.is_empty() || envelope_json.len() > MAX_INVENTORY_BYTES {
             return Err(CommandError::too_large("inventory", MAX_INVENTORY_BYTES));
         }
         let (instance, trust_state) = {
             let rt = lock(&self.runtime);
+            rt.check_inventory(expected)?;
             if let Some(fc) = &rt.fail_closed {
                 return Err(fail_closed_error(fc));
             }
@@ -1267,11 +1316,12 @@ impl AppCore {
                 if critical {
                     let ids: Vec<String> = {
                         let mut rt = lock(&self.runtime);
+                        rt.check_inventory(expected)?;
                         rt.fail_closed = Some(FailClosed {
                             code: code.as_str().to_string(),
                             reason: e.reason_code().to_string(),
                         });
-                        rt.verified_inventory = None;
+                        rt.clear_inventory();
                         rt.host_policy = None;
                         self.remotes
                             .active_target_ids()
@@ -1304,12 +1354,15 @@ impl AppCore {
         let mut updated = instance.clone();
         updated.trust_state = om_to_json(&verified.new_state.to_persisted_value());
         updated.updated_at = now;
-        self.persist_instance(&updated)?;
-        let sessions_to_check: Vec<(String, String)> = self.remotes.active_target_ids();
         let mut close_ids: Vec<(String, &'static str)> = Vec::new();
         {
             let mut rt = lock(&self.runtime);
+            rt.check_inventory(expected)?;
+            self.persist_instance(&updated)?;
+            rt.inventory_epoch = rt.inventory_epoch.wrapping_add(1);
+            let sessions_to_check = self.remotes.active_target_ids();
             let old = rt.verified_inventory.replace(snapshot.clone());
+            rt.files.recheck(&snapshot);
             rt.trust_state = verified.new_state.clone();
             rt.instance = Some(updated);
             for (session_id, target_id) in &sessions_to_check {
@@ -1336,13 +1389,26 @@ impl AppCore {
 
     /// Verify a signed inventory envelope supplied by the caller (no network).
     pub async fn inventory_verify(&self, envelope_json: &str) -> Result<InventoryView, CommandError> {
-        self.verify_inventory_text(envelope_json).await
+        let expected = lock(&self.runtime).inventory_epoch;
+        self.verify_inventory_text(envelope_json, expected).await
+    }
+
+    /// The WebView may not replay a cached, signed envelope after logout.
+    pub async fn inventory_verify_for_session(&self, envelope_json: &str) -> Result<InventoryView, CommandError> {
+        let expected = {
+            let rt = lock(&self.runtime);
+            if rt.session.is_none() {
+                return Err(CommandError::coded("SESSION_INVALID", false));
+            }
+            rt.inventory_epoch
+        };
+        self.verify_inventory_text(envelope_json, expected).await
     }
 
     /// Fetch `GET /api/v1/inventory` through the Rust admin session, verify it under the
     /// persisted trust state and return verified display data + verification results.
     pub async fn inventory_fetch_verified(&self) -> Result<InventoryView, CommandError> {
-        let (client, origin, cookie) = {
+        let (client, origin, cookie, epoch, expected) = {
             let rt = lock(&self.runtime);
             if let Some(fc) = &rt.fail_closed {
                 return Err(fail_closed_error(fc));
@@ -1356,7 +1422,7 @@ impl AppCore {
             let Some(session) = &rt.session else {
                 return Err(CommandError::coded("SESSION_INVALID", false));
             };
-            (client.clone(), instance.origin.clone(), session.cookie.clone())
+            (client.clone(), instance.origin.clone(), session.cookie.clone(), rt.session_epoch, rt.inventory_epoch)
         };
         let headers = vec![
             ("Accept".to_string(), "application/json".to_string()),
@@ -1373,10 +1439,10 @@ impl AppCore {
         .await?;
         if raw.status == 401 {
             let problem = parse_problem(&raw).unwrap_or_else(session_invalid_problem);
-            let expired = lock(&self.runtime).session.take().is_some();
+            self.expire_session(epoch).await?;
             let mut err = CommandError::coded("SESSION_INVALID", false).with_details(json!({
                 "problem_code": problem.code,
-                "session_expired": expired,
+                "session_expired": true,
             }));
             if raw.status == 401 {
                 err.retryable = false;
@@ -1400,7 +1466,7 @@ impl AppCore {
             return Err(problem_to_error(&problem, "INVENTORY_FETCH_FAILED"));
         }
         let text = raw.body_text();
-        self.verify_inventory_text(&text).await
+        self.verify_inventory_text(&text, expected).await
     }
 
     pub async fn trust_reset(&self, confirm: bool) -> Result<TrustResetOutcome, CommandError> {
@@ -1411,7 +1477,7 @@ impl AppCore {
         let fail_closed_cleared = {
             let mut rt = lock(&self.runtime);
             let had = rt.fail_closed.take().is_some();
-            rt.verified_inventory = None;
+            rt.clear_inventory();
             rt.host_policy = None;
             had
         };
@@ -1588,7 +1654,7 @@ impl AppCore {
     // Admin session + allowlisted API proxy
     // -----------------------------------------------------------------------------------
 
-    fn admin_parts(&self) -> Result<(reqwest::Client, String), CommandError> {
+    fn admin_parts(&self) -> Result<(reqwest::Client, String, u64), CommandError> {
         let rt = lock(&self.runtime);
         if let Some(fc) = &rt.fail_closed {
             return Err(fail_closed_error(fc));
@@ -1599,7 +1665,17 @@ impl AppCore {
         let Some(client) = &rt.admin_client else {
             return Err(CommandError::not_configured());
         };
-        Ok((client.clone(), instance.origin.clone()))
+        Ok((client.clone(), instance.origin.clone(), rt.session_epoch))
+    }
+
+    async fn expire_session(&self, epoch: u64) -> Result<(), CommandError> {
+        {
+            let mut rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
+            rt.clear_session();
+        }
+        self.remotes.disconnect_all("session_expired").await;
+        Ok(())
     }
 
     /// `POST /api/v1/session` login with one-shot password (+ TOTP code). The cookie and CSRF
@@ -1623,7 +1699,7 @@ impl AppCore {
                 return Err(CommandError::invalid_input("code", "must be a short verification code"));
             }
         }
-        let (client, origin) = self.admin_parts()?;
+        let (client, origin, epoch) = self.admin_parts()?;
         let password = Zeroizing::new(password.to_string());
         let mut body = serde_json::Map::new();
         body.insert("password".to_string(), json!(password.as_str()));
@@ -1664,14 +1740,16 @@ impl AppCore {
                 _ => return Err(CommandError::coded("INVALID_RESPONSE", false)),
             };
             let fresh_until = parsed.get("fresh_until").and_then(parse_server_timestamp);
-            let device = parsed.get("device").cloned();
             let sanitized = {
                 let mut body = parsed;
                 strip_sensitive_fields(&mut body);
                 body
             };
+            let device = sanitized.get("device").cloned();
             {
                 let mut rt = lock(&self.runtime);
+                rt.check_session(epoch)?;
+                rt.clear_session();
                 rt.session = Some(SessionState {
                     cookie: Zeroizing::new(cookie),
                     csrf: Some(Zeroizing::new(csrf)),
@@ -1680,6 +1758,7 @@ impl AppCore {
                     device,
                 });
             }
+            self.remotes.disconnect_all("session_replaced").await;
             Ok(ApiOutcome {
                 status: 200,
                 ok: true,
@@ -1724,16 +1803,17 @@ impl AppCore {
                 return Err(CommandError::invalid_input("code", "must be a short verification code"));
             }
         }
-        let (client, origin) = self.admin_parts()?;
+        let (client, origin, epoch) = self.admin_parts()?;
         let (cookie, csrf) = {
             let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
             match &rt.session {
                 Some(s) => (s.cookie.clone(), s.csrf.clone()),
                 None => return Err(CommandError::coded("SESSION_INVALID", false)),
             }
         };
         let Some(csrf) = csrf else {
-            lock(&self.runtime).session.take();
+            self.expire_session(epoch).await?;
             return Err(CommandError::coded("SESSION_INVALID", false));
         };
         let password = Zeroizing::new(password.to_string());
@@ -1764,12 +1844,13 @@ impl AppCore {
             MAX_API_BODY_BYTES,
         )
         .await?;
-        let outcome = self.finalize_api_response(&raw);
+        let outcome = self.finalize_api_response(&raw, epoch).await?;
         if raw.status == 200 {
             if let Ok(v) = serde_json::from_slice::<JsonValue>(&raw.body) {
                 let fresh_until = v.get("fresh_until").and_then(parse_server_timestamp);
                 if let Some(fresh_until) = fresh_until {
                     let mut rt = lock(&self.runtime);
+                    rt.check_session(epoch)?;
                     if let Some(session) = rt.session.as_mut() {
                         session.fresh_until = Some(fresh_until);
                     }
@@ -1783,8 +1864,8 @@ impl AppCore {
     /// closing of every active remote session/bridge.
     pub async fn auth_logout(&self) -> Result<LogoutOutcome, CommandError> {
         let (client, origin, cookie, csrf) = {
-            let rt = lock(&self.runtime);
-            match (&rt.instance, &rt.admin_client, &rt.session) {
+            let mut rt = lock(&self.runtime);
+            let parts = match (&rt.instance, &rt.admin_client, &rt.session) {
                 (Some(inst), Some(client), Some(session)) => (
                     Some(client.clone()),
                     inst.origin.clone(),
@@ -1797,8 +1878,12 @@ impl AppCore {
                     None,
                     None,
                 ),
-            }
+            };
+            rt.clear_session();
+            parts
         };
+        // Local withdrawal must not depend on the control plane responding.
+        let sessions_ended = self.remotes.disconnect_all("logout").await;
         let mut server_status = None;
         if let (Some(client), Some(cookie)) = (client, cookie) {
             let mut headers = vec![
@@ -1825,8 +1910,6 @@ impl AppCore {
                 server_status = Some(raw.status);
             }
         }
-        lock(&self.runtime).session = None;
-        let sessions_ended = self.remotes.disconnect_all("logout").await;
         Ok(LogoutOutcome {
             local_cleared: true,
             server_status,
@@ -1834,33 +1917,25 @@ impl AppCore {
         })
     }
 
-    fn finalize_api_response(&self, raw: &RawResponse) -> ApiOutcome {
-        let mut session_expired = false;
+    async fn finalize_api_response(&self, raw: &RawResponse, epoch: u64) -> Result<ApiOutcome, CommandError> {
         let mut problem = parse_problem(raw);
         let ok_status = (200..300).contains(&raw.status);
         let cookie_update = extract_session_cookie(&raw.set_cookies);
-        {
+        let session_expired = {
             let mut rt = lock(&self.runtime);
-            let had_session = rt.session.is_some();
-            if let Some(update) = &cookie_update {
-                match update {
-                    Some(cookie) => {
-                        if let Some(session) = rt.session.as_mut() {
-                            session.cookie = Zeroizing::new(cookie.clone());
-                        }
-                    }
-                    None => {
-                        if rt.session.take().is_some() && raw.status == 401 {
-                            session_expired = had_session;
-                        }
-                    }
+            rt.check_session(epoch)?;
+            if rt.session.is_some() && (raw.status == 401 || (ok_status && cookie_update == Some(None))) {
+                rt.clear_session();
+                true
+            } else {
+                if let (Some(session), Some(Some(cookie))) = (&mut rt.session, cookie_update) {
+                    session.cookie = Zeroizing::new(cookie);
                 }
+                false
             }
-            if raw.status == 401 {
-                if rt.session.take().is_some() {
-                    session_expired = true;
-                }
-            }
+        };
+        if session_expired {
+            self.remotes.disconnect_all("session_expired").await;
         }
         if raw.status == 401 {
             let p = problem.get_or_insert_with(session_invalid_problem);
@@ -1928,13 +2003,13 @@ impl AppCore {
                 });
             }
         }
-        ApiOutcome {
+        Ok(ApiOutcome {
             status: raw.status,
             ok,
             body,
             problem,
             session_expired,
-        }
+        })
     }
 
     /// Allowlisted admin API proxy. The WebView supplies a method + allowlisted path id +
@@ -1985,10 +2060,11 @@ impl AppCore {
             }
             None => None,
         };
-        let (client, origin) = self.admin_parts()?;
+        let (client, origin, epoch) = self.admin_parts()?;
         let needs_csrf = method_str != "GET";
         let (cookie, csrf) = {
             let rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
             match &rt.session {
                 Some(s) => (Some(s.cookie.clone()), s.csrf.clone()),
                 None => (None, None),
@@ -2005,7 +2081,7 @@ impl AppCore {
                 });
             };
             let Some(csrf) = csrf else {
-                lock(&self.runtime).session.take();
+                self.expire_session(epoch).await?;
                 return Ok(ApiOutcome {
                     status: 401,
                     ok: false,
@@ -2033,7 +2109,7 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            Ok(self.finalize_api_response(&raw))
+            self.finalize_api_response(&raw, epoch).await
         } else {
             let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
             if let Some(cookie) = &cookie {
@@ -2048,7 +2124,7 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            Ok(self.finalize_api_response(&raw))
+            self.finalize_api_response(&raw, epoch).await
         }
     }
 
@@ -2056,11 +2132,13 @@ impl AppCore {
     // Remote desktop
     // -----------------------------------------------------------------------------------
 
-    fn plan_remote(&self, target_id: &str, mode: &str) -> Result<(ConnectPlan, i64), CommandError> {
+    /// The host and pin must come from the same current, signed target.
+    fn verified_target<'a>(
+        rt: &'a Runtime,
+        now: i64,
+        target_id: &str,
+    ) -> Result<(&'a TargetSnapshot, &'a str, String, i64), CommandError> {
         require_device_id("target_id", target_id)?;
-        let requested_mode = RemoteMode::parse(mode)?;
-        let now = self.clock.now_unix();
-        let rt = lock(&self.runtime);
         if let Some(fc) = &rt.fail_closed {
             return Err(fail_closed_error(fc));
         }
@@ -2070,7 +2148,7 @@ impl AppCore {
         let Some(snapshot) = &rt.verified_inventory else {
             return Err(CommandError::coded("INVENTORY_REQUIRED", false));
         };
-        if now > snapshot.expires {
+        if now >= snapshot.expires {
             return Err(CommandError::coded("INVENTORY_EXPIRED", false));
         }
         if snapshot.is_revoked(target_id) {
@@ -2081,21 +2159,12 @@ impl AppCore {
             return Err(CommandError::coded("GRANT_DENIED", false)
                 .with_details(json!({ "reason": "target_not_in_inventory" })));
         };
-        let effective_remote = match (&requested_mode, &target.grant.remote) {
-            (RemoteMode::View, RemoteAccess::View) => RemoteAccess::View,
-            (RemoteMode::View, RemoteAccess::Control) => RemoteAccess::View,
-            (RemoteMode::Control, RemoteAccess::Control) => RemoteAccess::Control,
-            _ => {
-                return Err(CommandError::coded("GRANT_DENIED", false)
-                    .with_details(json!({ "reason": "remote_access_denied" })));
-            }
-        };
         let cert = &target.certificate;
         if now < cert.not_before {
             return Err(CommandError::coded("CERTIFICATE_INVALID", false)
                 .with_details(json!({ "reason": "certificate_not_yet_valid" })));
         }
-        if now > cert.not_after {
+        if now >= cert.not_after {
             return Err(CommandError::coded("CERTIFICATE_INVALID", false)
                 .with_details(json!({ "reason": "certificate_expired" })));
         }
@@ -2108,22 +2177,38 @@ impl AppCore {
             return Err(CommandError::coded("CERTIFICATE_INVALID", false)
                 .with_details(json!({ "reason": "certificate_address_not_in_inventory" })));
         };
+        Ok((target, &instance.device.id, host, snapshot.expires))
+    }
+
+    fn plan_remote(&self, target_id: &str, mode: &str) -> Result<(ConnectPlan, i64, u64), CommandError> {
+        let requested_mode = RemoteMode::parse(mode)?;
+        let rt = lock(&self.runtime);
+        let (target, source, host, expires) = Self::verified_target(&rt, self.now(), target_id)?;
+        let effective_remote = match (&requested_mode, &target.grant.remote) {
+            (RemoteMode::View, RemoteAccess::View) => RemoteAccess::View,
+            (RemoteMode::View, RemoteAccess::Control) => RemoteAccess::View,
+            (RemoteMode::Control, RemoteAccess::Control) => RemoteAccess::Control,
+            _ => {
+                return Err(CommandError::coded("GRANT_DENIED", false)
+                    .with_details(json!({ "reason": "remote_access_denied" })));
+            }
+        };
         let clipboard = effective_remote == RemoteAccess::Control && target.grant.clipboard;
         let plan = ConnectPlan {
             target_id: target.target_id.clone(),
-            source_device_id: instance.device.id.clone(),
+            source_device_id: source.to_string(),
             host,
-            certificate: cert.clone(),
+            certificate: target.certificate.clone(),
             requested_mode,
             effective_remote,
             clipboard,
             files: target.grant.files.clone(),
         };
-        Ok((plan, snapshot.expires))
+        Ok((plan, expires, rt.inventory_epoch))
     }
 
     pub fn remote_prepare(&self, target_id: &str, mode: &str) -> Result<PrepareOutcome, CommandError> {
-        let (plan, expires) = self.plan_remote(target_id, mode)?;
+        let (plan, expires, _) = self.plan_remote(target_id, mode)?;
         Ok(PrepareOutcome {
             target_id: plan.target_id.clone(),
             mode: plan.requested_mode.as_str().to_string(),
@@ -2142,11 +2227,26 @@ impl AppCore {
         })
     }
 
-    pub async fn remote_connect(&self, target_id: &str, mode: &str) -> Result<ConnectOutcome, CommandError> {
-        let (plan, _expires) = self.plan_remote(target_id, mode)?;
+    pub async fn remote_connect(self: &Arc<Self>, target_id: &str, mode: &str) -> Result<ConnectOutcome, CommandError> {
+        let (plan, expires, epoch) = self.plan_remote(target_id, mode)?;
         let signer = self.signers.signer_for(&plan.source_device_id)?;
         let now = self.clock.now_unix();
-        self.remotes.connect(&plan, signer, now).await
+        let outcome = self.remotes.connect(&plan, signer, now).await?;
+        let remaining = expires.min(plan.certificate.not_after).saturating_sub(self.now());
+        // A withdrawal while SSH was connecting may not have seen this session.
+        if remaining <= 0 || lock(&self.runtime).inventory_epoch != epoch {
+            let _ = self.remotes.disconnect(&outcome.session_id).await;
+            return Err(CommandError::coded("GRANT_DENIED", false));
+        }
+        let weak = Arc::downgrade(self);
+        let id = outcome.session_id.clone();
+        tokio::spawn(async move {
+            tokio::time::sleep(std::time::Duration::from_secs(remaining as u64)).await;
+            if let Some(core) = weak.upgrade() {
+                let _ = core.remotes.disconnect(&id).await;
+            }
+        });
+        Ok(outcome)
     }
 
     /// Start the loopback RFB bridge for a connected session. Resolves the VNC credential
@@ -2158,6 +2258,10 @@ impl AppCore {
             .remotes
             .credential_binding(session_id)
             .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+        {
+            let rt = lock(&self.runtime);
+            Self::verified_target(&rt, self.now(), &binding.target_id)?;
+        }
         let credential = self.credentials.credential_for(&CredentialContext {
             target_id: &binding.target_id,
             host_key_fingerprint: &binding.ssh_host_fingerprint,
@@ -2765,14 +2869,14 @@ struct ResolvedRoute {
 }
 
 fn is_allowed_device_action(action: &str) -> bool {
+    // enroll and rotate-token issue a one-time bundle. The desktop has
+    // no trusted delivery dialog yet, so never perform these via the proxy.
     matches!(
         action,
-        "enroll"
-            | "disable"
+        "disable"
             | "enable"
             | "revoke"
             | "reset-enrollment"
-            | "rotate-token"
             | "rotate-credential"
             | "enroll-target"
             | "rotate-host-key"
@@ -2783,8 +2887,58 @@ fn is_allowed_device_action(action: &str) -> bool {
     )
 }
 
+fn traffic_query_allowed(path: &str) -> bool {
+    let Some(query) = path.strip_prefix("/api/v1/traffic?") else {
+        return false;
+    };
+    let mut parts = query.split('&');
+    let Some(range) = parts.next() else { return false };
+    if range == "range=live" {
+        return parts.next().is_none();
+    }
+    if !matches!(range, "range=5m" | "range=24h" | "range=7d" | "range=30d") {
+        return false;
+    }
+    let mut part = parts.next();
+    if matches!(part, Some("source=hy2" | "source=socks")) {
+        part = parts.next();
+    }
+    if let Some(raw) = part {
+        let Some(id) = raw.strip_prefix("device=") else { return false };
+        if id.is_empty() || id.len() > 64 || !id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_' || b == b'-') {
+            return false;
+        }
+    }
+    parts.next().is_none()
+}
+
+#[test]
+fn only_scoped_traffic_queries_and_display_data_cross_ipc() {
+    for path in ["range=live", "range=5m", "range=24h&device=dev_a", "range=30d&source=hy2&device=phone-a"] {
+        let path = format!("/api/v1/traffic?{path}");
+        assert!(resolve_api_route("GET", &path).is_ok());
+        assert!(resolve_api_route("POST", &path).is_err());
+    }
+    for path in ["range=live&device=x", "range=5m&source=hy2&source=socks", "range=7d&device=a/b", "range=5m&device=", "range=5m#x", "range=5m&device=%2F", "range=5m&url=x"] {
+        assert!(resolve_api_route("GET", &format!("/api/v1/traffic?{path}")).is_err());
+    }
+    assert!(!is_allowed_device_action("enroll"));
+    assert!(!is_allowed_device_action("rotate-token"));
+    let mut display = json!({"ok": true, "nested": [{"cookie": null, "membership_key": null, "token": null, "bundle": null, "locator": null}]});
+    strip_sensitive_fields(&mut display);
+    assert_eq!(display, json!({"ok": true, "nested": [{}]}));
+}
+
 fn resolve_api_route(method: &str, path: &str) -> Result<ResolvedRoute, CommandError> {
     let method_upper = method.to_ascii_uppercase();
+    if method_upper == "GET" && path.len() <= 160 && traffic_query_allowed(path) {
+        return Ok(ResolvedRoute {
+            method: Method::GET,
+            path: path.to_string(),
+            is_device_action: false,
+            max_body: MAX_API_BODY_BYTES,
+        });
+    }
     let method_enum = match method_upper.as_str() {
         "GET" => Method::GET,
         "POST" => Method::POST,

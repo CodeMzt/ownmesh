@@ -28,7 +28,7 @@ pub fn b64url_decode(s: &str) -> Result<Vec<u8>, TrustError> {
         })
 }
 
-/// Decode unpadded base64url that must be exactly 32 bytes (Ed25519 key / P-256 key).
+/// Decode unpadded base64url that must be exactly 32 bytes (e.g. an Ed25519 key).
 pub fn b64url_decode_32(s: &str, field: &str) -> Result<[u8; 32], TrustError> {
     let bytes = b64url_decode(s).map_err(|_| TrustError::InvalidEncoding {
         field: field.to_string(),

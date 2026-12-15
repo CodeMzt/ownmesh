@@ -2270,9 +2270,8 @@ export default class RFB extends EventTargetMixin {
         this._ownmeshNextFburAllowed = 0;
         clearTimeout(this._ownmeshPacingTimer);
         this._ownmeshPacingTimer = null;
-        this._sendFramebufferUpdateRequest(false);
-
         this._updateConnectionState('connected');
+        this._sendFramebufferUpdateRequest(false);
         return true;
     }
 

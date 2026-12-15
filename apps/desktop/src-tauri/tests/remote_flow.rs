@@ -4,6 +4,8 @@
 //! credentials, host-key pinning, cadence, session cleanup and policy-change closure.
 
 mod common;
+#[path = "common/go_loopback.rs"]
+mod go_loopback;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -405,6 +407,42 @@ async fn remote_view_session_never_allows_input_and_disconnect_cleans_up() {
     assert!(out.bridge_closed);
     assert!(core.session_state().remote_sessions.is_empty());
     assert_eq!(core.remote_disconnect(&session_id).await.unwrap_err().code, "SESSION_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn logout_during_ssh_authentication_does_not_publish_a_session() {
+    let (harness, fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    core.inventory_verify(&fx.base_spec.envelope()).await.unwrap();
+    let connecting = core.remote_connect(TARGET_ID, "view");
+    tokio::pin!(connecting);
+    // Poll once so that the initial authorization has passed but SSH is pending.
+    tokio::select! {
+        biased;
+        _ = &mut connecting => panic!("SSH completed before it could be cancelled"),
+        _ = std::future::ready(()) => {}
+    }
+    core.auth_logout().await.unwrap();
+    assert!(connecting.await.is_err());
+    assert!(core.session_state().remote_sessions.is_empty());
+    assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_REQUIRED");
+    assert!(core.inventory_verify_for_session(&fx.base_spec.envelope()).await.is_err());
+}
+
+#[tokio::test]
+async fn native_expiry_closes_an_open_bridge_even_without_a_renderer_timer() {
+    let (harness, mut fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    fx.base_spec.expires = now_s() + 2;
+    core.inventory_verify(&fx.base_spec.envelope()).await.unwrap();
+    let session = core.remote_connect(TARGET_ID, "view").await.unwrap();
+    let bridge = core.remote_start_rfb(&session.session_id).await.unwrap();
+    let ws = ws_connect(&bridge.ws_url, Some(TAURI_ORIGIN)).await.unwrap();
+    let mut reader = ws_rfb_handshake(ws).await;
+    harness.clock.advance(2);
+    assert!(core.remote_prepare(TARGET_ID, "view").is_err());
+    assert!(reader.expect_closed().await);
+    assert!(core.session_state().remote_sessions.is_empty());
 }
 
 #[tokio::test]

@@ -385,7 +385,9 @@ pub fn authorize_grant(
         .grant_for(source_id)
         .ok_or_else(|| SshError::GrantDenied(format!("no grant for source {source_id}")))?;
     let local_key = signer.public_key_b64url();
-    if grant.public_key != local_key {
+    // The desktop signer is P-256. Never interpret a legacy 32-byte
+    // Ed25519 grant as a fingerprint or truncated P-256 point.
+    if local_key.len() != 87 || grant.public_key != local_key {
         return Err(SshError::GrantKeyMismatch);
     }
     Ok(AuthorizedGrant {

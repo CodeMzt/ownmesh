@@ -4,10 +4,10 @@
   "version": "1.0.0",
   "identifier": "app.ownmesh.desktop",
   "build": {
-    "frontendDist": "../../web/dist",
+    "frontendDist": "../dist",
     "devUrl": "http://localhost:5173",
-    "beforeDevCommand": "",
-    "beforeBuildCommand": ""
+    "beforeDevCommand": "npm run dev",
+    "beforeBuildCommand": "npm run build"
   },
   "app": {
     "withGlobalTauri": false,

@@ -108,7 +108,7 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
 
 ## Tests: what is and is not covered here
 
-`tests/novnc-rfb.test.mjs` (17 tests, real Node execution) covers:
+`tests/novnc-rfb.test.mjs` (18 tests, real Node execution) covers:
 
 * archive SHA-256, deterministic `git apply`, patched-tree and dist-tree hashes (spawns
   `build.mjs --check`), `SHA256SUMS` consistency, MPL notice/files;
@@ -121,6 +121,8 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
 * clipboard gating of `clipboardPasteFrom` (no bytes when denied, real `ClientCutText` when
   granted), and `EndOfContinuousUpdates` (type 150) producing no client bytes and leaving
   Continuous Updates disabled;
+* first-frame regression. The state must be connected before the initial
+  non-incremental request passes the request-pacing guard,
 * request pacing with a fake clock: real `_sendFramebufferUpdateRequest()` /
   `_scheduleIncrementalUpdateRequest()` produce delays of 1000/60, 1000/30, 1000/15 ms and
   send exactly one incremental request per timer fire;
@@ -129,14 +131,16 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
   the patched Display: canonical wire bytes for red/blue pixels arrive as correct RGBA;
 * bridge token redaction helper and the patched log statement.
 
-Not run in this environment (honest gaps, tracked for M3):
+The desktop package also includes `npm run check:webview`. The production
+bundle loads this patched client in headless Chromium under the release CSP.
+A loopback RFB fixture checks the first rendered pixel, blocked keyboard and
+pointer input, and frame erasure on withdrawal. Native IPC is simulated.
 
-* a real browser / Tauri WebView (WebView2 / WebKitGTK) with the production CSP, real
-  keyboard/pointer/canvas rendering, or the full packaged app;
-* E2E against real TightVNC/TigerVNC servers through the Rust loopback bridge and the real
-  host-agent RFB guard (the Rust core parts — VncAuth, bridge, loopback WebSocket relay to
-  a fake RFB backend — are tested in `crates/rfb`, but the real host-agent + real VNC
-  servers are integration work for the lead/M3);
+Remaining coverage includes
+
+* a packaged Tauri WebView on Windows and Linux,
+* real TightVNC and TigerVNC through the full packaged client. The separate
+  opt-in Linux headless TigerVNC test ends at the Rust WebSocket bridge.
 * upstream noVNC's own Karma browser test-suite (not executed here).
 
 ## Licensing / notices
