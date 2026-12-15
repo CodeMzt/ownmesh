@@ -112,7 +112,7 @@ function copyWith(state: OnboardingState, patch: Partial<OnboardingState>): Onbo
   };
 }
 
-function withProfiles(state: OnboardingState, joinFetched: boolean, finalFetched: boolean, switched: boolean, vpnRestarts: number): OnboardingProfiles {
+function withProfiles(_state: OnboardingState, joinFetched: boolean, finalFetched: boolean, switched: boolean, vpnRestarts: number): OnboardingProfiles {
   return {
     joinFetched: joinFetched,
     finalFetched: finalFetched,

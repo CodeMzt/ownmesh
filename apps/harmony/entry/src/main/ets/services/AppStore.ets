@@ -28,8 +28,11 @@ import {
   OnboardingState, OnboardingEvent, emptyOnboarding, reduceOnboarding, isOnboardingFinished, OnboardingStage,
 } from '../core/onboardingMachine';
 import {
-  ProblemDetails, parseProblem, dispatchProblem, problemMessageKey, isFreshRequired, isSessionInvalid, ProblemEndpoint,
+  ProblemDetails, parseProblem, dispatchProblem, problemMessageKey, isSessionInvalid, ProblemEndpoint,
 } from '../core/problem';
+import {
+  StepUpScheduler, FreshAttemptResult, FreshRequestCallbacks, StepUpTransportResult, StepUpSubmitCallbacks,
+} from '../core/stepUpScheduler';
 import {
   Grant, denyGrant, normalizeGrant, withRemote, withFiles, withClipboard, canViewRemote, canControlRemote,
   canReadFiles, canWriteFiles, inputGate, validateClipboardText, InputPermissions,
@@ -187,7 +190,7 @@ export class AppStore {
   private queue: TransferQueue = new TransferQueue();
   private cadence: CadenceController = new CadenceController('balanced');
   private polling: PollingCoordinator = new PollingCoordinator();
-  private resumeAction: (() => Promise<void>) | null = null;
+  private stepUpScheduler: StepUpScheduler = new StepUpScheduler();
   private onboardingTimer: number = -1;
   private filesTimer: number = -1;
   private tickTimer: number = -1;
@@ -351,7 +354,7 @@ export class AppStore {
     this.sessionMemory.clear();
     this.resetDeviceWriteState();
     this.stepUp = null;
-    this.resumeAction = null;
+    this.stepUpScheduler.invalidate();
     this.confirm = null;
     this.sheet = SHEET_NONE;
     this.onboardingActive = false;
@@ -390,7 +393,7 @@ export class AppStore {
     this.sessionMemory.clear();
     this.resetDeviceWriteState();
     this.stepUp = null;
-    this.resumeAction = null;
+    this.stepUpScheduler.invalidate();
     this.confirm = null;
     this.sheet = SHEET_NONE;
     this.onboardingActive = false;
@@ -415,7 +418,7 @@ export class AppStore {
   private resetProtectedUi(): void {
     this.resetDeviceWriteState();
     this.stepUp = null;
-    this.resumeAction = null;
+    this.stepUpScheduler.invalidate();
     this.actionBusy = false;
     this.signedIn = false;
     this.session = emptySession();
@@ -530,7 +533,7 @@ export class AppStore {
   private sessionExpired(): void {
     this.sessionMemory.clear();
     this.stepUp = null;
-    this.resumeAction = null;
+    this.stepUpScheduler.invalidate();
     this.confirm = null;
     this.sheet = SHEET_NONE;
     this.onboardingActive = false;
@@ -622,18 +625,18 @@ export class AppStore {
   private requireStepUp(labelKey: string, retry: () => Promise<void>): void {
     const epoch = this.writeEpoch;
     const uiEpoch = this.actionUiEpoch;
-    this.resumeAction = async (): Promise<void> => {
+    this.stepUpScheduler.stage(labelKey, async (): Promise<void> => {
       if (epoch !== this.writeEpoch || uiEpoch !== this.actionUiEpoch) {
         return;
       }
       await retry();
-    };
+    });
     this.stepUp = new StepUpState(labelKey);
   }
 
   cancelStepUp(): void {
     this.stepUp = null;
-    this.resumeAction = null;
+    this.stepUpScheduler.cancel();
   }
 
   async submitStepUp(): Promise<void> {
@@ -652,51 +655,48 @@ export class AppStore {
     st.busy = true;
     st.errorKey = '';
     const epoch = this.writeEpoch;
-    const result = await this.api.stepUp(st.password, st.code);
-    st.password = '';
-    if (epoch !== this.writeEpoch) {
-      return;
-    }
-    if (result.ok && result.value !== null) {
-      const base = this.session;
-      this.session = {
-        authenticated: base.authenticated,
-        csrf: base.csrf,
-        deviceName: base.deviceName,
-        deviceId: base.deviceId,
-        fresh: true,
-        freshUntilMs: result.value.freshUntilMs > 0 ? result.value.freshUntilMs : Date.now() + 300000,
-        sessionId: base.sessionId,
-        expiresAtMs: base.expiresAtMs,
-        totpRequired: base.totpRequired,
-        https: base.https,
+    const password = st.password;
+    const code = st.code;
+    const stepUpCall = async (p: string, c: string): Promise<StepUpTransportResult> => {
+      const result = await this.api.stepUp(p, c);
+      return {
+        ok: result.ok && result.value !== null,
+        freshUntilMs: result.value !== null ? result.value.freshUntilMs : 0,
+        problem: result.problem,
       };
-      if (this.previewMode) {
-        this.previewApi.refreshFreshWindow();
-      }
-      const resume = this.resumeAction;
-      this.resumeAction = null;
-      this.stepUp = null;
-      if (resume !== null) {
-        await resume();
-      }
-      return;
-    }
-    st.busy = false;
-    const problem = result.problem;
-    if (problem === null) {
-      st.errorKey = 'errors.generic';
-      return;
-    }
-    const dispatch = dispatchProblem(problem, 'step_up');
-    if (dispatch === 'session_expired') {
-      this.stepUp = null;
-      this.resumeAction = null;
-      this.sessionExpired();
-      return;
-    }
-    // 403 step_up_failed and 429 rate_limited stay inline; drafts and session are preserved.
-    st.errorKey = problemMessageKey(problem.code);
+    };
+    const callbacks: StepUpSubmitCallbacks = {
+      onFresh: (freshUntilMs: number): void => {
+        const base = this.session;
+        this.session = {
+          authenticated: base.authenticated,
+          csrf: base.csrf,
+          deviceName: base.deviceName,
+          deviceId: base.deviceId,
+          fresh: true,
+          freshUntilMs: freshUntilMs > 0 ? freshUntilMs : Date.now() + 300000,
+          sessionId: base.sessionId,
+          expiresAtMs: base.expiresAtMs,
+          totpRequired: base.totpRequired,
+          https: base.https,
+        };
+        if (this.previewMode) {
+          this.previewApi.refreshFreshWindow();
+        }
+        this.stepUp = null;
+      },
+      onInlineProblem: (_problem: ProblemDetails | null, messageKey: string): void => {
+        st.busy = false;
+        st.errorKey = messageKey;
+      },
+      onSessionExpired: (): void => {
+        this.stepUp = null;
+        this.sessionExpired();
+      },
+    };
+    await this.stepUpScheduler.submitStepUp(password, code, stepUpCall, callbacks,
+      (): boolean => epoch === this.writeEpoch);
+    st.password = '';
   }
 
   // ---------- generic confirm sheet ----------
@@ -1520,47 +1520,52 @@ export class AppStore {
       return;
     }
     const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
     const scope = this.deviceWriteScope();
     const target = '';
     const writeId = 'create';
     const body = createDeviceWriteBody(this.createName, this.createKind, this.createPlatform);
     const key = this.writeIntents.keyFor(scope, target, writeId, body, () => newIdempotencyKey());
     const input: CreateDeviceRequest = { name: this.createName, kind: this.createKind, platform: this.createPlatform };
-    const result = await this.api.createDevice(input, key);
-    if (epoch !== this.writeEpoch) {
-      return;
-    }
-    if (result.ok) {
-      this.writeIntents.resolve(scope, target, writeId, body, key);
-      this.sheet = SHEET_NONE;
-      this.createError = '';
-      await this.refreshDevices();
-      this.toast('devices.actionDone', false);
-      return;
-    }
-    const problem = result.problem;
-    if (problem === null) {
-      this.createError = 'errors.generic';
-      return;
-    }
-    if (!shouldRetainWriteIntent(problem.status, problem.code)) {
-      this.writeIntents.resolve(scope, target, writeId, body, key);
-      if (problem.code === 'idempotency_conflict' || problem.status === 404) {
-        await this.refreshDevices();
-        if (epoch !== this.writeEpoch) {
-          return;
+    const attempt = async (_allow: boolean): Promise<FreshAttemptResult<DeviceActionOutcome> | null> => {
+      const result = await this.api.createDevice(input, key);
+      if (epoch !== this.writeEpoch) {
+        return null;
+      }
+      if (!result.ok) {
+        const problem = result.problem;
+        if (problem !== null && !shouldRetainWriteIntent(problem.status, problem.code)) {
+          this.writeIntents.resolve(scope, target, writeId, body, key);
+          if (problem.code === 'idempotency_conflict' || problem.status === 404) {
+            await this.refreshDevices();
+            if (epoch !== this.writeEpoch) {
+              return null;
+            }
+          }
         }
       }
-    }
-    if (isFreshRequired(problem) && allowStepUp) {
-      this.requireStepUp('devices.addTitle', () => this.createDeviceInternal(false));
-      return;
-    }
-    if (isSessionInvalid(problem)) {
-      this.sessionExpired();
-      return;
-    }
-    this.createError = problemMessageKey(problem.code);
+      return { ok: result.ok, value: result.value, problem: result.problem };
+    };
+    const callbacks: FreshRequestCallbacks<DeviceActionOutcome> = {
+      onSuccess: async (_outcome: DeviceActionOutcome): Promise<void> => {
+        this.writeIntents.resolve(scope, target, writeId, body, key);
+        this.sheet = SHEET_NONE;
+        this.createError = '';
+        await this.refreshDevices();
+        this.toast('devices.actionDone', false);
+      },
+      onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+        this.createError = problem === null ? 'errors.generic' : problemMessageKey(problem.code);
+      },
+      onSessionExpired: (): void => {
+        this.sessionExpired();
+      },
+      onStepUpRequired: (labelKey: string): void => {
+        this.stepUp = new StepUpState(labelKey);
+      },
+    };
+    await this.stepUpScheduler.runFresh<DeviceActionOutcome>('devices.addTitle', allowStepUp, attempt, callbacks,
+      (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
   }
 
   triggerDeviceAction(action: DeviceAction): void {
@@ -1598,96 +1603,111 @@ export class AppStore {
     if (device === null) {
       return;
     }
-    const attempt = this.actionGate.begin();
-    if (attempt === 0) {
+    if (this.actionGate.isActive()) {
       return;
     }
     const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
     const scope = this.deviceWriteScope();
     const target = device.id;
     const writeId = 'action/' + action;
     const body = deviceActionWriteBody(action, fields.displayTitle, fields.confirmation,
       fields.egressPref, fields.transport, fields.sshHostFingerprint);
     const key = this.writeIntents.keyFor(scope, target, writeId, body, () => newIdempotencyKey());
-    this.actionBusy = true;
-    this.actionError = '';
-    this.actionNotice = '';
-    const result = await this.api.deviceAction(target, action, fields, key);
-    const currentAttempt = this.actionGate.finish(attempt);
-    this.actionBusy = this.actionGate.isActive();
-    if (!currentAttempt || epoch !== this.writeEpoch) {
-      if (!result.ok || result.value === null) {
-        const staleProblem = result.problem;
-        if (staleProblem !== null && !shouldRetainWriteIntent(staleProblem.status, staleProblem.code)) {
-          this.writeIntents.resolve(scope, target, writeId, body, key);
-        }
+    const attempt = async (_allow: boolean): Promise<FreshAttemptResult<DeviceActionOutcome> | null> => {
+      if (this.deviceDetail() === null) {
+        return null;
       }
-      return;
-    }
-    if (!result.ok || result.value === null) {
-      const problem = result.problem;
-      if (problem === null) {
-        this.actionError = 'errors.generic';
-        return;
+      const gateAttempt = this.actionGate.begin();
+      if (gateAttempt === 0) {
+        return null;
       }
-      if (!shouldRetainWriteIntent(problem.status, problem.code)) {
-        this.writeIntents.resolve(scope, target, writeId, body, key);
-        if (problem.code === 'idempotency_conflict' || problem.status === 404) {
-          await this.refreshDevices();
-          if (epoch !== this.writeEpoch) {
-            return;
+      this.actionBusy = true;
+      this.actionError = '';
+      this.actionNotice = '';
+      const result = await this.api.deviceAction(target, action, fields, key);
+      const currentAttempt = this.actionGate.finish(gateAttempt);
+      this.actionBusy = this.actionGate.isActive();
+      if (!currentAttempt || epoch !== this.writeEpoch) {
+        if (!result.ok || result.value === null) {
+          const staleProblem = result.problem;
+          if (staleProblem !== null && !shouldRetainWriteIntent(staleProblem.status, staleProblem.code)) {
+            this.writeIntents.resolve(scope, target, writeId, body, key);
           }
         }
+        return null;
       }
-      if (isFreshRequired(problem) && allowStepUp) {
-        this.requireStepUp(actionLabelKey(action), () => this.performDeviceAction(action, fields, false));
-        return;
+      if (!result.ok || result.value === null) {
+        const problem = result.problem;
+        if (problem !== null && !shouldRetainWriteIntent(problem.status, problem.code)) {
+          this.writeIntents.resolve(scope, target, writeId, body, key);
+          if (problem.code === 'idempotency_conflict' || problem.status === 404) {
+            await this.refreshDevices();
+            if (epoch !== this.writeEpoch) {
+              return null;
+            }
+          }
+        }
+        return { ok: false, value: null, problem: problem };
       }
-      if (isSessionInvalid(problem)) {
+      return { ok: true, value: result.value, problem: result.problem };
+    };
+    const callbacks: FreshRequestCallbacks<DeviceActionOutcome> = {
+      onSuccess: async (outcome: DeviceActionOutcome): Promise<void> => {
+        this.writeIntents.resolve(scope, target, writeId, body, key);
+        if (action === 'reset-enrollment') {
+          this.resetRecoveryDeviceId = '';
+        }
+        if (outcome.device !== null) {
+          this.replaceDevice(outcome.device);
+        }
+        const noticeKey = replayOmissionNoticeKey(action, outcome.replaySecretOmitted, outcome.bundle !== null);
+        const omitted = noticeKey.length > 0;
+        if (omitted) {
+          // A replayed one-time credential is never shown or re-issued automatically.
+          this.activeBundle = null;
+          this.actionNotice = noticeKey;
+        } else if (outcome.bundle !== null) {
+          // One-time bundle stays in memory only and is cleared when its sheet closes.
+          this.activeBundle = outcome.bundle;
+          this.sheet = SHEET_BUNDLE;
+        } else if (action === 'revoke') {
+          this.closeSheet();
+        }
+        if (!omitted) {
+          if (action === 'reset-enrollment') {
+            this.toast('devices.resetToPendingDone', false);
+          } else {
+            this.toast('devices.actionDone', false);
+          }
+        }
+        this.renameDraft = outcome.device !== null ? deviceDisplayName(outcome.device) : this.renameDraft;
+        this.revokeDraft = '';
+        await this.refreshDevices();
+      },
+      onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+        if (problem === null) {
+          this.actionError = 'errors.generic';
+          return;
+        }
+        const dispatch = dispatchProblem(problem, 'ordinary');
+        if (dispatch === 'reset_enrollment') {
+          // 409 device_state_invalid recovery=reset-enrollment: offer Reset enrollment.
+          this.resetRecoveryDeviceId = target;
+          this.actionError = 'devices.enableResetNote';
+          return;
+        }
+        this.actionError = problemMessageKey(problem.code);
+      },
+      onSessionExpired: (): void => {
         this.sessionExpired();
-        return;
-      }
-      const dispatch = dispatchProblem(problem, 'ordinary');
-      if (dispatch === 'reset_enrollment') {
-        // 409 device_state_invalid recovery=reset-enrollment: offer Reset enrollment.
-        this.resetRecoveryDeviceId = device.id;
-        this.actionError = 'devices.enableResetNote';
-        return;
-      }
-      this.actionError = problemMessageKey(problem.code);
-      return;
-    }
-    const outcome: DeviceActionOutcome = result.value;
-    this.writeIntents.resolve(scope, target, writeId, body, key);
-    if (action === 'reset-enrollment') {
-      this.resetRecoveryDeviceId = '';
-    }
-    if (outcome.device !== null) {
-      this.replaceDevice(outcome.device);
-    }
-    const noticeKey = replayOmissionNoticeKey(action, outcome.replaySecretOmitted, outcome.bundle !== null);
-    const omitted = noticeKey.length > 0;
-    if (omitted) {
-      // A replayed one-time credential is never shown or re-issued automatically.
-      this.activeBundle = null;
-      this.actionNotice = noticeKey;
-    } else if (outcome.bundle !== null) {
-      // One-time bundle stays in memory only and is cleared when its sheet closes.
-      this.activeBundle = outcome.bundle;
-      this.sheet = SHEET_BUNDLE;
-    } else if (action === 'revoke') {
-      this.closeSheet();
-    }
-    if (!omitted) {
-      if (action === 'reset-enrollment') {
-        this.toast('devices.resetToPendingDone', false);
-      } else {
-        this.toast('devices.actionDone', false);
-      }
-    }
-    this.renameDraft = outcome.device !== null ? deviceDisplayName(outcome.device) : this.renameDraft;
-    this.revokeDraft = '';
-    await this.refreshDevices();
+      },
+      onStepUpRequired: (labelKey: string): void => {
+        this.stepUp = new StepUpState(labelKey);
+      },
+    };
+    await this.stepUpScheduler.runFresh<DeviceActionOutcome>(actionLabelKey(action), allowStepUp, attempt, callbacks,
+      (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
   }
 
   private replaceDevice(updated: DeviceRecord): void {
@@ -1852,29 +1872,40 @@ export class AppStore {
     if (source === null || this.accessTargetId.length === 0) {
       return;
     }
-    const result = await this.api.saveAccessRule(source.id, this.accessTargetId, this.accessDraftGrant());
-    if (result.ok && result.value !== null) {
-      this.access = result.value;
-      this.accessDirty = false;
-      this.accessError = '';
-      this.toast('permissions.saved', false);
-      await this.refreshDevices();
-      return;
-    }
-    const problem = result.problem;
-    if (problem === null) {
-      this.accessError = 'errors.generic';
-      return;
-    }
-    if (isFreshRequired(problem) && allowStepUp) {
-      this.requireStepUp('permissions.save', () => this.accessSaveInternal(false));
-      return;
-    }
-    if (isSessionInvalid(problem)) {
-      this.sessionExpired();
-      return;
-    }
-    this.accessError = problemMessageKey(problem.code);
+    const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
+    const attempt = async (_allow: boolean): Promise<FreshAttemptResult<AccessMatrixRecord> | null> => {
+      const currentSource = this.accessSourceDevice();
+      if (currentSource === null || this.accessTargetId.length === 0) {
+        return null;
+      }
+      const result = await this.api.saveAccessRule(currentSource.id, this.accessTargetId, this.accessDraftGrant());
+      return {
+        ok: result.ok && result.value !== null,
+        value: result.value,
+        problem: result.problem,
+      };
+    };
+    const callbacks: FreshRequestCallbacks<AccessMatrixRecord> = {
+      onSuccess: async (value: AccessMatrixRecord): Promise<void> => {
+        this.access = value;
+        this.accessDirty = false;
+        this.accessError = '';
+        this.toast('permissions.saved', false);
+        await this.refreshDevices();
+      },
+      onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+        this.accessError = problem === null ? 'errors.generic' : problemMessageKey(problem.code);
+      },
+      onSessionExpired: (): void => {
+        this.sessionExpired();
+      },
+      onStepUpRequired: (labelKey: string): void => {
+        this.stepUp = new StepUpState(labelKey);
+      },
+    };
+    await this.stepUpScheduler.runFresh<AccessMatrixRecord>('permissions.save', allowStepUp, attempt, callbacks,
+      (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
   }
 
   revokeTrustedKeyRequest(keyId: string, skipConfirm: boolean): void {
@@ -1890,26 +1921,33 @@ export class AppStore {
   }
 
   private async revokeTrustedKeyInternal(keyId: string, allowStepUp: boolean): Promise<void> {
-    const result = await this.api.revokeTrustedDevice(keyId);
-    if (result.ok) {
-      await this.refreshSecurity();
-      this.toast('devices.actionDone', false);
-      return;
-    }
-    const problem = result.problem;
-    if (problem === null) {
-      this.toast('errors.generic', true);
-      return;
-    }
-    if (isFreshRequired(problem) && allowStepUp) {
-      this.requireStepUp('security.revoke', () => this.revokeTrustedKeyInternal(keyId, false));
-      return;
-    }
-    if (isSessionInvalid(problem)) {
-      this.sessionExpired();
-      return;
-    }
-    this.toast(problemMessageKey(problem.code), true);
+    const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
+    const attempt = async (_allow: boolean): Promise<FreshAttemptResult<boolean> | null> => {
+      const result = await this.api.revokeTrustedDevice(keyId);
+      return {
+        ok: result.ok,
+        value: result.ok ? true : null,
+        problem: result.problem,
+      };
+    };
+    const callbacks: FreshRequestCallbacks<boolean> = {
+      onSuccess: async (_value: boolean): Promise<void> => {
+        await this.refreshSecurity();
+        this.toast('devices.actionDone', false);
+      },
+      onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+        this.toast(problem === null ? 'errors.generic' : problemMessageKey(problem.code), true);
+      },
+      onSessionExpired: (): void => {
+        this.sessionExpired();
+      },
+      onStepUpRequired: (labelKey: string): void => {
+        this.stepUp = new StepUpState(labelKey);
+      },
+    };
+    await this.stepUpScheduler.runFresh<boolean>('security.revoke', allowStepUp, attempt, callbacks,
+      (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
   }
 
   revokeSessionRequest(sessionId: string): void {

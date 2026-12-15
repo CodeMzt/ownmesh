@@ -31,7 +31,7 @@ import {
 import {
   CadenceController, RFB_ALLOWED_ENCODINGS, RFB_SET_PIXEL_FORMAT, isCanonicalSetPixelFormat, isEncodingAllowed,
   filterAllowedEncodings, tightCompressionControlAllowed, tightSubencodingAllowed, remoteErrorSpec, normalizeRemoteError,
-  CADENCE_RATES,
+  CADENCE_RATES, canSendPointer, canSendClipboard,
 } from '../entry/src/main/ets/core/remote.ts';
 import {
   TransferQueue, validateDisplayFileName, isHostInternalName, percentOf, MAX_QUEUE_DEPTH, RATE_LIMIT_OPTIONS_KIB,
@@ -488,6 +488,20 @@ test('grants: clipboard requires control, input gating is fail-closed, clipboard
   assert.equal(clipboardTransferAllowed(g, 'send', true), true);
   assert.equal(clipboardTransferAllowed(g, 'send', false), false);
   assert.equal(clipboardTransferAllowed(withClipboard(g, false), 'receive', true), false);
+  // Explicit grant argument and ctx.grant must both allow input/clipboard; a
+  // mismatched pair must never let a view-only grant escalate.
+  const viewGrant = normalizeGrant('view', 'read', true);
+  const noClipGrant = normalizeGrant('control', 'write', false);
+  assert.equal(canSendPointer(g, open), true);
+  assert.equal(canSendClipboard(g, open), true);
+  assert.equal(canSendPointer(viewGrant, open), false, 'passed view grant must block pointer');
+  assert.equal(canSendClipboard(viewGrant, open), false, 'passed view grant must block clipboard');
+  assert.equal(canSendPointer(g, { ...open, grant: viewGrant }), false, 'ctx.grant view must block pointer');
+  assert.equal(canSendClipboard(g, { ...open, grant: viewGrant }), false, 'ctx.grant view must block clipboard');
+  assert.equal(canSendClipboard(noClipGrant, open), false);
+  assert.equal(canSendClipboard(g, { ...open, grant: noClipGrant }), false);
+  assert.equal(canSendPointer(g, { ...open, foreground: false }), false);
+  assert.equal(canSendClipboard(g, { ...open, unlocked: false }), false);
 
   assert.equal(validateClipboardText('hello').ok, true);
   assert.equal(validateClipboardText('').reason, 'empty');

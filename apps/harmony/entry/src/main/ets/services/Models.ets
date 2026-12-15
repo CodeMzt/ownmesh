@@ -207,6 +207,11 @@ export function parseSession(json: JsonObject | null): SessionView {
   }
   const session = jsonObj(json, 'session');
   const device = jsonObj(json, 'device');
+  // GET /api/v1/session returns session:{id, expires_at}; POST /api/v1/session
+  // returns the legacy top-level expires_at. Prefer the nested contract field
+  // and keep top-level fallback for existing login/session callers.
+  const sessionExpiresAtMs = parseTimeMs(jsonStr(session, 'expires_at', ''));
+  const topExpiresAtMs = parseTimeMs(jsonStr(json, 'expires_at', ''));
   return {
     authenticated: jsonBool(json, 'authenticated', false),
     csrf: jsonStr(json, 'csrf', ''),
@@ -215,7 +220,7 @@ export function parseSession(json: JsonObject | null): SessionView {
     fresh: jsonBool(json, 'fresh', false),
     freshUntilMs: parseTimeMs(jsonStr(json, 'fresh_until', '')),
     sessionId: jsonStr(session, 'id', ''),
-    expiresAtMs: parseTimeMs(jsonStr(json, 'expires_at', '')),
+    expiresAtMs: sessionExpiresAtMs > 0 ? sessionExpiresAtMs : topExpiresAtMs,
     totpRequired: jsonBool(json, 'totp_required', false),
     https: jsonBool(json, 'https', true),
   };

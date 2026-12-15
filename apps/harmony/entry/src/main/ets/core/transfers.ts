@@ -240,15 +240,6 @@ export class TransferQueue {
     }
   }
 
-  private freeSlot(id: string): void {
-    const item = this.find(id);
-    if (item !== null && (item.state === 'transferring' || item.state === 'verifying')) {
-      this.schedule();
-    } else {
-      this.schedule();
-    }
-  }
-
   // Host-assigned opaque transfer id from ownmesh-transfer begin/resume.
   attachTransferId(id: string, transferId: string): boolean {
     const item = this.find(id);

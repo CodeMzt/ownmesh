@@ -4,7 +4,7 @@
 // gating, and stable error mapping (docs/design/09 §3.5, 07 §3.6, ADR-0008).
 
 import type { Grant, InputContext, InputPermissions } from './grants';
-import { inputGate } from './grants';
+import { canControlRemote, effectiveClipboard, inputGate } from './grants';
 
 export type CadenceTier = 'auto' | 'smooth' | 'balanced' | 'low';
 export type ResolvedTier = 'smooth' | 'balanced' | 'low';
@@ -274,9 +274,9 @@ export function remoteInputGate(ctx: InputContext): InputPermissions {
 
 // View-only sessions must not send buttons, keys, or clipboard even if a buggy caller asks.
 export function canSendPointer(grant: Grant, ctx: InputContext): boolean {
-  return inputGate(ctx).pointer;
+  return canControlRemote(grant) && inputGate(ctx).pointer;
 }
 
 export function canSendClipboard(grant: Grant, ctx: InputContext): boolean {
-  return inputGate(ctx).clipboardSend;
+  return effectiveClipboard(grant) && inputGate(ctx).clipboardSend;
 }

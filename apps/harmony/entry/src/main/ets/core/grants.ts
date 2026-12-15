@@ -143,7 +143,7 @@ export function validateClipboardText(text: string): ClipboardCheck {
 }
 
 // Copy is allowed only with remote=control and clipboard=true, as an explicit action.
-export function clipboardTransferAllowed(grant: Grant, direction: 'send' | 'receive', explicitAction: boolean): boolean {
+export function clipboardTransferAllowed(grant: Grant, _direction: 'send' | 'receive', explicitAction: boolean): boolean {
   return explicitAction && canControlRemote(grant) && effectiveClipboard(grant);
 }
 
