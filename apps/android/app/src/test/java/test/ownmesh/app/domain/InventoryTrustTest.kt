@@ -1,13 +1,18 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.domain
 
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.put
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
 import java.security.KeyPairGenerator
@@ -105,7 +110,9 @@ class InventoryTrustTest {
         issuedAt: String = "2026-01-01T00:00:00Z",
         expires: String = "2026-01-01T00:20:00Z",
         subjectId: String = subject,
-        revoked: List<String> = emptyList(),
+        revoked: List<JsonObject> = emptyList(),
+        revokedRaw: JsonElement? = null,
+        includeRevokedTargets: Boolean = true,
         hostKeys: List<JsonObject> = listOf(envelopeKeyJson(hostKey, "host-policy")),
         ticketKeys: List<JsonObject> = listOf(envelopeKeyJson(ticketKey, "password-ticket")),
         signerKids: List<String>? = null,
@@ -118,7 +125,9 @@ class InventoryTrustTest {
             put("expires", expires)
             put("subject_device_id", subjectId)
             put("targets", buildJsonArray { targets.forEach { add(it) } })
-            put("revoked_targets", buildJsonArray { revoked.forEach { add(it) } })
+            if (includeRevokedTargets) {
+                put("revoked_targets", revokedRaw ?: buildJsonArray { revoked.forEach { add(it) } })
+            }
             put("authority_keys", buildJsonArray { keys.forEach { add(it) } })
             put("host_policy_keys", buildJsonArray { hostKeys.forEach { add(it) } })
             put("password_ticket_keys", buildJsonArray { ticketKeys.forEach { add(it) } })
@@ -137,6 +146,14 @@ class InventoryTrustTest {
             put("payload", payload)
             put("signatures", signatures)
         }.toString()
+    }
+
+    private fun revokedTargetJson(
+        targetId: String = "dev_target",
+        revokedAt: String = "2025-12-31T23:59:00Z",
+    ): JsonObject = buildJsonObject {
+        put("target_id", targetId)
+        put("revoked_at", revokedAt)
     }
 
     private fun trustedKey(key: TestKey, status: KeyStatus, addedRevision: Long = 1) = TrustedAuthorityKey(
@@ -391,7 +408,7 @@ class InventoryTrustTest {
         ))
         // Revoking the target removes it and signals a relevant change (sessions must close).
         val revoked = verified(InventoryTrust.evaluate(
-            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = emptyList(), revoked = listOf("dev_target"), sequence = 3, revision = 3),
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = emptyList(), revoked = listOf(revokedTargetJson("dev_target")), sequence = 3, revision = 3),
             s2, subject, now,
         ))
         assertTrue(revoked.relevantChange)
@@ -399,13 +416,184 @@ class InventoryTrustTest {
         assertTrue("dev_target" in revoked.newState.revokedTargetIds)
         // A revoked target can never be re-listed in a later document.
         assertRejected("inventory_target_revoked", InventoryTrust.evaluate(
-            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = listOf(targetJson()), revoked = listOf("dev_target"), sequence = 4, revision = 4),
+            envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE), k1Active), listOf(k0, k1), targets = listOf(targetJson()), revoked = listOf(revokedTargetJson("dev_target")), sequence = 4, revision = 4),
             revoked.newState, subject, now,
         ))
         // Server-issued grant with clipboard=true but remote!=control fails closed.
         assertRejected("inventory_grant_invalid", InventoryTrust.evaluate(
             envelope(listOf(authorityKeyJson(k0, KeyStatus.ACTIVE)), listOf(k0), targets = listOf(targetJson(remote = "view", clipboard = true)), sequence = 2, revision = 2),
             seedK0(), subject, now,
+        ))
+    }
+
+    @Test
+    fun validRevokedOtherTargetKeepsActiveTargetAndPreservesSignedBytesAndDigest() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        val s1 = verified(InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_active"), targetJson("dev_other")),
+                sequence = 1, revision = 1,
+            ),
+            seedK0(), subject, now,
+        )).newState
+        val secondText = envelope(
+            keys, listOf(k0),
+            targets = listOf(targetJson("dev_active")),
+            revoked = listOf(revokedTargetJson("dev_other", "2025-12-31T23:00:00Z")),
+            sequence = 2, revision = 2,
+        )
+        val result = verified(InventoryTrust.evaluate(secondText, s1, subject, now))
+        assertTrue(result.relevantChange)
+        assertEquals(setOf("dev_active"), result.newState.targets.keys)
+        assertEquals(setOf("dev_other"), result.newState.revokedTargetIds)
+        assertTrue("dev_active" in result.newState.targets)
+        assertFalse("dev_other" in result.newState.targets)
+
+        // Original signed payload bytes, signature and content digest include the revoked object array.
+        val payloadObj = Json.parseToJsonElement(secondText).jsonObject.getValue("payload").jsonObject
+        val canonical = CanonicalJson.encodeBytes(payloadObj)
+        assertTrue(canonical.contentEquals(requireNotNull(result.newState.lastAcceptedCanonical)))
+        val reduced = JsonObject(payloadObj.filterKeys { it != "sequence" && it != "issued_at" && it != "expires" })
+        assertEquals(Hex.sha256Hex(CanonicalJson.encodeBytes(reduced)), result.newState.contentDigest)
+        assertEquals(InventoryTrust.contentDigest(payloadObj), result.newState.contentDigest)
+        assertNotEquals(s1.contentDigest, result.newState.contentDigest)
+
+        // Idempotent replay of the exact bytes stays accepted and keeps the active target.
+        val replay = verified(InventoryTrust.evaluate(secondText, result.newState, subject, now))
+        assertFalse(replay.relevantChange)
+        assertEquals(setOf("dev_active"), replay.newState.targets.keys)
+
+        // A non-empty revoked_targets object array not naming an active target is accepted on first issuance.
+        val fresh = verified(InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_active")),
+                revoked = listOf(revokedTargetJson("dev_other")),
+                sequence = 1, revision = 1,
+            ),
+            seedK0(), subject, now,
+        ))
+        assertEquals(setOf("dev_active"), fresh.newState.targets.keys)
+        assertEquals(setOf("dev_other"), fresh.newState.revokedTargetIds)
+    }
+
+    @Test
+    fun malformedRevokedTargetsAreRejected() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        fun evaluateRevoked(raw: JsonElement): InventoryVerification =
+            InventoryTrust.evaluate(envelope(keys, listOf(k0), revokedRaw = raw), seedK0(), subject, now)
+        fun rejected(raw: JsonElement) =
+            assertRejected("inventory_revoked_targets_invalid", evaluateRevoked(raw))
+
+        // Legacy string arrays and non-array shapes are not the contract.
+        rejected(buildJsonArray { add("dev_other") })
+        rejected(JsonPrimitive("dev_other"))
+        rejected(JsonObject(emptyMap()))
+        rejected(buildJsonArray { add(JsonPrimitive("dev_other")) })
+        rejected(buildJsonArray { add(JsonPrimitive(123)) })
+
+        // Exact {target_id, revoked_at} object: missing and unknown fields are rejected.
+        val valid = revokedTargetJson("dev_other")
+        rejected(buildJsonArray { add(JsonObject(valid - "target_id")) })
+        rejected(buildJsonArray { add(JsonObject(valid - "revoked_at")) })
+        rejected(buildJsonArray { add(JsonObject(valid + ("extra" to JsonPrimitive("x")))) })
+
+        // Device ID validation.
+        for (badId in listOf("", "bad id", "-leading", "dev/target", "a".repeat(65), "dev\u0000x")) {
+            rejected(buildJsonArray { add(revokedTargetJson(targetId = badId)) })
+        }
+        rejected(buildJsonArray {
+            add(buildJsonObject {
+                put("target_id", 123)
+                put("revoked_at", "2025-12-31T23:00:00Z")
+            })
+        })
+
+        // Timestamp must be a valid canonical UTC instant.
+        for (badTime in listOf(
+            "", "not-a-time", "2025-12-31T23:00:00+00:00", "2025-12-31T23:00:00.000Z",
+            "2025-02-30T00:00:00Z", "2025-12-31 23:00:00Z",
+        )) {
+            rejected(buildJsonArray { add(revokedTargetJson(revokedAt = badTime)) })
+        }
+        rejected(buildJsonArray {
+            add(buildJsonObject {
+                put("target_id", "dev_other")
+                put("revoked_at", 1735686000)
+            })
+        })
+
+        // Duplicate revoked IDs are rejected even when the timestamps differ.
+        rejected(buildJsonArray {
+            add(revokedTargetJson("dev_other", "2025-12-31T23:00:00Z"))
+            add(revokedTargetJson("dev_other", "2025-12-31T23:01:00Z"))
+        })
+
+        // Required array field must be present; active target IDs follow the same device ID rule.
+        assertRejected("inventory_missing_field", InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), includeRevokedTargets = false), seedK0(), subject, now,
+        ))
+        assertRejected("inventory_target_invalid", InventoryTrust.evaluate(
+            envelope(keys, listOf(k0), targets = listOf(targetJson("bad id"))), seedK0(), subject, now,
+        ))
+    }
+
+    @Test
+    fun revokedTargetsTakePrecedenceOverActiveTargetsAndPriorTombstones() {
+        val keys = listOf(authorityKeyJson(k0, KeyStatus.ACTIVE))
+        // The same document cannot list a target as both active and revoked.
+        assertRejected("inventory_target_revoked", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_target")),
+                revoked = listOf(revokedTargetJson("dev_target")),
+                sequence = 1, revision = 1,
+            ),
+            seedK0(), subject, now,
+        ))
+        val s1 = verified(InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_target"), targetJson("dev_other")),
+                sequence = 1, revision = 1,
+            ),
+            seedK0(), subject, now,
+        )).newState
+        val s2 = verified(InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_other")),
+                revoked = listOf(revokedTargetJson("dev_target")),
+                sequence = 2, revision = 2,
+            ),
+            s1, subject, now,
+        ))
+        assertTrue(s2.relevantChange)
+        assertEquals(setOf("dev_other"), s2.newState.targets.keys)
+        assertEquals(setOf("dev_target"), s2.newState.revokedTargetIds)
+        assertFalse("dev_target" in s2.newState.targets)
+        assertEquals("dev_other", s2.newState.targets.getValue("dev_other").targetId)
+
+        // A prior revoked tombstone cannot be resurrected even if the new revoked_targets array omits it.
+        assertRejected("inventory_target_revoked", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_target"), targetJson("dev_other")),
+                revoked = emptyList(),
+                sequence = 3, revision = 3,
+            ),
+            s2.newState, subject, now,
+        ))
+        // Nor while it is still named in revoked_targets.
+        assertRejected("inventory_target_revoked", InventoryTrust.evaluate(
+            envelope(
+                keys, listOf(k0),
+                targets = listOf(targetJson("dev_target")),
+                revoked = listOf(revokedTargetJson("dev_target")),
+                sequence = 3, revision = 3,
+            ),
+            s2.newState, subject, now,
         ))
     }
 }

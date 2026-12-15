@@ -67,6 +67,7 @@ object InventoryTrust {
     const val INVENTORY_ETAG_PREFIX = "rev-"
 
     private val KID_REGEX = Regex("^[a-z0-9_-]{1,32}$")
+    private val DEVICE_ID_REGEX = Regex("^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")
     private val ENVELOPE_FIELDS = setOf("payload", "signatures")
     private val PAYLOAD_FIELDS = setOf(
         "v", "sequence", "revision", "issued_at", "expires", "subject_device_id", "targets",
@@ -75,6 +76,7 @@ object InventoryTrust {
     private val AUTHORITY_KEY_FIELDS = setOf("kid", "purpose", "public_key", "not_before", "not_after", "status")
     private val ENVELOPE_KEY_FIELDS = setOf("kid", "purpose", "public_key", "not_before", "not_after")
     private val TARGET_FIELDS = setOf("target_id", "name", "addresses", "transport", "ssh_host_fingerprint", "certificate", "grant")
+    private val REVOKED_TARGET_FIELDS = setOf("target_id", "revoked_at")
     private val CERT_FIELDS = setOf("document", "signature", "kid")
     private val CERT_DOC_FIELDS = setOf(
         "v", "target_id", "addresses", "transport", "ssh_host_fingerprint",
@@ -148,7 +150,8 @@ object InventoryTrust {
 
         // --- Payload basics and clock checks.
         if (payload.long("v") != 1L) return reject("inventory_version_invalid")
-        val subject = payload.text("subject_device_id") ?: return reject("inventory_subject_invalid")
+        val subject = payload.text("subject_device_id")?.takeIf { DEVICE_ID_REGEX.matches(it) }
+            ?: return reject("inventory_subject_invalid")
         if (subject != expectedSubjectDeviceId) return reject("inventory_subject_mismatch")
         val sequence = payload.long("sequence") ?: return reject("inventory_sequence_invalid")
         val revision = payload.long("revision") ?: return reject("inventory_revision_invalid")
@@ -207,9 +210,14 @@ object InventoryTrust {
                 )
             }
         }
-        // Seen keys may never be silently dropped (tombstones are permanent).
+        // Seen keys stay persisted; active/retiring signers may not be silently dropped.
+        // Non-signing tombstones (next/verify_only/retired) may be omitted from the payload
+        // and remain remembered from persisted trust state (02 §4.6).
+        val payloadKids = payloadKeys.mapTo(HashSet()) { it.kid }
         for (old in prior.keys.values) {
-            if (newKeys[old.kid]?.publicKey != old.publicKey || old.kid !in payloadKeys.map { it.kid }) {
+            if (newKeys[old.kid]?.publicKey != old.publicKey ||
+                (old.kid !in payloadKids && old.status.canSignInventory)
+            ) {
                 return reject("inventory_key_removed")
             }
         }
@@ -227,10 +235,9 @@ object InventoryTrust {
         parseEnvelopeKeyList(payload["password_ticket_keys"], "password-ticket") ?: return reject("inventory_password_ticket_keys_invalid")
 
         // --- Revoked targets + targets with embedded certificates and grants.
-        val revoked = (payload["revoked_targets"] as? JsonArray)?.map { it as? JsonPrimitive }
-            ?.map { if (it == null || !it.isString) return reject("inventory_revoked_targets_invalid") else it.content }
+        val revokedSet = parseRevokedTargets(payload["revoked_targets"])
             ?: return reject("inventory_revoked_targets_invalid")
-        val revokedSet = revoked.toSet()
+        val effectiveRevoked = prior.revokedTargetIds + revokedSet
         val targetsArray = payload["targets"] as? JsonArray ?: return reject("inventory_targets_invalid")
         val newTargets = LinkedHashMap(prior.targets)
         val newTargetRevisions = HashMap(prior.targetRevisions)
@@ -239,8 +246,9 @@ object InventoryTrust {
         for (item in targetsArray) {
             val obj = item as? JsonObject ?: return reject("inventory_target_invalid")
             if (obj.keys != TARGET_FIELDS) return reject("inventory_target_invalid")
-            val targetId = obj.text("target_id") ?: return reject("inventory_target_invalid")
-            if (targetId in revokedSet) return reject("inventory_target_revoked")
+            val targetId = obj.text("target_id")?.takeIf { DEVICE_ID_REGEX.matches(it) }
+                ?: return reject("inventory_target_invalid")
+            if (targetId in effectiveRevoked) return reject("inventory_target_revoked")
             if (!seenTargetIds.add(targetId)) return reject("inventory_target_duplicate")
             val name = obj.text("name") ?: return reject("inventory_target_invalid")
             val addresses = obj.stringList("addresses") ?: return reject("inventory_target_invalid")
@@ -321,7 +329,7 @@ object InventoryTrust {
                 relevantChange = true
             }
         }
-        for (revokedId in revokedSet) {
+        for (revokedId in effectiveRevoked) {
             if (newTargets.remove(revokedId) != null) relevantChange = true
         }
 
@@ -334,7 +342,7 @@ object InventoryTrust {
             lastAcceptedCanonical = payloadBytes,
             keys = newKeys,
             targets = newTargets,
-            revokedTargetIds = prior.revokedTargetIds + revokedSet,
+            revokedTargetIds = effectiveRevoked,
             targetRevisions = newTargetRevisions,
         )
         return InventoryVerification.Verified(newState, relevantChange)
@@ -351,6 +359,20 @@ object InventoryTrust {
         !now.isBefore(key.notBefore) && now.isBefore(key.notAfter)
 
     private fun reject(code: String): InventoryVerification = InventoryVerification.Rejected(code)
+
+    /** 02 §4.6 / OpenAPI RevokedTarget: exact object {target_id, revoked_at}, unique IDs. */
+    private fun parseRevokedTargets(element: JsonElement?): Set<String>? {
+        val array = element as? JsonArray ?: return null
+        val revoked = LinkedHashSet<String>()
+        for (item in array) {
+            val obj = item as? JsonObject ?: return null
+            if (obj.keys != REVOKED_TARGET_FIELDS) return null
+            val targetId = obj.text("target_id")?.takeIf { DEVICE_ID_REGEX.matches(it) } ?: return null
+            if (obj.text("revoked_at")?.let { parseInstant(it) } == null) return null
+            if (!revoked.add(targetId)) return null
+        }
+        return revoked
+    }
 
     private fun parseSignatures(element: JsonElement?): List<Pair<String, JsonElement>>? {
         val arr = element as? JsonArray ?: return null

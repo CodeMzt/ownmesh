@@ -462,6 +462,9 @@ pub struct InventoryPayload {
     pub expires: i64,
     pub subject_device_id: String,
     pub targets: Vec<InventoryTarget>,
+    /// IDs of revoked targets in signed wire order. Each wire entry is
+    /// `{target_id, revoked_at}` and is fully validated during parse; the UI
+    /// keeps receiving only the ID list.
     pub revoked_targets: Vec<String>,
     pub authority_keys: Vec<AuthorityKey>,
     pub host_policy_keys: Vec<KeyBinding>,
@@ -543,16 +546,45 @@ impl InventoryPayload {
         }
         let mut revoked_targets = Vec::new();
         let mut seen_revoked = BTreeSet::new();
-        for r in schema::string_array(obj, "revoked_targets")? {
-            if !crate::encoding::is_valid_device_id(r) {
-                return Err(TrustError::InvalidField {
-                    field: "revoked_targets".into(),
-                    detail: "invalid device id".into(),
-                });
+        for r in schema::array(obj, "revoked_targets")? {
+            let revoked = r.as_object().ok_or_else(|| {
+                TrustError::InvalidPayload(
+                    "revoked_targets entries must be objects with target_id and revoked_at".into(),
+                )
+            })?;
+            schema::only_fields(revoked, &["target_id", "revoked_at"])?;
+            let target_id = match schema::need(revoked, "target_id")? {
+                Value::Str(s) if crate::encoding::is_valid_device_id(s) => s.as_str(),
+                _ => {
+                    return Err(TrustError::InvalidPayload(
+                        "revoked target_id is malformed".into(),
+                    ))
+                }
+            };
+            if seen_targets.contains(target_id) {
+                return Err(TrustError::InvalidPayload(
+                    "target is listed in both targets and revoked_targets".into(),
+                ));
             }
-            if seen_revoked.insert(r.to_string()) {
-                revoked_targets.push(r.to_string());
+            if !seen_revoked.insert(target_id.to_string()) {
+                return Err(TrustError::InvalidPayload(
+                    "duplicate target_id in revoked_targets".into(),
+                ));
             }
+            let revoked_at = match schema::need(revoked, "revoked_at")? {
+                Value::Str(s) => s.as_str(),
+                _ => {
+                    return Err(TrustError::InvalidTimestamp {
+                        field: "revoked_at".into(),
+                        detail: "expected canonical UTC timestamp string".into(),
+                    })
+                }
+            };
+            parse_timestamp(revoked_at).map_err(|_| TrustError::InvalidTimestamp {
+                field: "revoked_at".into(),
+                detail: "invalid canonical UTC timestamp".into(),
+            })?;
+            revoked_targets.push(target_id.to_string());
         }
         let authority_keys =
             parse_authority_key_list(schema::array(obj, "authority_keys")?, PURPOSE_TARGET_AUTHORITY)?;

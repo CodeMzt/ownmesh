@@ -492,6 +492,7 @@ def build_inventory_vectors() -> dict[str, Any]:
         authority_keys: list[dict[str, Any]],
         host_keys: list[dict[str, Any]],
         ticket_keys: list[dict[str, Any]],
+        revoked_targets: list[dict[str, Any] | str] | None = None,
     ) -> dict[str, Any]:
         return {
             "v": 1,
@@ -501,7 +502,7 @@ def build_inventory_vectors() -> dict[str, Any]:
             "expires": expires,
             "subject_device_id": "dev_phone_a",
             "targets": [target_entry(certificate)],
-            "revoked_targets": [],
+            "revoked_targets": revoked_targets if revoked_targets is not None else [],
             "authority_keys": authority_keys,
             "host_policy_keys": host_keys,
             "password_ticket_keys": ticket_keys,
@@ -788,6 +789,92 @@ def build_inventory_vectors() -> dict[str, Any]:
                 "accepted": False,
                 "reason": "no_pre_existing_eligible_signer",
                 "detail": "Only pre-existing active/retiring keys authenticate inventory; verify_only/retired/next signatures are ignored.",
+            },
+        )
+    )
+
+    # 9. Non-empty revoked_targets objects: {target_id, revoked_at} for a target
+    # not present in active targets, validly signed and accepted.
+    trust_revoked = make_trust_state({"ta_k0": "active", "ta_k1": "next"}, 43, 128, digest_initial)
+    p_revoked = inv_payload(
+        129, 44, "2026-01-01T00:30:00Z", "2026-01-01T00:45:00Z", cert_k0,
+        authority_initial, hp_initial, pt_initial,
+        revoked_targets=[{"target_id": "dev_old_tablet", "revoked_at": "2026-01-01T00:29:00Z"}],
+    )
+    vectors.append(
+        inv_vector(
+            "revoked_targets_objects_accepted",
+            "Non-empty revoked_targets uses the required {target_id, revoked_at} object and lists a target outside active targets; signed by active ta_k0 and accepted.",
+            p_revoked,
+            signed_envelope(PREFIX_INVENTORY, p_revoked, ["ta_k0"]),
+            trust_revoked,
+            {
+                "accepted": True,
+                "authenticated_kids": ["ta_k0"],
+                "certificate_verified": {"target_id": "dev_work_pc", "kid": "ta_k0", "revision": 7},
+            },
+        )
+    )
+
+    # 10. Legacy string entry in revoked_targets: validly signed but rejected.
+    p_revoked_legacy = inv_payload(
+        129, 44, "2026-01-01T00:30:00Z", "2026-01-01T00:45:00Z", cert_k0,
+        authority_initial, hp_initial, pt_initial,
+        revoked_targets=["dev_old_tablet"],
+    )
+    vectors.append(
+        inv_vector(
+            "revoked_targets_legacy_string_rejected",
+            "Validly signed inventory with a legacy string entry in revoked_targets is rejected: each entry must be a {target_id, revoked_at} object.",
+            p_revoked_legacy,
+            signed_envelope(PREFIX_INVENTORY, p_revoked_legacy, ["ta_k0"]),
+            trust_revoked,
+            {
+                "accepted": False,
+                "reason": "invalid_payload",
+                "detail": "revoked_targets entries must be objects with target_id and revoked_at.",
+            },
+        )
+    )
+
+    # 11. Missing revoked_at in a revoked_targets object: validly signed but rejected.
+    p_revoked_missing_time = inv_payload(
+        129, 44, "2026-01-01T00:30:00Z", "2026-01-01T00:45:00Z", cert_k0,
+        authority_initial, hp_initial, pt_initial,
+        revoked_targets=[{"target_id": "dev_old_tablet"}],
+    )
+    vectors.append(
+        inv_vector(
+            "revoked_targets_missing_revoked_at_rejected",
+            "Validly signed inventory whose revoked_targets object omits revoked_at is rejected as missing_field.",
+            p_revoked_missing_time,
+            signed_envelope(PREFIX_INVENTORY, p_revoked_missing_time, ["ta_k0"]),
+            trust_revoked,
+            {
+                "accepted": False,
+                "reason": "missing_field",
+                "detail": "each revoked_targets object requires both target_id and revoked_at.",
+            },
+        )
+    )
+
+    # 12. Wrong revoked_at type in a revoked_targets object: validly signed but rejected.
+    p_revoked_bad_time_type = inv_payload(
+        129, 44, "2026-01-01T00:30:00Z", "2026-01-01T00:45:00Z", cert_k0,
+        authority_initial, hp_initial, pt_initial,
+        revoked_targets=[{"target_id": "dev_old_tablet", "revoked_at": 1735689600}],
+    )
+    vectors.append(
+        inv_vector(
+            "revoked_targets_invalid_revoked_at_type_rejected",
+            "Validly signed inventory whose revoked_targets.revoked_at is an integer instead of the canonical UTC timestamp is rejected as invalid_timestamp.",
+            p_revoked_bad_time_type,
+            signed_envelope(PREFIX_INVENTORY, p_revoked_bad_time_type, ["ta_k0"]),
+            trust_revoked,
+            {
+                "accepted": False,
+                "reason": "invalid_timestamp",
+                "detail": "revoked_at must be a canonical UTC timestamp string.",
             },
         )
     )

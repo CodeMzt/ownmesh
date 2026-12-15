@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from typing import Any
 
@@ -10,6 +9,7 @@ from sqlalchemy import select, update
 
 from app.db import schema
 from app.domain.canonical import canonical_json
+from app.domain.trust import inventory_content_digest as _trust_inventory_content_digest
 from app.services.store import append_audit, get_rev, iso, now_s
 
 INVENTORY_TTL_S = 900
@@ -31,16 +31,27 @@ def _etag_matches(if_none_match: str | None, etag: str) -> bool:
     return False
 
 
-def _revoked_targets(conn, now: int) -> list[dict[str, Any]]:
+def _revoked_targets(conn) -> list[dict[str, Any]]:
     rows = conn.execute(
-        select(schema.devices.c.id, schema.devices.c.revoked_at)
+        select(
+            schema.devices.c.id,
+            schema.devices.c.revoked_at,
+            schema.devices.c.updated_at,
+            schema.devices.c.created_at,
+        )
         .join(schema.targets, schema.targets.c.device_id == schema.devices.c.id)
         .where(schema.devices.c.status == "revoked")
         .order_by(schema.devices.c.id)
     ).all()
     out = []
-    for device_id, revoked_at in rows:
-        out.append({"target_id": device_id, "revoked_at": iso(int(revoked_at if revoked_at is not None else now))})
+    for device_id, revoked_at, updated_at, created_at in rows:
+        # revoked_at is authoritative. Legacy rows may have NULL there, so use
+        # the persisted last transition time (same fallback as host-policy
+        # drain, and stable across inventory expiry refreshes). created_at is a
+        # defensive final fallback; never use issuance time, which would make
+        # content_digest drift at an unchanged revision.
+        stamp = revoked_at if revoked_at is not None else (updated_at if updated_at is not None else created_at)
+        out.append({"target_id": device_id, "revoked_at": iso(int(stamp))})
     return out
 
 
@@ -116,7 +127,7 @@ def build_inventory_payload(
         "expires": iso(expires_at),
         "subject_device_id": subject["id"],
         "targets": targets,
-        "revoked_targets": _revoked_targets(conn, issued_at),
+        "revoked_targets": _revoked_targets(conn),
         "authority_keys": runtime.keys.authority_key_objects(conn),
         "host_policy_keys": runtime.keys.host_policy_key_objects(conn),
         "password_ticket_keys": runtime.keys.password_ticket_key_objects(conn),
@@ -266,7 +277,6 @@ def get_inventory(
 
 
 def inventory_content_digest(envelope: dict[str, Any]) -> str:
-    from app.domain.canonical import canonical_bytes
+    """Compatibility wrapper: callers pass an envelope; delegate to the one algorithm."""
 
-    payload = {k: v for k, v in envelope["payload"].items() if k not in ("sequence", "issued_at", "expires")}
-    return hashlib.sha256(canonical_bytes(payload)).hexdigest()
+    return _trust_inventory_content_digest(envelope["payload"])

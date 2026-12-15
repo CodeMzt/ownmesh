@@ -122,6 +122,10 @@ pub enum TrustError {
     MissingField { field: String },
     #[error("invalid field {field}: {detail}")]
     InvalidField { field: String, detail: String },
+    #[error("invalid payload: {0}")]
+    InvalidPayload(String),
+    #[error("invalid timestamp in {field}: {detail}")]
+    InvalidTimestamp { field: String, detail: String },
 
     // --- encodings / envelopes ---
     #[error("invalid kid: {kid}")]
@@ -290,6 +294,8 @@ impl TrustError {
             UnknownField { .. } => "unknown_field",
             MissingField { .. } => "missing_field",
             InvalidField { .. } => "invalid_field",
+            InvalidPayload(_) => "invalid_payload",
+            InvalidTimestamp { .. } => "invalid_timestamp",
             InvalidKid { .. } => "invalid_kid",
             InvalidEncoding { .. } => "invalid_encoding",
             InvalidSignatureEncoding { .. } => "invalid_signature_encoding",
@@ -384,6 +390,7 @@ impl TrustError {
             TrustError::UnknownField { field }
             | TrustError::MissingField { field }
             | TrustError::InvalidField { field, .. }
+            | TrustError::InvalidTimestamp { field, .. }
             | TrustError::InvalidEncoding { field, .. } => Some(field.as_str()),
             _ => None,
         }
@@ -451,6 +458,8 @@ impl TrustError {
             | UnknownField { .. }
             | MissingField { .. }
             | InvalidField { .. }
+            | InvalidPayload(_)
+            | InvalidTimestamp { .. }
             | InvalidKid { .. }
             | InvalidEncoding { .. }
             | InvalidSignatureEncoding { .. }

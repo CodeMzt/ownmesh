@@ -201,6 +201,7 @@ type InventoryResult struct {
 	Sequence           uint64
 	Revision           uint64
 	Targets            []VerifiedTarget
+	RevokedTargets     []string
 	State              *TrustState
 }
 
@@ -230,8 +231,10 @@ type parsedInventory struct {
 	subject          string
 	authorityKeys    []KeyBinding
 	targets          []parsedTarget
-	revoked          []string
-	targetsField     []any
+	// revoked holds target IDs in signed wire order; each wire entry was a
+	// strict {target_id, revoked_at} object validated during parsing.
+	revoked      []string
+	targetsField []any
 }
 
 var inventoryPayloadFields = []string{
@@ -244,7 +247,7 @@ func parseInventoryPayload(p *map[string]any) (*parsedInventory, *Error) {
 	if e := rejectUnknownFields(obj, inventoryPayloadFields...); e != nil {
 		return nil, e
 	}
-	if e := requireFields(obj, inventoryPayloadFields, CodeInvalidPayload); e != nil {
+	if e := requireFields(obj, inventoryPayloadFields, CodeMissingField); e != nil {
 		return nil, e
 	}
 	v, e := asInt(obj["v"], CodeInvalidPayload)
@@ -292,29 +295,56 @@ func parseInventoryPayload(p *map[string]any) (*parsedInventory, *Error) {
 	if _, e := ParsePlainKeys(obj["password_ticket_keys"], PurposePasswordTicket); e != nil {
 		return nil, e
 	}
-	revokedArr, e := asArray(obj["revoked_targets"], CodeInvalidPayload)
-	if e != nil {
-		return nil, e
-	}
-	revoked := make([]string, 0, len(revokedArr))
-	for _, rv := range revokedArr {
-		s, e := asString(rv, CodeInvalidPayload)
-		if e != nil || !deviceIDPattern.MatchString(s) {
-			return nil, newError(CodeInvalidPayload, "invalid revoked_targets entry")
-		}
-		revoked = append(revoked, s)
-	}
 	targetsArr, e := asArray(obj["targets"], CodeInvalidPayload)
 	if e != nil {
 		return nil, e
 	}
 	targets := make([]parsedTarget, 0, len(targetsArr))
+	seenTargetIDs := make(map[string]struct{}, len(targetsArr))
 	for _, tv := range targetsArr {
 		t, e := parseInventoryTarget(tv)
 		if e != nil {
 			return nil, e
 		}
 		targets = append(targets, t)
+		seenTargetIDs[t.targetID] = struct{}{}
+	}
+	revokedArr, e := asArray(obj["revoked_targets"], CodeInvalidPayload)
+	if e != nil {
+		return nil, e.withField("revoked_targets")
+	}
+	revoked := make([]string, 0, len(revokedArr))
+	seenRevokedIDs := make(map[string]struct{}, len(revokedArr))
+	for _, rv := range revokedArr {
+		revokedObj, e := asObject(rv, CodeInvalidPayload)
+		if e != nil {
+			return nil, newError(CodeInvalidPayload, "revoked_targets entries must be objects with target_id and revoked_at").withField("revoked_targets")
+		}
+		if e := rejectUnknownFields(revokedObj, "target_id", "revoked_at"); e != nil {
+			return nil, e
+		}
+		if e := requireFields(revokedObj, []string{"target_id", "revoked_at"}, CodeMissingField); e != nil {
+			return nil, e
+		}
+		targetID, e := asString(revokedObj["target_id"], CodeInvalidPayload)
+		if e != nil || !deviceIDPattern.MatchString(targetID) {
+			return nil, newError(CodeInvalidPayload, "revoked target_id is malformed").withField("target_id")
+		}
+		if _, both := seenTargetIDs[targetID]; both {
+			return nil, newError(CodeInvalidPayload, "target is listed in both targets and revoked_targets").withField("revoked_targets")
+		}
+		if _, dup := seenRevokedIDs[targetID]; dup {
+			return nil, newError(CodeInvalidPayload, "duplicate target_id in revoked_targets").withField("revoked_targets")
+		}
+		revokedAtStr, e := asString(revokedObj["revoked_at"], CodeInvalidTimestamp)
+		if e != nil {
+			return nil, newError(CodeInvalidTimestamp, "revoked_at must be a canonical UTC timestamp string").withField("revoked_at")
+		}
+		if _, e := parseTimestampField(revokedAtStr, CodeInvalidTimestamp, "revoked_at"); e != nil {
+			return nil, e
+		}
+		seenRevokedIDs[targetID] = struct{}{}
+		revoked = append(revoked, targetID)
 	}
 	canon, err := EncodeCanonical(obj)
 	if err != nil {
@@ -534,6 +564,7 @@ func VerifyInventory(envelopeData []byte, state *TrustState, opts InventoryOptio
 	res := &InventoryResult{
 		AuthenticatedKids: []string{}, IgnoredWitnessKids: []string{},
 		KeyTransitions: []KeyTransition{}, LearnedKeys: []LearnedKey{},
+		RevokedTargets: append([]string{}, payload.revoked...),
 	}
 	input := SigningInput(PrefixInventory, env.PayloadCanonical)
 	authenticatedSet := make(map[string]struct{})

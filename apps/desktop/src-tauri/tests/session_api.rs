@@ -849,8 +849,18 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     revoked.revision = 3;
     revoked.sequence = 6;
     revoked.revoked = vec![TARGET_ID.to_string()];
+    let raw_revoked: JsonValue = serde_json::from_str(&revoked.envelope()).unwrap();
+    assert_eq!(
+        raw_revoked["payload"]["revoked_targets"],
+        json!([{
+            "target_id": TARGET_ID,
+            "revoked_at": ownmesh_trust::encoding::format_timestamp(revoked.issued_at),
+        }])
+    );
+    assert_eq!(raw_revoked["payload"]["targets"], json!([]));
     let view3 = core.inventory_verify(&revoked.envelope()).await.unwrap();
-    assert!(view3.targets[0].revoked);
+    assert!(view3.targets.is_empty(), "revoked target must not stay in active targets");
+    assert_eq!(view3.revoked_targets, vec![TARGET_ID.to_string()]);
     let prep = core.remote_prepare(TARGET_ID, "view").unwrap_err();
     assert_eq!(prep.code, "GRANT_DENIED");
     assert_eq!(prep.details.as_ref().unwrap()["reason"], "target_revoked");

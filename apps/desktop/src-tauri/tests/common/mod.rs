@@ -227,14 +227,12 @@ impl InventorySpec {
             TARGET_CERTIFICATE_PREFIX,
             &canonical(&cert_doc),
         );
-        let payload = json!({
-            "v": 1,
-            "revision": self.revision,
-            "sequence": self.sequence,
-            "issued_at": format_timestamp(self.issued_at),
-            "expires": format_timestamp(self.expires),
-            "subject_device_id": self.subject,
-            "targets": [{
+        // Match the real control plane: revoked targets appear only in the
+        // {target_id, revoked_at} revocation list, never in active targets.
+        let targets = if self.revoked.iter().any(|id| id == &self.target_id) {
+            Vec::new()
+        } else {
+            vec![json!({
                 "target_id": self.target_id,
                 "name": self.target_name,
                 "addresses": self.target_addresses,
@@ -246,8 +244,27 @@ impl InventorySpec {
                     "files": self.grant_files,
                     "clipboard": self.grant_clipboard
                 }
-            }],
-            "revoked_targets": self.revoked,
+            })]
+        };
+        let revoked_targets: Vec<JsonValue> = self
+            .revoked
+            .iter()
+            .map(|target_id| {
+                json!({
+                    "target_id": target_id,
+                    "revoked_at": format_timestamp(self.issued_at),
+                })
+            })
+            .collect();
+        let payload = json!({
+            "v": 1,
+            "revision": self.revision,
+            "sequence": self.sequence,
+            "issued_at": format_timestamp(self.issued_at),
+            "expires": format_timestamp(self.expires),
+            "subject_device_id": self.subject,
+            "targets": targets,
+            "revoked_targets": revoked_targets,
             "authority_keys": [ta_key()],
             "host_policy_keys": [hp_key()],
             "password_ticket_keys": [pt_key()]

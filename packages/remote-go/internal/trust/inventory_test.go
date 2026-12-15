@@ -379,7 +379,9 @@ func TestInventoryNegativeRules(t *testing.T) {
 		}
 		// Same sequence with different payload is rejected.
 		me := parseMutable(t, initial.Envelope)
-		me.payload["revoked_targets"] = []any{"dev_old"}
+		me.payload["revoked_targets"] = []any{map[string]any{
+			"target_id": "dev_old", "revoked_at": "2026-01-01T00:00:00Z",
+		}}
 		_, err = VerifyInventory(me.signed(t, k0), first.State, InventoryOptions{Now: baseNow.Add(time.Second), SubjectDeviceID: subject})
 		mustCode(t, err, CodeSequenceRollback)
 	})
@@ -413,7 +415,9 @@ func TestInventoryNegativeRules(t *testing.T) {
 		me.payload["revision"] = int64(st.HighestRevision)
 		me.payload["issued_at"] = "2026-01-01T00:05:00Z"
 		me.payload["expires"] = "2026-01-01T00:20:00Z"
-		me.payload["revoked_targets"] = []any{"dev_old"}
+		me.payload["revoked_targets"] = []any{map[string]any{
+			"target_id": "dev_old", "revoked_at": "2026-01-01T00:00:00Z",
+		}}
 		_, err := VerifyInventory(me.signed(t, k0), st, InventoryOptions{Now: mustParseTime(t, "2026-01-01T00:05:01Z"), SubjectDeviceID: subject})
 		mustCode(t, err, CodeContentDigestMismatch)
 	})

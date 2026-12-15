@@ -772,9 +772,18 @@ def verify_inventory(
             if target["target_id"] in seen_targets:
                 raise TrustError("invalid_payload", "duplicate target_id in inventory")
             seen_targets.add(target["target_id"])
+        seen_revoked: set[str] = set()
         for revoked in payload["revoked_targets"]:
-            revoked_obj = _require_object(revoked, "invalid_payload")
+            revoked_obj = _require_object(revoked, "invalid_payload", "revoked_targets entry must be an object")
             _check_child_keys(revoked_obj, {"target_id", "revoked_at"}, "revoked_targets entry")
+            revoked_id = revoked_obj["target_id"]
+            if not isinstance(revoked_id, str) or not UID_RE.fullmatch(revoked_id):
+                raise TrustError("invalid_payload", "revoked target_id is malformed", field="target_id")
+            if revoked_id in seen_revoked:
+                raise TrustError("invalid_payload", "duplicate target_id in revoked_targets")
+            if revoked_id in seen_targets:
+                raise TrustError("invalid_payload", "target is listed in both targets and revoked_targets")
+            seen_revoked.add(revoked_id)
             _parse_ts(revoked_obj["revoked_at"], "revoked_at")
         authority_keys = _check_key_list(
             payload["authority_keys"], purpose="target-authority", with_status=True, field="authority_keys"

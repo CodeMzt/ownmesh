@@ -6,8 +6,9 @@ import hashlib
 import json
 
 import pytest
+from conftest import load_vector
 
-from app.domain.canonical import canonical_bytes, canonical_json
+from app.domain.canonical import CanonicalJSONError, canonical_bytes, canonical_json
 from app.domain.crypto import (
     BOOTSTRAP_FINGERPRINT_PREFIX,
     b64url_decode,
@@ -28,7 +29,6 @@ from app.domain.trust import (
     verify_target_certificate,
     verify_ticket_response,
 )
-from conftest import load_vector
 
 
 def _now_of(ts: str) -> int:
@@ -52,9 +52,9 @@ def test_test_keys_derive_expected_public_keys(test_keys):
 def test_canonical_json_rules():
     assert canonical_json({"b": 1, "a": [True, None, "x"]}) == '{"a":[true,null,"x"],"b":1}'
     assert canonical_json({"é": "雪"}) == '{"é":"雪"}'
-    with pytest.raises(Exception):
+    with pytest.raises(CanonicalJSONError):
         canonical_json({"x": 1.5})
-    with pytest.raises(Exception):
+    with pytest.raises(CanonicalJSONError):
         canonical_json({"x": 2**53})
 
 
@@ -63,9 +63,21 @@ def test_canonical_json_rules():
 # ---------------------------------------------------------------------------
 
 
+def _inventory_vector_cases() -> list[dict]:
+    cases = load_vector("inventory")["vectors"]
+    assert cases, "inventory vectors must not be empty"
+    ids = [case["id"] for case in cases]
+    assert len(ids) == len(set(ids)), f"inventory vector ids must be unique: {ids!r}"
+    return cases
+
+
+INVENTORY_VECTOR_CASES = _inventory_vector_cases()
+INVENTORY_VECTOR_IDS = tuple(case["id"] for case in INVENTORY_VECTOR_CASES)
+
+
 @pytest.fixture(scope="module")
 def inventory_vectors():
-    return {v["id"]: v for v in load_vector("inventory")["vectors"]}
+    return {case["id"]: case for case in INVENTORY_VECTOR_CASES}
 
 
 def test_inventory_vector_internal_consistency(inventory_vectors, test_keys):
@@ -107,22 +119,10 @@ def test_inventory_vector_internal_consistency(inventory_vectors, test_keys):
                 assert valid, (vid, kid)
 
 
-@pytest.mark.parametrize(
-    "vid",
-    [
-        "initial_issuance",
-        "expiry_only_refresh",
-        "overlap_dual_signed",
-        "missed_successor_catch_up",
-        "verify_only_retired_tombstone_non_resurrection",
-        "verify_only_active_resurrection_rejected",
-        "appended_retired_witness_signatures_ignored",
-        "witness_only_new_active_rejected",
-        "k0_only_after_verify_only_rejected",
-    ],
-)
+@pytest.mark.parametrize("vid", INVENTORY_VECTOR_IDS)
 def test_inventory_vector_verdicts(inventory_vectors, vid):
     vec = inventory_vectors[vid]
+    assert vec["id"] == vid
     payload = vec["envelope"]["payload"]
     expect = vec["expect"]
     result = verify_inventory(

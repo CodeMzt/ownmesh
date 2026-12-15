@@ -1350,6 +1350,39 @@ def simulate_inventory(vector: dict[str, Any], keys: dict[str, dict[str, Any]]) 
         result["reason"] = "unknown_field"
         result["field"] = unknown[0]
         return result
+    if "revoked_targets" not in payload:
+        result.update(reason="missing_field", field="revoked_targets")
+        return result
+    revoked_targets = payload["revoked_targets"]
+    if not isinstance(revoked_targets, list):
+        result.update(reason="invalid_payload", field="revoked_targets")
+        return result
+    for revoked in revoked_targets:
+        if not isinstance(revoked, dict):
+            result.update(reason="invalid_payload", field="revoked_targets")
+            return result
+        extra_revoked = sorted(set(revoked) - {"target_id", "revoked_at"})
+        if extra_revoked:
+            result.update(reason="unknown_field", field=extra_revoked[0])
+            return result
+        if "target_id" not in revoked:
+            result.update(reason="missing_field", field="target_id")
+            return result
+        if "revoked_at" not in revoked:
+            result.update(reason="missing_field", field="revoked_at")
+            return result
+        if not isinstance(revoked["target_id"], str) or not revoked["target_id"]:
+            result.update(reason="invalid_payload", field="target_id")
+            return result
+        revoked_at = revoked["revoked_at"]
+        if not isinstance(revoked_at, str):
+            result.update(reason="invalid_timestamp", field="revoked_at")
+            return result
+        try:
+            parse_ts(revoked_at)
+        except ValueError:
+            result.update(reason="invalid_timestamp", field="revoked_at")
+            return result
     kids = [s["kid"] for s in sigs]
     dups = sorted({kid for kid in kids if kids.count(kid) > 1})
     if dups:
@@ -1473,6 +1506,10 @@ def check_inventory_vectors(inv: dict[str, Any], keys: dict[str, dict[str, Any]]
         "appended_retired_witness_signatures_ignored",
         "witness_only_new_active_rejected",
         "k0_only_after_verify_only_rejected",
+        "revoked_targets_objects_accepted",
+        "revoked_targets_legacy_string_rejected",
+        "revoked_targets_missing_revoked_at_rejected",
+        "revoked_targets_invalid_revoked_at_type_rejected",
     }
     check(expected_ids <= set(by_id), f"inventory vectors missing: {sorted(expected_ids - set(by_id))}")
     results: dict[str, dict[str, Any]] = {}
