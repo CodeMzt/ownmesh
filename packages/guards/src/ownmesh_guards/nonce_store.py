@@ -26,7 +26,7 @@ import os
 import secrets
 import sys
 from collections.abc import Iterator
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -34,6 +34,7 @@ from typing import Any
 
 from .canonical import CanonicalJsonError, loads_strict
 from .errors import (
+    NONCE_LOCK_TIMEOUT,
     NONCE_REPLAYED,
     NONCE_STORE_CORRUPT,
     NONCE_STORE_ERROR,
@@ -46,6 +47,7 @@ from .timeutil import format_utc, parse_utc_timestamp
 
 STATE_VERSION = 1
 DEFAULT_RETENTION_SECONDS = 3600
+OPERATION_LOCK_NAME = "guard-operation.lock"
 
 _CONSUMED_FIELDS = {
     "consumed_at",
@@ -128,6 +130,46 @@ def _fsync_dir(directory: Path) -> None:
         os.close(fd)
 
 
+def operation_lock_path(state_path: str | Path) -> Path:
+    """Return the operation-lock path beside *state_path* in the same state directory."""
+
+    return Path(state_path).with_name(OPERATION_LOCK_NAME)
+
+
+@contextmanager
+def guard_operation_lock(state_path: str | Path, *, timeout: float = 0.0) -> Iterator[None]:
+    """Serialize Linux guard mutation commands using the CLI state directory.
+
+    The lock is a dedicated sibling of ``recovery-state.json`` in the resolved
+    CLI state directory, not the nonce-store lock file, so callers may hold it
+    while nonce-store operations take their own short lock. Missing state
+    directories are created with 0700 permissions; existing directories are
+    never chmodded. The advisory lock only covers commands that resolve to the
+    same state directory; callers using a different ``--state-dir`` /
+    ``OWNMESH_GUARDS_STATE_DIR`` or mutating host rules outside this CLI are
+    outside this lock domain.
+    """
+
+    state = Path(state_path)
+    lock_path = operation_lock_path(state)
+    with ExitStack() as stack:
+        try:
+            stack.enter_context(exclusive_file_lock(lock_path, timeout=timeout))
+        except GuardError as exc:
+            if exc.code != NONCE_LOCK_TIMEOUT:
+                raise
+            raise GuardError(
+                NONCE_LOCK_TIMEOUT,
+                f"guard operation lock is busy for state file {state.name}",
+                hint=(
+                    "another recover/apply/cleanup command is running for this state directory; "
+                    "wait for it to exit and keep --state-dir / OWNMESH_GUARDS_STATE_DIR consistent"
+                ),
+                details={"lock_file": str(lock_path)},
+            ) from exc
+        yield
+
+
 @dataclass(frozen=True)
 class ConsumeResult:
     state: dict[str, Any]
@@ -146,11 +188,6 @@ class RecoveryStateStore:
     # -- low level ---------------------------------------------------------------
     @contextmanager
     def _lock(self) -> Iterator[None]:
-        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        try:
-            os.chmod(self.path.parent, 0o700)
-        except OSError:  # pragma: no cover - best effort
-            pass
         with exclusive_file_lock(self.lock_path, timeout=self.lock_timeout):
             yield
 

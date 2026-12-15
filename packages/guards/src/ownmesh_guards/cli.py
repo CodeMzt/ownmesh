@@ -16,6 +16,7 @@ import shutil
 import subprocess
 import sys
 from collections.abc import Sequence
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -252,21 +253,26 @@ def cmd_apply(args: argparse.Namespace) -> int:
                 hint="re-check interface names on the host; no firewall change was made",
                 details={"missing": interfaces["missing"]},
             )
+        from .nonce_store import guard_operation_lock
+
         ruleset = plan["ruleset"]
         assert isinstance(ruleset, str)
-        executed = apply_ruleset_atomic(ruleset, runner=None, nft=None)
-        plan["applied"] = True
-        plan["system_changed"] = True
-        plan["executed"] = executed
-        plan["interfaces"] = interfaces
-        _strict_audit(
-            args, "apply_installed", now=now, policy_sha256=policy.fingerprint, platform="linux", table="inet ownmesh_guard"
-        )
-        plan["audit"] = {"log": str(_audit_path(args)), "written": True, "error": None}
-        plan["audit_status"] = "written"
-        plan["summary"] = [
-            line for line in plan["summary"] if "dry-run: no system change" not in line
-        ] + ["  APPLIED: persistent guard installed (table inet ownmesh_guard)"]
+        with guard_operation_lock(_state_file(args)):
+            executed = apply_ruleset_atomic(ruleset, runner=None, nft=None)
+            plan["applied"] = True
+            plan["system_changed"] = True
+            plan["executed"] = executed
+            plan["interfaces"] = interfaces
+            _strict_audit(
+                args, "apply_installed", now=now, policy_sha256=policy.fingerprint, platform="linux", table="inet ownmesh_guard"
+            )
+            plan["audit"] = {"log": str(_audit_path(args)), "written": True, "error": None}
+            plan["audit_status"] = "written"
+            plan["summary"] = [
+                line for line in plan["summary"] if "dry-run: no system change" not in line
+            ] + ["  APPLIED: persistent guard installed (table inet ownmesh_guard)"]
+            written = _write_outputs(args, plan)
+            plan["outputs_written"] = written
     else:
         _best_effort_audit(args, "apply_blocked", now=now, error_code=WFP_NATIVE_APPLY_UNVERIFIED, policy_sha256=policy.fingerprint)
         raise GuardError(
@@ -274,8 +280,6 @@ def cmd_apply(args: argparse.Namespace) -> int:
             "Windows persistent WFP transactional install is not available in this package build (native backend unverified)",
             hint="no system change was made; use plan/--out and scripts/verify_wfp_persistence.ps1 on the self-hosted Windows runner (BLOCKED M5 evidence)",
         )
-    written = _write_outputs(args, plan)
-    plan["outputs_written"] = written
     if args.json:
         _print_json(plan)
     else:
@@ -327,7 +331,7 @@ def cmd_status(args: argparse.Namespace) -> int:
 def cmd_cleanup(args: argparse.Namespace) -> int:
     if args.apply and args.dry_run:
         raise GuardError(USAGE_ERROR, "--apply and --dry-run are mutually exclusive", exit_code=2)
-    from .nonce_store import RecoveryStateStore
+    from .nonce_store import RecoveryStateStore, guard_operation_lock
 
     policy = None
     if args.policy:
@@ -360,19 +364,20 @@ def cmd_cleanup(args: argparse.Namespace) -> int:
         )
     ruleset = plan["ruleset"]
     assert isinstance(ruleset, str)
-    executed = apply_ruleset_atomic(ruleset, runner=None, nft=None)
-    cleared = False
-    state_path = _state_file(args)
-    if state_path.exists():
-        cleared = RecoveryStateStore(state_path).clear_active()
-    plan["applied"] = True
-    plan["system_changed"] = True
-    plan["executed"] = executed
-    plan["active_recovery_cleared"] = cleared
-    _strict_audit(args, "cleanup_applied", now=now, platform="linux", table="inet ownmesh_guard", active_recovery_cleared=cleared)
-    plan["audit"] = {"log": str(_audit_path(args)), "written": True, "error": None}
-    written = _write_outputs(args, plan)
-    plan["outputs_written"] = written
+    with guard_operation_lock(_state_file(args)):
+        executed = apply_ruleset_atomic(ruleset, runner=None, nft=None)
+        cleared = False
+        state_path = _state_file(args)
+        if state_path.exists():
+            cleared = RecoveryStateStore(state_path).clear_active()
+        plan["applied"] = True
+        plan["system_changed"] = True
+        plan["executed"] = executed
+        plan["active_recovery_cleared"] = cleared
+        _strict_audit(args, "cleanup_applied", now=now, platform="linux", table="inet ownmesh_guard", active_recovery_cleared=cleared)
+        plan["audit"] = {"log": str(_audit_path(args)), "written": True, "error": None}
+        written = _write_outputs(args, plan)
+        plan["outputs_written"] = written
     if args.json:
         _print_json(plan)
     else:
@@ -446,57 +451,59 @@ def cmd_recover(args: argparse.Namespace) -> int:
         return 0
 
     require_admin("recover")
-    from .nonce_store import RecoveryStateStore
+    from .nonce_store import RecoveryStateStore, guard_operation_lock
 
-    now = now_utc()
-    audit = _strict_audit(
-        args, "recover_requested", now=now, policy_sha256=policy.fingerprint, key_id=policy.key_id, platform=policy.platform
-    )
-    store = RecoveryStateStore(_state_file(args))
-    try:
-        session = prepare_recovery_apply(
-            grant_obj,
-            policy,
-            store=store,
-            expected_kid=args.key_id,
-            key_status=ACTIVE_KEY_STATUS,
-            audit=audit,
-            policy_fingerprint=_policy_fingerprint_provider(policy_path),
+    lock = guard_operation_lock(_state_file(args)) if policy.platform == "linux" else nullcontext()
+    with lock:
+        now = now_utc()
+        audit = _strict_audit(
+            args, "recover_requested", now=now, policy_sha256=policy.fingerprint, key_id=policy.key_id, platform=policy.platform
         )
-    except GuardError as exc:
-        append_best_effort(
-            _audit_path(args),
-            "recovery_apply_failed",
-            now=now,
-            error_code=exc.code,
-            policy_sha256=policy.fingerprint,
-            key_id=policy.key_id,
-        )
-        raise
-    window = session.window
-    print(
-        f"recovery active: subject {window.subject} -> {window.endpoint} until {format_utc(window.expires_at)} "
-        f"(single-use nonce consumed; expiry supervisor running)",
-        file=sys.stderr if args.json else sys.stdout,
-        flush=True,
-    )
-    summary = session.supervisor.run(now_fn=now_utc, sleep_fn=__import__("time").sleep)
-    if args.json:
-        _print_json(summary)
-    else:
-        if summary.get("ok"):
-            print(
-                f"recovery ended ({summary['reason']}): allow removed, {summary['tracked_count']} tracked connection(s) torn down, baseline guard restored"
+        store = RecoveryStateStore(_state_file(args))
+        try:
+            session = prepare_recovery_apply(
+                grant_obj,
+                policy,
+                store=store,
+                expected_kid=args.key_id,
+                key_status=ACTIVE_KEY_STATUS,
+                audit=audit,
+                policy_fingerprint=_policy_fingerprint_provider(policy_path),
             )
-        else:
-            print(f"recovery teardown incomplete ({summary['reason']}): {summary.get('errors')}", file=sys.stderr)
-    if not summary.get("ok"):
-        raise GuardError(
-            RECOVERY_TEARDOWN_FAILED,
-            "recovery expiry teardown did not complete cleanly; fail-closed guards were kept active",
-            details={"errors": summary.get("errors", [])},
+        except GuardError as exc:
+            append_best_effort(
+                _audit_path(args),
+                "recovery_apply_failed",
+                now=now,
+                error_code=exc.code,
+                policy_sha256=policy.fingerprint,
+                key_id=policy.key_id,
+            )
+            raise
+        window = session.window
+        print(
+            f"recovery active: subject {window.subject} -> {window.endpoint} until {format_utc(window.expires_at)} "
+            f"(single-use nonce consumed; expiry supervisor running)",
+            file=sys.stderr if args.json else sys.stdout,
+            flush=True,
         )
-    return 0
+        summary = session.supervisor.run(now_fn=now_utc, sleep_fn=__import__("time").sleep)
+        if args.json:
+            _print_json(summary)
+        else:
+            if summary.get("ok"):
+                print(
+                    f"recovery ended ({summary['reason']}): allow removed, {summary['tracked_count']} tracked connection(s) torn down, baseline guard restored"
+                )
+            else:
+                print(f"recovery teardown incomplete ({summary['reason']}): {summary.get('errors')}", file=sys.stderr)
+        if not summary.get("ok"):
+            raise GuardError(
+                RECOVERY_TEARDOWN_FAILED,
+                "recovery expiry teardown did not complete cleanly; fail-closed guards were kept active",
+                details={"errors": summary.get("errors", [])},
+            )
+        return 0
 
 
 def cmd_sign(args: argparse.Namespace) -> int:

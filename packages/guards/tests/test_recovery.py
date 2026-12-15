@@ -93,10 +93,17 @@ def conn(proto="tcp", sport=50000, dport=22, src="100.64.0.2", dst="100.64.0.10"
     return {"proto": proto, "src": src, "sport": sport, "dst": dst, "dport": dport, "state": "ESTABLISHED"}
 
 
-def tcp_conntrack_line(sport=50000, dport=22, src="100.64.0.2", dst="100.64.0.10"):
+def tcp_conntrack_line(
+    sport=50000,
+    dport=22,
+    src="100.64.0.2",
+    dst="100.64.0.10",
+    *,
+    mark: int | str = "{mark}",
+):
     return (
         f"tcp 6 431999 ESTABLISHED src={src} dst={dst} sport={sport} dport={dport} "
-        f"src={dst} dst={src} sport={dport} dport={sport} [ASSURED] mark=1 use=1\n"
+        f"src={dst} dst={src} sport={dport} dport={sport} [ASSURED] mark={mark} use=1\n"
     )
 
 
@@ -151,7 +158,8 @@ class FakeLinuxRunner:
             self.conntrack_list_calls += 1
             if self.conntrack_list_calls in self.fail_conntrack_list_calls:
                 return CompletedCommand(argv=list(argv), returncode=1, stderr="list failed")
-            stdout = self.conntrack_outputs.pop(0) if self.conntrack_outputs else self.conntrack_output
+            template = self.conntrack_outputs.pop(0) if self.conntrack_outputs else self.conntrack_output
+            stdout = self._render_requested_mark(template, argv)
             return CompletedCommand(argv=list(argv), returncode=0, stdout=stdout)
         if argv[0] == "conntrack" and "-D" in argv:
             if self.fail_conntrack_delete:
@@ -160,6 +168,16 @@ class FakeLinuxRunner:
             self.conntrack_outputs.clear()
             return CompletedCommand(argv=list(argv), returncode=0, stdout="1 flow entries have been deleted")
         return CompletedCommand(argv=list(argv), returncode=0)
+
+    @staticmethod
+    def _render_requested_mark(template: str, argv: list[str]) -> str:
+        if "-m" not in argv:
+            return template
+        index = argv.index("-m")
+        if index + 1 >= len(argv):
+            return template
+        # Fake conntrack -L/-m replies carry the exact mark requested by the command.
+        return template.replace("{mark}", argv[index + 1])
 
     def inputs_for(self, flag: str, value: str | None = None) -> list[str]:
         out = []
@@ -557,6 +575,42 @@ def test_final_sweep_failure_keeps_mark_drop_and_active_state(
     failed = next(event for event in events if event["event"] == "recovery_final_sweep_failed")
     assert failed["reason"] == "expired" and failed["phase"] == "final_sweep"
     assert failed["error_code"] == CONNTRACK_UNAVAILABLE
+
+
+def test_linux_adapter_rejects_wrong_conntrack_mark_without_destroying(
+    linux_policy, grant_factory
+) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    wrong_mark = window.mark ^ 1
+    runner = FakeLinuxRunner()
+    runner.conntrack_output = tcp_conntrack_line(mark=wrong_mark)
+    sockets = FakeRecoverySockets()
+    adapter = LinuxRecoveryAdapter(
+        linux_policy, runner=runner, nft="nft", conntrack="conntrack", sockets=sockets
+    )
+    cleared: list[bool] = []
+    supervisor = ExpirySupervisor(
+        adapter,
+        window,
+        policy_fingerprint=lambda: window.policy_sha256,
+        clear_active_state=lambda: cleared.append(True),
+    )
+    supervisor.start(NOW)
+    summary = supervisor.tick(window.expires_at)
+    assert summary["ok"] is False and summary["event"] == "finalized"
+    assert summary["errors"][0]["phase"] == "final_sweep"
+    assert summary["errors"][0]["code"] == CONNTRACK_DELETE_FAILED
+    assert summary["errors"][0]["details"] == {"line": 1, "reason": "mark_mismatch"}
+    assert "100.64.0.2" not in str(summary["errors"][0])
+    assert "src=" not in str(summary["errors"][0])
+    assert sockets.close_calls == []
+    assert cleared == []
+    assert runner.conntrack_list_calls == 1
+    assert not any(argv[0] == "conntrack" and "-D" in argv for argv, _ in runner.calls)
+    assert ["conntrack", "-L", "-m", str(window.mark)] in [argv for argv, _ in runner.calls]
+    nft_applies = [stdin for argv, stdin in runner.calls if argv == ["nft", "-f", "-"]]
+    assert len(nft_applies) == 2
+    assert "recovery_allow" not in nft_applies[-1] and f"ct mark {window.mark_hex} drop" in nft_applies[-1]
 
 
 def test_socket_close_failure_keeps_mark_drop_and_active_state(

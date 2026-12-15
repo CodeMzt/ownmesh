@@ -186,7 +186,13 @@ def build_cleanup_plan(
         "state_cleanup": {
             "clear_active_recovery_marker": True,
             "consumed_nonces_retained": True,
-            "note": "removing rules stops any recovery allow; the supervisor observes failure/reinstall on its next tick; active marker is cleared",
+            "note": (
+                "cleanup --apply requires the exclusive state-directory operation lock; "
+                "a concurrent recover/apply/cleanup or active recovery supervisor holding it causes "
+                "cleanup to be refused without changing rules or the active marker; when acquired, "
+                "it deletes the guard table and clears the active marker (consumed nonces are retained); "
+                "a running supervisor does not observe or reinstall rules on a later tick"
+            ),
         },
         "never_touches": [
             "other nftables tables/chains/rules or a global flush (Linux)",
@@ -211,6 +217,7 @@ def build_cleanup_plan(
         plan["summary"] = [
             "Cleanup plan (linux): delete only table inet ownmesh_guard",
             "  no global flush; other tables/chains and other UIDs are untouched",
+            "  requires the exclusive state-directory operation lock; concurrent guard mutations are refused without changes",
             "  clears the active recovery marker; consumed nonces are retained",
             "  dry-run: no system change; pass --apply as root to remove",
         ]

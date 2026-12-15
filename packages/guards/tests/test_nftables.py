@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import re
 from datetime import timedelta
 
@@ -323,8 +324,13 @@ def test_conntrack_parsing_and_commands() -> None:
     assert entries[0] == {"proto": "tcp", "state": "ESTABLISHED", "src": "100.64.0.10", "dst": "100.64.0.10", "sport": 22, "dport": 50000, "mark": 123456}
     assert entries[1]["proto"] == "udp" and entries[1]["mark"] == 99 and entries[1]["dport"] == 22
 
+    strict_sample = (
+        "tcp      6 431999 ESTABLISHED src=100.64.0.10 dst=100.64.0.10 sport=22 dport=50000 "
+        "src=100.64.0.10 dst=100.64.0.10 sport=50000 dport=22 [ASSURED] mark=123456 use=1\n"
+        "udp      17 29 src=100.64.0.10 dst=100.64.0.20 sport=40000 dport=22 dst=100.64.0.20 sport=22 dport=40000 mark=123456 use=1\n"
+    )
     calls: list[list[str]] = []
-    outputs = [sample, "", ""]
+    outputs = [strict_sample, "", ""]
 
     def runner(argv, *, input_text=None, timeout=15.0):
         calls.append(list(argv))
@@ -333,6 +339,16 @@ def test_conntrack_parsing_and_commands() -> None:
 
     listed = list_marked_connections(123456, runner=runner, conntrack="conntrack")
     assert len(listed) == 2 and calls[0] == ["conntrack", "-L", "-m", "123456"]
+    assert listed[0] == {
+        "proto": "tcp",
+        "state": "ESTABLISHED",
+        "src": "100.64.0.10",
+        "dst": "100.64.0.10",
+        "sport": 22,
+        "dport": 50000,
+        "mark": 123456,
+    }
+    assert listed[1]["proto"] == "udp" and listed[1]["mark"] == 123456 and listed[1]["state"] == "UNREPLIED"
     argv = delete_marked_connections(123456, runner=runner, conntrack="conntrack")
     assert argv == ["conntrack", "-D", "-m", "123456"]
 
@@ -342,3 +358,249 @@ def test_conntrack_parsing_and_commands() -> None:
     with pytest.raises(GuardError) as exc:
         delete_marked_connections(123456, runner=failing, conntrack="conntrack")
     assert exc.value.code == CONNTRACK_DELETE_FAILED
+
+
+@pytest.mark.parametrize(
+    "line,expected_proto,expected_state",
+    [
+        (
+            "tcp      6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1",
+            "tcp",
+            "ESTABLISHED",
+        ),
+        (
+            "tcp 6 119 SYN_SENT src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 [UNREPLIED] mark=123456 use=1",
+            "tcp",
+            "SYN_SENT",
+        ),
+        (
+            "udp      17 29 src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+            "packets=3 bytes=180 mark=123456 use=1 zone=0 secmark=5 id=7",
+            "udp",
+            "UNREPLIED",
+        ),
+        (
+            "tcp 6 431999 ESTABLISHED src=fd00::2 dst=fd00::1 sport=50000 dport=443 "
+            "src=fd00::1 dst=fd00::2 sport=443 dport=50000 [ASSURED] mark=123456 use=1",
+            "tcp",
+            "ESTABLISHED",
+        ),
+        (
+            "udp 17 29 src=2001:db8::2 dst=2001:db8::10 sport=50000 dport=53 "
+            "use=1 mark=123456 delta-time=12",
+            "udp",
+            "UNREPLIED",
+        ),
+        (
+            "tcp 6 29 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 mark=123456",
+            "tcp",
+            "ESTABLISHED",
+        ),
+    ],
+)
+def test_list_marked_connections_accepts_real_conntrack_default_lines(
+    line: str, expected_proto: str, expected_state: str
+) -> None:
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=line + "\n")
+
+    entries = list_marked_connections(123456, runner=runner, conntrack="conntrack")
+    assert len(entries) == 1
+    entry = entries[0]
+    assert entry["proto"] == expected_proto and entry["state"] == expected_state
+    assert entry["mark"] == 123456
+    assert entry["sport"] == 50000
+    assert entry["dst"].startswith(("100.64.0.10", "fd00::1", "2001:db8::10"))
+
+
+def test_list_marked_connections_accepts_empty_output_and_ignores_blank_lines() -> None:
+    def empty_runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout="\n   \n\t\n")
+
+    assert list_marked_connections(123456, runner=empty_runner, conntrack="conntrack") == []
+
+
+def _strict_line_with_tail(tail: str, *, head: str | None = None) -> str:
+    prefix = head or (
+        "tcp      6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 "
+        "src=100.64.0.10 dst=192.0.2.123 sport=22 dport=50000 [ASSURED]"
+    )
+    return f"{prefix} {tail}".strip()
+
+
+@pytest.mark.parametrize(
+    "bad_line",
+    [
+        # Missing, duplicate, malformed or mismatched mark.
+        _strict_line_with_tail("use=1"),
+        _strict_line_with_tail("mark=654321 use=1"),
+        _strict_line_with_tail("mark=123456 mark=123456 use=1"),
+        _strict_line_with_tail("mark= use=1"),
+        _strict_line_with_tail("mark use=1"),
+        _strict_line_with_tail("mark=abc use=1"),
+        _strict_line_with_tail("mark=123x use=1"),
+        _strict_line_with_tail("mark=0x10 use=1"),
+        _strict_line_with_tail("mark=-1 use=1"),
+        _strict_line_with_tail("mark=123/255 use=1"),
+        _strict_line_with_tail("mark=4294967296 use=1"),
+        _strict_line_with_tail("mark=0123 use=1"),
+        # Non-TCP/UDP and malformed headers/trailers.
+        (
+            "icmp 1 29 src=192.0.2.123 dst=100.64.0.10 type=8 code=0 id=1 "
+            "src=100.64.0.10 dst=192.0.2.123 type=0 code=0 id=1 mark=123456 use=1"
+        ),
+        "sctp 132 29 CLOSED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 mark=123456 use=1",
+        "tcp 17 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 mark=123456 use=1",
+        "tcp 6 29 src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 mark=123456 use=1",
+        "tcp 6 29 NOT-A-STATE src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 mark=123456 use=1",
+        "tcp 6 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 mark=123456 use=1",
+        "tcp 6 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 mark=123456 use=1",
+        _strict_line_with_tail("mark=123456 use="),
+        _strict_line_with_tail("mark=123456 garbage"),
+        _strict_line_with_tail("mark=123456 [ASSURED"),
+        _strict_line_with_tail("mark=123456 unknown"),
+        # Invalid original addresses/ports.
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=192.0.2.999 dst=100.64.0.10 sport=50000 dport=22",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=0 dport=22",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=65536",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=abc dport=22",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=0.0.0.0 dst=100.64.0.10 sport=50000 dport=22",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=fd00::2 dst=100.64.0.10 sport=50000 dport=22",
+        ),
+        _strict_line_with_tail(
+            "mark=123456 use=1",
+            head="tcp 6 29 ESTABLISHED src=fd00:::1 dst=fd00::2 sport=50000 dport=22",
+        ),
+    ],
+)
+def test_list_marked_connections_rejects_unparseable_or_unmarked_records_without_leaking_line(
+    bad_line: str,
+) -> None:
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=bad_line + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, runner=runner, conntrack="conntrack")
+    error = exc.value
+    assert error.code == CONNTRACK_DELETE_FAILED
+    assert "192.0.2.123" not in str(error)
+    assert "192.0.2.123" not in repr(error.details)
+    assert "src=" not in str(error)
+    assert "src=" not in repr(error.details)
+    assert bad_line not in str(error)
+    assert bad_line not in repr(error.details)
+    assert error.details.get("line") == 1
+
+
+def test_list_marked_connections_is_all_or_nothing_after_malformed_line() -> None:
+    valid = (
+        "tcp      6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+        "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+    )
+    malformed = (
+        "tcp      6 431999 ESTABLISHED src=100.64.0.2 dst=100.64.0.10 sport=50000 dport=22 "
+        "src=100.64.0.10 dst=100.64.0.2 sport=22 dport=50000 [ASSURED] use=1"
+    )
+    calls: list[list[str]] = []
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        calls.append(list(argv))
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=valid + "\n" + malformed + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, runner=runner, conntrack="conntrack")
+    assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert exc.value.details["line"] == 2
+    assert calls == [["conntrack", "-L", "-m", "123456"]]
+
+
+def test_list_marked_connections_rejects_invalid_request_mark_before_running() -> None:
+    calls: list[list[str]] = []
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        calls.append(list(argv))
+        return CompletedCommand(argv=list(argv), returncode=0, stdout="")
+
+    for bad_mark in (True, False, -1, 0x100000000, "123456", None):
+        with pytest.raises(GuardError) as exc:
+            list_marked_connections(bad_mark, runner=runner, conntrack="conntrack")
+        assert exc.value.code == CONNTRACK_DELETE_FAILED
+    assert calls == []
+
+
+def test_list_marked_connections_rejects_invalid_output_type() -> None:
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=None)  # type: ignore[arg-type]
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, runner=runner, conntrack="conntrack")
+    assert exc.value.code == CONNTRACK_DELETE_FAILED
+
+
+@pytest.mark.parametrize(
+    "line",
+    [
+        (
+            "tcp 6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport={huge} dport=22 "
+            "src=100.64.0.10 dst=192.0.2.123 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+        ),
+        (
+            "tcp 6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport={huge} "
+            "src=100.64.0.10 dst=192.0.2.123 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+        ),
+        (
+            "tcp 6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=192.0.2.123 sport={huge} dport=50000 [ASSURED] mark=123456 use=1"
+        ),
+        (
+            "tcp 6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=192.0.2.123 sport=22 dport={huge} [ASSURED] mark=123456 use=1"
+        ),
+        (
+            "tcp 6 431999 ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=192.0.2.123 sport=22 dport=50000 [ASSURED] mark={huge} use=1"
+        ),
+        (
+            "tcp 6 {huge} ESTABLISHED src=192.0.2.123 dst=100.64.0.10 sport=50000 dport=22 "
+            "src=100.64.0.10 dst=192.0.2.123 sport=22 dport=50000 [ASSURED] mark=123456 use=1"
+        ),
+    ],
+)
+def test_list_marked_connections_rejects_oversized_digit_fields_before_int_conversion(line: str) -> None:
+    huge = "9" * 5000
+    bad_line = line.format(huge=huge)
+
+    def runner(argv, *, input_text=None, timeout=15.0):
+        return CompletedCommand(argv=list(argv), returncode=0, stdout=bad_line + "\n")
+
+    with pytest.raises(GuardError) as exc:
+        list_marked_connections(123456, runner=runner, conntrack="conntrack")
+    error = exc.value
+    assert error.code == CONNTRACK_DELETE_FAILED
+    assert error.details["line"] == 1
+    # Recovery failure summaries must be constructible/serializable from this error
+    # without any huge raw token or original record content.
+    summary = {"ok": False, "error": error.to_dict()}
+    serialized = json.dumps(summary, sort_keys=True)
+    assert huge not in serialized
+    assert "192.0.2.123" not in serialized
+    assert "src=" not in serialized
+    assert len(serialized) < 1000

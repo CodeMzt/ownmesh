@@ -27,6 +27,7 @@ unverified.
 
 from __future__ import annotations
 
+import ipaddress
 import math
 import re
 import shutil
@@ -477,6 +478,15 @@ _CONNTRACK_TUPLE_RE = re.compile(
     r"src=(?P<src>\S+)\s+dst=(?P<dst>\S+)\s+sport=(?P<sport>\d+)\s+dport=(?P<dport>\d+)"
     r".*?(?:mark=(?P<mark>\d+))?$"
 )
+_CONNTRACK_DECIMAL_RE = re.compile(r"^(?:0|[1-9][0-9]*)$")
+_CONNTRACK_KEY_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_.-]*$")
+_CONNTRACK_FLAG_RE = re.compile(r"^\[[A-Z0-9_]+\]$")
+_CONNTRACK_STATE_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
+_CONNTRACK_MAX_PORT_DIGITS = 5
+_CONNTRACK_MAX_U32_DIGITS = 10
+_CONNTRACK_NUMERIC_FIELDS = frozenset(
+    {"packets", "bytes", "use", "zone", "secmark", "id", "expires", "delta-time"}
+)
 
 
 def parse_conntrack_output(text: str) -> list[dict[str, Any]]:
@@ -505,11 +515,152 @@ def parse_conntrack_output(text: str) -> list[dict[str, Any]]:
     return entries
 
 
+def _conntrack_record_error(line_no: int, reason: str) -> GuardError:
+    # Never include the raw conntrack record (addresses, ports, tokens) in logs.
+    return GuardError(
+        CONNTRACK_DELETE_FAILED,
+        "conntrack listing contains an invalid or incomplete record",
+        details={"line": line_no, "reason": reason},
+    )
+
+
+def _strict_conntrack_ip(value: str, line_no: int, reason: str) -> ipaddress.IPv4Address | ipaddress.IPv6Address:
+    if not value or "%" in value or "[" in value or "]" in value:
+        raise _conntrack_record_error(line_no, reason)
+    try:
+        address = ipaddress.ip_address(value)
+    except ValueError:
+        # Do not chain the ValueError message: it may echo the raw record.
+        raise _conntrack_record_error(line_no, reason) from None
+    if address.is_unspecified:
+        raise _conntrack_record_error(line_no, reason)
+    return address
+
+
+def _strict_conntrack_port(value: str, line_no: int, reason: str, *, allow_zero: bool = False) -> int:
+    if len(value) > _CONNTRACK_MAX_PORT_DIGITS or not _CONNTRACK_DECIMAL_RE.fullmatch(value):
+        raise _conntrack_record_error(line_no, reason)
+    port = int(value)
+    minimum = 0 if allow_zero else 1
+    if not minimum <= port <= 65535:
+        raise _conntrack_record_error(line_no, reason)
+    return port
+
+
+def _parse_strict_marked_conntrack_line(line: str, *, expected_mark: int, line_no: int) -> dict[str, Any]:
+    if "\x00" in line:
+        raise _conntrack_record_error(line_no, "control_character")
+    tokens = line.split()
+    if not tokens:
+        raise _conntrack_record_error(line_no, "empty_record")
+    proto = tokens[0]
+    if proto not in ("tcp", "udp"):
+        raise _conntrack_record_error(line_no, "unsupported_protocol")
+    if len(tokens) < 4:
+        raise _conntrack_record_error(line_no, "truncated_header")
+    expected_proto_num = "6" if proto == "tcp" else "17"
+    if tokens[1] != expected_proto_num:
+        raise _conntrack_record_error(line_no, "invalid_protocol_number")
+    if len(tokens[2]) > _CONNTRACK_MAX_U32_DIGITS or not _CONNTRACK_DECIMAL_RE.fullmatch(tokens[2]):
+        raise _conntrack_record_error(line_no, "invalid_timeout")
+
+    index = 3
+    state = "UNREPLIED"
+    if proto == "tcp":
+        if "=" in tokens[index] or tokens[index].startswith("["):
+            raise _conntrack_record_error(line_no, "missing_tcp_state")
+        if not _CONNTRACK_STATE_RE.fullmatch(tokens[index]):
+            raise _conntrack_record_error(line_no, "invalid_tcp_state")
+        state = tokens[index]
+        index += 1
+    elif "=" not in tokens[index] and not tokens[index].startswith("["):
+        if not _CONNTRACK_STATE_RE.fullmatch(tokens[index]):
+            raise _conntrack_record_error(line_no, "invalid_udp_state")
+        state = tokens[index]
+        index += 1
+
+    if index + 4 > len(tokens):
+        raise _conntrack_record_error(line_no, "truncated_original_tuple")
+    original: dict[str, str] = {}
+    for offset, key in enumerate(("src", "dst", "sport", "dport")):
+        token = tokens[index + offset]
+        prefix = f"{key}="
+        if not token.startswith(prefix):
+            raise _conntrack_record_error(line_no, f"missing_original_{key}")
+        value = token[len(prefix) :]
+        if not value or "=" in value:
+            raise _conntrack_record_error(line_no, f"invalid_original_{key}")
+        original[key] = value
+    index += 4
+
+    src_addr = _strict_conntrack_ip(original["src"], line_no, "invalid_original_src")
+    dst_addr = _strict_conntrack_ip(original["dst"], line_no, "invalid_original_dst")
+    if src_addr.version != dst_addr.version:
+        raise _conntrack_record_error(line_no, "mixed_original_address_families")
+    sport = _strict_conntrack_port(original["sport"], line_no, "invalid_original_sport")
+    dport = _strict_conntrack_port(original["dport"], line_no, "invalid_original_dport")
+
+    observed_mark: int | None = None
+    while index < len(tokens):
+        token = tokens[index]
+        index += 1
+        if token.startswith("["):
+            if not _CONNTRACK_FLAG_RE.fullmatch(token):
+                raise _conntrack_record_error(line_no, "invalid_status_flag")
+            continue
+        if "=" not in token:
+            raise _conntrack_record_error(line_no, "malformed_trailing_token")
+        key, value = token.split("=", 1)
+        if not _CONNTRACK_KEY_RE.fullmatch(key) or not value:
+            raise _conntrack_record_error(line_no, "malformed_trailing_token")
+        if key == "mark":
+            if observed_mark is not None:
+                raise _conntrack_record_error(line_no, "duplicate_mark")
+            if len(value) > _CONNTRACK_MAX_U32_DIGITS or not _CONNTRACK_DECIMAL_RE.fullmatch(value):
+                raise _conntrack_record_error(line_no, "invalid_mark")
+            parsed_mark = int(value)
+            if parsed_mark > 0xFFFFFFFF:
+                raise _conntrack_record_error(line_no, "invalid_mark")
+            if parsed_mark != expected_mark:
+                raise _conntrack_record_error(line_no, "mark_mismatch")
+            observed_mark = parsed_mark
+        elif key in ("src", "dst"):
+            _strict_conntrack_ip(value, line_no, f"invalid_{key}")
+        elif key in ("sport", "dport"):
+            _strict_conntrack_port(value, line_no, f"invalid_{key}", allow_zero=True)
+        elif key in _CONNTRACK_NUMERIC_FIELDS:
+            if not _CONNTRACK_DECIMAL_RE.fullmatch(value):
+                raise _conntrack_record_error(line_no, f"invalid_{key.replace('-', '_')}")
+    if observed_mark is None:
+        raise _conntrack_record_error(line_no, "missing_mark")
+    return {
+        "proto": proto,
+        "state": state,
+        "src": original["src"],
+        "dst": original["dst"],
+        "sport": sport,
+        "dport": dport,
+        "mark": observed_mark,
+    }
+
+
 def list_marked_connections(
     mark: int, *, runner: CommandRunner | None = None, conntrack: str | None = None
 ) -> list[dict[str, Any]]:
-    """Enumerate conntrack entries carrying *mark* (used by the expiry supervisor)."""
+    """Enumerate and strictly validate conntrack entries carrying *mark*.
 
+    Unlike :func:`parse_conntrack_output` (useful for arbitrary diagnostic text),
+    this verification path fails closed on any non-empty line that is not a
+    complete TCP/UDP record with valid original addresses/ports and exactly one
+    matching integer ``mark=`` field. Raw records are never included in errors.
+    """
+
+    if isinstance(mark, bool) or not isinstance(mark, int) or not 0 <= mark <= 0xFFFFFFFF:
+        raise GuardError(
+            CONNTRACK_DELETE_FAILED,
+            "conntrack mark filter must be an unsigned 32-bit integer",
+            details={"reason": "invalid_requested_mark"},
+        )
     binary = conntrack or require_conntrack()
     run = runner or subprocess_runner
     try:
@@ -520,7 +671,19 @@ def list_marked_connections(
         raise GuardError(CONNTRACK_UNAVAILABLE, "conntrack listing timed out") from exc
     if result.returncode != 0:
         raise GuardError(CONNTRACK_UNAVAILABLE, "conntrack listing failed", details={"stderr": _tail(result.stderr)})
-    return parse_conntrack_output(result.stdout)
+    if not isinstance(result.stdout, str):
+        raise GuardError(
+            CONNTRACK_DELETE_FAILED,
+            "conntrack listing returned invalid output",
+            details={"reason": "invalid_stdout"},
+        )
+    entries: list[dict[str, Any]] = []
+    for line_no, raw_line in enumerate(result.stdout.splitlines(), start=1):
+        line = raw_line.strip()
+        if not line:
+            continue
+        entries.append(_parse_strict_marked_conntrack_line(line, expected_mark=mark, line_no=line_no))
+    return entries
 
 
 def delete_marked_connections(
