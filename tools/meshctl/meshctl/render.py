@@ -5,7 +5,9 @@ from __future__ import annotations
 import json
 import os
 import re
+import secrets
 import shutil
+import stat
 import subprocess
 import tempfile
 from dataclasses import dataclass, field
@@ -20,6 +22,7 @@ from .compose_render import check_compose_project, compose_files
 from .config import (
     DEFAULT_EGRESS_GID,
     DEFAULT_HTTP_GID,
+    FIXED_UIDS,
     Issue,
     deployment_lock_digest,
     error,
@@ -39,7 +42,14 @@ from .services import (
     render_headscale_yaml,
     render_overlay_join_template,
 )
-from .util import MeshctlError, json_dumps_pretty, repo_root, sha256_hex
+from .util import (
+    IS_WINDOWS,
+    MeshctlError,
+    is_root,
+    json_dumps_pretty,
+    repo_root,
+    sha256_hex,
+)
 
 DIGEST_RE = re.compile(r"^sha256:[0-9a-f]{64}$")
 IMAGE_ENV_KEYS = {
@@ -387,14 +397,459 @@ def render_all(
     return result
 
 
-def write_render(result: RenderResult, out_dir: Path) -> list[Path]:
-    out_dir = Path(out_dir)
-    written: list[Path] = []
-    for rel, text in sorted(result.files.items()):
-        target = out_dir / rel
-        target.parent.mkdir(parents=True, exist_ok=True)
-        target.write_bytes(text.encode("utf-8"))
-        written.append(target)
+_RENDER_PERMISSION_UNSAFE = "CFG096"
+_RENDER_PERMISSION_WRITE = "CFG097"
+
+
+def _is_link_path(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        junction = getattr(path, "is_junction", None)
+        return bool(junction()) if junction is not None else False
+    except OSError:
+        return True
+
+
+def _safe_lstat(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise MeshctlError(
+            f"cannot inspect rendered path {path}: {exc}",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        ) from exc
+
+
+def _parse_gid(value: Any) -> int | None:
+    if isinstance(value, bool) or value is None:
+        return None
+    try:
+        parsed = int(value)
+    except (TypeError, ValueError):
+        return None
+    return parsed if 1 <= parsed <= 2**31 - 1 else None
+
+
+def _read_render_metadata_text(path: Path) -> str | None:
+    st = _safe_lstat(path)
+    if st is None:
+        return None
+    if _is_link_path(path) or not stat.S_ISREG(st.st_mode):
+        raise MeshctlError(
+            f"rendered path must be a regular non-symlink file: {path}",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    try:
+        return path.read_text(encoding="utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        raise MeshctlError(
+            f"cannot read rendered metadata {path}: {exc}",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        ) from exc
+
+
+def _resolve_render_gids(
+    *,
+    result: RenderResult | None = None,
+    out_dir: Path | None = None,
+    http_gid: int | None = None,
+    egress_gid: int | None = None,
+) -> tuple[int, int]:
+    found_http: int | None = None
+    found_egress: int | None = None
+    if result is not None:
+        found_http = _parse_gid(result.env.get("MESH_HTTP_GID"))
+        found_egress = _parse_gid(result.env.get("MESH_EGRESS_GID"))
+    if out_dir is not None and (found_http is None or found_egress is None):
+        lock_text = _read_render_metadata_text(Path(out_dir) / "deployment.lock.json")
+        if lock_text is not None:
+            try:
+                lock_doc = json.loads(lock_text)
+                gids = lock_doc.get("gids") if isinstance(lock_doc, dict) else None
+                if isinstance(gids, dict):
+                    found_http = found_http if found_http is not None else _parse_gid(gids.get("http"))
+                    found_egress = found_egress if found_egress is not None else _parse_gid(gids.get("egress"))
+            except json.JSONDecodeError:
+                pass
+        if found_http is None or found_egress is None:
+            env_text = _read_render_metadata_text(Path(out_dir) / ".env")
+            if env_text is not None:
+                env_values: dict[str, str] = {}
+                for raw in env_text.splitlines():
+                    line = raw.strip()
+                    if not line or line.startswith("#") or "=" not in line:
+                        continue
+                    key, value = line.split("=", 1)
+                    env_values[key.strip()] = value.strip()
+                found_http = found_http if found_http is not None else _parse_gid(env_values.get("MESH_HTTP_GID"))
+                found_egress = found_egress if found_egress is not None else _parse_gid(env_values.get("MESH_EGRESS_GID"))
+    resolved_http = found_http if found_http is not None else DEFAULT_HTTP_GID
+    resolved_egress = found_egress if found_egress is not None else DEFAULT_EGRESS_GID
+    if http_gid is not None:
+        resolved_http = _parse_gid(http_gid) or -1
+    if egress_gid is not None:
+        resolved_egress = _parse_gid(egress_gid) or -1
+    if resolved_http <= 0 or resolved_egress <= 0 or resolved_http == resolved_egress:
+        raise MeshctlError(
+            "rendered config GIDs must be distinct positive integers",
+            code="CFG093",
+            exit_code=2,
+        )
+    return int(resolved_http), int(resolved_egress)
+
+
+def _render_permission_specs(http_gid: int, egress_gid: int) -> dict[str, tuple[int, int, bool]]:
+    if http_gid <= 0 or egress_gid <= 0 or http_gid == egress_gid:
+        raise MeshctlError("rendered config GIDs must be distinct positive integers", code="CFG093", exit_code=2)
+    control_gid = int(FIXED_UIDS["control-plane"][1])
+    caddy_gid = int(FIXED_UIDS["caddy"][1])
+    headscale_gid = int(FIXED_UIDS["headscale"][1])
+    proxy_gid = int(FIXED_UIDS["egress-proxy"][1])
+    ctl_gid = int(FIXED_UIDS["egress-ctl"][1])
+    # key: relative path ("" = rendered config directory itself) -> (mode, gid, is_dir)
+    # Ownership is root (uid 0) on POSIX root; non-root local runs retain ownership and mode bits.
+    # Egress shares a directory group for traversal; each TOML is readable only by its primary service GID.
+    return {
+        "": (0o750, control_gid, True),
+        "caddy": (0o750, caddy_gid, True),
+        "headscale": (0o750, headscale_gid, True),
+        "egress": (0o750, int(egress_gid), True),
+        "compose": (0o750, 0, True),
+        "overlay": (0o750, 0, True),
+        "control.toml": (0o640, control_gid, False),
+        "caddy/caddy.json": (0o640, caddy_gid, False),
+        "headscale/config.yaml": (0o640, headscale_gid, False),
+        "headscale/allowlist.json": (0o640, headscale_gid, False),
+        "egress/egress-proxy.toml": (0o640, proxy_gid, False),
+        "egress/egress-ctl.toml": (0o640, ctl_gid, False),
+        "egress/firewall-matrix.json": (0o640, 0, False),
+        "egress/firewall.nft": (0o640, 0, False),
+        "overlay/join.template.json": (0o640, 0, False),
+        ".env": (0o640, 0, False),
+        "deployment.toml": (0o640, 0, False),
+        "deployment.lock.json": (0o640, 0, False),
+        "render-report.json": (0o640, 0, False),
+        "compose/compose.single-host.yml": (0o640, 0, False),
+        "compose/compose.split-control.yml": (0o640, 0, False),
+        "compose/compose.split-egress.yml": (0o640, 0, False),
+    }
+
+
+def _apply_render_attr(path: Path, mode: int, gid: int, *, is_dir: bool) -> None:
+    if IS_WINDOWS:
+        return
+    owner_uid = 0 if is_root() else None
+    owner_gid = gid if owner_uid is not None else None
+    try:
+        if owner_uid is not None:
+            os.chown(path, owner_uid, owner_gid)
+        os.chmod(path, mode)
+    except OSError as exc:
+        raise MeshctlError(
+            f"cannot apply rendered tree permissions to {path}: {exc}",
+            code=_RENDER_PERMISSION_WRITE,
+            exit_code=1,
+        ) from exc
+    st = _safe_lstat(path)
+    if st is None or _is_link_path(path):
+        raise MeshctlError(f"rendered target is missing or a link: {path}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+    if (is_dir and not stat.S_ISDIR(st.st_mode)) or (not is_dir and not stat.S_ISREG(st.st_mode)):
+        raise MeshctlError(f"rendered target type changed: {path}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+    if stat.S_IMODE(st.st_mode) != mode:
+        raise MeshctlError(f"rendered mode did not apply to {path}", code=_RENDER_PERMISSION_WRITE, exit_code=1)
+    if owner_uid is not None and (st.st_uid != 0 or st.st_gid != gid):
+        raise MeshctlError(f"rendered ownership did not apply to {path}", code=_RENDER_PERMISSION_WRITE, exit_code=1)
+
+
+def _is_filesystem_root(path: Path) -> bool:
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError:
+        return False
+    return resolved == Path(resolved.anchor)
+
+
+def _prepare_render_root(out_dir: Path) -> bool:
+    created = False
+    st = _safe_lstat(out_dir)
+    if st is None:
+        try:
+            out_dir.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            raise MeshctlError(
+                f"cannot create rendered output directory {out_dir}: {exc}",
+                code=_RENDER_PERMISSION_WRITE,
+                exit_code=1,
+            ) from exc
+        created = True
+        st = _safe_lstat(out_dir)
+    if st is None or _is_link_path(out_dir) or not stat.S_ISDIR(st.st_mode):
+        raise MeshctlError(
+            "rendered output directory must be a real directory; symlinks and junctions are rejected",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    if _is_filesystem_root(out_dir):
+        raise MeshctlError(
+            "refusing to render into the filesystem root directory",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    return created
+
+
+def _is_managed_render_tree(out_dir: Path) -> bool:
+    st = _safe_lstat(out_dir)
+    if st is None or _is_link_path(out_dir) or not stat.S_ISDIR(st.st_mode) or _is_filesystem_root(out_dir):
+        return False
+    lock_path = out_dir / "deployment.lock.json"
+    env_path = out_dir / ".env"
+    lock_st = _safe_lstat(lock_path)
+    env_st = _safe_lstat(env_path)
+    if lock_st is None or env_st is None:
+        return False
+    if (
+        _is_link_path(lock_path)
+        or _is_link_path(env_path)
+        or not stat.S_ISREG(lock_st.st_mode)
+        or not stat.S_ISREG(env_st.st_mode)
+        or lock_st.st_nlink != 1
+        or env_st.st_nlink != 1
+    ):
+        return False
+    try:
+        lock_doc = json.loads(lock_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(lock_doc, dict) or lock_doc.get("schema") != 1:
+        return False
+    if not isinstance(lock_doc.get("generated_by"), str) or not lock_doc["generated_by"].startswith("meshctl "):
+        return False
+    if lock_doc.get("profile") not in ("single-host", "control", "egress"):
+        return False
+    files = lock_doc.get("files")
+    if not isinstance(files, dict):
+        return False
+    required_files = {"control.toml", "caddy/caddy.json", "headscale/config.yaml", "egress/egress-ctl.toml", ".env"}
+    if not required_files <= set(files):
+        return False
+    return isinstance(lock_doc.get("gids"), dict)
+
+
+def _validate_managed_state_root(state_root: Path, out_dir: Path) -> Path:
+    root = Path(state_root)
+    root_st = _safe_lstat(root)
+    if root_st is None or _is_link_path(root) or not stat.S_ISDIR(root_st.st_mode):
+        raise MeshctlError(
+            "state root must be a real non-symlink directory before ownership repair",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    if _is_filesystem_root(root):
+        raise MeshctlError(
+            "refusing to repair permissions on the filesystem root",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    try:
+        root_resolved = root.resolve(strict=True)
+        out_resolved = out_dir.resolve(strict=True)
+    except OSError as exc:
+        raise MeshctlError(
+            "cannot resolve managed state root",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        ) from exc
+    if out_resolved != root_resolved / "config":
+        raise MeshctlError(
+            "permission repair requires out_dir to be exactly <state_root>/config",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    if not _is_managed_render_tree(out_dir):
+        raise MeshctlError(
+            "refusing permission repair on an unmanaged render tree",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    for name in ("config", "secrets", "volumes"):
+        child = root / name
+        child_st = _safe_lstat(child)
+        if child_st is None or _is_link_path(child) or not stat.S_ISDIR(child_st.st_mode):
+            raise MeshctlError(
+                "state root does not match a managed OwnMesh state tree",
+                code=_RENDER_PERMISSION_UNSAFE,
+                exit_code=1,
+            )
+    return root
+
+
+def _preflight_render_tree(out_dir: Path, specs: dict[str, tuple[int, int, bool]]) -> None:
+    st = _safe_lstat(out_dir)
+    if st is not None and (_is_link_path(out_dir) or not stat.S_ISDIR(st.st_mode)):
+        raise MeshctlError(
+            "rendered output directory must be a real directory; symlinks and junctions are rejected",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    for rel, (_mode, _gid, is_dir) in specs.items():
+        if not rel:
+            continue
+        parts = rel.split("/")
+        current = out_dir
+        for index, part in enumerate(parts):
+            current = current / part
+            component_st = _safe_lstat(current)
+            if component_st is None:
+                break
+            if _is_link_path(current):
+                raise MeshctlError(
+                    f"rendered target is a symlink or junction: {current}",
+                    code=_RENDER_PERMISSION_UNSAFE,
+                    exit_code=1,
+                )
+            expect_dir = index < len(parts) - 1 or is_dir
+            if expect_dir and not stat.S_ISDIR(component_st.st_mode):
+                raise MeshctlError(
+                    f"rendered directory path is not a directory: {current}",
+                    code=_RENDER_PERMISSION_UNSAFE,
+                    exit_code=1,
+                )
+            if not expect_dir and not stat.S_ISREG(component_st.st_mode):
+                raise MeshctlError(
+                    f"rendered file path is not a regular file: {current}",
+                    code=_RENDER_PERMISSION_UNSAFE,
+                    exit_code=1,
+                )
+            if not expect_dir and component_st.st_nlink != 1:
+                raise MeshctlError(
+                    f"refusing to modify hardlinked rendered target: {current}",
+                    code=_RENDER_PERMISSION_UNSAFE,
+                    exit_code=1,
+                )
+
+
+def _ensure_render_dir(
+    out_dir: Path,
+    rel: str,
+    mode: int,
+    gid: int,
+    *,
+    normalize_existing: bool,
+    apply_root: bool = False,
+) -> None:
+    if not rel:
+        if apply_root:
+            _apply_render_attr(out_dir, mode, gid, is_dir=True)
+        return
+    current = out_dir
+    for part in rel.split("/"):
+        current = current / part
+        st = _safe_lstat(current)
+        created = False
+        if st is None:
+            try:
+                os.mkdir(current, 0o700)
+            except FileExistsError:
+                pass
+            except OSError as exc:
+                raise MeshctlError(
+                    f"cannot create rendered directory {current}: {exc}",
+                    code=_RENDER_PERMISSION_WRITE,
+                    exit_code=1,
+                ) from exc
+            created = True
+            st = _safe_lstat(current)
+        if st is None or _is_link_path(current) or not stat.S_ISDIR(st.st_mode):
+            raise MeshctlError(
+                f"rendered directory is unsafe or not a directory: {current}",
+                code=_RENDER_PERMISSION_UNSAFE,
+                exit_code=1,
+            )
+        if created or normalize_existing:
+            _apply_render_attr(current, mode, gid, is_dir=True)
+
+
+def _fsync_render_dir(path: Path) -> None:
+    if IS_WINDOWS:
+        return
+    try:
+        fd = os.open(path, os.O_RDONLY)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+    except OSError:
+        pass
+
+
+def _write_render_file_atomic(path: Path, data: bytes, mode: int, gid: int) -> None:
+    st = _safe_lstat(path)
+    if st is not None and (_is_link_path(path) or not stat.S_ISREG(st.st_mode)):
+        raise MeshctlError(
+            f"refusing to replace symlink/junction or non-regular rendered target: {path}",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    parent = path.parent
+    parent_st = _safe_lstat(parent)
+    if parent_st is None or _is_link_path(parent) or not stat.S_ISDIR(parent_st.st_mode):
+        raise MeshctlError(
+            f"rendered target parent is unsafe: {parent}",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    tmp = parent / f".{path.name}.tmp-{secrets.token_hex(8)}"
+    flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+    if hasattr(os, "O_NOFOLLOW"):
+        flags |= os.O_NOFOLLOW
+    fd = -1
+    try:
+        fd = os.open(tmp, flags, 0o600)
+        with os.fdopen(fd, "wb") as fh:
+            fd = -1
+            fh.write(data)
+            fh.flush()
+            os.fsync(fh.fileno())
+        _apply_render_attr(tmp, mode, gid, is_dir=False)
+        os.replace(tmp, path)
+        _fsync_render_dir(parent)
+    except MeshctlError:
+        raise
+    except OSError as exc:
+        raise MeshctlError(
+            f"cannot atomically write rendered file {path}: {exc}",
+            code=_RENDER_PERMISSION_WRITE,
+            exit_code=1,
+        ) from exc
+    finally:
+        if fd >= 0:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
+        try:
+            if _safe_lstat(tmp) is not None:
+                tmp.unlink()
+        except (OSError, MeshctlError):
+            pass
+    final_st = _safe_lstat(path)
+    if final_st is None or _is_link_path(path) or not stat.S_ISREG(final_st.st_mode):
+        raise MeshctlError(f"rendered target verification failed: {path}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+    if not IS_WINDOWS:
+        if stat.S_IMODE(final_st.st_mode) != mode:
+            raise MeshctlError(f"rendered file mode verification failed: {path}", code=_RENDER_PERMISSION_WRITE, exit_code=1)
+        if is_root() and (final_st.st_uid != 0 or final_st.st_gid != gid):
+            raise MeshctlError(f"rendered file ownership verification failed: {path}", code=_RENDER_PERMISSION_WRITE, exit_code=1)
+
+
+def _render_report_text(result: RenderResult) -> str:
     report = {
         "schema": 1,
         "profile": result.env.get("MESH_PROFILE"),
@@ -404,8 +859,134 @@ def write_render(result: RenderResult, out_dir: Path) -> list[Path]:
         "control_egress_pending": True,
         "egress_firewall": result.firewall,
     }
+    return json_dumps_pretty(report)
+
+
+def write_config_file(
+    out_dir: Path,
+    rel: str,
+    data: bytes,
+    *,
+    http_gid: int | None = None,
+    egress_gid: int | None = None,
+) -> Path:
+    """Safely write one known non-secret config file with deterministic service permissions."""
+    out_dir = Path(out_dir)
+    http, egress = _resolve_render_gids(out_dir=out_dir, http_gid=http_gid, egress_gid=egress_gid)
+    specs = _render_permission_specs(http, egress)
+    if rel not in specs or specs[rel][2]:
+        raise MeshctlError(f"no rendered-file permission spec for {rel}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+    root_created = _prepare_render_root(out_dir)
+    _preflight_render_tree(out_dir, specs)
+    if "/" in rel:
+        parent_rel = rel.rsplit("/", 1)[0]
+        mode, gid, _ = specs[""]
+        _ensure_render_dir(out_dir, "", mode, gid, normalize_existing=False, apply_root=root_created)
+        for index in range(1, len(parent_rel.split("/")) + 1):
+            sub = "/".join(parent_rel.split("/")[:index])
+            sub_mode, sub_gid, sub_is_dir = specs.get(sub, (0o750, 0, True))
+            if not sub_is_dir:
+                raise MeshctlError(f"invalid rendered parent spec for {rel}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+            _ensure_render_dir(out_dir, sub, sub_mode, sub_gid, normalize_existing=False)
+    else:
+        mode, gid, _ = specs[""]
+        _ensure_render_dir(out_dir, "", mode, gid, normalize_existing=False, apply_root=root_created)
+    mode, gid, _ = specs[rel]
+    target = out_dir / rel
+    _write_render_file_atomic(target, data, mode, gid)
+    return target
+
+
+def repair_render_permissions(
+    out_dir: Path,
+    *,
+    state_root: Path | None = None,
+    http_gid: int | None = None,
+    egress_gid: int | None = None,
+) -> None:
+    """Normalize existing rendered config modes/ownership without rewriting content (retry-safe, read-only plan-safe caller)."""
+    out_dir = Path(out_dir)
+    root_st = _safe_lstat(out_dir)
+    if root_st is None or _is_link_path(out_dir) or not stat.S_ISDIR(root_st.st_mode):
+        raise MeshctlError(
+            "rendered config directory must be a real directory; symlinks and junctions are rejected",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    if not _is_managed_render_tree(out_dir):
+        raise MeshctlError(
+            "refusing permission repair on an unmanaged render tree",
+            code=_RENDER_PERMISSION_UNSAFE,
+            exit_code=1,
+        )
+    http, egress = _resolve_render_gids(out_dir=out_dir, http_gid=http_gid, egress_gid=egress_gid)
+    specs = _render_permission_specs(http, egress)
+    _preflight_render_tree(out_dir, specs)
+    managed_root: Path | None = None
+    if state_root is not None:
+        managed_root = _validate_managed_state_root(Path(state_root), out_dir)
+    # All link/hardlink/managed checks succeeded before any ownership or mode change.
+    if managed_root is not None:
+        _apply_render_attr(managed_root, 0o700, 0, is_dir=True)
+    root_mode, root_gid, _ = specs[""]
+    _apply_render_attr(out_dir, root_mode, root_gid, is_dir=True)
+    for rel, (mode, gid, is_dir) in sorted(specs.items(), key=lambda item: (item[0].count("/"), item[0])):
+        if not rel or not is_dir:
+            continue
+        path = out_dir / rel
+        st = _safe_lstat(path)
+        if st is None:
+            continue
+        if _is_link_path(path) or not stat.S_ISDIR(st.st_mode):
+            raise MeshctlError(f"rendered directory is unsafe: {path}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+        _apply_render_attr(path, mode, gid, is_dir=True)
+    for rel, (mode, gid, is_dir) in sorted(specs.items()):
+        if not rel or is_dir:
+            continue
+        path = out_dir / rel
+        st = _safe_lstat(path)
+        if st is None:
+            continue
+        if _is_link_path(path) or not stat.S_ISREG(st.st_mode):
+            raise MeshctlError(f"rendered file is unsafe: {path}", code=_RENDER_PERMISSION_UNSAFE, exit_code=1)
+        _apply_render_attr(path, mode, gid, is_dir=False)
+
+
+def write_render(result: RenderResult, out_dir: Path) -> list[Path]:
+    out_dir = Path(out_dir)
+    http_gid, egress_gid = _resolve_render_gids(result=result)
+    specs = _render_permission_specs(http_gid, egress_gid)
+    root_created = _prepare_render_root(out_dir)
+    managed_tree = _is_managed_render_tree(out_dir)
+    _preflight_render_tree(out_dir, specs)
+    for rel, (mode, gid, is_dir) in sorted(specs.items(), key=lambda item: (item[0].count("/"), item[0])):
+        if is_dir:
+            if not rel:
+                _ensure_render_dir(
+                    out_dir,
+                    rel,
+                    mode,
+                    gid,
+                    normalize_existing=managed_tree,
+                    apply_root=root_created or managed_tree,
+                )
+            else:
+                _ensure_render_dir(out_dir, rel, mode, gid, normalize_existing=managed_tree)
+    written: list[Path] = []
+    for rel, text in sorted(result.files.items()):
+        if rel not in specs or specs[rel][2]:
+            raise MeshctlError(
+                f"rendered output {rel} has no safe permission specification",
+                code=_RENDER_PERMISSION_UNSAFE,
+                exit_code=1,
+            )
+        mode, gid, _ = specs[rel]
+        target = out_dir / rel
+        _write_render_file_atomic(target, text.encode("utf-8"), mode, gid)
+        written.append(target)
+    mode, gid, _ = specs["render-report.json"]
     report_path = out_dir / "render-report.json"
-    report_path.write_bytes(json_dumps_pretty(report).encode("utf-8"))
+    _write_render_file_atomic(report_path, _render_report_text(result).encode("utf-8"), mode, gid)
     written.append(report_path)
     return written
 
@@ -418,6 +999,7 @@ def _docker_compose_config(compose_dir: Path) -> Issue | None:
     try:
         proc = subprocess.run(
             [docker, "compose", "--env-file", str(compose_dir / ".env"), "-f", str(compose_dir / "compose" / "compose.single-host.yml"), "config", "--quiet"],
+            check=False,
             capture_output=True,
             text=True,
             timeout=30,

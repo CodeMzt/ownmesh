@@ -459,14 +459,19 @@ def backup_create_cmd(
     backup_id: Optional[str] = typer.Option(None, "--backup-id", help="Shared 32-hex backup id (required with --skip-freeze)."),
     control_db: Optional[Path] = typer.Option(None, "--control-db", help="Control DB path (default: <state-root>/volumes/control-data/control.db)."),
     headscale_db: Optional[Path] = typer.Option(None, "--headscale-db", help="Headscale SQLite path."),
-    headscale_quiesce_cmd: Optional[str] = typer.Option(None, "--headscale-quiesce-cmd", help="Command run before Headscale snapshot (e.g. docker compose stop headscale)."),
-    headscale_start_cmd: Optional[str] = typer.Option(None, "--headscale-start-cmd", help="Command run after Headscale snapshot to restart it."),
+    headscale_quiesce_cmd: Optional[str] = typer.Option(None, "--headscale-quiesce-cmd", help="Trusted command run before Headscale snapshot (requires matching --headscale-start-cmd)."),
+    headscale_start_cmd: Optional[str] = typer.Option(None, "--headscale-start-cmd", help="Trusted command run after Headscale snapshot to restart/verify it (required with --headscale-quiesce-cmd)."),
     skip_headscale: bool = typer.Option(False, "--skip-headscale", help="Do not snapshot Headscale DB."),
     signing_key: Optional[Path] = typer.Option(None, "--signing-key", help="Host-side backup-signing-<kid>.key path."),
     encryption_key: Optional[Path] = typer.Option(None, "--encryption-key", help="backup-encryption.key path (default: <backup-key-dir>/backup-encryption.key)."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON report."),
 ) -> None:
-    """Host-side backup: freeze -> quiesce/snapshot -> thaw -> encrypt -> ciphertext hash -> signed manifest."""
+    """Host-side backup: freeze -> quiesce/snapshot -> thaw -> encrypt -> ciphertext hash -> signed manifest.
+
+    Omitting the paired Headscale quiesce/start hooks keeps the legacy
+    development-only live SQLite snapshot path; that mode is explicitly marked
+    in the manifest/report and is not for production backups.
+    """
     from .backup import backup_create
 
     try:
@@ -501,6 +506,40 @@ def backup_create_cmd(
             print_err(f"warning: created new backup encryption key {report['encryption_key']}; store a copy offline now")
         for w in report["warnings"]:
             print_err(f"warning: {w}")
+
+
+@backup_app.command("abort")
+def backup_abort_cmd(
+    backup_dir: Path = typer.Option(..., "--backup-dir", help="Backup directory containing the unfinished session journal."),
+    state_root: Path = typer.Option(..., "--state-root", help="Node state root used for the unfinished backup (validated against the session)."),
+    ops_url: str = typer.Option("http://127.0.0.1:8003", "--ops-url", help="Trusted control ops base URL (validated against the session)."),
+    ops_token_file: Optional[Path] = typer.Option(None, "--ops-token-file", help="Trusted ops.token path (default: <state-root>/secrets/ops.token)."),
+    headscale_start_cmd: Optional[str] = typer.Option(None, "--headscale-start-cmd", help="Trusted Headscale start hook matching the unfinished session."),
+    backup_id: Optional[str] = typer.Option(None, "--backup-id", help="Optional expected backup_id guard."),
+    json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
+) -> None:
+    """Recover an unfinished backup: verify trusted inputs, thaw, restart Headscale, clean partial outputs (idempotent)."""
+    from .backup import backup_abort
+
+    try:
+        result = backup_abort(
+            backup_dir=Path(backup_dir),
+            state_root=Path(state_root),
+            ops_url=ops_url,
+            ops_token_file=ops_token_file,
+            headscale_start_cmd=headscale_start_cmd,
+            backup_id=backup_id,
+        )
+    except MeshctlError as exc:
+        _fail(exc)
+    if json_out:
+        _emit_json(result)
+    else:
+        if result.get("aborted"):
+            actions = ",".join(result.get("actions") or []) or "none"
+            typer.echo(f"backup abort complete backup_id={result.get('backup_id')} node={result.get('node')} actions={actions}")
+        else:
+            typer.echo("no unfinished backup session to abort")
 
 
 @backup_app.command("verify")

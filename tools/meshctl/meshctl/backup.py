@@ -17,6 +17,7 @@ crypto="aes-256-gcm-v1" explicitly so formats are not confused.
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import shlex
@@ -36,6 +37,7 @@ from cryptography.exceptions import InvalidTag
 from cryptography.hazmat.primitives.ciphers.aead import AESGCM
 
 from . import __version__
+from . import backup_session as _session
 from .keys import (
     KeyRecord,
     b64u_decode,
@@ -196,15 +198,36 @@ def _split_cmd(cmd: str) -> list[str]:
 
 
 def _run_hook(cmd: str, *, timeout: float = 60.0) -> None:
-    argv = [part.strip('"') if os.name == "nt" else part for part in _split_cmd(cmd)]
+    try:
+        argv = [part.strip('"') if os.name == "nt" else part for part in _split_cmd(cmd)]
+    except Exception:  # noqa: BLE001
+        argv = None
+    if argv is None:
+        raise MeshctlError("hook command is invalid", code="BAK010", exit_code=2)
     if not argv:
         raise MeshctlError("empty hook command", code="BAK010", exit_code=2)
+    timed_out = False
+    failed_to_start = False
+    proc: subprocess.CompletedProcess[Any] | None = None
     try:
-        proc = subprocess.run(argv, capture_output=True, text=True, timeout=timeout)
-    except (OSError, subprocess.SubprocessError) as exc:
-        raise MeshctlError(f"hook command failed to start: {exc}", code="BAK010") from exc
+        proc = subprocess.run(
+            argv,
+            stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+            timeout=timeout,
+            check=False,
+        )
+    except subprocess.TimeoutExpired:
+        timed_out = True
+    except Exception:  # noqa: BLE001
+        failed_to_start = True
+    if timed_out:
+        raise MeshctlError("hook command timed out", code="BAK010", exit_code=1)
+    if failed_to_start or proc is None:
+        raise MeshctlError("hook command failed to start", code="BAK010", exit_code=1)
     if proc.returncode != 0:
-        raise MeshctlError(f"hook command exited {proc.returncode}: {(proc.stderr or proc.stdout).strip()[:300]}", code="BAK010")
+        raise MeshctlError("hook command failed", code="BAK010", exit_code=1)
 
 
 def _sqlite_uri(path: Path, mode: str = "ro") -> str:
@@ -641,19 +664,52 @@ def verify_manifest_file(
 
 def _copy_regular_tree(src: Path, dst: Path, *, exclude_names: set[str] | None = None, manifest_list: list[dict[str, Any]] | None = None, logical_list: list[dict[str, Any]] | None = None, prefix: str = "") -> None:
     src = Path(src)
-    if not src.exists():
+    if not os.path.lexists(src):
+        return
+
+    def is_link_or_junction(path: Path) -> bool:
+        try:
+            if path.is_symlink():
+                return True
+            is_junction = getattr(path, "is_junction", None)
+            return bool(is_junction and is_junction())
+        except OSError:
+            return True
+
+    if is_link_or_junction(src):
+        raise MeshctlError(f"refusing to back up symlink or junction inside state tree: {src}", code="BAK040", hint="paths must be local regular files (design: no symlinks)")
+    if not src.is_dir():
         return
     exclude = exclude_names or set()
-    for path in sorted(src.rglob("*")):
+    files: list[Path] = []
+
+    def walk(directory: Path) -> None:
+        try:
+            with os.scandir(directory) as it:
+                entries = sorted(list(it), key=lambda item: item.name)
+        except OSError as exc:
+            raise MeshctlError(f"cannot inspect state tree directory {directory}: {exc}", code="BAK040") from exc
+        for entry in entries:
+            path = Path(entry.path)
+            rel = path.relative_to(src)
+            if any(part in exclude for part in rel.parts):
+                continue
+            if is_link_or_junction(path):
+                raise MeshctlError(
+                    f"refusing to back up symlink or junction inside state tree: {path}",
+                    code="BAK040",
+                    hint="paths must be local regular files (design: no symlinks)",
+                )
+            if entry.is_dir(follow_symlinks=False):
+                walk(path)
+            elif entry.is_file(follow_symlinks=False):
+                files.append(path)
+            else:
+                raise MeshctlError(f"refusing to back up non-regular file: {path}", code="BAK040")
+
+    walk(src)
+    for path in sorted(files):
         rel = path.relative_to(src)
-        if any(part in exclude for part in rel.parts):
-            continue
-        if path.is_symlink():
-            raise MeshctlError(f"refusing to back up symlink inside state tree: {path}", code="BAK040", hint="paths must be local regular files (design: no symlinks)")
-        if path.is_dir():
-            continue
-        if not path.is_file():
-            raise MeshctlError(f"refusing to back up non-regular file: {path}", code="BAK040")
         target = Path(dst) / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         data = path.read_bytes()
@@ -671,9 +727,8 @@ def _write_metadata(staging: Path, metadata: dict[str, Any]) -> None:
 
 
 def pack_and_encrypt(staging: Path, out_path: Path, key: bytes, *, backup_id: str, node: str, uid: int | None = None, gid: int | None = None) -> dict[str, Any]:
-    tar_path = staging.parent / f".payload-{backup_id}.tar.gz"
-    try:
-        with tarfile.open(tar_path, "w:gz") as tar:
+    with io.BytesIO() as archive:
+        with tarfile.open(fileobj=archive, mode="w:gz") as tar:
             for path in sorted(staging.rglob("*")):
                 if path.is_file():
                     info = tar.gettarinfo(str(path), arcname=path.relative_to(staging).as_posix())
@@ -683,45 +738,22 @@ def pack_and_encrypt(staging: Path, out_path: Path, key: bytes, *, backup_id: st
                     info.gname = ""
                     with open(path, "rb") as fh:
                         tar.addfile(info, fh)
-        plaintext = tar_path.read_bytes()
-        blob = encrypt_blob(key, plaintext, backup_id=backup_id, node=node)
-        atomic_write_bytes(out_path, blob, mode=0o600, uid=uid, gid=gid)
-        return {"name": out_path.name, "size": len(blob), "sha256": sha256_hex(blob), "plaintext_size": len(plaintext)}
-    finally:
-        if tar_path.exists():
-            try:
-                tar_path.unlink()
-            except OSError:
-                pass
+        plaintext = archive.getvalue()
+    blob = encrypt_blob(key, plaintext, backup_id=backup_id, node=node)
+    atomic_write_bytes(out_path, blob, mode=0o600, uid=uid, gid=gid)
+    return {"name": out_path.name, "size": len(blob), "sha256": sha256_hex(blob), "plaintext_size": len(plaintext)}
 
 
 # ---------------------------------------------------------------------------
 # backup create
 # ---------------------------------------------------------------------------
 
-def _lock_acquire(backup_dir: Path) -> Path:
-    ensure_dir(backup_dir, mode=0o700)
-    lock = backup_dir / BACKUP_LOCK_NAME
-    try:
-        fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
-    except FileExistsError as exc:
-        detail = ""
-        try:
-            detail = lock.read_text(encoding="utf-8").strip()[:200]
-        except OSError:
-            pass
-        raise MeshctlError(f"another backup appears to be running (lock {lock}: {detail})", code="BAK050", hint="verify no helper is running, then remove the stale lock file") from exc
-    with os.fdopen(fd, "w", encoding="utf-8") as fh:
-        fh.write(f"pid={os.getpid()} started_at={isoformat_z()}\n")
-    return lock
+def _lock_acquire(backup_dir: Path, *, backup_id: str, node: str) -> Path:
+    return _session.acquire_lock(backup_dir, backup_id=backup_id, node=node)
 
 
 def _lock_release(lock: Path | None) -> None:
-    if lock is not None:
-        try:
-            Path(lock).unlink()
-        except OSError:
-            pass
+    _session.release_lock_path(lock)
 
 
 def _resolve_control_db(args: dict[str, Any], state_root: Path) -> Path | None:
@@ -787,6 +819,8 @@ def backup_create(
         raise MeshctlError("--skip-freeze requires --backup-id (shared backup_id for split composite backups)", code="BAK001", exit_code=2)
     backup_id = backup_id or random_hex(16)
     freeze_id = random_hex(16)
+    quiesce_cmd = _session.normalize_command(headscale_quiesce_cmd)
+    start_cmd = _session.normalize_command(headscale_start_cmd)
     secrets_dir = Path(secrets_dir) if secrets_dir else state_root / "secrets"
     auth_dir = Path(auth_secrets_dir) if auth_secrets_dir else state_root / "volumes" / "auth-secrets"
     cfg_dir = Path(config_dir) if config_dir else state_root / "config"
@@ -795,11 +829,16 @@ def backup_create(
     token_file = Path(ops_token_file) if ops_token_file else secrets_dir / "ops.token"
     uid = 0 if os.name != "nt" and os.geteuid() == 0 else None
 
+    # Never overwrite existing signed outputs, and never run a new backup while
+    # an unfinished session journal exists (use `meshctl backup abort` first).
+    _session.assert_no_active_record(backup_dir)
+    _session.preflight_new_outputs(backup_dir, backup_id, node)
+
     enc_path, enc_created = ensure_encryption_key(backup_key_dir, encryption_key, apply=True)
     enc_key = read_encryption_key(enc_path)
     signing_key_path = _find_backup_signing_key(backup_key_dir, signing_key)
 
-    lock = _lock_acquire(backup_dir)
+    lock = _lock_acquire(backup_dir, backup_id=backup_id, node=node)
     staging = backup_dir / f".staging-{backup_id}-{os.getpid()}"
     artifact_name = f"backup-{backup_id}-{node}.tar.gz.enc"
     artifact_path = backup_dir / artifact_name
@@ -821,16 +860,49 @@ def backup_create(
     }
     frozen = False
     client: MaintenanceClient | None = None
-    quiesce_active = False
+    quiesce_attempted = False
+    headscale_started = False
     original_error: Exception | None = None
+    cleanup_failed = False
+    published = False
+    created_artifact = False
+    created_manifest = False
+    created_sig = False
+    session_written = False
+    journal: dict[str, Any] = {}
+    try:
+        journal = _session.new_session(
+            backup_id=backup_id,
+            node=node,
+            freeze_id=freeze_id,
+            state_root=state_root,
+            ops_url=ops_url,
+            start_cmd=start_cmd,
+            quiesce_required=bool(quiesce_cmd),
+            freeze_attempted=False,
+            phase="started",
+            now=now,
+        )
+        _session.write_session(backup_dir, journal)
+        session_written = True
+    except Exception:
+        _lock_release(lock)
+        raise
+
+    def _save_journal(**changes: Any) -> None:
+        nonlocal journal
+        journal = _session.update_session(backup_dir, journal, **changes)
+
     try:
         ensure_dir(staging, mode=0o700)
         # 1. freeze
         freeze_resp: dict[str, Any] | None = None
         if not skip_freeze:
+            _save_journal(phase="freezing", freeze_attempted=True)
             client = MaintenanceClient(base_url=ops_url, token=ops_token, token_file=None if ops_token else token_file, transport=transports)
             freeze_resp = client.freeze(freeze_id, freeze_ttl_s)
             frozen = True
+            _save_journal(phase="freeze_ok", freeze_attempted=True)
             report["freeze"] = freeze_resp
             report["steps"]["freeze"] = "ok"
         else:
@@ -838,6 +910,12 @@ def backup_create(
             if ops_token or ops_token_file:
                 # allow an explicit thaw only if we froze
                 pass
+        if bool(quiesce_cmd) != bool(start_cmd):
+            raise MeshctlError(
+                "--headscale-quiesce-cmd requires a matching --headscale-start-cmd",
+                code="BAK010",
+                exit_code=2,
+            )
 
         # 2. collection
         metadata: dict[str, Any] = {
@@ -891,32 +969,46 @@ def backup_create(
             if not skip_headscale:
                 hdb = _resolve_headscale_db({"headscale_db": headscale_db}, state_root)
                 if hdb and hdb.exists():
-                    if headscale_quiesce_cmd:
-                        _run_hook(headscale_quiesce_cmd)
-                        quiesce_active = True
+                    quiesce_done = False
+                    if quiesce_cmd:
+                        # Persist "quiesce attempted" BEFORE running the stop
+                        # hook so a crash or failed stop is abortable.
+                        _save_journal(phase="quiescing", quiesce_attempted=True)
+                        quiesce_attempted = True
+                        _run_hook(quiesce_cmd)
+                        _save_journal(phase="quiesced")
                     else:
-                        report["warnings"].append("Headscale snapshot taken without --headscale-quiesce-cmd: SQLite backup API snapshot of a live Headscale DB is not guaranteed quiescent; pass quiesce/start hooks for production backups")
+                        report["warnings"].append(
+                            "DEVELOPMENT ONLY: Headscale snapshot taken without --headscale-quiesce-cmd; "
+                            "this compatible live unquiesced SQLite backup is not for production backups"
+                        )
                     dst = staging / "headscale" / "state.sqlite"
                     snap = sqlite_snapshot(hdb, dst)
-                    quiesce_done = False
-                    if quiesce_active:
-                        if headscale_start_cmd:
-                            _run_hook(headscale_start_cmd)
-                            quiesce_active = False
-                            quiesce_done = True
-                        else:
-                            report["warnings"].append("--headscale-quiesce-cmd was provided without --headscale-start-cmd; restart Headscale manually or rely on container restart policy")
+                    if quiesce_attempted:
+                        assert start_cmd is not None
+                        _run_hook(start_cmd)
+                        headscale_started = True
+                        _save_journal(phase="snapshotting", headscale_started=True)
+                        quiesce_done = True
                     metadata["files"].append({"path": "headscale/state.sqlite", "size": snap["size"], "sha256": snap["sha256"]})
                     logical_inputs.append({"name": "headscale/state.sqlite", "size": snap["size"], "sha256": snap["sha256"], "kind": "sqlite"})
+                    development_only_unquiesced = not bool(quiesce_cmd)
                     headscale_meta = {
                         "format": "sqlite-backup-api",
                         "schema_version": None,
                         "node_count": _headscale_node_count(dst),
-                        "quiesced": bool(headscale_quiesce_cmd),
-                        "quiesce_hooks_used": bool(headscale_quiesce_cmd),
+                        "quiesced": bool(quiesce_cmd),
+                        "quiesce_hooks_used": bool(quiesce_cmd),
                         "start_hook_ran": quiesce_done,
+                        "development_only_unquiesced": development_only_unquiesced,
                     }
-                    report["steps"]["headscale_db"] = {"path": hdb.as_posix(), "integrity": snap["integrity"], "size": snap["size"], "quiesced": bool(headscale_quiesce_cmd)}
+                    report["steps"]["headscale_db"] = {
+                        "path": hdb.as_posix(),
+                        "integrity": snap["integrity"],
+                        "size": snap["size"],
+                        "quiesced": bool(quiesce_cmd),
+                        "development_only_unquiesced": development_only_unquiesced,
+                    }
                 else:
                     report["warnings"].append("Headscale DB not found; headscale snapshot omitted")
                     report["steps"]["headscale_db"] = "absent"
@@ -977,24 +1069,22 @@ def backup_create(
 
         # 3. thaw before encryption? Keep freeze short: thaw right after snapshots.
         if frozen and client is not None:
+            _save_journal(phase="thawing")
             try:
                 thaw_resp = client.thaw(freeze_id)
                 report["thaw"] = thaw_resp
                 report["steps"]["thaw"] = "ok"
                 frozen = False
+                _save_journal(phase="thawed", freeze_thawed=True)
             except OpsError as exc:
                 report["warnings"].append(f"thaw failed (freeze expires automatically at expires_at): {exc}")
                 report["steps"]["thaw"] = f"failed: {exc.code}"
-                frozen = False
-        # Ensure Headscale restarted if still quiesced due to an earlier error path
-        if quiesce_active and headscale_start_cmd:
-            try:
-                _run_hook(headscale_start_cmd)
-            finally:
-                quiesce_active = False
 
         # 4. pack + encrypt + write manifest
+        _session.ensure_new_output(backup_dir, backup_id, node, "artifact")
         art = pack_and_encrypt(staging, artifact_path, enc_key, backup_id=backup_id, node=node, uid=uid, gid=uid)
+        created_artifact = True
+        _save_journal(phase="artifact_written")
         manifest: dict[str, Any] = {
             "format_version": BACKUP_FORMAT_VERSION,
             "backup_id": backup_id,
@@ -1015,8 +1105,15 @@ def backup_create(
             "signing": {"kid": signing_key_path.stem, "algorithm": "ed25519", "canonical_json": "rfc8785-style-v1"},
         }
         signature_doc = sign_manifest(manifest, signing_key_path)
+        _session.ensure_new_output(backup_dir, backup_id, node, "manifest")
         atomic_write_text(manifest_path, json_dumps_pretty(manifest), mode=0o600, uid=uid, gid=uid)
+        created_manifest = True
+        _save_journal(phase="manifest_written")
+        _session.ensure_new_output(backup_dir, backup_id, node, "signature")
         atomic_write_text(sig_path, json_dumps_pretty(signature_doc), mode=0o600, uid=uid, gid=uid)
+        created_sig = True
+        _save_journal(phase="published")
+        published = True
         report["artifact"] = artifact_path.as_posix()
         report["manifest"] = manifest_path.as_posix()
         report["signature"] = sig_path.as_posix()
@@ -1027,38 +1124,124 @@ def backup_create(
         return report
     except Exception as exc:  # noqa: BLE001
         original_error = exc
-        # remove partial outputs for this backup only
-        for p in (artifact_path, manifest_path, sig_path):
-            try:
-                if p.exists():
-                    p.unlink()
-            except OSError:
-                pass
         raise
     finally:
         if frozen and client is not None:
             try:
                 report["thaw"] = client.thaw(freeze_id)
                 report["steps"]["thaw"] = "ok"
+                frozen = False
+                if session_written:
+                    try:
+                        _save_journal(freeze_thawed=True, phase="thawed")
+                    except Exception as journal_exc:  # noqa: BLE001
+                        report["warnings"].append(f"backup session journal update failed: {journal_exc}")
+                        if original_error is not None:
+                            cleanup_failed = True
             except Exception as exc:  # noqa: BLE001
                 report["steps"]["thaw"] = f"failed: {exc}"
                 report["warnings"].append(f"thaw failed: {exc}")
-        if quiesce_active and headscale_start_cmd:
+                if original_error is not None:
+                    cleanup_failed = True
+        if quiesce_attempted and not headscale_started and start_cmd:
             try:
-                _run_hook(headscale_start_cmd)
-            except Exception as exc:  # noqa: BLE001
-                report["warnings"].append(f"Headscale start hook failed: {exc}")
+                _run_hook(start_cmd)
+                headscale_started = True
+                if session_written:
+                    try:
+                        _save_journal(headscale_started=True, phase="snapshotting")
+                    except Exception as journal_exc:  # noqa: BLE001
+                        report["warnings"].append(f"backup session journal update failed: {journal_exc}")
+                        if original_error is not None:
+                            cleanup_failed = True
+            except Exception:  # noqa: BLE001
+                report["warnings"].append("Headscale start hook failed")
+                if original_error is not None:
+                    cleanup_failed = True
+        # Remove only partial outputs created by this session; never touch
+        # existing signed backups or files that predate the session.
+        if not published:
+            for created, path, label in (
+                (created_sig, sig_path, "signature"),
+                (created_manifest, manifest_path, "manifest"),
+                (created_artifact, artifact_path, "artifact"),
+            ):
+                if not created:
+                    continue
+                try:
+                    if os.path.lexists(path):
+                        if _session._is_link(path):
+                            raise MeshctlError(f"backup {label} became a symlink; refusing cleanup", code="BAK083")
+                        path.unlink()
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_failed = True
+                    report["warnings"].append(f"partial {label} cleanup failed: {exc}")
         try:
-            shutil.rmtree(staging, ignore_errors=True)
-        except OSError:
-            pass
-        _lock_release(lock)
+            if os.path.lexists(staging):
+                _session._validate_removable(backup_dir, staging, label="backup staging", kind="directory")
+                shutil.rmtree(staging)
+        except Exception as exc:  # noqa: BLE001
+            if original_error is not None:
+                cleanup_failed = True
+            report["warnings"].append(f"backup staging cleanup failed: {exc}")
+        if session_written:
+            clean_record = (not cleanup_failed) or published
+            if clean_record:
+                try:
+                    if original_error is not None and not published:
+                        _save_journal(phase="aborted")
+                    expected_lock = {
+                        "pid": journal.get("pid", os.getpid()),
+                        "backup_id": backup_id,
+                        "node": node,
+                    }
+                    _session.release_lock(backup_dir, expected=expected_lock)
+                    _session.remove_session(backup_dir)
+                except Exception as exc:  # noqa: BLE001
+                    cleanup_failed = True
+                    report["warnings"].append(f"backup session cleanup failed: {exc}")
+                    try:
+                        _save_journal(phase="needs_abort")
+                    except MeshctlError as journal_exc:
+                        report["warnings"].append(f"backup session journal update failed: {journal_exc}")
+            else:
+                try:
+                    _save_journal(phase="needs_abort")
+                except MeshctlError as journal_exc:
+                    report["warnings"].append(f"backup session journal update failed: {journal_exc}")
         if original_error is not None:
             # surface collected warnings on the exception for diagnostics
             try:
                 setattr(original_error, "backup_report", report)
             except Exception:  # noqa: BLE001
                 pass
+
+
+def backup_abort(
+    *,
+    backup_dir: Path,
+    state_root: Path,
+    backup_key_dir: Path | None = None,
+    ops_url: str = DEFAULT_OPS_URL,
+    ops_token: str | None = None,
+    ops_token_file: Path | None = None,
+    headscale_start_cmd: str | None = None,
+    backup_id: str | None = None,
+    transports: httpx.BaseTransport | None = None,
+) -> dict[str, Any]:
+    """Explicitly recover an unfinished backup session using trusted operator inputs."""
+
+    del backup_key_dir  # accepted for symmetry with backup_create; never used from session data
+    return _session.abort_backup_session(
+        backup_dir=backup_dir,
+        state_root=state_root,
+        ops_url=ops_url,
+        ops_token=ops_token,
+        ops_token_file=ops_token_file,
+        headscale_start_cmd=headscale_start_cmd,
+        backup_id=backup_id,
+        transports=transports,
+    )
 
 
 def _headscale_node_count(db_path: Path) -> int | None:
@@ -1317,22 +1500,31 @@ def backup_restore(
     if not verified["ok"]:
         raise MeshctlError(f"refusing restore: artifact verification failed: {verified['errors']}", code="BAK075")
     key = read_encryption_key(Path(key_file))
-    if not target_dir.exists():
-        target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
-    elif any(target_dir.iterdir()) and not allow_existing:
-        raise MeshctlError(f"restore target {target_dir} is not empty; pass --allow-existing for a drill directory", code="BAK076")
+    from .restore_publish import (
+        RestoreStaging,
+        apply_restore_permissions,
+        publish_legacy_tree,
+        restore_permission_environment,
+        validate_restore_marker,
+        validate_restore_target,
+    )
+
+    target_mode = validate_restore_target(target_dir, allow_existing=allow_existing)
+    permission_env = restore_permission_environment()
     node_name = str(manifest.get("node", "single-host"))
     artifact_path = Path(verified["artifacts"][0]["path"])
     blob = artifact_path.read_bytes()
     if sha256_hex(blob) != manifest["artifacts"][0]["sha256"]:
         raise MeshctlError("archive changed after verification", code="BAK075")
     plaintext = decrypt_blob(key, blob, backup_id=str(manifest["backup_id"]), node=node_name)
-    staging = Path(tempfile.mkdtemp(prefix=".restore-staging-", dir=target_dir))
-    try:
-        tar_path = staging / "payload.tar.gz"
+    restore_id = random_hex(16)
+    db_quarantined = False
+    with RestoreStaging(target_dir) as staging:
+        root = staging.tree
+        assert staging.root is not None and root is not None
+        tar_path = staging.root / "payload.tar.gz"
         tar_path.write_bytes(plaintext)
-        extracted = _safe_extract_tar(tar_path, staging / "root")
-        root = staging / "root"
+        _safe_extract_tar(tar_path, root)
         meta_path = root / "metadata.json"
         if not meta_path.exists():
             raise MeshctlError("archive metadata.json missing", code="BAK077")
@@ -1352,8 +1544,6 @@ def backup_restore(
             raise MeshctlError(f"refusing restore: high-water rollback detected: {hw['problems']}", code="BAK080")
         # Assert the signed revision and enter quarantine inside private staging.
         # No copy of the restored database is exposed until both checks succeed.
-        restore_id = random_hex(16)
-        db_quarantined = False
         cdb = root / "control-data" / "control.db"
         if cdb.exists():
             _check_revision(manifest["schema_version"], hw["db"])
@@ -1364,24 +1554,8 @@ def backup_restore(
             )
             if not db_quarantined:
                 raise MeshctlError("restored control database lacks restore_state", code="BAK079")
-        # Inspect every destination before publishing any restored file.
-        existing_paths: list[str] = []
-        files = sorted(p for p in root.rglob("*") if p.is_file())
-        for path in files:
-            rel = path.relative_to(root)
-            dest = target_dir / rel
-            _check_destination(dest, target_dir)
-            if dest.exists() and (not allow_existing or not dest.is_file()):
-                raise MeshctlError(f"restore target file exists: {dest}", code="BAK076")
-        for db in ("control-data/control.db", "headscale/state.sqlite"):
-            if any(os.path.lexists(target_dir / (db + suffix)) for suffix in ("-wal", "-shm", "-journal")):
-                raise MeshctlError("restore destination contains live or stale SQLite sidecars", code="BAK076")
-        for path in files:
-            rel = path.relative_to(root)
-            dest = target_dir / rel
-            dest.parent.mkdir(parents=True, exist_ok=True)
-            os.replace(path, dest)
-            existing_paths.append(rel.as_posix())
+        restored_files = sorted(p for p in root.rglob("*") if p.is_file())
+        files = [p.relative_to(root).as_posix() for p in restored_files]
         marker = {
             "schema": 1,
             "kind": "restore-quarantine",
@@ -1398,46 +1572,133 @@ def backup_restore(
             "integrity": integrity,
             "high_water_check": {"ok": hw["ok"], "problems": hw.get("problems", [])},
             "steps": {"keys_rotated": False, "db_reconciled": False, "headscale_reconciled": False},
+            "permission_limitations": list(permission_env["limitations"]),
             "note": "Restored instance is in quarantine. Run `meshctl restore --quarantine --target-dir <dir> --admin-password-env VAR` to rotate keys, erase restored issued bundle blobs, revoke sessions/targets, reconcile Headscale nodes and lift quarantine.",
         }
-        atomic_write_text(target_dir / ".ownmesh-restore.json", json_dumps_pretty(marker), mode=0o600)
-        return {
-            "ok": True,
-            "quarantined": True,
-            "restore_id": restore_id,
-            "target_dir": target_dir.as_posix(),
-            "backup_id": manifest.get("backup_id"),
-            "node": node_name,
-            "files": sorted(existing_paths),
-            "integrity": integrity,
-            "high_water_check": hw,
-            "db_restore_state_set": db_quarantined,
-            "marker": (target_dir / ".ownmesh-restore.json").as_posix(),
-        }
-    finally:
-        shutil.rmtree(staging, ignore_errors=True)
+        marker_path = root / ".ownmesh-restore.json"
+        atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+        permission_report = apply_restore_permissions(root)
+        validate_restore_marker(
+            marker_path,
+            kind="restore-quarantine",
+            backup_id=str(manifest.get("backup_id")),
+            node=node_name,
+            restore_id=restore_id,
+        )
+        if target_mode == "nonempty":
+            publish_legacy_tree(root, target_dir)
+        else:
+            staging.publish_atomic()
+    return {
+        "ok": True,
+        "quarantined": True,
+        "restore_id": restore_id,
+        "target_dir": target_dir.as_posix(),
+        "backup_id": manifest.get("backup_id"),
+        "node": node_name,
+        "files": files,
+        "integrity": integrity,
+        "high_water_check": hw,
+        "db_restore_state_set": db_quarantined,
+        "permission_limitations": list(permission_report["limitations"]),
+        "permission_matrix": {
+            "modes_enforced": permission_report["modes_enforced"],
+            "ownership_enforced": permission_report["ownership_enforced"],
+        },
+        "marker": (target_dir / ".ownmesh-restore.json").as_posix(),
+    }
 
 
 def _restore_composite(manifest_path: Path, manifest: dict[str, Any], verified: dict[str, Any], *, key_file: Path, target_dir: Path, allow_existing: bool, now: datetime, **verify_kwargs: Any) -> dict[str, Any]:
-    if target_dir.exists() and any(target_dir.iterdir()) and not allow_existing:
-        raise MeshctlError(f"restore target {target_dir} is not empty; pass --allow-existing for a drill directory", code="BAK076")
-    results: dict[str, Any] = {}
-    for node in ("control", "egress"):
-        _check_destination(target_dir / "nodes" / node, target_dir)
-    for node, entry in manifest["nodes"].items():
-        node_manifest = manifest_path.parent / entry["manifest"]
-        sub_target = target_dir / "nodes" / node
-        res = backup_restore(manifest_path=node_manifest, key_file=key_file, target_dir=sub_target, node=node, allow_existing=allow_existing, now=now, **verify_kwargs)
-        results[node] = res
-    composite_marker = {
-        "schema": 1,
-        "kind": "restore-quarantine-composite",
-        "backup_id": manifest.get("backup_id"),
-        "restore_id": random_hex(16),
-        "restored_at": isoformat_z(now),
+    from .restore_publish import (
+        RestoreStaging,
+        apply_restore_permissions,
+        publish_legacy_tree,
+        restore_permission_environment,
+        validate_restore_marker,
+        validate_restore_target,
+    )
+
+    target_dir = Path(target_dir)
+    _check_destination(target_dir, target_dir)
+    target_mode = validate_restore_target(target_dir, allow_existing=allow_existing)
+    permission_env = restore_permission_environment()
+    nodes_spec = manifest.get("nodes")
+    if not isinstance(nodes_spec, dict) or set(nodes_spec) != {"control", "egress"}:
+        raise MeshctlError("composite restore requires exactly control and egress nodes", code="BAK073")
+    backup_id = str(manifest.get("backup_id"))
+    final_nodes: dict[str, Any] = {}
+    marker_nodes: dict[str, dict[str, Any]] = {}
+    root_restore_id = random_hex(16)
+    with RestoreStaging(target_dir) as staging:
+        root = staging.tree
+        assert root is not None
+        for node in ("control", "egress"):
+            entry = nodes_spec[node]
+            if not isinstance(entry, dict) or not _sibling_name(entry.get("manifest")):
+                raise MeshctlError(f"composite node {node} has an unsafe manifest reference", code="BAK073")
+            node_manifest = manifest_path.parent / entry["manifest"]
+            sub_target = root / "nodes" / node
+            res = backup_restore(
+                manifest_path=node_manifest,
+                key_file=key_file,
+                target_dir=sub_target,
+                node=node,
+                allow_existing=False,
+                now=now,
+                **verify_kwargs,
+            )
+            if res.get("backup_id") != backup_id or res.get("node") != node or res.get("composite"):
+                raise MeshctlError(f"composite node {node} identity does not match signed manifest", code="BAK078")
+            validate_restore_marker(
+                sub_target / ".ownmesh-restore.json",
+                kind="restore-quarantine",
+                backup_id=backup_id,
+                node=node,
+                restore_id=str(res.get("restore_id")),
+            )
+            final_sub = target_dir / "nodes" / node
+            final_res = dict(res)
+            final_res["target_dir"] = final_sub.as_posix()
+            final_res["marker"] = (final_sub / ".ownmesh-restore.json").as_posix()
+            final_nodes[node] = final_res
+            marker_nodes[node] = {"target": final_sub.as_posix(), "restore_id": str(res["restore_id"])}
+        composite_marker = {
+            "schema": 1,
+            "kind": "restore-quarantine-composite",
+            "backup_id": manifest.get("backup_id"),
+            "restore_id": root_restore_id,
+            "restored_at": isoformat_z(now),
+            "quarantined": True,
+            "nodes": marker_nodes,
+            "permission_limitations": list(permission_env["limitations"]),
+            "note": "Both nodes must be reconciled with `meshctl restore --quarantine --target-dir <dir>` (control node and egress node artifacts under nodes/<node>).",
+        }
+        root_marker_path = root / ".ownmesh-restore.json"
+        atomic_write_text(root_marker_path, json_dumps_pretty(composite_marker), mode=0o600)
+        permission_report = apply_restore_permissions(root)
+        validate_restore_marker(
+            root_marker_path,
+            kind="restore-quarantine-composite",
+            backup_id=backup_id,
+            restore_id=root_restore_id,
+            nodes=marker_nodes,
+        )
+        if target_mode == "nonempty":
+            publish_legacy_tree(root, target_dir)
+        else:
+            staging.publish_atomic()
+    return {
+        "ok": True,
         "quarantined": True,
-        "nodes": {node: {"target": (target_dir / "nodes" / node).as_posix(), "restore_id": res["restore_id"]} for node, res in results.items()},
-        "note": "Both nodes must be reconciled with `meshctl restore --quarantine --target-dir <dir>` (control node and egress node artifacts under nodes/<node>).",
+        "composite": True,
+        "backup_id": manifest.get("backup_id"),
+        "target_dir": target_dir.as_posix(),
+        "nodes": final_nodes,
+        "permission_limitations": list(permission_report["limitations"]),
+        "permission_matrix": {
+            "modes_enforced": permission_report["modes_enforced"],
+            "ownership_enforced": permission_report["ownership_enforced"],
+        },
+        "marker": (target_dir / ".ownmesh-restore.json").as_posix(),
     }
-    atomic_write_text(target_dir / ".ownmesh-restore.json", json_dumps_pretty(composite_marker), mode=0o600)
-    return {"ok": True, "quarantined": True, "composite": True, "backup_id": manifest.get("backup_id"), "target_dir": target_dir.as_posix(), "nodes": results, "marker": (target_dir / ".ownmesh-restore.json").as_posix()}

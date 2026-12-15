@@ -37,6 +37,13 @@ from .keys import (
     public_from_seed,
     upsert_manifest,
 )
+from .restore_publish import (
+    LEGACY_JOURNAL_NAME,
+    apply_restore_permissions,
+    restore_egress_gid,
+    restore_permission_environment,
+    validate_restore_tree_links,
+)
 from .util import (
     MeshctlError,
     atomic_write_text,
@@ -105,17 +112,276 @@ def _write_plan(target_dir: Path, plan: dict[str, Any]) -> Path:
     return path
 
 
+def _load_marker_object(path: Path) -> dict[str, Any] | None:
+    try:
+        value = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    return value if isinstance(value, dict) else None
+
+
+def _load_composite_markers(
+    target_dir: Path,
+    root_marker: dict[str, Any],
+) -> tuple[dict[str, Any], dict[str, Any], Path, Path]:
+    """Validate root/control/egress marker binding before any side effects."""
+    if root_marker.get("kind") != "restore-quarantine-composite":
+        raise MeshctlError(f"composite restore marker at {_marker_path(target_dir)} is missing or invalid", code="RES002")
+    root_restore_id = root_marker.get("restore_id")
+    backup_id = root_marker.get("backup_id")
+    nodes = root_marker.get("nodes")
+    if not isinstance(root_restore_id, str) or not root_restore_id or not isinstance(backup_id, str) or not backup_id:
+        raise MeshctlError(f"composite restore marker at {_marker_path(target_dir)} is missing its binding", code="RES002")
+    if not isinstance(nodes, dict):
+        raise MeshctlError(f"composite restore marker at {_marker_path(target_dir)} lacks node bindings", code="RES002")
+    control_root = target_dir / "nodes" / "control"
+    egress_root = target_dir / "nodes" / "egress"
+    loaded: dict[str, tuple[dict[str, Any], Path]] = {}
+    for node, root in (("control", control_root), ("egress", egress_root)):
+        marker_path = _marker_path(root)
+        entry = nodes.get(node)
+        if (
+            not isinstance(entry, dict)
+            or not isinstance(entry.get("restore_id"), str)
+            or not entry["restore_id"]
+        ):
+            raise MeshctlError(f"composite restore marker is missing the bound {node} node reference", code="RES002")
+        marker = _load_marker_object(marker_path)
+        if marker is None:
+            raise MeshctlError(f"composite restore is missing {node} node marker at {root}", code="RES002")
+        if (
+            marker.get("kind") != "restore-quarantine"
+            or marker.get("backup_id") != backup_id
+            or marker.get("restore_id") != entry["restore_id"]
+            or marker.get("node") not in (None, node)
+        ):
+            raise MeshctlError(f"composite restore {node} node marker is not bound to the active restore", code="RES002")
+        loaded[node] = (marker, marker_path)
+    return loaded["control"][0], loaded["egress"][0], loaded["control"][1], loaded["egress"][1]
+
+
+def _read_restore_state(db_path: Path) -> dict[str, Any] | None:
+    try:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as conn:
+            if "restore_state" not in _tables(conn):
+                return None
+            cols = _columns(conn, "restore_state")
+            if not {"restore_id", "backup_id", "quarantined"} <= cols:
+                return None
+            fields = ["restore_id", "backup_id", "quarantined"]
+            for optional in ("reconciled_at", "reconciliation_json"):
+                if optional in cols:
+                    fields.append(optional)
+            row = conn.execute(f"SELECT {', '.join(fields)} FROM restore_state WHERE id=1").fetchone()
+    except sqlite3.Error:
+        return None
+    if row is None:
+        return None
+    result = {
+        "restore_id": row[0],
+        "backup_id": row[1],
+        "quarantined": row[2],
+        "reconciled_at": row[3] if len(row) > 3 and "reconciled_at" in fields else None,
+        "reconciliation_json": row[fields.index("reconciliation_json")] if "reconciliation_json" in fields else None,
+    }
+    return result
+
+
+def _parse_db_journal(
+    raw: Any,
+    restore_id: Any,
+    backup_id: Any,
+) -> dict[str, Any] | None:
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        value = json.loads(raw)
+    except ValueError:
+        return None
+    if not isinstance(value, dict):
+        return None
+    if value.get("restore_id") != restore_id or value.get("backup_id") != backup_id:
+        return None
+    return value
+
+
+def _is_released_journal(journal: dict[str, Any] | None) -> bool:
+    if not isinstance(journal, dict):
+        return False
+    if journal.get("phase") == "released":
+        return True
+    steps = journal.get("steps")
+    return (
+        journal.get("keys_rotated") is True
+        and isinstance(steps, dict)
+        and steps.get("keys_rotated") is True
+        and steps.get("db_reconciled") is True
+        and steps.get("headscale_reconciled") is True
+    )
+
+
+def _is_db_reconciled_journal(journal: dict[str, Any] | None) -> bool:
+    if not isinstance(journal, dict):
+        return False
+    if journal.get("phase") == "db_reconciled" and journal.get("db_reconciled") is True:
+        return True
+    return _is_released_journal(journal)
+
+
+def _file_digest(path: Path) -> str | None:
+    return sha256_hex(path.read_bytes()) if path.is_file() else None
+
+
+def _rotation_snapshot(root: Path, now_s: str, with_totp: bool) -> dict[str, Any]:
+    secrets_dir = root / "secrets"
+    manifest = load_manifest(secrets_dir) if (secrets_dir / "keys-manifest.json").exists() else {"keys": []}
+    old_kids: dict[str, str | None] = {}
+    for purpose in SIGNING_PURPOSES:
+        active = [
+            e for e in manifest.get("keys", [])
+            if isinstance(e, dict) and e.get("purpose") == purpose and e.get("status") in ("active", "untracked")
+        ]
+        old_kids[purpose] = active[0].get("kid") if active else None
+    return {
+        "started_at": now_s,
+        "with_totp": with_totp,
+        "old_active_kids": old_kids,
+        "old_master_sha256": _file_digest(secrets_dir / "master.key"),
+        "old_verifier_sha256": _file_digest(root / "auth-secrets" / "admin.verifier"),
+        "old_totp_sha256": _file_digest(root / "auth-secrets" / "admin.totp"),
+        "old_ops_sha256": _file_digest(secrets_dir / "ops.token"),
+        "old_service_sha256": _file_digest(secrets_dir / "control" / "egress.service_token"),
+        "old_metrics_sha256": _file_digest(secrets_dir / "control" / "egress.metrics_token"),
+        "old_stats_sha256": _file_digest(secrets_dir / "egress-proxy" / "stats.secret"),
+    }
+
+
+def _rotation_recovered_report(root: Path, journal: dict[str, Any]) -> dict[str, Any] | None:
+    """Recognize a completed key rotation whose marker update was interrupted.
+
+    Uses only non-secret digests/metadata; private key bytes stay in the key files and are never
+    copied into the journal.
+    """
+    started_at = journal.get("started_at")
+    if not isinstance(started_at, str) or not started_at:
+        return None
+    secrets_dir = root / "secrets"
+    try:
+        manifest = load_manifest(secrets_dir) if (secrets_dir / "keys-manifest.json").exists() else {"keys": []}
+    except Exception:
+        return None
+    active: dict[str, dict[str, Any]] = {}
+    for entry in manifest.get("keys", []):
+        if not isinstance(entry, dict):
+            continue
+        purpose = entry.get("purpose")
+        if purpose in SIGNING_PURPOSES and entry.get("status") == "active":
+            if purpose in active:
+                return None
+            active[purpose] = entry
+    if set(active) != set(SIGNING_PURPOSES):
+        return None
+    old_kids = journal.get("old_active_kids")
+    if not isinstance(old_kids, dict):
+        old_kids = {}
+    rotated_keys: dict[str, dict[str, str]] = {}
+    for purpose in SIGNING_PURPOSES:
+        entry = active[purpose]
+        kid = entry.get("kid")
+        if entry.get("created_at") != started_at or not isinstance(kid, str) or not kid or kid == old_kids.get(purpose):
+            return None
+        rotated_keys[purpose] = {"kid": kid, "fingerprint": entry.get("fingerprint", "")}
+
+    def changed(old_digest: Any, path: Path) -> bool:
+        current = _file_digest(path)
+        if current is None:
+            return False
+        return old_digest is None or current != old_digest
+
+    if not (
+        changed(journal.get("old_master_sha256"), secrets_dir / "master.key")
+        and changed(journal.get("old_verifier_sha256"), root / "auth-secrets" / "admin.verifier")
+        and changed(journal.get("old_ops_sha256"), secrets_dir / "ops.token")
+        and changed(journal.get("old_service_sha256"), secrets_dir / "control" / "egress.service_token")
+        and changed(journal.get("old_metrics_sha256"), secrets_dir / "control" / "egress.metrics_token")
+    ):
+        return None
+    old_stats = journal.get("old_stats_sha256")
+    if old_stats is not None:
+        current_stats = _file_digest(secrets_dir / "egress-proxy" / "stats.secret")
+        if current_stats is None or current_stats == old_stats:
+            return None
+    old_totp = journal.get("old_totp_sha256")
+    with_totp = bool(journal.get("with_totp"))
+    current_totp = _file_digest(root / "auth-secrets" / "admin.totp")
+    if old_totp is not None or with_totp:
+        if current_totp is None or current_totp == old_totp:
+            return None
+    totp_uri = None
+    totp_rotated = old_totp is not None or with_totp
+    if totp_rotated:
+        totp_path = root / "auth-secrets" / "admin.totp"
+        if totp_path.exists():
+            seed_b32 = totp_path.read_text(encoding="ascii").strip()
+            if seed_b32:
+                totp_uri = totp_provisioning_uri(seed_b32, label=f"admin@{root.name}")
+    return {
+        "new_keys": {p: {"kid": v["kid"], "fingerprint": v["fingerprint"]} for p, v in rotated_keys.items()},
+        "old_kids": old_kids,
+        "retired_key_files": [],
+        "admin_verifier_rotated": True,
+        "totp_rotated": totp_rotated,
+        "totp_provisioning_uri": totp_uri,
+        "egress_tokens_rotated": True,
+        "ops_token_rotated": True,
+        "stats_secret_rotated": old_stats is not None,
+    }
+
+
+def _propagate_egress_tokens(control_root: Path, egress_root: Path) -> None:
+    root_priv = _is_root()
+    ctl_uid = 10003 if root_priv else None
+    ctl_gid = 10003 if root_priv else None
+    egress_gid = restore_egress_gid(egress_root)
+    for name in ("egress.service_token", "egress.metrics_token"):
+        src = control_root / "secrets" / "egress" / name
+        dst = egress_root / "secrets" / "egress" / name
+        if src.exists():
+            ensure_dir(dst.parent, mode=0o700, uid=ctl_uid, gid=ctl_gid)
+            atomic_write_text(dst, src.read_text(encoding="ascii"), mode=0o400, uid=ctl_uid, gid=ctl_gid)
+    src_stats = control_root / "secrets" / "egress-proxy" / "stats.secret"
+    dst_stats = egress_root / "secrets" / "egress-proxy" / "stats.secret"
+    if src_stats.exists():
+        ensure_dir(
+            dst_stats.parent,
+            mode=0o750,
+            uid=10002 if root_priv else None,
+            gid=egress_gid if root_priv else None,
+        )
+        atomic_write_text(
+            dst_stats,
+            src_stats.read_text(encoding="ascii"),
+            mode=0o440,
+            uid=10002 if root_priv else None,
+            gid=egress_gid if root_priv else None,
+        )
+
+
 def _rotate_offline_keys(root: Path, *, now: datetime, admin_password: str, rotate_admin: bool, with_totp: bool) -> dict[str, Any]:
     """Rotate signing keys, egress tokens, master key and (optionally) admin verifier in a restored root."""
     secrets_dir = root / "secrets"
     auth_dir = root / "auth-secrets"
     signing_dir = secrets_dir / "signing"
-    retired_dir = root / "quarantine" / "retired-secrets"
+    quarantine_dir = root / "quarantine"
+    retired_dir = quarantine_dir / "retired-secrets"
     root_priv = _is_root()
     ctl_uid = CONTROL_UID if root_priv else None
     ctl_gid = CONTROL_GID if root_priv else None
+    host_uid = 0 if root_priv else None
+    host_gid = 0 if root_priv else None
     ensure_dir(signing_dir, mode=0o700, uid=ctl_uid, gid=ctl_gid)
-    ensure_dir(retired_dir, mode=0o700)
+    ensure_dir(quarantine_dir, mode=0o700, uid=host_uid, gid=host_gid)
+    ensure_dir(retired_dir, mode=0o700, uid=host_uid, gid=host_gid)
     manifest = load_manifest(secrets_dir) if (secrets_dir / "keys-manifest.json").exists() else {"version": 1, "keys": []}
     entries = list(manifest.get("keys", []))
     now_s = isoformat_z(now)
@@ -479,6 +745,29 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], now: da
                 except sqlite3.Error:
                     pass
 
+            # Commit an idempotency journal in the same transaction as the DB changes.
+            # If the helper crashes before updating the marker file, a re-entry can detect
+            # that this restore_id already completed the database step and must not bump
+            # master_key_epoch (or erase/reset state) a second time.
+            if "restore_state" in tables and "reconciliation_json" in _columns(conn, "restore_state"):
+                restore_row = conn.execute("SELECT restore_id, backup_id FROM restore_state WHERE id=1").fetchone()
+                if restore_row is None:
+                    report["problems"].append("restore_state row id=1 missing during database reconciliation")
+                else:
+                    journal = {
+                        "restore_id": restore_row[0],
+                        "backup_id": restore_row[1],
+                        "phase": "db_reconciled",
+                        "db_reconciled": True,
+                        "db_actions": report.get("actions", {}),
+                    }
+                    cur = conn.execute(
+                        "UPDATE restore_state SET reconciliation_json=? WHERE id=1 AND restore_id=? AND backup_id=?",
+                        (json.dumps(journal, sort_keys=True), restore_row[0], restore_row[1]),
+                    )
+                    if cur.rowcount != 1:
+                        report["problems"].append("restore_state row changed during database reconciliation")
+
             if report["problems"]:
                 conn.execute("ROLLBACK")
                 report["actions"] = {}
@@ -584,27 +873,49 @@ def quarantine_reconcile(
 ) -> dict[str, Any]:
     target_dir = Path(target_dir)
     now = now or now_utc()
-    marker_path = _marker_path(target_dir)
-    if not marker_path.exists():
-        raise MeshctlError(f"no restore marker at {marker_path}; run `meshctl backup restore` first", code="RES001", exit_code=2)
-    marker = json.loads(marker_path.read_text(encoding="utf-8"))
-    if marker.get("quarantined") is False:
-        return {"status": "already_reconciled", "reconciled_at": marker.get("reconciled_at"), "target_dir": target_dir.as_posix()}
+    now_s = isoformat_z(now)
+    permission_env = restore_permission_environment()
+    root_marker_path = _marker_path(target_dir)
+    if os.path.lexists(target_dir):
+        validate_restore_tree_links(target_dir)
+    if os.path.lexists(target_dir / LEGACY_JOURNAL_NAME):
+        raise MeshctlError(
+            "restore publish is incomplete (publish journal present); restore target remains unusable until a clean drill restore replaces it",
+            code="RES003",
+            exit_code=4,
+        )
+    if not root_marker_path.exists():
+        raise MeshctlError(f"no restore marker at {root_marker_path}; run `meshctl backup restore` first", code="RES001", exit_code=2)
+    root_marker_doc = _load_marker_object(root_marker_path)
+    if root_marker_doc is None:
+        raise MeshctlError(f"restore marker at {root_marker_path} is malformed", code="RES001", exit_code=2)
     control_root, is_composite = control_root_of(target_dir)
-    if is_composite and not _marker_path(control_root).exists():
-        raise MeshctlError(f"composite restore is missing control node marker at {control_root}", code="RES002")
+    egress_root = target_dir / "nodes" / "egress"
+    root_marker: dict[str, Any] | None = None
+    egress_marker: dict[str, Any] | None = None
+    egress_marker_path: Path | None = None
     if is_composite:
-        marker = json.loads(_marker_path(control_root).read_text(encoding="utf-8"))
+        marker, egress_marker, marker_path, egress_marker_path = _load_composite_markers(target_dir, root_marker_doc)
+        root_marker = root_marker_doc
+    else:
+        marker = root_marker_doc
+        marker_path = root_marker_path
     marker.setdefault("steps", {"keys_rotated": False, "db_reconciled": False, "headscale_reconciled": False})
     steps = marker["steps"]
+    if not isinstance(steps, dict):
+        steps = {"keys_rotated": False, "db_reconciled": False, "headscale_reconciled": False}
+        marker["steps"] = steps
+    for step_name in ("keys_rotated", "db_reconciled", "headscale_reconciled"):
+        steps.setdefault(step_name, False)
     plan: dict[str, Any] = {
         "schema": 1,
         "backup_id": marker.get("backup_id"),
         "restore_id": marker.get("restore_id"),
-        "started_at": isoformat_z(now),
+        "started_at": now_s,
         "target_dir": target_dir.as_posix(),
         "control_root": control_root.as_posix(),
         "composite": is_composite,
+        "permission_limitations": list(permission_env["limitations"]),
         "status": "in_progress",
         "steps": [],
         "manual_followups": [
@@ -622,8 +933,16 @@ def quarantine_reconcile(
         plan_path = _write_plan(target_dir, plan)
         marker["quarantine_status"] = "incomplete"
         marker["last_plan"] = plan_path.as_posix()
-        atomic_write_text(marker_path if not is_composite else _marker_path(control_root), json_dumps_pretty(marker), mode=0o600)
-        return {"status": "incomplete", "reason": reason, "exit_code": exit_code, "plan": plan_path.as_posix(), "plan_doc": plan, "quarantined": True}
+        atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+        return {
+            "status": "incomplete",
+            "reason": reason,
+            "exit_code": exit_code,
+            "plan": plan_path.as_posix(),
+            "plan_doc": plan,
+            "quarantined": True,
+            "permission_limitations": list(permission_env["limitations"]),
+        }
 
     # ---- locate control DB -------------------------------------------------
     db_path = Path(control_db) if control_db else control_root / "control-data" / "control.db"
@@ -631,16 +950,279 @@ def quarantine_reconcile(
         plan["steps"].append({"name": "locate_control_db", "status": "blocked", "detail": f"control database not found at {db_path}"})
         return finish_incomplete(f"control database not found at {db_path}; control DB reconciliation is required before quarantine can be lifted", exit_code=4)
 
+    plan_path = _plan_path(target_dir)
+    lifted_db = False
+    key_report: dict[str, Any] = {}
+
+    def finalize_release(*, reconciled_at: str, already_lifted: bool) -> dict[str, Any]:
+        nonlocal lifted_db, plan_path
+        if is_composite:
+            latest_root = _load_marker_object(root_marker_path)
+            if latest_root is None:
+                raise MeshctlError(f"composite restore marker at {root_marker_path} is missing", code="RES002")
+            # Re-check marker binding before releasing anything.
+            _load_composite_markers(target_dir, latest_root)
+        conn = sqlite3.connect(str(db_path), timeout=15, isolation_level=None)
+        try:
+            tables = _tables(conn)
+            if "restore_state" not in tables:
+                return finish_incomplete("restore_state missing. Quarantine remains in effect")
+            cols = _columns(conn, "restore_state")
+            conn.execute("BEGIN IMMEDIATE")
+            try:
+                row = conn.execute(
+                    "SELECT restore_id,backup_id,quarantined FROM restore_state WHERE id=1"
+                ).fetchone()
+                if (
+                    row is None
+                    or row[0] != marker.get("restore_id")
+                    or row[1] != marker.get("backup_id")
+                    or row[2] not in (0, 1)
+                ):
+                    conn.execute("ROLLBACK")
+                    plan["steps"].append({"name": "lift_quarantine", "status": "blocked", "detail": "restore_state row id=1 missing; cannot lift quarantine in database"})
+                    return finish_incomplete("restore_state row is missing; cannot lift quarantine", exit_code=4)
+                if row[2] == 0 and not already_lifted:
+                    raw_journal = (
+                        conn.execute("SELECT reconciliation_json FROM restore_state WHERE id=1").fetchone()[0]
+                        if "reconciliation_json" in cols else None
+                    )
+                    if not _is_released_journal(_parse_db_journal(raw_journal, marker.get("restore_id"), marker.get("backup_id"))):
+                        conn.execute("ROLLBACK")
+                        plan["steps"].append({"name": "lift_quarantine", "status": "blocked", "detail": "restore_state.quarantined=0 without a matching reconciliation journal"})
+                        return finish_incomplete("control database does not match the active restore quarantine", exit_code=4)
+                    already_lifted = True
+                if row[2] == 1 and already_lifted:
+                    conn.execute("ROLLBACK")
+                    return finish_incomplete("control database changed during release", exit_code=4)
+
+                reconciled_steps = {
+                    name: steps.get(name) is True
+                    for name in ("keys_rotated", "db_reconciled", "headscale_reconciled")
+                }
+                reconciliation = {
+                    "restore_id": marker.get("restore_id"),
+                    "backup_id": marker.get("backup_id"),
+                    "reconciled_at": reconciled_at,
+                    "keys_rotated": True,
+                    "db_actions": marker.get("db_actions", {}),
+                    "headscale": marker.get("headscale", {}),
+                    "steps": reconciled_steps,
+                    "phase": "released",
+                }
+                final_control = dict(marker)
+                final_control["quarantined"] = False
+                final_control["reconciled_at"] = reconciled_at
+                final_control["steps"] = reconciled_steps
+                final_control["reconciliation"] = reconciliation
+                final_control.pop("rotation_journal", None)
+                final_egress: dict[str, Any] | None = None
+                final_root: dict[str, Any] | None = None
+                plan["status"] = "reconciled"
+                plan["completed_at"] = reconciled_at
+                plan["new_keys"] = marker.get("rotated_keys", {})
+                plan["db_actions"] = marker.get("db_actions", {})
+                if is_composite:
+                    if egress_marker_path is None or egress_marker is None or root_marker is None:
+                        conn.execute("ROLLBACK")
+                        return finish_incomplete("composite restore markers are incomplete", exit_code=4)
+                    final_egress = dict(egress_marker)
+                    final_egress["quarantined"] = False
+                    final_egress["reconciled_at"] = reconciled_at
+                    final_egress["note"] = "egress node marker reconciled with control node; rotate egress TLS pairs via egress-ctl staged-pin flow and re-register with a fresh join token before serving"
+                    final_egress["steps"] = {"egress_tls_renewal_pending": True}
+                    final_root = dict(root_marker)
+                    final_root["quarantined"] = False
+                    final_root["reconciled_at"] = reconciled_at
+                    final_root["note"] = "composite restore reconciled by meshctl restore --quarantine; egress TLS renewal and re-registration remain manual follow-ups"
+                    plan["egress_node"] = {"marker": egress_marker_path.as_posix(), "quarantined": False, "egress_tls_renewal_pending": True}
+                plan["steps"].append({
+                    "name": "lift_quarantine",
+                    "status": "already_done_from_database" if already_lifted else "done",
+                    "detail": "restore_state.quarantined=0",
+                })
+                if row[2] == 1:
+                    sets = ["quarantined=0"]
+                    vals: list[Any] = []
+                    if "reconciled_at" in cols:
+                        sets.append("reconciled_at=?")
+                        vals.append(_db_time(conn, "restore_state", "reconciled_at", now))
+                    if "reconciliation_json" in cols:
+                        sets.append("reconciliation_json=?")
+                        vals.append(json.dumps(reconciliation, sort_keys=True))
+                    cur = conn.execute(
+                        f"UPDATE restore_state SET {', '.join(sets)} WHERE id=1 AND quarantined=1 AND restore_id=? AND backup_id=?",
+                        [*vals, marker.get("restore_id"), marker.get("backup_id")],
+                    )
+                    if cur.rowcount != 1:
+                        conn.execute("ROLLBACK")
+                        plan["steps"][-1] = {"name": "lift_quarantine", "status": "blocked", "detail": "restore_state row id=1 missing; cannot lift quarantine in database"}
+                        return finish_incomplete("restore_state row is missing; cannot lift quarantine", exit_code=4)
+
+                rollback_docs: list[tuple[Path, dict[str, Any]]] = [(marker_path, json.loads(json.dumps(marker)))]
+                if is_composite and egress_marker_path is not None and egress_marker is not None and root_marker is not None:
+                    rollback_docs.append((egress_marker_path, json.loads(json.dumps(egress_marker))))
+                    rollback_docs.append((root_marker_path, json.loads(json.dumps(root_marker))))
+                planned_path = _plan_path(target_dir)
+                old_plan_text = planned_path.read_text(encoding="utf-8") if planned_path.exists() else None
+                try:
+                    if is_composite:
+                        _propagate_egress_tokens(control_root, egress_root)
+                    plan_path = _write_plan(target_dir, plan)
+                    final_control["plan"] = plan_path.as_posix()
+                    if final_root is not None:
+                        final_root["plan"] = plan_path.as_posix()
+                    # Write all file markers before committing the DB release so a crash
+                    # after the DB commit cannot leave the database open with stale markers.
+                    atomic_write_text(marker_path, json_dumps_pretty(final_control), mode=0o600)
+                    if is_composite:
+                        assert egress_marker_path is not None and final_egress is not None and final_root is not None
+                        atomic_write_text(egress_marker_path, json_dumps_pretty(final_egress), mode=0o600)
+                        atomic_write_text(root_marker_path, json_dumps_pretty(final_root), mode=0o600)
+                    # Fail closed before the DB release commit if the restored permission matrix
+                    # cannot be applied to the final files/markers/plan.
+                    apply_restore_permissions(target_dir)
+                    conn.execute("COMMIT")
+                except BaseException:
+                    try:
+                        conn.execute("ROLLBACK")
+                    except Exception:
+                        pass
+                    for path, doc in rollback_docs:
+                        try:
+                            atomic_write_text(path, json_dumps_pretty(doc), mode=0o600)
+                        except Exception:
+                            pass
+                    try:
+                        if old_plan_text is None:
+                            if planned_path.exists():
+                                planned_path.unlink()
+                        else:
+                            atomic_write_text(planned_path, old_plan_text, mode=0o600)
+                    except Exception:
+                        pass
+                    raise
+                lifted_db = True
+                marker.clear()
+                marker.update(final_control)
+                if is_composite and egress_marker is not None and final_egress is not None and root_marker is not None and final_root is not None:
+                    egress_marker.clear()
+                    egress_marker.update(final_egress)
+                    root_marker.clear()
+                    root_marker.update(final_root)
+                result = {
+                    "status": "reconciled",
+                    "quarantined": False,
+                    "target_dir": target_dir.as_posix(),
+                    "plan": plan_path.as_posix(),
+                    "plan_doc": plan,
+                    "restore_id": marker.get("restore_id"),
+                    "backup_id": marker.get("backup_id"),
+                    "new_keys": marker.get("rotated_keys", {}),
+                    "db_actions": marker.get("db_actions", {}),
+                    "headscale": marker.get("headscale", {}),
+                    "db_quarantine_lifted": lifted_db,
+                }
+                if key_report.get("totp_provisioning_uri"):
+                    result["totp_provisioning_uri"] = key_report["totp_provisioning_uri"]
+                return result
+            except BaseException:
+                try:
+                    conn.execute("ROLLBACK")
+                except Exception:
+                    pass
+                raise
+        finally:
+            conn.close()
+
+    def finish_release(*, reconciled_at: str, already_lifted: bool) -> dict[str, Any]:
+        result = finalize_release(reconciled_at=reconciled_at, already_lifted=already_lifted)
+        final_permission_report = apply_restore_permissions(target_dir)
+        result["permission_limitations"] = list(final_permission_report["limitations"])
+        result["permission_matrix"] = {
+            "modes_enforced": final_permission_report["modes_enforced"],
+            "ownership_enforced": final_permission_report["ownership_enforced"],
+        }
+        return result
+
     # A marker file alone cannot authorize changes to an arbitrary database.
-    try:
-        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as verify_db:
-            row = verify_db.execute(
-                "SELECT restore_id,backup_id,quarantined FROM restore_state WHERE id=1"
-            ).fetchone()
-    except sqlite3.Error:
-        row = None
-    if row != (marker.get("restore_id"), marker.get("backup_id"), 1):
+    db_row = _read_restore_state(db_path)
+    marker_restore_id = marker.get("restore_id")
+    marker_backup_id = marker.get("backup_id")
+    if (
+        db_row is None
+        or db_row.get("restore_id") != marker_restore_id
+        or db_row.get("backup_id") != marker_backup_id
+    ):
         return finish_incomplete("control database does not match the active restore quarantine")
+    permission_report = apply_restore_permissions(target_dir)
+    permission_limitations = list(permission_report["limitations"])
+    marker["permission_limitations"] = permission_limitations
+    if is_composite:
+        if egress_marker is not None:
+            egress_marker["permission_limitations"] = permission_limitations
+        if root_marker is not None:
+            root_marker["permission_limitations"] = permission_limitations
+    db_journal = _parse_db_journal(db_row.get("reconciliation_json"), marker_restore_id, marker_backup_id)
+    marker_docs: list[tuple[Path, dict[str, Any]]] = [(marker_path, marker)]
+    if is_composite:
+        assert egress_marker_path is not None and egress_marker is not None and root_marker is not None
+        marker_docs.extend([(egress_marker_path, egress_marker), (root_marker_path, root_marker)])
+
+    if db_row.get("quarantined") == 0:
+        if not _is_released_journal(db_journal):
+            return finish_incomplete("control database does not match the active restore quarantine")
+        journal_steps = db_journal.get("steps") if isinstance(db_journal, dict) else None
+        if isinstance(journal_steps, dict):
+            for step_name in ("keys_rotated", "db_reconciled", "headscale_reconciled"):
+                if journal_steps.get(step_name) is True:
+                    steps[step_name] = True
+        if not all(steps.get(name) is True for name in ("keys_rotated", "db_reconciled", "headscale_reconciled")):
+            return finish_incomplete("control database does not match the active restore quarantine")
+        if isinstance(db_journal, dict):
+            if isinstance(db_journal.get("db_actions"), dict):
+                marker["db_actions"] = db_journal["db_actions"]
+            if isinstance(db_journal.get("headscale"), dict):
+                marker["headscale"] = db_journal["headscale"]
+        reconciled_at = (
+            db_journal.get("reconciled_at")
+            if isinstance(db_journal, dict) and isinstance(db_journal.get("reconciled_at"), str)
+            else (marker.get("reconciled_at") if isinstance(marker.get("reconciled_at"), str) else now_s)
+        )
+        markers_final = all(isinstance(doc, dict) and doc.get("quarantined") is False for _, doc in marker_docs)
+        plan_final = False
+        if plan_path.exists():
+            try:
+                plan_doc = json.loads(plan_path.read_text(encoding="utf-8"))
+                plan_final = isinstance(plan_doc, dict) and plan_doc.get("status") == "reconciled" and bool(plan_doc.get("completed_at"))
+            except (OSError, ValueError):
+                plan_final = False
+        if markers_final and plan_final:
+            return {
+                "status": "already_reconciled",
+                "reconciled_at": (root_marker or marker).get("reconciled_at") or reconciled_at,
+                "target_dir": target_dir.as_posix(),
+                "permission_limitations": permission_limitations,
+                "permission_matrix": {
+                    "modes_enforced": permission_report["modes_enforced"],
+                    "ownership_enforced": permission_report["ownership_enforced"],
+                },
+            }
+        plan["steps"].extend([
+            {"name": "rotate_keys", "status": "already_done_from_resume_marker"},
+            {"name": "db_reconcile", "status": "already_done_from_resume_marker"},
+            {"name": "headscale_reconcile", "status": "already_done_from_resume_marker"},
+        ])
+        return finish_release(reconciled_at=reconciled_at, already_lifted=True)
+
+    if db_row.get("quarantined") != 1:
+        return finish_incomplete("control database does not match the active restore quarantine")
+    # Interrupted finalization may have written some file markers before the DB commit.
+    # The DB is still quarantined, so restore marker quarantine flags before resuming.
+    for doc_path, doc_obj in marker_docs:
+        if isinstance(doc_obj, dict) and doc_obj.get("quarantined") is not True:
+            doc_obj["quarantined"] = True
+            atomic_write_text(doc_path, json_dumps_pretty(doc_obj), mode=0o600)
 
     # ---- admin password ----------------------------------------------------
     if not steps.get("keys_rotated") and (not admin_password or len(admin_password) < 12):
@@ -648,61 +1230,117 @@ def quarantine_reconcile(
         return finish_incomplete("new admin password required (--admin-password-env VAR, --admin-password-stdin or --admin-password)", exit_code=2)
 
     # ---- step 1: rotate keys + admin verifier ------------------------------
-    key_report: dict[str, Any] = {}
     if not steps.get("keys_rotated"):
-        try:
-            key_report = _rotate_offline_keys(control_root, now=now, admin_password=admin_password or "", rotate_admin=True, with_totp=with_totp)
-        except MeshctlError as exc:
-            plan["steps"].append({"name": "rotate_keys", "status": "failed", "detail": exc.message})
-            return finish_incomplete(f"key rotation failed: {exc.message}", exit_code=4)
-        steps["keys_rotated"] = True
-        marker["steps"] = steps
-        marker["rotated_keys"] = {p: {"kid": v["kid"], "fingerprint": v["fingerprint"]} for p, v in key_report["new_keys"].items()}
-        # persist resume marker before touching the DB
-        atomic_write_text(_marker_path(control_root), json_dumps_pretty(marker), mode=0o600)
-        plan["steps"].append({
-            "name": "rotate_keys",
-            "status": "done",
-            "detail": "new target-authority, host-policy, password-ticket, audit-archive keys and instance master key; old private keys moved to quarantine/retired-secrets; admin verifier replaced; egress tokens/ops token rotated",
-            "new_keys": marker["rotated_keys"],
-            "admin_verifier_rotated": key_report["admin_verifier_rotated"],
-            "totp_rotated": key_report["totp_rotated"],
-        })
+        rotation_journal = marker.get("rotation_journal")
+        if (
+            not isinstance(rotation_journal, dict)
+            or rotation_journal.get("restore_id") != marker.get("restore_id")
+            or rotation_journal.get("backup_id") != marker.get("backup_id")
+        ):
+            rotation_journal = None
+        recovered_rotation = _rotation_recovered_report(control_root, rotation_journal) if rotation_journal else None
+        if recovered_rotation is not None:
+            key_report = recovered_rotation
+            steps["keys_rotated"] = True
+            marker["steps"] = steps
+            marker["rotated_keys"] = {
+                p: {"kid": v["kid"], "fingerprint": v["fingerprint"]}
+                for p, v in recovered_rotation["new_keys"].items()
+            }
+            marker.pop("rotation_journal", None)
+            atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+            plan["steps"].append({
+                "name": "rotate_keys",
+                "status": "done",
+                "detail": "recovered completed key rotation after interrupted marker write; old private keys remain archived; admin verifier replaced; egress tokens/ops token rotated",
+                "new_keys": marker["rotated_keys"],
+                "admin_verifier_rotated": recovered_rotation["admin_verifier_rotated"],
+                "totp_rotated": recovered_rotation["totp_rotated"],
+            })
+        else:
+            snapshot = _rotation_snapshot(control_root, now_s, with_totp)
+            snapshot["restore_id"] = marker.get("restore_id")
+            snapshot["backup_id"] = marker.get("backup_id")
+            marker["rotation_journal"] = snapshot
+            marker["steps"] = steps
+            atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+            try:
+                key_report = _rotate_offline_keys(control_root, now=now, admin_password=admin_password or "", rotate_admin=True, with_totp=with_totp)
+            except MeshctlError as exc:
+                plan["steps"].append({"name": "rotate_keys", "status": "failed", "detail": exc.message})
+                return finish_incomplete(f"key rotation failed: {exc.message}", exit_code=4)
+            steps["keys_rotated"] = True
+            marker["steps"] = steps
+            marker["rotated_keys"] = {p: {"kid": v["kid"], "fingerprint": v["fingerprint"]} for p, v in key_report["new_keys"].items()}
+            marker.pop("rotation_journal", None)
+            # persist resume marker before touching the DB
+            atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+            plan["steps"].append({
+                "name": "rotate_keys",
+                "status": "done",
+                "detail": "new target-authority, host-policy, password-ticket, audit-archive keys and instance master key; old private keys moved to quarantine/retired-secrets; admin verifier replaced; egress tokens/ops token rotated",
+                "new_keys": marker["rotated_keys"],
+                "admin_verifier_rotated": key_report["admin_verifier_rotated"],
+                "totp_rotated": key_report["totp_rotated"],
+            })
     else:
+        marker.pop("rotation_journal", None)
         plan["steps"].append({"name": "rotate_keys", "status": "already_done_from_resume_marker"})
+    apply_restore_permissions(target_dir)
 
     # ---- step 2: database reconciliation -----------------------------------
     if not steps.get("db_reconciled"):
-        new_keys_for_db: dict[str, dict[str, Any]] = {}
-        for purpose in SIGNING_PURPOSES:
-            entry = _active_signing_entry(control_root, purpose)
-            if entry:
-                new_keys_for_db[purpose] = {
-                    "kid": entry["kid"],
-                    "public_key": entry["public_key"],
-                    "fingerprint": entry.get("fingerprint", ""),
-                    "not_before": entry.get("not_before"),
-                    "not_after": entry.get("not_after"),
-                }
-        if set(new_keys_for_db) != set(SIGNING_PURPOSES):
-            plan["steps"].append({"name": "db_reconcile", "status": "failed", "detail": "no active signing keys found after rotation"})
-            return finish_incomplete("new signing keys not found in manifest after rotation", exit_code=4)
-        db_report = _db_reconcile(db_path, new_keys=new_keys_for_db, now=now)
-        plan["steps"].append({
-            "name": "db_reconcile",
-            "status": "done" if db_report["ok"] else "failed",
-            "actions": db_report.get("actions", {}),
-            "warnings": db_report.get("warnings", []),
-            "problems": db_report.get("problems", []),
-        })
-        if not db_report["ok"]:
-            return finish_incomplete("database reconciliation failed: " + "; ".join(db_report.get("problems", []) or ["unknown sqlite failure"]), exit_code=4)
-        steps["db_reconciled"] = True
-        marker["steps"] = steps
-        marker["db_actions"] = db_report.get("actions", {})
-        atomic_write_text(_marker_path(control_root), json_dumps_pretty(marker), mode=0o600)
+        fresh_row = _read_restore_state(db_path)
+        db_journal_now = _parse_db_journal(
+            fresh_row.get("reconciliation_json") if fresh_row else None,
+            marker.get("restore_id"),
+            marker.get("backup_id"),
+        )
+        if _is_db_reconciled_journal(db_journal_now):
+            # DB transaction committed but the helper crashed before writing the marker step.
+            steps["db_reconciled"] = True
+            marker["steps"] = steps
+            if isinstance(db_journal_now, dict) and isinstance(db_journal_now.get("db_actions"), dict):
+                marker["db_actions"] = db_journal_now["db_actions"]
+            marker.setdefault("db_actions", {})
+            atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
+            plan["steps"].append({
+                "name": "db_reconcile",
+                "status": "already_done_from_db_journal",
+                "actions": marker.get("db_actions", {}),
+            })
+        else:
+            new_keys_for_db: dict[str, dict[str, Any]] = {}
+            for purpose in SIGNING_PURPOSES:
+                entry = _active_signing_entry(control_root, purpose)
+                if entry:
+                    new_keys_for_db[purpose] = {
+                        "kid": entry["kid"],
+                        "public_key": entry["public_key"],
+                        "fingerprint": entry.get("fingerprint", ""),
+                        "not_before": entry.get("not_before"),
+                        "not_after": entry.get("not_after"),
+                    }
+            if set(new_keys_for_db) != set(SIGNING_PURPOSES):
+                plan["steps"].append({"name": "db_reconcile", "status": "failed", "detail": "no active signing keys found after rotation"})
+                return finish_incomplete("new signing keys not found in manifest after rotation", exit_code=4)
+            db_report = _db_reconcile(db_path, new_keys=new_keys_for_db, now=now)
+            plan["steps"].append({
+                "name": "db_reconcile",
+                "status": "done" if db_report["ok"] else "failed",
+                "actions": db_report.get("actions", {}),
+                "warnings": db_report.get("warnings", []),
+                "problems": db_report.get("problems", []),
+            })
+            if not db_report["ok"]:
+                return finish_incomplete("database reconciliation failed: " + "; ".join(db_report.get("problems", []) or ["unknown sqlite failure"]), exit_code=4)
+            steps["db_reconciled"] = True
+            marker["steps"] = steps
+            marker["db_actions"] = db_report.get("actions", {})
+            atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
     else:
         plan["steps"].append({"name": "db_reconcile", "status": "already_done_from_resume_marker"})
+    apply_restore_permissions(target_dir)
 
     # ---- step 3: Headscale node reconciliation -----------------------------
     if not steps.get("headscale_reconciled"):
@@ -721,114 +1359,12 @@ def quarantine_reconcile(
         steps["headscale_reconciled"] = True
         marker["steps"] = steps
         marker["headscale"] = {"confirmed": hs_report.get("confirmed", []), "deleted": hs_report.get("deleted", [])}
-        atomic_write_text(_marker_path(control_root), json_dumps_pretty(marker), mode=0o600)
+        atomic_write_text(marker_path, json_dumps_pretty(marker), mode=0o600)
     else:
         plan["steps"].append({"name": "headscale_reconcile", "status": "already_done_from_resume_marker"})
 
     # ---- step 4: lift quarantine (only after all steps committed) ----------
-    reconciliation = {
-        "restore_id": marker.get("restore_id"),
-        "backup_id": marker.get("backup_id"),
-        "reconciled_at": isoformat_z(now),
-        "keys_rotated": True,
-        "db_actions": marker.get("db_actions", {}),
-        "headscale": marker.get("headscale", {}),
-        "steps": steps,
-    }
-    lifted_db = False
-    conn = sqlite3.connect(str(db_path), timeout=15)
-    try:
-        tables = _tables(conn)
-        if "restore_state" in tables:
-            cols = _columns(conn, "restore_state")
-            sets = ["quarantined=0"]
-            vals: list[Any] = []
-            if "reconciled_at" in cols:
-                sets.append("reconciled_at=?")
-                vals.append(_db_time(conn, "restore_state", "reconciled_at", now))
-            if "reconciliation_json" in cols:
-                sets.append("reconciliation_json=?")
-                vals.append(json.dumps(reconciliation, sort_keys=True))
-            if "manifest_json" in cols:
-                pass
-            with conn:
-                cur = conn.execute(
-                    f"UPDATE restore_state SET {', '.join(sets)} WHERE id=1 AND quarantined=1 AND restore_id=? AND backup_id=?",
-                    [*vals, marker["restore_id"], marker["backup_id"]],
-                )
-                lifted_db = cur.rowcount > 0
-            if not lifted_db:
-                plan["steps"].append({"name": "lift_quarantine", "status": "blocked", "detail": "restore_state row id=1 missing; cannot lift quarantine in database"})
-                return finish_incomplete("restore_state row is missing; cannot lift quarantine", exit_code=4)
-            plan["steps"].append({"name": "lift_quarantine", "status": "done", "detail": "restore_state.quarantined=0"})
-        else:
-            return finish_incomplete("restore_state missing. Quarantine remains in effect")
-    finally:
-        conn.close()
-
-    marker["quarantined"] = False
-    marker["reconciled_at"] = isoformat_z(now)
-    marker["steps"] = steps
-    marker["reconciliation"] = reconciliation
-    plan["status"] = "reconciled"
-    plan["completed_at"] = isoformat_z(now)
-    plan["new_keys"] = marker.get("rotated_keys", {})
-    plan["db_actions"] = marker.get("db_actions", {})
-    plan_path = _write_plan(target_dir, plan)
-    marker["plan"] = plan_path.as_posix()
-    atomic_write_text(_marker_path(control_root), json_dumps_pretty(marker), mode=0o600)
-
-    # ---- composite: reconcile egress node marker and propagate tokens ------
-    if is_composite:
-        egress_root = target_dir / "nodes" / "egress"
-        egress_marker_path = _marker_path(egress_root)
-        if egress_marker_path.exists():
-            em = json.loads(egress_marker_path.read_text(encoding="utf-8"))
-            # propagate rotated tokens/secret to the egress node root so it can re-register
-            for name in ("egress.service_token", "egress.metrics_token"):
-                src = control_root / "secrets" / "egress" / name
-                dst = egress_root / "secrets" / "egress" / name
-                if src.exists():
-                    ensure_dir(dst.parent, mode=0o700)
-                    atomic_write_text(dst, src.read_text(encoding="ascii"), mode=0o400)
-            src_stats = control_root / "secrets" / "egress-proxy" / "stats.secret"
-            dst_stats = egress_root / "secrets" / "egress-proxy" / "stats.secret"
-            if src_stats.exists():
-                ensure_dir(dst_stats.parent, mode=0o750)
-                atomic_write_text(dst_stats, src_stats.read_text(encoding="ascii"), mode=0o440)
-            em["quarantined"] = False
-            em["reconciled_at"] = isoformat_z(now)
-            em["note"] = "egress node marker reconciled with control node; rotate egress TLS pairs via egress-ctl staged-pin flow and re-register with a fresh join token before serving"
-            em["steps"] = {"egress_tls_renewal_pending": True}
-            atomic_write_text(egress_marker_path, json_dumps_pretty(em), mode=0o600)
-            plan["egress_node"] = {"marker": egress_marker_path.as_posix(), "quarantined": False, "egress_tls_renewal_pending": True}
-            _write_plan(target_dir, plan)
-        # update the composite root marker too, so operators see the whole restore as reconciled
-        root_marker_path = _marker_path(target_dir)
-        if root_marker_path.exists():
-            rm = json.loads(root_marker_path.read_text(encoding="utf-8"))
-            rm["quarantined"] = False
-            rm["reconciled_at"] = isoformat_z(now)
-            rm["plan"] = plan_path.as_posix()
-            rm["note"] = "composite restore reconciled by meshctl restore --quarantine; egress TLS renewal and re-registration remain manual follow-ups"
-            atomic_write_text(root_marker_path, json_dumps_pretty(rm), mode=0o600)
-
-    result = {
-        "status": "reconciled",
-        "quarantined": False,
-        "target_dir": target_dir.as_posix(),
-        "plan": plan_path.as_posix(),
-        "plan_doc": plan,
-        "restore_id": marker.get("restore_id"),
-        "backup_id": marker.get("backup_id"),
-        "new_keys": marker.get("rotated_keys", {}),
-        "db_actions": marker.get("db_actions", {}),
-        "headscale": marker.get("headscale", {}),
-        "db_quarantine_lifted": lifted_db,
-    }
-    if key_report.get("totp_provisioning_uri"):
-        result["totp_provisioning_uri"] = key_report["totp_provisioning_uri"]
-    return result
+    return finish_release(reconciled_at=now_s, already_lifted=False)
 
 
 def _active_signing_entry(control_root: Path, purpose: str) -> dict[str, Any] | None:
