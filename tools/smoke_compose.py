@@ -5,19 +5,20 @@ Uses prebuilt images, a disposable state tree and one shared network namespace
 without host networking or published ports. OWNMESH_SMOKE_TUN=1 opts into a TUN
 in the service namespace. OWNMESH_SMOKE_DATAPLANE=1 uses two TUN clients in
 separate namespaces and tests authenticated TCP, UDP and streaming telemetry.
+OWNMESH_SMOKE_INVENTORY_SECONDS=15..3600 adds a third isolated TUN client and
+runs two-client signed-inventory evidence after egress verification.
 OWNMESH_SMOKE_RESTORE=1 restores a snapshot into another offline project.
 """
 
 import json
 import os
-from pathlib import Path
 import secrets
 import shlex
 import subprocess
 import tempfile
+from pathlib import Path
 
 import yaml
-
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = shlex.split(os.getenv("COMPOSE_CMD", "docker compose"))
@@ -76,6 +77,23 @@ def run(*cmd, **opts):
 
 WITH_DATA = os.getenv("OWNMESH_SMOKE_DATAPLANE") == "1"
 WITH_EGRESS = WITH_DATA or os.getenv("OWNMESH_SMOKE_TUN") == "1"
+
+
+def inventory_mode_from_env(env=None):
+    """Validate the opt-in inventory duration without touching Docker."""
+    from smoke_inventory import parse_inventory_seconds
+
+    values = os.environ if env is None else env
+    seconds = parse_inventory_seconds(values.get("OWNMESH_SMOKE_INVENTORY_SECONDS"))
+    if not seconds:
+        return 0
+    if values.get("OWNMESH_SMOKE_RESTORE") == "1":
+        raise RuntimeError("inventory smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
+    if values.get("OWNMESH_SMOKE_DATAPLANE") != "1":
+        raise RuntimeError("inventory smoke requires OWNMESH_SMOKE_DATAPLANE=1")
+    if not values.get("TAILSCALE_BIN_DIR"):
+        raise RuntimeError("inventory smoke requires TAILSCALE_BIN_DIR")
+    return seconds
 
 
 def check_egress(dc, helper, node, plane, admin):
@@ -152,8 +170,12 @@ with httpx.Client(verify=ctx, trust_env=False, timeout=3) as client:
     dc("stop", "egress-ctl")
 
 
-def check_clients(dc, work, project, directory, helper, admin, restore=None):
+def check_clients(dc, work, project, directory, helper, admin, restore=None, inventory_seconds=0):
     """Use real joins and the control-plane enrollment and reconciliation services."""
+    if inventory_seconds and restore is not None:
+        raise RuntimeError("inventory smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
+    if inventory_seconds and not WITH_DATA:
+        raise RuntimeError("inventory smoke requires OWNMESH_SMOKE_DATAPLANE=1")
     namespace = dc("ps", "-q", "headscale", stdout=subprocess.PIPE).stdout.decode().strip()
     (work / "hosts").write_text("127.0.0.1 localhost hs.example.test\n")
     (work / "ca.crt").write_bytes(dc("exec", "-T", "caddy", "cat",
@@ -178,11 +200,13 @@ def check_clients(dc, work, project, directory, helper, admin, restore=None):
         (work / "client.hosts").write_text(f"127.0.0.1 localhost\n{plane.underlay} hs.example.test\n")
         (work / "client.hosts").chmod(0o644)
     try:
-        for i in range(2):
+        total_clients = 3 if inventory_seconds else 2
+        client_records = {}
+        for i in range(total_clients):
             name = f"{project}-client-{i}"
             infra = WITH_EGRESS and i == 1
-            tun = infra or WITH_DATA
-            separate = WITH_DATA and i == 0
+            tun = infra or WITH_DATA or i == 2
+            separate = WITH_DATA and i in (0, 2)
             network = plane.network if separate else f"container:{namespace}"
             hosts = "client.hosts" if separate else "hosts"
             auth = json.loads(api(f"""from app.runtime import Runtime
@@ -232,10 +256,37 @@ async with devices.prepare_action(rt, dev, 'recheck', now_s()) as prep:
         assert out['device']['status'] == 'active'
 rt.close()""")
             nodes.append(node)
+            client_records[i] = {"name": name, "device": device}
             print("PASS", "TUN" if tun else "userspace", "join, identity binding and address adoption", i)
         assert nodes[0]["id"] != nodes[1]["id"] and set(nodes[0]["addresses"]).isdisjoint(nodes[1]["addresses"])
+        if inventory_seconds:
+            assert len(nodes) == 3 and len(client_records) == 3
+            for left in range(len(nodes)):
+                for right in range(left + 1, len(nodes)):
+                    assert set(nodes[left]["addresses"]).isdisjoint(nodes[right]["addresses"])
+            assert len({record["device"] for record in client_records.values()}) == 3
+        if restore is not None:
+            assert inventory_seconds == 0 and len(nodes) == 2
         if WITH_EGRESS:
             check_egress(dc, helper, nodes[1], plane, admin)
+        if inventory_seconds:
+            from smoke_inventory import run_inventory
+
+            client_a = client_records[0]
+            client_b = client_records[2]
+            assert client_a["device"] != client_b["device"]
+            run_inventory(
+                project=project,
+                work=work,
+                admin_password=admin,
+                control_image=IMAGES["MESH_IMAGE_CONTROL"],
+                clients=[
+                    {"role": "a", "name": client_a["name"], "device": client_a["device"]},
+                    {"role": "b", "name": client_b["name"], "device": client_b["device"]},
+                ],
+                target_device=client_b["device"],
+                seconds=inventory_seconds,
+            )
         if restore:
             restore()
         for node in nodes:
@@ -247,6 +298,7 @@ rt.close()""")
 
 
 def smoke(work):
+    inventory_seconds = inventory_mode_from_env(os.environ)
     state = work / "state"
     config = state / "config"
     project = "om-smoke-" + secrets.token_hex(6)
@@ -325,12 +377,22 @@ def smoke(work):
             recovery = None
             if os.getenv("OWNMESH_SMOKE_RESTORE") == "1":
                 from functools import partial
+
                 from smoke_restore import drill
                 if not os.getenv("TAILSCALE_BIN_DIR"):
                     raise RuntimeError("recovery smoke requires two disposable Tailscale clients")
                 recovery = partial(drill, dc, run, COMPOSE, env, doc, helper, PYTHON, work, project)
             if directory := os.getenv("TAILSCALE_BIN_DIR"):
-                check_clients(dc, work, project, Path(directory).resolve(strict=True), helper, admin, recovery)
+                check_clients(
+                    dc,
+                    work,
+                    project,
+                    Path(directory).resolve(strict=True),
+                    helper,
+                    admin,
+                    recovery,
+                    inventory_seconds=inventory_seconds,
+                )
             services["control-plane"]["environment"] = {"OWNMESH_RESTORE_QUARANTINE": "1"}
             (work / "smoke.yml").write_text(yaml.safe_dump(doc))
             dc("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "30", "control-plane")
