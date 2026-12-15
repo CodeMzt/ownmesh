@@ -18,6 +18,8 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
+pub mod go_peer;
+
 use ownmesh_desktop_lib::http::json_to_om;
 use ownmesh_rfb::credential::{vnc_auth_response, Credential};
 use ownmesh_rfb::protocol::{encode_server_init, PixelFormat, ServerInit, RFB_VERSION_38};

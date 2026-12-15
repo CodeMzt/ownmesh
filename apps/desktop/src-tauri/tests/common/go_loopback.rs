@@ -2,73 +2,12 @@
 //! The Linux variant uses a fresh, headless TigerVNC desktop.
 
 use super::*;
+use crate::common::go_peer::GoPeer;
 use ownmesh_ssh::channels::FixedExec;
-use ownmesh_ssh::client::{connect_with_signer, SshClientConfig};
+use ownmesh_ssh::client::connect_with_signer;
 use russh_sftp::client::RawSftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
-use serde_json::{json, Value};
-use std::io::{BufRead, BufReader, Write};
-use std::path::Path;
-use std::process::{Child, ChildStdout, Command, Stdio};
-
-struct GoPeer {
-    child: Child,
-    output: BufReader<ChildStdout>,
-}
-
-impl GoPeer {
-    fn start(dir: &Path, signer: &SoftwareP256Signer, tiger: bool) -> (Self, SshClientConfig) {
-        let executable = dir.join(format!("host-test{}", std::env::consts::EXE_SUFFIX));
-        let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../services/host-agent");
-        assert!(Command::new("go")
-            .current_dir(host)
-            .args(["test", "-c", "-o"])
-            .arg(&executable)
-            .arg("./internal/agent")
-            .status()
-            .expect("Go toolchain is required for this test")
-            .success());
-        let mut child = Command::new(executable)
-            .env("OWNMESH_DESKTOP_LOOPBACK", "1")
-            .args(["-test.run=^TestDesktopLoopbackPeer$", "-test.timeout=45s"])
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .spawn()
-            .unwrap();
-        let output = BufReader::new(child.stdout.take().unwrap());
-        let mut peer = Self { child, output };
-        // Synthetic VncAuth fixture travels only through the anonymous pipe.
-        let credential = derive_credential(TEST_PASSPHRASE, TARGET_ID).unwrap();
-        let hello = peer.exchange(json!({
-            "public": signer.public_key_b64url(),
-            "credential": credential.as_bytes(),
-            "tigerVNC": tiger,
-        }));
-        let fingerprint = hello["fingerprint"].as_str().unwrap();
-        let mut cfg = SshClientConfig::new("127.0.0.1", DEVICE_ID, fingerprint);
-        cfg.port = hello["port"].as_u64().unwrap().try_into().unwrap();
-        (peer, cfg)
-    }
-
-    fn exchange(&mut self, request: Value) -> Value {
-        writeln!(self.child.stdin.as_mut().unwrap(), "{request}").unwrap();
-        let mut line = String::new();
-        self.output.read_line(&mut line).unwrap();
-        serde_json::from_str(&line).expect("loopback peer did not complete its step")
-    }
-}
-
-impl Drop for GoPeer {
-    fn drop(&mut self) {
-        if let Some(mut input) = self.child.stdin.take() {
-            let _ = writeln!(input, "\"quit\"");
-        }
-        let exited = self.child.wait();
-        if !std::thread::panicking() {
-            assert!(exited.unwrap().success(), "Go peer failed");
-        }
-    }
-}
+use serde_json::json;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the Go host-agent toolchain and module cache"]
@@ -91,7 +30,8 @@ fn assert_update(update: &[u8], tiger: bool) {
     if tiger {
         // X padding is deliberately unspecified in RFB's 32-bit BGRX format.
         for pixel in update[16..].chunks_exact(4) {
-            assert_eq!(pixel[..3], [255; 3]);
+            // Xtigervnc fixture root is #102030; RFB canonical wire memory order is BGRX.
+            assert_eq!(pixel[..3], [48, 32, 16]);
         }
     } else {
         assert_eq!(update[16..], [16, 32, 48, 0].repeat(4));

@@ -56,6 +56,18 @@ rfd = { version = "=0.16.0", default-features = false }
 gtk = "0.19"
 rustix = { version = "1", features = ["fs", "process"] }
 
+[features]
+# Test-only target feature: embeds the already-built ../dist so the desktop GUI
+# E2E launches the same custom-protocol assets/CSP as the packaged app. The
+# normal binary and ordinary cargo test never enable this feature.
+desktop-gui-e2e = ["tauri/custom-protocol"]
+
+[[test]]
+name = "desktop_gui_e2e"
+path = "tests/desktop_gui_e2e.rs"
+harness = false
+required-features = ["desktop-gui-e2e"]
+
 [dev-dependencies]
 tempfile = "3"
 russh = { workspace = true }

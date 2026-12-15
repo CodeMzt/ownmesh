@@ -180,6 +180,7 @@ type harness struct {
 	ln        net.Listener
 	audit     *audit.Logger
 	vnc       *fakeVNC
+	trace     *rfbTraceRecorder
 	clipboard *memClipboard
 	rotator   *fakeRotator
 	devA      device
@@ -238,6 +239,9 @@ func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness
 		h.vnc = startFakeVNC(t, v)
 		backend = "tcp://" + h.vnc.addr
 	}
+	traceProxy := startRFBTraceProxy(t, backend)
+	h.trace = traceProxy.recorder
+	backend = traceProxy.addr
 	h.grants = []grant{
 		{ID: h.devA.ID, Name: h.devA.Name, Pub: h.devA.Pub, Remote: "control", Files: "write", Clipboard: true},
 		{ID: h.devB.ID, Name: h.devB.Name, Pub: h.devB.Pub, Remote: "view", Files: "write", Clipboard: false},

@@ -46,9 +46,19 @@ func TestDesktopLoopbackPeer(t *testing.T) {
 		t.Fatal("cannot publish loopback address")
 	}
 	for {
-		var operation string
-		if in.Decode(&operation) != nil {
+		var raw json.RawMessage
+		if in.Decode(&raw) != nil {
 			t.Fatal("loopback driver closed early")
+		}
+		var operation string
+		if err := json.Unmarshal(raw, &operation); err != nil {
+			var request struct {
+				Op string `json:"op"`
+			}
+			if json.Unmarshal(raw, &request) != nil || request.Op == "" {
+				t.Fatal("unexpected loopback operation")
+			}
+			operation = request.Op
 		}
 		switch operation {
 		case "remote":
@@ -72,6 +82,11 @@ func TestDesktopLoopbackPeer(t *testing.T) {
 			h.grants = nil
 			h.grantsMu.Unlock()
 			h.fetch()
+		case "trace":
+			if out.Encode(h.trace.snapshot()) != nil {
+				t.Fatal("cannot publish loopback trace")
+			}
+			continue
 		case "quit":
 			return
 		default:

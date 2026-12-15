@@ -456,7 +456,7 @@ jobs:
       - name: Install GTK and WebKit development packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev tigervnc-standalone-server tigervnc-tools
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev tigervnc-standalone-server tigervnc-tools xvfb dbus-x11 xauth x11-xserver-utils
       - name: Build desktop assets
         run: |
           npm --prefix apps/web ci
@@ -481,3 +481,26 @@ jobs:
           set -o pipefail
           cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_loopback::go_host_agent_tigervnc_loopback --ignored --exact | tee "$RUNNER_TEMP/tigervnc.log"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/tigervnc.log"
+      - name: Verify real Tauri GUI E2E under isolated Xvfb and session DBus
+        working-directory: apps/desktop
+        run: |
+          set -euo pipefail
+          cargo test --no-run --locked -j 2 -p ownmesh-desktop --features desktop-gui-e2e --test desktop_gui_e2e
+          work="$(mktemp -d "${RUNNER_TEMP:?}/desktop-gui-e2e.XXXXXX")"
+          mkdir -p "$work/home" "$work/run" "$work/config" "$work/cache" "$work/data" "$work/state"
+          original_home="${HOME:?}"
+          export HOME="$work/home"
+          export XDG_RUNTIME_DIR="$work/run"
+          export XDG_CONFIG_HOME="$work/config"
+          export XDG_CACHE_HOME="$work/cache"
+          export XDG_DATA_HOME="$work/data"
+          export XDG_STATE_HOME="$work/state"
+          export CARGO_HOME="${CARGO_HOME:-$original_home/.cargo}"
+          export RUSTUP_HOME="${RUSTUP_HOME:-$original_home/.rustup}"
+          export GOPATH="${GOPATH:-$original_home/go}"
+          export GOCACHE="${GOCACHE:-$original_home/.cache/go-build}"
+          export GOMODCACHE="${GOMODCACHE:-$GOPATH/pkg/mod}"
+          unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS
+          OWNMESH_RUN_DESKTOP_GUI_E2E=1 timeout -k 10s 240s dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24 -nolisten tcp" \
+            cargo test --locked -j 2 -p ownmesh-desktop --features desktop-gui-e2e --test desktop_gui_e2e 2>&1 | tee "$RUNNER_TEMP/desktop-gui-e2e.log"
+          grep -Fq 'PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed' "$RUNNER_TEMP/desktop-gui-e2e.log"
