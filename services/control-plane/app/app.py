@@ -1629,11 +1629,13 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             if m["activated_at"] is None:
                 raise ProblemError("not_found", "Not found")
             phase = conn.scalar(select(schema.egress_registration.c.phase))
-            if not runtime.settings.egress.enabled or phase not in ("active", "degraded"):
-                raise ProblemError("traffic_unavailable")
             latest = conn.execute(select(schema.traffic_latest).where(schema.traffic_latest.c.id == 1)).first()
         if latest is None:
             raise ProblemError("traffic_unavailable", "no traffic snapshot is available yet")
+        latest_at = int(latest._mapping["at"])
+        stale = not -2 <= ts - latest_at <= runtime.settings.egress.stale_after_s
+        if not runtime.settings.egress.enabled or phase not in ("active", "degraded"):
+            stale = True
         body = json.loads(latest._mapping["body"])
         devices_body = body.get("devices") if isinstance(body, dict) else None
         entry = None
@@ -1646,8 +1648,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             "upload_bytes": entry.get("upload_bytes"),
             "download_bytes": entry.get("download_bytes"),
             "source": entry.get("source", "all"),
-            "at": iso(int(latest._mapping["at"])),
-            "stale": not -2 <= ts - int(latest._mapping["at"]) <= runtime.settings.egress.stale_after_s,
+            "at": iso(latest_at),
+            "stale": stale,
         }
         if isinstance(body, dict) and "cycle" in body:
             data["cycle"] = body["cycle"]
