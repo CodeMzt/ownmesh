@@ -326,7 +326,13 @@ jobs:
         run: python -m pip install --disable-pip-version-check --no-input -r ../../services/control-plane/requirements-dev.txt
       - name: Install SDK 36 and the pinned NDK
         run: |
-          sdkmanager --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
+          export JAVA_HOME="$JAVA_HOME_21_X64"
+          sdkmanager="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+          if [[ ! -x "$sdkmanager" ]]; then
+            sdkmanager="$(find "$ANDROID_HOME/cmdline-tools" -type f -name sdkmanager -executable | sort -V | tail -n 1)"
+          fi
+          test -x "$sdkmanager"
+          "$sdkmanager" --install "platforms;android-36" "build-tools;36.0.0" "ndk;28.0.13004108"
           echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/28.0.13004108" >> "$GITHUB_ENV"
           echo "JAVA_HOME=$JAVA_HOME_21_X64" >> "$GITHUB_ENV"
           echo "OWNMESH_CONTROL_PYTHON=$(command -v python)" >> "$GITHUB_ENV"
@@ -400,7 +406,12 @@ jobs:
         working-directory: apps/desktop
         run: |
           cargo test --locked -j 2 -p ownmesh-desktop
-          cargo test --locked -j 2 -p ownmesh-desktop --test remote_flow -- go_host_agent_files_rfb_and_revocation --ignored --exact
+          set -o pipefail
+          cargo test --locked -j 2 -p ownmesh-desktop --test remote_flow -- go_host_agent_files_rfb_and_revocation --ignored --exact | tee "$RUNNER_TEMP/remote-flow.log"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/remote-flow.log"
       - name: Verify a disposable TigerVNC display over the Go host agent
         working-directory: apps/desktop
-        run: cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_host_agent_tigervnc_loopback --ignored --exact
+        run: |
+          set -o pipefail
+          cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_host_agent_tigervnc_loopback --ignored --exact | tee "$RUNNER_TEMP/tigervnc.log"
+          grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/tigervnc.log"
