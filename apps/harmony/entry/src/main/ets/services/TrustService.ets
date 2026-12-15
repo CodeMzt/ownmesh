@@ -8,8 +8,9 @@
 // PreviewTrustVerifier is a synthetic design-review stand-in used only while
 // Preview data is enabled; it reports preview=true and is labelled in the UI.
 
-import { BootstrapBundleView, BundleValidation } from '../core/bundleRules';
-import { getNativeBridge, BridgeResult } from './NativeBridge';
+import { BootstrapBundleView, BundleValidation, LocatorBinding } from '../core/bundleRules';
+import { verifyLocatorTrust } from '../core/locatorTrust';
+import { getBootstrapVerifier } from './BootstrapVerifier';
 import { SecureStore, secureStore } from './SecureStore';
 import { ThemeMode } from './ThemeService';
 import { LanguageMode } from './I18n';
@@ -216,45 +217,15 @@ export class TrustService {
     return a && b;
   }
 
-  // Real path: fail closed unless the native Go trust module verifies the signature.
-  verifyBundleWithNative(validation: BundleValidation): TrustVerdict {
-    if (!validation.ok) {
-      return { ok: false, code: 'bootstrap_invalid', signerKid: '', preview: false };
-    }
-    const bridge = getNativeBridge();
-    if (!bridge.info().linked) {
-      return { ok: false, code: 'native_not_linked', signerKid: '', preview: false };
-    }
-    const result: BridgeResult = bridge.trust().verifyBundle(validation.rawJson, validation.fingerprint, Date.now());
-    if (!result.ok) {
-      return { ok: false, code: result.code, signerKid: '', preview: false };
-    }
-    const payload = parseJsonObject(result.payload);
-    const signerKid = jsonStr(payload, 'signer_kid', '');
-    // The signer must be an included active or retiring authority key (defense in depth).
-    if (validation.bundle !== null && signerKid.length > 0) {
-      let eligible = false;
-      const keys = validation.bundle.authorityKeys;
-      for (let i = 0; i < keys.length; i++) {
-        if (keys[i].kid === signerKid && (keys[i].status === 'active' || keys[i].status === 'retiring')) {
-          eligible = true;
-        }
-      }
-      if (!eligible) {
-        return { ok: false, code: 'signer_not_eligible', signerKid: signerKid, preview: false };
-      }
-    }
-    return { ok: true, code: 'ok', signerKid: signerKid, preview: false };
-  }
-
-  verifyBundleForMode(validation: BundleValidation, previewMode: boolean): TrustVerdict {
+  verifyBundleForMode(validation: BundleValidation, previewMode: boolean,
+    locator: LocatorBinding | null = null, existingTrust: boolean = false): TrustVerdict {
     if (previewMode) {
       if (!validation.ok || validation.bundle === null) {
         return { ok: false, code: 'bootstrap_invalid', signerKid: '', preview: true };
       }
       return previewVerifier.verifyBundle(validation, validation.bundle);
     }
-    return this.verifyBundleWithNative(validation);
+    return verifyLocatorTrust(getBootstrapVerifier(), validation, locator, Date.now(), existingTrust);
   }
 }
 

@@ -321,8 +321,18 @@ check('no secret material, legacy brand, or node imports leaked into ArkTS sourc
 check('onboarding trust gate is fail-closed (no trust-anyway path)', () => {
   const store = etsSources.get(join(appRoot, 'entry/src/main/ets/services/AppStore.ets'));
   const trust = etsSources.get(join(appRoot, 'entry/src/main/ets/services/TrustService.ets'));
-  assert.match(trust, /if \(!bridge\.info\(\)\.linked\) \{\s*return \{ ok: false, code: 'native_not_linked'/);
+  assert.match(trust, /verifyLocatorTrust\(getBootstrapVerifier\(\)/);
+  const provider = etsSources.get(join(appRoot, 'entry/src/main/ets/services/BootstrapVerifier.ets'));
+  assert.match(provider, /return null;/);
+  assert.match(store, /f: review\.f/);
   assert.match(store, /if \(!this\.vpn\.kernelLinked\)/);
+  assert.match(store, /startJoin\(profile\.kernelJson\)/);
+  assert.match(store, /startFinal\(profile\.kernelJson, egressAvailable\)/);
+  assert.ok(!/vpnController\.start(Join|Final)\([^)]*rawJson/.test(store));
+  assert.ok(store.indexOf('await this.vpnController.startFinal') < store.indexOf('await trustService.saveTrustState'));
+  assert.match(store, /setRestoreEnabled\(false\)/);
+  const manifest = readFileSync(join(appRoot, 'entry/src/main/module.json5'), 'utf8');
+  assert.doesNotMatch(manifest, /"type"\s*:\s*"backup"/);
   assert.ok(!/trust anyway/i.test([...etsSources.values()].join('\n').replace(/Kept intentionally empty: there is no "trust anyway" path/g, '')));
 });
 

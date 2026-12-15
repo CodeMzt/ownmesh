@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
+import './mobileProfile.test.mjs';
+import { verifyLocatorTrust } from '../entry/src/main/ets/core/locatorTrust.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -44,6 +46,40 @@ import { formatBytes, formatRate, formatPercentBytes, formatDuration, formatUtcT
 const here = dirname(fileURLToPath(import.meta.url));
 const repoRoot = resolve(here, '..', '..', '..');
 const vectors = JSON.parse(readFileSync(join(repoRoot, 'contracts/protocol/vectors/bootstrap.json'), 'utf8'));
+
+test('locator verifier requires external s/b/f, fresh confirmation and a matching eligible signer', () => {
+  const vector = vectors.vectors[0];
+  const locator = parseLocator(vector.locator).locator;
+  const now = Date.parse(vector.bundle.issued_at) + 1000;
+  const candidate = validateBundle(JSON.stringify(vector.bundle), { mode: 'locator', locator, nowSec: now / 1000 });
+  let calls = 0;
+  const response = { code: '', ok: true, result: { signer_kid: vector.signer_kid }, v: 1 };
+  const verifier = {
+    engineVersion: () => 'ownmesh-remote-go/1',
+    trustVerifyBundle: (_raw, expected, at) => {
+      calls++;
+      assert.ok(expected === locator.f && at === now);
+      return JSON.stringify(response);
+    },
+  };
+  assert.ok(verifyLocatorTrust(verifier, candidate, locator, now, false).ok);
+  for (const bad of [null, { ...locator, s: 'https://other.example.test' },
+    { ...locator, b: '0'.repeat(32) }, { ...locator, f: 'a'.repeat(64) }]) {
+    assert.equal(verifyLocatorTrust(verifier, candidate, bad, now, false).ok, false);
+  }
+  assert.equal(verifyLocatorTrust(verifier, candidate, locator, now, true).ok, false);
+  assert.equal(verifyLocatorTrust(verifier, candidate, locator, Date.parse(vector.bundle.expires), false).ok, false);
+  assert.equal(verifyLocatorTrust(null, candidate, locator, now, false).ok, false);
+  assert.equal(calls, 1);
+  for (const invalid of [null, '{}', JSON.stringify({ ...response, v: 2 }),
+    JSON.stringify({ ...response, result: { signer_kid: '' } }),
+    JSON.stringify({ ...response, result: { signer_kid: 'unknown-test-signer' } }),
+    JSON.stringify({ ...response, ok: false }), JSON.stringify({ ...response, extra: 1 })]) {
+    const malformed = { ...verifier, trustVerifyBundle: () => invalid };
+    assert.equal(verifyLocatorTrust(malformed, candidate, locator, now, false).ok, false);
+  }
+  assert.equal(verifyLocatorTrust({ ...verifier, engineVersion: () => null }, candidate, locator, now, false).ok, false);
+});
 
 test('sha256 matches FIPS 180-4 test vectors and hashes UTF-8 correctly', () => {
   assert.equal(sha256Hex(''), 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855');

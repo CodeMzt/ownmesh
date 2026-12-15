@@ -1,0 +1,37 @@
+{
+  "ohos_go": {
+    "repository": "https://github.com/star4277/ohos-go.git",
+    "commit": "19667c7abfc332f848b5bd1f293e4aeb0e9991a9",
+    "tree": "88106f7d5f2fe33f4f5d74d8d268be89cf95cdcd",
+    "version": "go1.26.5"
+  },
+  "harmony_graph": {
+    "repository": "https://github.com/bigbearcool/singbox_harmony.git",
+    "commit": "415e56ba1d3987b6a1957b968c25d6d21b441ce5",
+    "tree": "cf60527265df4990e92c8d21b75e3de97ef78119",
+    "blobs": {
+      "go.mod": "234bc71969b9d247f9cb1be93f55f60de9038ecf1e704cde6cbb97b0df462d56",
+      "go.sum": "31d96c8e990b602844d266c64038053270bdace1934c211457dced7d862983ed"
+    }
+  },
+  "libbox": {
+    "module": "github.com/sagernet/sing-box",
+    "tag": "v1.14.3",
+    "commit": "7054cac5124465ffdb145870d7c01885566711b1",
+    "sum": "h1:cBg8TP5SPWoMAlWqTqbSNdHGKPUciZisjQbLtqFlMZA=",
+    "tags": [
+      "with_gvisor", "with_quic", "with_wireguard", "with_tailscale",
+      "badlinkname", "tfogo_checklinkname0", "ts_omit_logtail", "ts_omit_ssh",
+      "ts_omit_drive", "ts_omit_taildrop", "ts_omit_webclient", "ts_omit_doctor",
+      "ts_omit_capture", "ts_omit_kube", "ts_omit_aws", "ts_omit_synology", "ts_omit_bird"
+    ]
+  },
+  "windows_amd64_ndk": {
+    "version": "26.0.1.130",
+    "sha256": {
+      "clang.exe": "c8dadb544dcbbc2ac40e4b8715bb97dad4d755608e623fde0e870f3519d11196",
+      "clang++.exe": "c8dadb544dcbbc2ac40e4b8715bb97dad4d755608e623fde0e870f3519d11196",
+      "llvm-readelf.exe": "8e814ab67772bb3e145d9b348b7f14d631e2e8209377a1582a973900185f941c"
+    }
+  }
+}

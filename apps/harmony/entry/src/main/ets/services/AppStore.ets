@@ -48,7 +48,7 @@ import {
 import { PollingCoordinator, LIVE_INTERVAL_MS, LIVE_STALE_AFTER_MS, INVENTORY_INTERVAL_MS, INVENTORY_STALE_AFTER_MS } from '../core/polling';
 import { utf8ByteLength } from '../core/sha256';
 import { formatClockTime, formatUtcTimestamp } from '../core/format';
-import { JsonObject, parseJsonObject, jsonStr, jsonObj } from './Json';
+import { MobileProfile, prepareMobileProfile } from '../core/mobileProfile';
 
 export const GATE_LOADING: string = 'loading';
 export const GATE_ONBOARDING: string = 'onboarding';
@@ -190,6 +190,7 @@ export class AppStore {
   private appContext: common.UIAbilityContext | null = null;
   private foreground: boolean = true;
   private activeOnboardingBundle: BundleValidation | null = null;
+  private pollingProfile: boolean = false;
 
   constructor() {
     this.polling.register({
@@ -332,6 +333,7 @@ export class AppStore {
 
   private async enterPreviewMode(persist: boolean): Promise<void> {
     this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
     this.stopFilesTimer();
     this.previewMode = true;
     if (persist) {
@@ -369,6 +371,7 @@ export class AppStore {
 
   private async enterRealMode(persist: boolean): Promise<void> {
     this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
     this.stopFilesTimer();
     this.previewMode = false;
     if (persist) {
@@ -844,6 +847,7 @@ export class AppStore {
 
   startOnboarding(): void {
     this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
     this.onboardingActive = true;
     this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
     this.onboardingMode = 'entry';
@@ -860,6 +864,7 @@ export class AppStore {
 
   closeOnboarding(): void {
     this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
     this.onboardingActive = false;
     this.onboarding = emptyOnboarding();
     this.onboardingMode = 'entry';
@@ -1018,6 +1023,7 @@ export class AppStore {
     this.onboardingMode = 'fetching';
     this.onboardingError = '';
     const result: BootstrapFetchResult = await fetchBootstrapBundle(review.s, review.b);
+    if (this.locatorReview !== review) return;
     if (!result.ok) {
       const reason = result.reason === 'unavailable' ? 'unavailable' : result.reason;
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'fetch_fail', reason: reason, errorCode: result.code });
@@ -1035,7 +1041,8 @@ export class AppStore {
       this.handleBundleReject(validation.reason);
       return;
     }
-    const verdict = trustService.verifyBundleForMode(validation, this.previewMode);
+    const verdict = trustService.verifyBundleForMode(validation, this.previewMode,
+      { s: review.s, b: review.b, f: review.f }, this.trust !== null);
     this.queueBundleForConfirm(validation, verdict);
   }
 
@@ -1050,6 +1057,7 @@ export class AppStore {
 
   onboardingBackToEntry(): void {
     this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
     this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
     this.onboardingMode = 'entry';
     this.onboardingError = '';
@@ -1084,6 +1092,15 @@ export class AppStore {
     const verdict = this.pendingTrust;
     if (validation === null || validation.bundle === null || verdict === null || !verdict.ok) {
       return;
+    }
+    if (!this.previewMode) {
+      const review = this.locatorReview;
+      const checked = trustService.verifyBundleForMode(validation, false, review === null ? null :
+        { s: review.s, b: review.b, f: review.f }, this.trust !== null);
+      if (!checked.ok || verdict.preview || checked.signerKid !== verdict.signerKid) {
+        this.handleBundleReject('bootstrap_invalid');
+        return;
+      }
     }
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'confirm' });
     if (this.onboarding.stage === 'failed') {
@@ -1150,34 +1167,44 @@ export class AppStore {
       this.onboardingReason = 'vpn_kernel_not_linked';
       return;
     }
-    // From here on the native VPN kernel and trust module are required (integration path).
-    const state = trustStateFromBundle(view, Date.now());
-    const saved = await trustService.saveTrustState(state, view.token);
-    if (!saved) {
-      this.onboarding = reduceOnboarding(this.onboarding, {
-        type: 'apply_blocked', errorCode: 'secure_store_failed', reason: 'secure_store_failed',
-      });
-      this.onboardingMode = 'result';
-      this.onboardingError = 'errors.secureStoreFailed';
+    const validation = this.activeOnboardingBundle;
+    if (this.appContext === null || this.previewMode || this.pendingTrust === null || this.pendingTrust.preview ||
+      validation === null || !validation.ok || validation.bundle !== view || view.deviceKind === 'proxy_only') {
+      this.handleApplyFailure('profile_invalid');
       return;
     }
-    this.trust = state;
-    this.sessionMemory.origin = state.origin;
-    this.sessionMemory.deviceId = state.deviceId;
-    if (this.onboarding.mode === 'enroll_overlay') {
-      const join: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, view.bootstrapId, '');
-      if (!join.ok) {
-        this.handleApplyFailure(join.code);
-        return;
-      }
+    // The app does not declare a backup extension. Disable UIAbility state
+    // restoration before handling any candidate in the private files directory.
+    try {
+      this.appContext.setRestoreEnabled(false);
+    } catch {
+      this.handleApplyFailure('secure_store_failed');
+      return;
+    }
+    const first = await fetchPortalProfile(view.subscriptionUrl, view.bootstrapId, '');
+    if (this.activeOnboardingBundle !== validation) return;
+    if (!first.ok) {
+      this.handleApplyFailure(first.code);
+      return;
+    }
+    const join = this.onboarding.mode === 'enroll_overlay';
+    const profile = prepareMobileProfile(first.rawJson, validation.rawJson, join ? 'join' : 'final',
+      this.appContext.filesDir, this.vpn.addresses);
+    if (!profile.ok || profile.kernelJson.length === 0) {
+      this.handleApplyFailure('profile_invalid');
+      return;
+    }
+    if (join) {
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'join_profile_fetched' });
       this.onboardingMode = 'applying';
-      const started = await this.vpnController.startJoin(join.rawJson);
+      const started = await this.vpnController.startJoin(profile.kernelJson);
+      if (this.activeOnboardingBundle !== validation) return;
       if (!started.ok) {
         this.handleApplyFailure(started.code);
         return;
       }
       const joined = await this.vpnController.markJoinRunning();
+      if (this.activeOnboardingBundle !== validation) return;
       if (!joined.ok) {
         this.handleApplyFailure(joined.code);
         return;
@@ -1187,14 +1214,8 @@ export class AppStore {
       this.startFinalProfilePolling(view);
       return;
     }
-    // reauth and proxy_only refresh the final profile directly.
-    const finalProfile: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, '', '');
-    if (!finalProfile.ok) {
-      this.handleApplyFailure(finalProfile.code);
-      return;
-    }
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'final_profile_fetched' });
-    await this.switchToFinalProfile(finalProfile.rawJson);
+    await this.switchToFinalProfile(profile, view);
   }
 
   private handleApplyFailure(code: string): void {
@@ -1220,18 +1241,33 @@ export class AppStore {
   }
 
   private async pollFinalProfileTick(view: BootstrapBundleView): Promise<void> {
-    if (this.onboarding.stage !== 'polling_final') {
+    const validation = this.activeOnboardingBundle;
+    if (this.onboarding.stage !== 'polling_final' || this.pollingProfile || this.appContext === null ||
+      validation === null || validation.bundle !== view || this.previewMode || !this.vpn.kernelLinked) {
       return;
     }
+    this.pollingProfile = true;
+    let result: ProfileFetchResult;
+    try {
+      result = await fetchPortalProfile(view.subscriptionUrl, '', '');
+    } finally {
+      this.pollingProfile = false;
+    }
+    if (this.activeOnboardingBundle !== validation || this.onboarding.stage !== 'polling_final') return;
     const now = Date.now();
-    const result: ProfileFetchResult = await fetchPortalProfile(view.subscriptionUrl, '', '');
     if (result.ok && !result.notModified && result.rawJson.length > 0) {
-      const phase = jsonStr(parseJsonObject(result.rawJson), 'phase', 'join');
-      if (phase === 'final') {
+      const profile = prepareMobileProfile(result.rawJson, validation.rawJson, 'poll',
+        this.appContext.filesDir, this.vpnController.snapshot().addresses);
+      if (!profile.ok) {
+        this.stopOnboardingTimer();
+        this.handleApplyFailure(profile.code);
+        return;
+      }
+      if (profile.phase === 'final') {
         this.stopOnboardingTimer();
         this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'final', nowMs: now });
         this.onboardingMode = 'applying';
-        await this.switchToFinalProfile(result.rawJson);
+        await this.switchToFinalProfile(profile, view);
         return;
       }
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'join', nowMs: now });
@@ -1249,18 +1285,35 @@ export class AppStore {
     }
   }
 
-  private async switchToFinalProfile(finalProfileJson: string): Promise<void> {
-    const parsed = parseJsonObject(finalProfileJson);
-    const egressAvailable = parsed !== null && parsed['egress_available'] === true;
+  private async switchToFinalProfile(profile: MobileProfile, view: BootstrapBundleView): Promise<void> {
+    const validation = this.activeOnboardingBundle;
+    if (!profile.ok || profile.phase !== 'final' || profile.kernelJson.length === 0 ||
+      validation === null || validation.bundle !== view || this.previewMode || !this.vpn.kernelLinked) {
+      this.handleApplyFailure('profile_invalid');
+      return;
+    }
+    const egressAvailable = profile.egressAvailable;
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'profile_switched', egressAvailable: egressAvailable });
     this.onboardingMode = 'applying';
     // Atomic switch uses the same persistent state directory and node identity; the
     // tunnel restarts on the final profile before sign-in.
-    const restarted = await this.vpnController.startFinal(finalProfileJson, egressAvailable);
+    const restarted = await this.vpnController.startFinal(profile.kernelJson, egressAvailable);
+    if (this.activeOnboardingBundle !== validation) return;
     if (!restarted.ok) {
       this.handleApplyFailure(restarted.code);
       return;
     }
+    const state = trustStateFromBundle(view, Date.now());
+    if (!(await trustService.saveTrustState(state, view.token))) {
+      await this.vpnController.stop();
+      this.handleApplyFailure('secure_store_failed');
+      this.onboardingError = 'errors.secureStoreFailed';
+      return;
+    }
+    if (this.activeOnboardingBundle !== validation) return;
+    this.trust = state;
+    this.sessionMemory.origin = state.origin;
+    this.sessionMemory.deviceId = state.deviceId;
     this.vpn = this.vpnController.snapshot();
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_restarted' });
     this.onboardingMode = 'result';

@@ -5,7 +5,7 @@
 //    no token, no body, redirects/proxies disabled, strict 8 KiB response cap.
 //  - A uniform 404 maps to `bundle_unavailable` (never distinguishes expired, used,
 //    replaced, disabled, or revoked).
-//  - Portal /sub/{token} fetches send X-OwnMesh-Bootstrap only for the first join
+//  - Portal /sub/{token} fetches send X-OwnMesh-Bootstrap only for the first
 //    fetch that consumes the bundle; later refreshes use the durable token alone.
 // These fetches must run on the protected physical-network socket; the transport
 // layer disables proxies/redirects and the VPN routing contract keeps the portal
@@ -15,6 +15,7 @@ import { httpRequest, HttpRequestSpec, HttpResult } from './HttpTransport';
 import { utf8ByteLength } from '../core/sha256';
 import { parseProblem } from '../core/problem';
 import { MAX_BUNDLE_BYTES } from '../core/bundleRules';
+import { PROFILE_MAX_BYTES } from '../core/mobileProfile';
 
 export interface BootstrapFetchResult {
   ok: boolean;
@@ -33,7 +34,6 @@ export interface ProfileFetchResult {
   code: string;
 }
 
-const PROFILE_MAX_BYTES: number = 262144;
 const TIMEOUT_MS: number = 15000;
 
 function contentTypeIsJson(contentType: string): boolean {
@@ -100,10 +100,14 @@ export async function fetchPortalProfile(subscriptionUrl: string, bootstrapId: s
   if (!result.ok) {
     return { ok: false, notModified: false, status: 0, rawJson: '', etag: '', code: 'network_unreachable' };
   }
-  if (result.status === 304) {
+  if (result.status === 304 && etag.length > 0) {
     return { ok: true, notModified: true, status: 304, rawJson: '', etag: etag, code: 'not_modified' };
   }
   if (result.status === 200) {
+    if (result.contentType.split(';')[0].trim().toLowerCase() !== 'application/json' ||
+      result.body.length === 0 || utf8ByteLength(result.body) > PROFILE_MAX_BYTES) {
+      return { ok: false, notModified: false, status: 200, rawJson: '', etag: '', code: 'profile_invalid' };
+    }
     return { ok: true, notModified: false, status: 200, rawJson: result.body, etag: '', code: 'ok' };
   }
   if (result.status === 404) {

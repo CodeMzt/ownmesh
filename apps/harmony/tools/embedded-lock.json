@@ -1,0 +1,25 @@
+{
+  "tailscale": "v1.102.1-sing-box-1.14-mod.5",
+  "packages": {
+    "htmx.org": {
+      "version": "2.0.4",
+      "gitHead": "b82cf843e47e575dd8c2ad8fee547d8e2c3bb87f",
+      "integrity": "sha512-HLxMCdfXDOJirs3vBZl/ZLoY+c7PfM4Ahr2Ad4YXh6d22T5ltbTXFFkpx9Tgb2vvmWFMbIc3LqN2ToNkZJvyYQ==",
+      "asset": "htmx.min.js.gz",
+      "distribution": "dist/htmx.min.js",
+      "source": "dist/htmx.js",
+      "source_sha256": "cb0a99bf91c36bdd39e0c9d4677c579e8202f9a58db5f0c59c90085ea0e41275",
+      "license_sha256": "d3d2456f76414f2456104660ebd65aff1c04cd7966b942bdabd63f3cdb316a38"
+    },
+    "htmx-ext-ws": {
+      "version": "2.0.2",
+      "gitHead": "f3bb31edd5e287e2678f312103525e3ea5abdb01",
+      "integrity": "sha512-0eJEcwNlJwiAzaWwSJgbCVbTNF5cIBTPB05Zwr/5txvwyz3AGG7jYto5/wQ3sc0sJ9N2mSqDFXMC1yALKOLEtA==",
+      "asset": "htmx-websocket.min.js.gz",
+      "distribution": "ws.js",
+      "source": "ws.js",
+      "source_sha256": "f979d50d5d9bf9af11b14149eec54d74930afa32be6401ffc2622d37af8a11f8",
+      "license_sha256": "a17d224ce9afdc21ec9491b76a2f5d036d19aa641ac4f85ca29c21f9f7e54fdf"
+    }
+  }
+}

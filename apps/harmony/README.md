@@ -1,10 +1,9 @@
 # OwnMesh for HarmonyOS
 
-Native HarmonyOS Stage-model client (ArkTS + ArkUI V2) for OwnMesh 1.0.0. The app is a
-first-party client of a self-hosted OwnMesh instance: it onboards with a one-time
-bootstrap bundle, runs the VPN through a VPN extension, manages devices / grants /
-sessions on the overlay-only admin origin, and defines the native boundary for the shared
-Go engine (`packages/remote-go`) and the sing-box kernel.
+The HarmonyOS Stage-model client uses ArkTS and ArkUI V2. It includes the onboarding
+and management flows for a self-hosted OwnMesh instance. The default HAP keeps VPN
+and native trust verification disabled. Two optional diagnostic builds isolate
+the bootstrap verifier and the offline sing-box configuration check.
 
 Bundle name `test.ownmesh.app` (example/test; rename to the release namespace before
 publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
@@ -13,13 +12,15 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 
 | Area | State in this build | Evidence |
 |---|---|---|
-| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tools/check-project.mjs` (13 checks) |
-| Unsigned debug HAP compile (`assembleHap`) | **Built locally on 2026-12-14** | `BUILD SUCCESSFUL`, 2,343,458 bytes, SHA-256 `ca8e5c81246b41a3ecc31a015ddd85e8145847c18e35df2f52f2b61a740d2234` |
+| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (13 checks) |
+| Unsigned debug HAP compile (`assembleHap`) | **Built locally on 2026-12-14** | Default 2,399,403 bytes, OpenHarmony verifier 8,762,862 bytes, offline checker 128,512,047 bytes |
 | ArkUI pages: onboarding, sign-in, overview, devices, security, remote, files, settings + overlays | Implemented, compiled | `entry/src/main/ets/features/*`, `components/*` |
-| Pure domain logic (locator, bundle rules, fingerprint, state machines, grants, remote pacing, transfers, polling, problems) | Implemented + Node-tested against frozen contract vectors | `tests/core.test.mjs` (14 tests, 14 pass) |
+| Pure domain logic, including profile validation and materialization | Node tests with frozen contract vectors and synthetic profiles | `tests/core.test.mjs` (23 tests, 23 pass) |
 | i18n (en + zh-CN, 592 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
-| Go `remote-go` trust / RFB / files engines via NAPI | **Not linked** — fail-closed stubs; contract only | `services/NativeBridge.ets`, `entry/src/main/cpp/` |
+| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier | `services/BootstrapVerifier.ets`, `entry/src/main/cpp/` |
+| Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
+| Configuration-only libbox diagnostic | Windows host validation and two OpenHarmony ELF checks passed. An isolated check-only HAP packages its own NAPI bridge | [Sources and tests](entry/src/main/cpp/README.md#offline-configuration-diagnostic) |
 | sing-box VPN kernel | **Not linked** — VPN extension is a fail-closed no-op; UI never reports connected in real mode | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets` |
 | HUKS P-256 pairing/SSH keys | **Not implemented** — device-key sign-in/registration disabled with explanation | `features/SignInView.ets` |
 | Real device / emulator run, screenshots, HDC install | **Not performed** (no device/emulator used) | — |
@@ -90,13 +91,14 @@ fail closed until the native libraries exist.
   - Two-phase apply state machine: enroll overlay → join profile (`X-OwnMesh-Bootstrap`
     consumed on first `/sub` fetch) → VPN up → poll final profile (target ≤ 60 s, then
     `pending_activation` with retry, never a second node) → atomic switch → **restart
-    VPN on final profile** → sign in; `proxy_only` is single phase (no join/polling);
+    VPN on final profile** → sign in. The reducer supports single-phase `proxy_only`
+    in Preview. The mobile kernel boundary rejects proxy-only YAML.
     `reauth` refreshes the final profile without re-enrolling; `egress_available:false`
     yields “Connected · Overlay only”; 409 `bootstrap_consumed` and uniform-404
     disabled stop the attempt with neutral copy; `403/404` never store trust.
   - Real apply fails closed before storing anything while the VPN kernel is not linked
     (`vpn_not_linked`); the trust state and subscription token are written to the
-    Asset Store only after signature verification and only on the linked path.
+    Asset Store only after signature verification and a successful final restart.
 - **Sign-in** (`features/SignInView.ets`): admin password + TOTP, restore-quarantine
   banner with non-dismissible explanation, disabled device-key sign-in and key
   registration with explicit “needs native HUKS signer” copy.
@@ -169,9 +171,32 @@ surfaces.
 | `services/PreviewApi.ets`, `services/Fixtures.ets` | Synthetic in-memory `ControlApi` for Preview data only |
 | `core/*.ts` | Platform-free logic: SHA-256, canonical JSON, locator, bundle rules, onboarding reducer, problem dispatch, grants, devices, remote pacing/encodings/errors, transfer queue, polling coordinator, formatters |
 
-`contracts/api/openapi.json` is still a placeholder (`contracts/api/README.md`), so API
-model parsing follows `docs/design/02` §4.2 field names and ignores unknown fields; it
-must be re-verified against the exported OpenAPI document when the control plane lands.
+The [HTTP contracts](../../contracts/api/README.md) separate the admin and portal
+surfaces. HarmonyOS API views use hand-written parsers. The subscription validator
+in `core/mobileProfile.ts` accepts only the mobile v1 template consumed by this client.
+
+### Mobile profile boundary
+
+The first profile request supplies the bootstrap ID for both enrollment and reauth.
+After enrollment the client polls without it. A pending join response without an
+auth key only updates the waiting state. It cannot restart the kernel. Initial join
+requires the exact membership key and Headscale URL from the verified bundle.
+
+The parser rejects duplicate keys, legacy inline metadata, extra sections and
+unknown nested settings. Join and final TUNs require `stack: "gvisor"` for the
+single-address IPv4 /32 and IPv6 /128 prefixes. A missing, mixed or system stack
+is rejected. Final profiles must have adopted overlay addresses, the
+explicit route order and the management hosts bound to signed bootstrap DNS records.
+When a native snapshot supplies adopted addresses they must match the profile.
+Egress requires a working selector, verified HY2 pins and SNI for Hysteria, or a
+SOCKS5 detour through the overlay. No outbound proxy is allowed while egress is pending.
+
+The native input drops the `profile` envelope and replaces the exact logical
+`mesh/<device_id>` with a private `filesDir` child keyed by a hash of instance and
+device IDs. Both phases reuse that directory. The module declares no backup
+extension and the real apply path disables UIAbility state restoration. Actual
+filesystem permissions, backup behavior, CA provisioning, signature verification
+and kernel acceptance still need native integration and device tests.
 
 ### Design system and i18n generation
 
@@ -226,18 +251,17 @@ must be re-verified against the exported OpenAPI document when the control plane
 
 ## Native bridge and Go engine contract
 
-The full contract is in `entry/src/main/cpp/README.md` with the NAPI surface in
-`entry/src/main/cpp/types/libownmeshremote/Index.d.ts`. Summary:
+The [native build notes](entry/src/main/cpp/README.md) cover the standalone checks
+and separate unsigned verifier HAP. The complete proposed NAPI surface is in
+`entry/src/main/cpp/types/libownmeshremote/Index.d.ts`.
 
-- `packages/remote-go` (Go, ADR-0006, docs/design/09 §2.2) builds `libownmeshremote.so`
-  via `-buildmode=c-shared`; a thin C++ NAPI shim exposes JSON-envelope control calls
-  and binary hot paths. Session handles carry generations; callbacks are registered
-  once, run outside engine locks, and are rejected after close; panics become error
-  codes; file descriptors are borrowed and duplicated by the engine while the caller
-  always closes its own fd.
-- ArkTS consumes it only through `NativeBridge` (`trust()`, `remote()`, `files()`),
-  which currently returns `native_not_linked` for every call. `setNativeBridge()` is
-  the single composition point for a future NAPI-backed implementation.
+- `packages/remote-go` builds `libmeshremote.so` with `-buildmode=c-shared`.
+  The standalone `libownmeshremote.so` adapter exports only a version check and
+  signature verification. The default provider is null. The optional build binds
+  the native verifier to the user's original locator and requires a matching
+  eligible signer. It refuses unanchored manual imports and trust replacement.
+- The broader `NativeBridge` remains disconnected in both builds. File descriptors,
+  remote sessions, callbacks and frame transfer are outside the verifier interface.
 - Trust verification (`trustVerifyBundle`, `trustVerifyInventory`,
   `trustSignPairingChallenge`) is mandatory for onboarding and inventory-based
   security decisions; the ArkTS structural validator is a pre-check, never a substitute.
@@ -279,20 +303,30 @@ Commands and results (run from `apps/harmony` unless noted):
 
 | Command | Result |
 |---|---|
-| `node --import ./tests/register.mjs --test tests/core.test.mjs` | **14 tests, 14 pass, 0 fail** |
+| `node --import ./tests/register.mjs --test tests/core.test.mjs` | **23 tests, 23 pass, 0 fail** |
+| Control-plane renderer piped to `tests/profile-compat.mjs` | Dual-stack and IPv4-only, 10 valid profiles, 4 tampered profiles rejected |
 | `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
 | `node tools/gen-i18n.mjs --check` | **ok: 592 logical strings, 2 plural families, 7 files current** |
 | `node tools/gen-tokens.mjs --check` | **token check ok** |
 | `ohpm install --all` | exit 0 (no external dependencies) |
 | `hvigorw.bat --mode module -p product=default -p module=entry@default --no-daemon assembleHap` | **BUILD SUCCESSFUL** (CompileArkTS, CompileResource, PackageHap, SignHap skipped: unsigned) |
-| `pwsh -File tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `Unsigned HAP: entry/build/default/outputs/default/entry-default-unsigned.hap`, size **2,343,458 bytes**, SHA-256 `ca8e5c81246b41a3ecc31a015ddd85e8145847c18e35df2f52f2b61a740d2234` |
+| `tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `entry/build/default/outputs/default/entry-default-unsigned.hap`, **2,399,403 bytes**, SHA-256 `b5b1a1015c4e431a548301f34a22b0eedeafcb34c79707c5224f394940b01f00` |
+| `python tools/check-trust-abi.py` | Windows host C ABI passed both vectors, a newly signed bundle, invalid signatures, fingerprints, expiry, invalid arguments and concurrent calls |
+| `python tools/build-verifier-hap.py --ohos-go <checkout>` | `build/openharmony-verifier/ownmesh-verifier-unsigned.hap`, **8,762,862 bytes**, SHA-256 `e9f87c7cf475752b8c595bc4579736969001fcfb05e87ce64d63bf6e73a3874a` |
+| `python tools/build-verifier-hap.py --mode kernel-check --ohos-go <checkout> --reference <singbox_harmony>` | `build/openharmony-kernel/ownmesh-kernel-check-unsigned.hap`, **128,512,047 bytes**, SHA-256 `11227c9980009864df0c371bda7c54943043fffa936f5ce7380afa6ef62cd5fb` |
+| `python tools/check-kernel.py --ohos-go <checkout> --reference <singbox_harmony>` | Host accepted 8 materialized profiles, rejected 8 corrupted endpoint types and 8 unstripped envelopes. Both OpenHarmony ELF targets passed static checks |
 
-Artifact inspection (`tar -tf` on the unsigned HAP): 30 entries including `module.json`,
+Each optional HAP contains exactly two libraries for each of arm64-v8a and
+x86_64. Their digests matched the corresponding audited inputs. The offline checker
+declares no permissions. Its non-exported VPN extension checks one built-in public
+example. The same ArkTS adapter passed that example to the host libbox executable.
+The [native build guide](entry/src/main/cpp/README.md#optional-offline-hap) describes
+the process boundary, build inputs and limitations. The default
+unsigned HAP contains 30 entries including `module.json`,
 `resources.index`, `ets/modules.abc`, base/dark media (brand SVGs, PNG app icon layers,
 navigation icons), `resources/rawfile/licenses/LICENSE`, and **no `.so` files**. The
-only build warnings are `No signingConfig found for product default` (expected for the
-unsigned build), `READ_PASTEBOARD` advisory for the explicit clipboard read path, and an
-unused-exception-handling advisory in `HttpTransport.ets`.
+build warnings include the expected missing signing configuration and an automatic
+switch to the embedded JDK on this host.
 
 Not run: real device or emulator install (`hdc` exists in the SDK, but no device/emulator
 was started), Previewer UI smoke, E2E network tests, native NAPI boundary tests. The
@@ -304,6 +338,10 @@ compiled HAP is proof of compilation and packaging only, not of runtime behavior
 # Pure logic tests (Node 22.15+/24; uses a test-only ESM resolve hook for extensionless .ts imports)
 node --import ./tests/register.mjs --test tests/core.test.mjs
 
+# From apps/harmony with the control-plane [dev] Python environment active.
+# The stream contains disposable fixture values. Keep it out of logs.
+python ../../tools/mobile_profile_fixture.py | node --import ./tests/register.mjs ./tests/profile-compat.mjs
+
 # Static project consistency (version, bundle id, manifest, resources, i18n keys/parity,
 # design tokens, brand asset provenance, no linked native libs, SPDX headers, no secrets)
 node tests/check-project.mjs
@@ -313,7 +351,11 @@ node tools/gen-i18n.mjs --check
 node tools/gen-tokens.mjs --check
 ```
 
-`tests/core.test.mjs` covers: SHA-256 vectors, canonical JSON, **all frozen locator
+The compatibility check runs the production Python renderer against disposable
+control-plane state. It checks join, read-only polling, overlay-only final, HY2
+and SOCKS preferences, and rejects damaged pin and DNS data. It runs offline.
+
+`tests/core.test.mjs` covers SHA-256 vectors, canonical JSON, **all frozen locator
 vectors (valid and invalid)**, **all frozen bundle vectors** (fingerprint, signing
 input, canonical bytes, locator binding, manual mode), negative bundle cases (tamper,
 unknown fields, expiry, oversize, missing/extra conditional fields, duplicate kids,
@@ -332,9 +374,10 @@ require a device/emulator and the `@ohos/hypium` dependency was deliberately not
 - No real control-plane or portal requests were exercised: API parsing, step-up, device
   actions, access saves, and bootstrap/portal fetches are compile-checked and logic-
   tested only.
-- Trust signature verification, signed-inventory verification, and pairing-key signing
-  are not available (Go trust module not linked); real onboarding stops at
-  `vpn_not_linked`/`native_not_linked` with nothing stored.
+- Bootstrap signature verification passed on the host C ABI. The optional HAP's
+  NAPI methods have not run under HarmonyOS. Signed inventory and pairing-key
+  signing are unavailable. Real onboarding stops before any subscription or trust
+  state is committed.
 - VPN start/stop Wants, profile validation in the extension, snapshot/lock contract,
   and network rebind are not implemented beyond the fail-closed extension stub.
 - Remote desktop pixels/input/clipboard and file transfers are not functional without
@@ -343,8 +386,8 @@ require a device/emulator and the `@ohos/hypium` dependency was deliberately not
 - HUKS keys, Asset-Store-backed profile pointers, journal locator AEAD registry,
   desktop-password binding, and background dataTransfer continuous task are not
   implemented.
-- `contracts/api/openapi.json` does not exist yet; models follow `docs/design/02` and
-  need regeneration/validation once the API lands.
+- General API view models still need contract checks against the exported admin
+  snapshot. The mobile profile test covers the renderer and parser only.
 - App-level English/Chinese switching uses the in-app catalog; system resource strings
   for module/ability labels follow the device locale only. `READ_PASTEBOARD` permission
   is not requested (clipboard read fails gracefully with an inline message).
@@ -371,7 +414,61 @@ require a device/emulator and the `@ohos/hypium` dependency was deliberately not
   repository; the publish job only verifies and publishes.
 - **License:** GPL-3.0-or-later. Every source file carries an SPDX identifier; the
   repository `LICENSE` is bundled at `entry/src/main/resources/rawfile/licenses/LICENSE`
-  (byte-identical, checked). Brand assets are copied verbatim from `design/brand`; no
-  third-party libraries are bundled in this HAP yet. When `libownmeshremote.so` and the
-  sing-box kernel are added, their complete third-party notices, SBOM entries, and
-  checksummed license rawfiles become mandatory before release.
+  (byte-identical, checked). Brand assets are copied from `design/brand`. The default
+  HAP does not bundle native libraries. The optional builds include the Go license
+  and linked modules' root-level notices in `resources/rawfile/licenses`, totaling
+  five files for the verifier and 118 for the checker. The separate source ZIP
+  adds nested notices and the two embedded JavaScript licenses. Full application
+  source delivery, license review and release provenance remain open.
+
+### Native source archive
+
+Use a short Windows x64 checkout. First build both [optional diagnostics](entry/src/main/cpp/README.md)
+with the pinned OpenHarmony Go checkout and native SDK. Keep the resulting unsigned
+HAPs, ELF libraries, per-ABI `sources.json` files and isolated `build/ohos-work/mod`
+cache. A verifier built before it emitted `sources.json` needs a fresh build.
+
+The collector runs offline. Prepare these two original npm tarballs in
+`build/openharmony-sources/inputs/` on the build machine. A trusted dependency
+mirror can supply them. Their SHA-512 values are pinned in
+[`tools/embedded-lock.json`](tools/embedded-lock.json). No npm install is needed.
+
+- [htmx.org-2.0.4.tgz](https://registry.npmjs.org/htmx.org/-/htmx.org-2.0.4.tgz)
+- [htmx-ext-ws-2.0.2.tgz](https://registry.npmjs.org/htmx-ext-ws/-/htmx-ext-ws-2.0.2.tgz)
+
+Run under CPython 3.12 from `apps/harmony`. Set `$Tools` to the parent of the
+pinned `ohos-go` and `reference` source checkouts. The SDK path ends at `sdk`.
+
+```powershell
+python -B tests/test_native_sources.py
+$inputs = @("--ohos-go", "$Tools/ohos-go", "--reference", "$Tools/reference", "--sdk", $env:DEVECO_SDK_HOME)
+python -B tools/native_sources.py @inputs
+if ($LASTEXITCODE) { throw "Native source archive failed" }
+$zip = "build/openharmony-sources/ownmesh-harmony-native-sources.zip"
+$expected = (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant()
+python -B tools/native_sources.py @inputs
+if ($LASTEXITCODE -or (Get-FileHash -Algorithm SHA256 -LiteralPath $zip).Hash.ToLowerInvariant() -ne $expected) {
+    throw "Source ZIP is not reproducible"
+}
+python -B tools/native_sources.py @inputs --verify $expected --rebuild
+if ($LASTEXITCODE) { throw "Offline replay failed" }
+```
+
+The second run reconstructs the file set from the original inputs. For a received
+archive use an independently trusted lowercase SHA-256 with `--verify`. The
+collector checks both packaged ELF sets, the Go module and go.mod hashes, the
+runtime Git tree, editable JavaScript sources and notices. It includes selected
+Go and cgo files, assembler sources, embedded assets, headers, build scripts,
+the original and staged module graphs, a CycloneDX 1.5 native SBOM and SHA-256
+indexes. The ZIP, SBOM and checksum file remain under ignored
+`build/openharmony-sources/`. Inputs are limited to 12,000 selected files,
+12 MiB each and 96 MiB total. The output excludes SDK binaries and headers,
+Git history, personal machine configuration, signed packages, module cache
+archives and test credentials.
+
+The optional replay reconstructs the native libraries using the matching
+external compiler and SDK. Go vendor mode omits dependency sums in the rebuilt
+ELFs. Compare the actual byte-match count separately from the source ZIP digest.
+See [the archive instructions](tools/native-source.md) for the original Tailscale
+gzip streams and the corresponding htmx sources. These checks cover two local
+diagnostics. They leave the tag-build gate, distribution audit and device tests open.

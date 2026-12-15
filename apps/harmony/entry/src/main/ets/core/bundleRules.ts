@@ -549,7 +549,7 @@ export function validateBundle(rawText: string, options: BundleValidationOptions
   if (issuedSec > options.nowSec + MAX_CLOCK_SKEW_S) {
     return result(false, 'bootstrap_invalid', 'not_yet_valid', ['not_yet_valid'], checks, null, rawText, fingerprint, signingInput);
   }
-  if (options.nowSec > expiresSec) {
+  if (options.nowSec >= expiresSec) {
     return result(false, 'bootstrap_invalid', 'expired', ['expired'], checks, null, rawText, fingerprint, signingInput);
   }
   checks.expiryOk = true;
