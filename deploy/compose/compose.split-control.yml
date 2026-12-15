@@ -25,12 +25,8 @@ services:
     volumes:
     - control-data:/var/lib/ownmesh
     - ${MESH_STATE_ROOT}/config:/etc/ownmesh:ro
-    - ${MESH_STATE_ROOT}/secrets/master.key:/run/secrets/master.key:ro
+    - ${MESH_STATE_ROOT}/secrets/keys-manifest.json:/run/secrets/keys-manifest.json:ro
     - ${MESH_STATE_ROOT}/secrets/signing:/run/secrets/signing:ro
-    - ${MESH_STATE_ROOT}/secrets/ops.token:/run/secrets/ops.token:ro
-    - ${MESH_STATE_ROOT}/secrets/control/egress.service_token:/run/secrets/egress.service_token:ro
-    - ${MESH_STATE_ROOT}/secrets/control/egress.metrics_token:/run/secrets/egress.metrics_token:ro
-    - ${MESH_STATE_ROOT}/secrets/headscale.api_key:/run/secrets/headscale.api_key:ro
     tmpfs:
     - /tmp
     cap_drop:
@@ -65,8 +61,9 @@ services:
     - no-new-privileges:true
     healthcheck:
       test:
-      - CMD-SHELL
-      - wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1
+      - CMD
+      - /ko-app/headscale
+      - health
       interval: 10s
       timeout: 3s
       retries: 6
@@ -80,6 +77,8 @@ services:
   control-plane:
     image: ${MESH_IMAGE_CONTROL}
     user: "10001:10001"
+    group_add:
+    - ${MESH_HTTP_GID}
     network_mode: host
     read_only: true
     entrypoint:
@@ -135,8 +134,8 @@ services:
     - run
     - --config
     - /etc/caddy/caddy.json
-    cap_add:
-    - NET_BIND_SERVICE
+    - --envfile
+    - /run/secrets/caddy/acme-dns.env
     environment:
       MESH_PORTAL_HOST: ${MESH_PORTAL_HOST}
       MESH_HTTPS_PORT: ${MESH_HTTPS_PORT}
@@ -155,6 +154,8 @@ services:
     - /tmp
     cap_drop:
     - ALL
+    cap_add:
+    - NET_BIND_SERVICE
     security_opt:
     - no-new-privileges:true
     healthcheck:

@@ -53,12 +53,8 @@ CONTROL_SECRET_MOUNTS = [
     "${MESH_STATE_ROOT}/secrets/headscale.api_key:/run/secrets/headscale.api_key:ro",
 ]
 EGRESS_CTL_SECRET_MOUNTS = [
-    "${MESH_STATE_ROOT}/secrets/egress/egress.service_token:/run/secrets/egress.service_token:ro",
-    "${MESH_STATE_ROOT}/secrets/egress/egress.metrics_token:/run/secrets/egress.metrics_token:ro",
-    "${MESH_STATE_ROOT}/secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro",
-]
-PROXY_SECRET_MOUNTS = [
-    "${MESH_STATE_ROOT}/secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro",
+    # Includes the optional, one-time join.token. Never mounted by the proxy.
+    "${MESH_STATE_ROOT}/secrets/egress:/run/secrets/egress:ro",
 ]
 
 VOLUME_PATHS = {
@@ -101,7 +97,8 @@ def _migrate_service() -> dict[str, Any]:
         "volumes": [
             "control-data:/var/lib/ownmesh",
             "${MESH_STATE_ROOT}/config:/etc/ownmesh:ro",
-            *CONTROL_SECRET_MOUNTS,
+            "${MESH_STATE_ROOT}/secrets/keys-manifest.json:/run/secrets/keys-manifest.json:ro",
+            "${MESH_STATE_ROOT}/secrets/signing:/run/secrets/signing:ro",
         ],
         "tmpfs": ["/tmp"],
         "cap_drop": ["ALL"],
@@ -126,7 +123,7 @@ def _headscale_service() -> dict[str, Any]:
         "cap_drop": ["ALL"],
         "cap_add": ["NET_BIND_SERVICE"],
         "security_opt": ["no-new-privileges:true"],
-        "healthcheck": _hc(["CMD-SHELL", "wget -q -O /dev/null http://127.0.0.1:8080/health || exit 1"]),
+        "healthcheck": _hc(["CMD", "/ko-app/headscale", "health"]),
         "restart": "unless-stopped",
         "logging": _logging(),
     }
@@ -136,6 +133,7 @@ def _control_plane_service() -> dict[str, Any]:
     return {
         "image": "${MESH_IMAGE_CONTROL}",
         "user": _q("10001:10001"),
+        "group_add": ["${MESH_HTTP_GID}"],
         "network_mode": "host",
         "read_only": True,
         "entrypoint": ["/usr/local/bin/ownmesh-control-plane"],
@@ -171,8 +169,7 @@ def _caddy_service() -> dict[str, Any]:
         "group_add": ["${MESH_HTTP_GID}"],
         "network_mode": "host",
         "read_only": True,
-        "command": ["run", "--config", "/etc/caddy/caddy.json"],
-        "cap_add": ["NET_BIND_SERVICE"],
+        "command": ["run", "--config", "/etc/caddy/caddy.json", "--envfile", "/run/secrets/caddy/acme-dns.env"],
         "environment": {
             "MESH_PORTAL_HOST": "${MESH_PORTAL_HOST}",
             "MESH_HTTPS_PORT": "${MESH_HTTPS_PORT}",
@@ -238,7 +235,6 @@ def _egress_proxy_service(*, single_host: bool) -> dict[str, Any]:
             "${MESH_STATE_ROOT}/config/egress:/etc/ownmesh/egress:ro",
             "${MESH_STATE_ROOT}/egress-tls/hy2:/var/lib/ownmesh/egress-tls/hy2:ro",
             "/run/ownmesh/egress:/run/ownmesh/egress",
-            *PROXY_SECRET_MOUNTS,
         ],
         "tmpfs": ["/tmp"],
         "cap_drop": ["ALL"],
@@ -416,7 +412,7 @@ def check_compose_project(project: dict[str, Any], *, expected_services: set[str
             if "${MESH_EGRESS_GID}" not in (svc.get("group_add") or []):
                 problems.append("egress-proxy: group_add ownmesh-egress GID required")
             vols = " ".join(str(v) for v in svc.get("volumes", []))
-            if "egress.service_token" in vols or "egress.metrics_token" in vols or "master.key" in vols or "ops.token" in vols:
+            if "secrets/egress" in vols or "egress.service_token" in vols or "egress.metrics_token" in vols or "master.key" in vols or "ops.token" in vols:
                 problems.append("egress-proxy: must not mount control/service/metrics tokens")
             if "egress-state" in vols or "egress-tls:/var/lib/ownmesh/egress-tls" in vols:
                 problems.append("egress-proxy: no writable state or full egress-tls mount")
@@ -430,7 +426,7 @@ def check_compose_project(project: dict[str, Any], *, expected_services: set[str
             if "${MESH_EGRESS_GID}" not in (svc.get("group_add") or []):
                 problems.append("egress-ctl: group_add ownmesh-egress GID required")
             vols = " ".join(str(v) for v in svc.get("volumes", []))
-            for required in ("egress-state:/var/lib/ownmesh/egress-state", "egress-tls:/var/lib/ownmesh/egress-tls", "secrets/egress/egress.service_token", "secrets/egress/egress.metrics_token"):
+            for required in ("egress-state:/var/lib/ownmesh/egress-state", "egress-tls:/var/lib/ownmesh/egress-tls", "secrets/egress:/run/secrets/egress:ro"):
                 if required not in vols:
                     problems.append(f"egress-ctl: missing required mount {required}")
             if "master.key" in vols or "ops.token" in vols or "acme-dns" in vols:

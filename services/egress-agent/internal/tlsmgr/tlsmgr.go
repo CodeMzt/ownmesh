@@ -80,15 +80,16 @@ func GeneratePair(opts GenerateOptions) (*Pair, error) {
 // RenewCertSameKey creates a new self-signed certificate for the existing key,
 // keeping the SPKI pin stable (the default renewal mode).
 func RenewCertSameKey(pair *Pair, opts GenerateOptions) (*Pair, error) {
-	block, _ := pem.Decode(pair.KeyPEM)
-	if block == nil {
-		return nil, errors.New("tlsmgr: invalid key PEM")
-	}
-	parsed, err := x509.ParseECPrivateKey(block.Bytes)
+	// meshctl writes PKCS#8, while the Go generator writes SEC1.
+	current, err := tls.X509KeyPair(pair.CertPEM, pair.KeyPEM)
 	if err != nil {
-		return nil, fmt.Errorf("tlsmgr: parse EC key: %w", err)
+		return nil, fmt.Errorf("tlsmgr: read existing pair: %w", err)
 	}
-	return generatePairWithKey(parsed, opts)
+	key, ok := current.PrivateKey.(*ecdsa.PrivateKey)
+	if !ok || key.Curve != elliptic.P256() {
+		return nil, errors.New("tlsmgr: expected a P-256 key")
+	}
+	return generatePairWithKey(key, opts)
 }
 
 func generatePairWithKey(key *ecdsa.PrivateKey, opts GenerateOptions) (*Pair, error) {
@@ -227,12 +228,12 @@ func DefaultPaths(tlsDir string, egressGID int) (hy2, metrics Paths) {
 	}
 	hy2 = Paths{
 		Dir: filepath.Join(tlsDir, "hy2"), Cert: filepath.Join(tlsDir, "hy2", "cert.pem"),
-		Key: filepath.Join(tlsDir, "hy2", "key.pem"),
+		Key:      filepath.Join(tlsDir, "hy2", "key.pem"),
 		CertMode: 0o644, KeyMode: 0o440, DirMode: 0o750, GID: egressGID, UID: -1,
 	}
 	metrics = Paths{
 		Dir: filepath.Join(tlsDir, "metrics"), Cert: filepath.Join(tlsDir, "metrics", "cert.pem"),
-		Key: filepath.Join(tlsDir, "metrics", "key.pem"),
+		Key:      filepath.Join(tlsDir, "metrics", "key.pem"),
 		CertMode: 0o644, KeyMode: 0o400, DirMode: 0o700, GID: -1, UID: -1,
 	}
 	return hy2, metrics
@@ -329,6 +330,22 @@ func EnsureInitial(tlsDir string, egressGID int, validityDays int, now time.Time
 				return nil, false, fmt.Errorf("tlsmgr: existing %s pair is not P-256", paths.Dir)
 			}
 			if p.NotAfter.After(now) {
+				// Bootstrap precedes Headscale address adoption. Bind the
+				// metrics leaf to the actual IPs without changing its pin.
+				for _, ip := range ips {
+					if p.Cert.VerifyHostname(ip.String()) != nil {
+						opts := DefaultOptions(cn, dns, validityDays, now)
+						opts.IPAddresses = ips
+						renewed, err := RenewCertSameKey(p, opts)
+						if err != nil {
+							return nil, false, err
+						}
+						if _, err := InstallPair(paths, renewed); err != nil {
+							return nil, false, err
+						}
+						return renewed, true, nil
+					}
+				}
 				return p, false, nil
 			}
 		}

@@ -1,0 +1,263 @@
+"""Headscale 0.27 grpc-gateway shapes and failure boundaries, without external traffic."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from pathlib import Path
+
+import httpx
+import pytest
+from sqlalchemy import select
+from support import make_harness
+
+from app.adapters.headscale import HeadscaleClient, user_for_device
+from app.config import make_test_config
+from app.db import schema
+from app.errors import ProblemError
+from app.services import ops
+from app.services.headscale_jobs import dispatch_headscale
+from app.services.secrets import SecretsError
+
+REAL = {"development": {"fake_headscale": False}, "headscale": {"base_url": "http://127.0.0.1:8080"}}
+DEVICE = "dev_012345abcdef"
+USER = {"id": "7", "name": user_for_device(DEVICE)}
+NODE = {
+    "id": "23",
+    "user": USER,
+    "ipAddresses": ["100.64.0.42", "fd7a:115c:a1e0::42"],
+    "preAuthKey": {"id": "15", "key": "not-for-export"},
+    "name": "untrusted-client-name",
+}
+AUTH = "synthetic-test-only-" + "a" * 32
+MEMBERSHIP = "b" * 48
+
+
+def write_key(root: Path) -> Path:
+    path = root / "secrets" / "headscale.api_key"
+    path.parent.mkdir(exist_ok=True)
+    path.write_text(AUTH + "\n", encoding="ascii")
+    path.chmod(0o400)
+    return path
+
+
+def adapter(tmp_path, handler, **config):
+    write_key(tmp_path)
+    settings = make_test_config(tmp_path, {**REAL, "headscale": {**REAL["headscale"], **config}})
+    return HeadscaleClient(settings, transport=httpx.MockTransport(handler))
+
+
+def test_api_key_required_without_fallback(tmp_path):
+    cfg = make_test_config(tmp_path, REAL)
+    with pytest.raises(SecretsError):
+        HeadscaleClient(cfg)
+    path = write_key(tmp_path)
+    path.chmod(0o600)
+    if os.name == "posix":
+        with pytest.raises(SecretsError):
+            HeadscaleClient(cfg)
+    path.write_bytes(b"test\ninjected-header" * 2)
+    path.chmod(0o400)
+    with pytest.raises(SecretsError):
+        HeadscaleClient(cfg)
+
+
+def test_explicitly_disabled_is_not_a_fake(tmp_path):
+    h = make_harness(tmp_path, overrides={"development": {"fake_headscale": False}})
+    with pytest.raises(RuntimeError):
+        _ = h.runtime.fake_headscale
+    with pytest.raises(ProblemError, match="headscale_unavailable"):
+        asyncio.run(h.runtime.headscale.create_preauth_key(DEVICE))
+    assert h.ops.get("/readyz").json()["dependencies"]["headscale"] == "disabled"
+
+
+class Gateway:
+    def __init__(self):
+        self.users = []
+        self.nodes = []
+        self.keys = []
+        self.calls = []
+        self.drop_create_response = False
+        self.down = False
+
+    def __call__(self, request):
+        assert request.headers["Authorization"] == "Bearer " + AUTH
+        assert request.url.host == "127.0.0.1"
+        assert AUTH not in str(request.url) and MEMBERSHIP not in str(request.url)
+        url = request.url
+        key = (request.method, url.path.removeprefix("/api/v1/"))
+        self.calls.append(key)
+        if self.down:
+            return httpx.Response(502, text=AUTH)
+        body = json.loads(request.content) if request.content else None
+        match key:
+            case "GET", "user":
+                assert url.params["name"] == USER["name"]
+                return httpx.Response(200, json={"users": self.users})
+            case "POST", "user":
+                assert body == {"name": USER["name"]} and not self.users
+                self.users.append(USER)
+                return httpx.Response(200, json={"user": USER})
+            case "POST", "preauthkey":
+                assert body["user"] == USER["id"] and body["reusable"] is False and body["ephemeral"] is False
+                created = {
+                    **body, "user": USER, "id": str(15 + len(self.keys)), "key": MEMBERSHIP, "used": False
+                }
+                self.keys.append(created)
+                if self.drop_create_response:
+                    raise httpx.ReadTimeout(AUTH)
+                return httpx.Response(200, json={"preAuthKey": created})
+            case "GET", "preauthkey":
+                assert url.params["user"] == USER["id"]
+                return httpx.Response(200, json={"preAuthKeys": self.keys})
+            case "POST", "preauthkey/expire":
+                assert body == {"user": USER["id"], "key": MEMBERSHIP}
+                return httpx.Response(200, json={})
+            case "GET", "node":
+                assert url.params["user"] == USER["name"]
+                return httpx.Response(200, json={"nodes": self.nodes})
+            case "GET", "node/23":
+                if self.nodes:
+                    return httpx.Response(200, json={"node": self.nodes[0]})
+            case "DELETE", "node/23":
+                if self.nodes:
+                    self.nodes.clear()
+                    return httpx.Response(200, json={})
+            case _:
+                raise AssertionError(key)
+        return httpx.Response(404, json={"code": 5, "message": "node not found"})
+
+
+def test_user_and_node_identity_are_not_inferred_from_hostnames(tmp_path):
+    gateway = Gateway()
+    hs = adapter(tmp_path, gateway)
+
+    async def run():
+        async with hs:
+            assert await hs.node_for_device(DEVICE) is None
+            assert gateway.calls == [("GET", "user")]
+            await hs.create_preauth_key(DEVICE)
+            await hs.create_preauth_key(DEVICE)
+            assert gateway.calls.count(("POST", "user")) == 1
+            assert await hs.node_for_device(DEVICE) is None
+            gateway.nodes = [NODE]
+            node = await hs.node_for_device(DEVICE)
+            assert node["id"] == "23" and node["preauth_id"] == "15" and "not-for-export" not in str(node)
+            assert await hs.get_node("23") == node
+            gateway.nodes.append({**NODE, "id": "24"})
+            with pytest.raises(ProblemError, match="headscale_conflict"):
+                await hs.node_for_device(DEVICE)
+            gateway.nodes = [{**NODE, "user": {"id": "8", "name": "someone-else"}}]
+            with pytest.raises(ProblemError, match="headscale_conflict"):
+                await hs.node_for_device(DEVICE)
+            gateway.nodes = [{**NODE, "expiry": "2020-01-01T00:00:00Z"}]
+            assert await hs.get_node("23") is None
+            await hs.delete_node("23")
+            await hs.delete_node("23")
+            assert await hs.get_node("23") is None
+            gateway.users.append(USER)
+            with pytest.raises(ProblemError, match="headscale_conflict"):
+                await hs.create_preauth_key(DEVICE)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("bad", [403, 500, 302, 200])
+def test_fail_closed_no_redirect_and_breaker(tmp_path, bad):
+    attempts = []
+
+    def fail(request):
+        attempts.append(request.url.host)
+        return httpx.Response(bad, headers={"Location": "https://untrusted.example"}, text=AUTH)
+
+    hs = adapter(tmp_path, fail)
+    for _ in range(4):
+        with pytest.raises(ProblemError) as exc:
+            asyncio.run(hs.node_for_device(DEVICE))
+        assert exc.value.code == "headscale_unavailable" and AUTH not in str(exc.value)
+    assert attempts == ["127.0.0.1"] * 3
+    assert hs.status == "degraded"
+
+
+def test_only_get_retries_connect_failures(tmp_path):
+    attempts = []
+
+    def fail(request):
+        attempts.append(request.method)
+        if len(attempts) == 2:
+            return httpx.Response(200, json={"users": [USER]})
+        raise httpx.ConnectError("connection failed")
+
+    hs = adapter(tmp_path, fail)
+    with pytest.raises(ProblemError, match="headscale_unavailable"):
+        asyncio.run(hs.create_preauth_key(DEVICE))
+    assert attempts == ["GET", "GET", "POST"]
+
+
+def test_deadline_applies_across_calls(tmp_path):
+    async def slow(request):
+        await asyncio.sleep(0.14)
+        return httpx.Response(200, json={"users": [USER], "nodes": []})
+
+    hs = adapter(tmp_path, slow, timeout_s=0.2)
+    with pytest.raises(ProblemError, match="headscale_timeout"):
+        asyncio.run(hs.node_for_device(DEVICE))
+
+
+def real_harness(tmp_path):
+    write_key(tmp_path)
+    h = make_harness(tmp_path, overrides=REAL)
+    assert isinstance(h.runtime.headscale, HeadscaleClient)
+    gateway = Gateway()
+    h.runtime.headscale = HeadscaleClient(h.settings, transport=httpx.MockTransport(gateway))
+    h.seed_active_admin_source()
+    h.seed_device("phone", device_id=DEVICE, kind="client", status="pending", platform="linux")
+    csrf = h.admin_login()["csrf"]
+
+    def action(name, **payload):
+        return h.admin.post(
+            f"/api/v1/devices/{DEVICE}/actions", headers=h.admin_headers(csrf), json={"action": name, **payload}
+        )
+
+    return h, gateway, action
+
+
+def test_enroll_consume_recheck_revoke_and_dispatch(tmp_path):
+    h, gateway, action = real_harness(tmp_path)
+    result = action("enroll")
+    assert result.status_code == 200
+    bundle = result.json()["bundle"]
+    assert bundle["membership_key"] == MEMBERSHIP
+    sub = "/sub/" + bundle["token"]
+    join = h.portal.get(sub, headers={"X-OwnMesh-Bootstrap": bundle["bootstrap_id"]})
+    assert join.json()["phase"] == "join"
+    gateway.nodes = [{**NODE, "preAuthKey": {"id": "14"}}]
+    assert action("recheck").status_code == 409
+    gateway.nodes = [NODE]
+    assert action("recheck").json()["device"]["status"] == "active"
+    final = h.portal.get(sub).json()
+    assert final["phase"] == "final" and final["addresses"] == NODE["ipAddresses"]
+    assert action("revoke", confirmation="phone").status_code == 200
+    assert asyncio.run(dispatch_headscale(h.runtime))
+    assert not gateway.nodes
+    assert not asyncio.run(dispatch_headscale(h.runtime))
+
+
+def test_ambiguous_preauth_commit_is_compensated_after_freeze(tmp_path):
+    h, gateway, action = real_harness(tmp_path)
+    gateway.drop_create_response = True
+    r = action("enroll")
+    assert r.status_code == 504 and AUTH not in r.text and MEMBERSHIP not in r.text
+    assert gateway.calls.count(("POST", "preauthkey")) == 1
+    with h.db.read() as conn:
+        assert conn.scalar(select(schema.devices.c.status).where(schema.devices.c.id == DEVICE)) == "pending"
+        assert conn.scalar(select(schema.bootstrap_bundles.c.bootstrap_id)) is None
+        job = conn.execute(select(schema.outbox_jobs)).one()
+        assert MEMBERSHIP not in job.payload_json and AUTH not in job.payload_json
+    freeze_id = "1" * 32
+    ops.freeze(h.runtime, freeze_id, 90)
+    assert not asyncio.run(dispatch_headscale(h.runtime))
+    ops.thaw(h.runtime, freeze_id)
+    assert asyncio.run(dispatch_headscale(h.runtime))
+    assert gateway.calls.count(("POST", "preauthkey/expire")) == 1
+    assert h.ops.get("/readyz").status_code == 200

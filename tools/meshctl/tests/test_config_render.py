@@ -125,7 +125,8 @@ def test_caddy_public_portal_exact_allowlist(rendered, example_dep):
     portal_only = []
     for r in routes:
         for m in r.get("match", []):
-            if m.get("host") == ["mesh.example.test"] and len(r["match"]) > 1:
+            if m.get("host") == ["mesh.example.test"] and "method" in m:
+                assert len(r["match"]) == 1
                 portal_only.append(r)
     assert len(portal_only) == 3
     allowed_paths = []
@@ -171,7 +172,7 @@ def test_caddy_headscale_allowlist_only(rendered, example_dep):
         for m in r.get("match", []):
             if m.get("host") == ["hs.example.test"]:
                 hs_routes.append(r)
-    allow_routes = [r for r in hs_routes if len(r["match"]) > 1]
+    allow_routes = [r for r in hs_routes if "path" in r["match"][0]]
     assert len(allow_routes) == len(HEADSCALE_ALLOWLIST)
     seen = []
     for r in allow_routes:
@@ -187,7 +188,7 @@ def test_caddy_headscale_allowlist_only(rendered, example_dep):
     for forbidden in ("/api/v1", "HeadscaleService", "50443", "/swagger", "/metrics", "/debug", "/admin", "/register"):
         assert forbidden not in blob, forbidden
     # fallback 404 for every other hs path
-    fallback = [r for r in hs_routes if len(r["match"]) == 1][0]
+    fallback = [r for r in hs_routes if r["match"] == [{"host": ["hs.example.test"]}]][0]
     assert fallback["handle"][0]["status_code"] == 404
     doc = headscale_allowlist_document()
     assert doc["headscale_version"] == "0.27.0"
@@ -214,7 +215,7 @@ def test_caddy_overlay_vhosts_source_restricted(rendered, example_dep):
     deny_idx = route_index_with("admin.example.test", overlay=False)
     assert deny_idx < admin_idx and deny_idx < internal_idx, "non-overlay deny route must precede overlay routes"
     deny = routes[deny_idx]["handle"][0]
-    assert deny["status_code"] == 403
+    assert deny["status_code"] == 404
     # admin vhost: bootstrap lookup explicitly absent (404), /internal/* 404, everything else to app.sock
     admin_sub = routes[admin_idx]["handle"][0]["routes"]
     assert any("api/v1/bootstrap" in json.dumps(r) and "404" in json.dumps(r) for r in admin_sub)
@@ -312,50 +313,39 @@ def test_headscale_custom_prefixes_and_stun_disabled(dep_copy):
 def test_egress_configs_uid_split_and_stats_alignment(rendered):
     proxy = tomllib.loads(rendered.files["egress/egress-proxy.toml"])
     ctl = tomllib.loads(rendered.files["egress/egress-ctl.toml"])
-    assert proxy["service"]["uid"] == 10002 and proxy["service"]["gid"] == 10002
-    assert proxy["service"]["supplementary_groups"] == ["ownmesh-egress"]
-    assert proxy["service"]["tokens"] == "none"
-    assert proxy["hy2"]["listen"] == "0.0.0.0:443"
-    assert proxy["hy2"]["transport"] == "udp"
-    assert proxy["hy2"]["stats_listen"] == "127.0.0.1:21090"
-    assert proxy["socks5"]["stats_listen"] == "127.0.0.1:21091"
-    assert proxy["socks5"]["listen"].startswith("${OWNMESH_ADOPTED_OVERLAY_ADDRESS}:21080")
-    assert "0.0.0.0" not in proxy["socks5"]["listen"]
-    assert proxy["socks5"]["udp_relay_range"] == "21100-21199"
-    assert proxy["control_socket"]["path"] == "/run/ownmesh/egress/proxy/control.sock"
-    assert proxy["control_socket"]["directory_owner"] == "10002:ownmesh-egress"
-    assert proxy["control_socket"]["directory_mode"] == "0750"
-    assert proxy["control_socket"]["mode"] == "0660"
-    assert proxy["control_socket"]["accepted_peer_uid"] == 10003
-    assert proxy["policy"]["allow_private_targets"] is False
-    assert proxy["policy"]["loopback_outbound"] == "denied"
-    assert proxy["hy2"]["stats_secret_file"] == "/run/secrets/egress-proxy-stats.secret"
-
-    assert ctl["service"]["uid"] == 10003 and ctl["service"]["gid"] == 10003
-    assert ctl["service"]["supplementary_groups"] == ["ownmesh-egress"]
-    runtime = ctl["runtime"]
-    assert runtime["dir"] == "/run/ownmesh/egress"
-    assert runtime["dir_owner"] == "10003:ownmesh-egress"
-    assert runtime["dir_mode"] == "0750"
-    assert runtime["auth_socket"] == "/run/ownmesh/egress/auth.sock"
-    assert runtime["gost_auth_socket"] == "/run/ownmesh/egress/gost-auth.sock"
-    assert runtime["proxy_stats_socket"] == "/run/ownmesh/egress/proxy-stats.sock"
-    assert runtime["proxy_control_socket"] == "/run/ownmesh/egress/proxy/control.sock"
-    assert runtime["socket_mode"] == "0660"
-    assert runtime["accepted_proxy_peer_uid"] == 10002
-    assert ctl["auth"]["control_url"] == "http://127.0.0.1:8002/internal/v1/egress/auth"
-    assert ctl["auth"]["fail_closed"] is True
-    assert ctl["stats"]["hy2_stats_url"] == "http://127.0.0.1:21090"
-    assert ctl["stats"]["gost_stats_url"] == "http://127.0.0.1:21091"
-    assert ctl["metrics"]["listen"].startswith("${OWNMESH_ADOPTED_OVERLAY_ADDRESS}:9100")
-    assert ctl["tls_dir"]["mode"] == "0750" and ctl["tls_dir"]["owner"] == "10003:ownmesh-egress"
-    assert ctl["tls_dir"]["hy2_subdir"]["key_mode"] == "0440"
-    assert ctl["tls_dir"]["metrics_subdir"]["mode"] == "0700"
-    assert ctl["tls_dir"]["metrics_subdir"]["key_mode"] == "0400"
-    allow = ctl["outbound_allowlist"]
-    assert allow["loopback_tcp"] == [8002, 21090, 21091]
-    assert allow["overlay_internal_tcp"] == [443]
-    assert allow["dns_udp_tcp"] == [53]
+    assert proxy["identity"] == {"proxy_uid": 10002, "proxy_gid": 10002, "ctl_uid": 10003, "egress_gid": 21002}
+    assert ctl["identity"] == dict(proxy["identity"], ctl_gid=10003)
+    assert "secrets" not in proxy
+    assert "/run/secrets" not in rendered.files["egress/egress-proxy.toml"]
+    listeners = proxy["listeners"]
+    assert listeners["hy2_listen"] == "0.0.0.0:443"
+    assert listeners["overlay_ip"] == ctl["egress"]["overlay_ipv4"] == "${OWNMESH_ADOPTED_OVERLAY_ADDRESS}"
+    assert any(w.code == "EGR111" for w in rendered.warnings)
+    assert listeners["socks_port"] == 21080
+    assert (listeners["relay_port_min"], listeners["relay_port_max"]) == (21100, 21199)
+    for key in ("relay_port_min", "relay_port_max", "socks_port", "blocked_ports"):
+        assert listeners[key] == ctl["egress"][key]
+    assert ctl["egress"]["metrics_port"] == 9100
+    assert ctl["egress"]["profile"] == "single-host"
+    assert ctl["control"]["base_url"] == "http://127.0.0.1:8002"
+    assert ctl["control"]["auth_timeout_ms"] == 1000
+    assert ctl["secrets"] == {
+        "service_token_file": "/run/secrets/egress/egress.service_token",
+        "metrics_token_file": "/run/secrets/egress/egress.metrics_token",
+        "join_token_file": "/run/secrets/egress/join.token",
+    }
+    assert proxy["stats"]["hy2_stats_bind"] == "127.0.0.1:21090"
+    assert proxy["stats"]["gost_stats_bind"] == "127.0.0.1:21091"
+    assert ctl["stats"]["hy2_poll_url"] == "http://127.0.0.1:21090/traffic"
+    assert ctl["stats"]["gost_poll_url"] == "http://127.0.0.1:21091/metrics"
+    for key, suffix in {
+        "auth_socket": "auth.sock", "gost_auth_socket": "gost-auth.sock",
+        "proxy_stats_socket": "proxy-stats.sock", "control_socket": "proxy/control.sock",
+        "stats_auth_file": "stats-auth.json",
+    }.items():
+        assert proxy["paths"][key] == ctl["paths"][key] == f"/run/ownmesh/egress/{suffix}"
+    assert proxy["paths"]["hy2_key_file"] == ctl["paths"]["tls_dir"] + "/hy2/key.pem"
+    assert proxy["paths"]["hy2_cert_file"] == ctl["paths"]["tls_dir"] + "/hy2/cert.pem"
     # proxy config must never reference egress service/metrics token files
     proxy_text = rendered.files["egress/egress-proxy.toml"]
     assert "egress.service_token" not in proxy_text and "egress.metrics_token" not in proxy_text
@@ -367,7 +357,8 @@ def test_split_egress_auth_config(dep_copy):
     dep["control"]["egress_auth_url"] = "https://internal.example.test/internal/v1/egress/auth"
     res = render_all(dep, profile="control")
     ctl = tomllib.loads(res.files["egress/egress-ctl.toml"])
-    assert ctl["auth"]["control_url"] == "https://internal.example.test/internal/v1/egress/auth"
+    assert ctl["control"]["base_url"] == "https://internal.example.test"
+    assert ctl["egress"]["profile"] == "split"
     assert res.env["MESH_PROFILE"] == "control"
 
 
@@ -517,29 +508,29 @@ def test_egress_plan_selfcheck_rejects_public_or_broad_listeners(example_dep):
     matrix = firewall_matrix(example_dep)
     assert check_egress_plan(proxy, ctl, matrix) == []
     bad = copy.deepcopy(proxy)
-    bad["socks5"]["listen"] = "0.0.0.0:21080"
+    bad["listeners"]["overlay_ip"] = "0.0.0.0:21080"
     assert any(i.code == "EGR103" for i in check_egress_plan(bad, ctl, matrix))
     bad = copy.deepcopy(proxy)
-    bad["hy2"]["listen"] = "127.0.0.1:443"
+    bad["listeners"]["hy2_listen"] = "127.0.0.1:443"
     assert any(i.code == "EGR102" for i in check_egress_plan(bad, ctl, matrix))
     bad = copy.deepcopy(proxy)
-    bad["service"]["tokens"] = "egress.service_token"
+    bad["secrets"] = "egress.service_token"
     assert any(i.code == "EGR101" for i in check_egress_plan(bad, ctl, matrix))
     bad = copy.deepcopy(proxy)
-    bad["hy2"]["stats_listen"] = "0.0.0.0:21090"
+    bad["stats"]["hy2_stats_bind"] = "0.0.0.0:21090"
     assert any(i.code == "EGR104" for i in check_egress_plan(bad, ctl, matrix))
     bad = copy.deepcopy(proxy)
-    bad["control_socket"]["directory_owner"] = "10003:ownmesh-egress"
+    bad["paths"]["control_socket"] = "10003:ownmesh-egress"
     assert any(i.code == "EGR105" for i in check_egress_plan(bad, ctl, matrix))
     bad_ctl = copy.deepcopy(ctl)
-    bad_ctl["outbound_allowlist"]["loopback_tcp"] = [8002, 8003, 21090, 21091]
+    bad_ctl["control"]["base_url"] = "http://127.0.0.1:8003"
     assert any(i.code == "EGR106" for i in check_egress_plan(proxy, bad_ctl, matrix))
     bad_ctl = copy.deepcopy(ctl)
-    bad_ctl["metrics"]["listen"] = "0.0.0.0:9100"
+    bad_ctl["egress"]["metrics_bind"] = "0.0.0.0:9100"
     assert any(i.code == "EGR103" for i in check_egress_plan(proxy, bad_ctl, matrix))
     bad_ctl = copy.deepcopy(ctl)
-    bad_ctl["outbound_allowlist"]["loopback_tcp"] = [8002, 21090]
-    assert any(i.code == "EGR106" for i in check_egress_plan(proxy, bad_ctl, matrix))
+    bad_ctl["paths"]["auth_socket"] = "/tmp/auth.sock"
+    assert any(i.code == "EGR107" for i in check_egress_plan(proxy, bad_ctl, matrix))
     bad_matrix = copy.deepcopy(matrix)
     bad_matrix["uid_matrix"]["egress-proxy"]["outbound_deny"] = ["127.0.0.0/8"]
     assert any(i.code == "EGR109" for i in check_egress_plan(proxy, ctl, bad_matrix))

@@ -283,7 +283,7 @@ def test_backup_archive_contains_expected_trees_and_metadata(state_env, tmp_path
         assert "secrets/master.key" in names and "secrets/ops.token" in names and "secrets/signing" in " ".join(names)
         assert "auth-secrets/admin.verifier" in names
         assert "config/control.toml" in names and "config/deployment.toml" in names
-        assert "egress-tls/hy2/egress-tls.key" in names and "egress-tls/metrics/egress-tls.key" in names
+        assert "egress-tls/hy2/key.pem" in names and "egress-tls/metrics/key.pem" in names
         assert not any("backup-encryption.key" in n or "backup-signing-" in n for n in names)
         meta = json.loads(tar.extractfile("metadata.json").read().decode("utf-8"))
         assert meta["backup_id"] == report["backup_id"] and meta["node"] == "single-host"

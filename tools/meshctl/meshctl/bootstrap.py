@@ -285,7 +285,6 @@ def bootstrap(
     rep.add_dir(secrets_dir / "caddy", 0o700, "20001:20001", apply=apply, uid=20001 if root_uid is not None else None, gid=20001 if root_uid is not None else None)
     rep.add_dir(secrets_dir / "headscale", 0o700, "20002:20002", apply=apply, uid=20002 if root_uid is not None else None, gid=20002 if root_uid is not None else None)
     rep.add_dir(secrets_dir / "overlay", 0o700, "20003:20003", apply=apply, uid=20003 if root_uid is not None else None, gid=20003 if root_uid is not None else None)
-    rep.add_dir(secrets_dir / "egress-proxy", 0o750, "10002:ownmesh-egress", apply=apply, uid=10002 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
     rep.add_dir(run_root, 0o755, "root:root", apply=apply)
     rep.add_dir(run_root / "control", 0o750, "10001:ownmesh-http", apply=apply, uid=root_uid, gid=http_gid if root_uid is not None else None)
     rep.add_dir(run_root / "egress", 0o750, "10003:ownmesh-egress", apply=apply, uid=10003 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
@@ -510,24 +509,28 @@ def bootstrap(
     # ---- optional egress initial state -------------------------------------
     egress_info: dict[str, Any] = {"enabled": bool(with_egress)}
     if with_egress:
-        stats_secret = random_token()
-        stats_path = secrets_dir / "egress-proxy" / "stats.secret"
-        if secret_file(stats_path, uid=10002 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None):
-            if apply:
-                atomic_write_text(stats_path, stats_secret + "\n", mode=0o440, uid=10002 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
+        # egress-ctl creates independent HY2 and GOST credentials under /run.
+        # No persistent proxy token belongs in the bootstrap or backup tree.
         hy2_dir = tls_dir / "hy2"
         metrics_dir = tls_dir / "metrics"
         rep.add_dir(hy2_dir, 0o750, "10003:ownmesh-egress", apply=apply, uid=10003 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
         rep.add_dir(metrics_dir, 0o700, "10003:10003", apply=apply, uid=10003 if root_uid is not None else None, gid=10003 if root_uid is not None else None)
         domain = deployment.get("instance", {}).get("domain", "example.test") if deployment else "example.test"
         egress_host = deployment.get("instance", {}).get("egress_host", f"egress.{domain}") if deployment else "egress.example.test"
-        hy2_key = hy2_dir / "egress-tls.key"
-        hy2_crt = hy2_dir / "egress-tls.crt"
-        metrics_key = metrics_dir / "egress-tls.key"
-        metrics_crt = metrics_dir / "egress-tls.crt"
+        hy2_key = hy2_dir / "key.pem"
+        hy2_crt = hy2_dir / "cert.pem"
+        metrics_key = metrics_dir / "key.pem"
+        metrics_crt = metrics_dir / "cert.pem"
         pins: dict[str, Any] = {}
+        for key_path, cert_path in ((hy2_key, hy2_crt), (metrics_key, metrics_crt)):
+            if key_path.exists() != cert_path.exists():
+                raise MeshctlError(f"incomplete TLS pair under {key_path.parent}", code="BOOT012",
+                                   hint="restore the matching certificate and key before retrying")
+            if not key_path.exists() and any((key_path.parent / name).exists() for name in ("egress-tls.key", "egress-tls.crt")):
+                raise MeshctlError(f"legacy TLS files under {key_path.parent}", code="BOOT012",
+                                   hint="preserve the existing pin by moving egress-tls.key to key.pem and egress-tls.crt to cert.pem together")
         if apply:
-            if not hy2_key.exists() or not hy2_crt.exists():
+            if not hy2_key.exists():
                 key_pem, cert_pem, pin = _generate_p256_self_signed(egress_host, [egress_host], days=365)
                 atomic_write_bytes(hy2_key, key_pem, mode=0o440, uid=10003 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
                 atomic_write_bytes(hy2_crt, cert_pem, mode=0o644, uid=10003 if root_uid is not None else None, gid=egress_gid if root_uid is not None else None)
@@ -536,7 +539,7 @@ def bootstrap(
             else:
                 pins["hy2_spki_sha256"] = _spki_pin_from_cert(hy2_crt.read_bytes())
                 rep.existing.extend([hy2_key.as_posix(), hy2_crt.as_posix()])
-            if not metrics_key.exists() or not metrics_crt.exists():
+            if not metrics_key.exists():
                 key_pem, cert_pem, pin = _generate_p256_self_signed(egress_host, [egress_host], days=365)
                 atomic_write_bytes(metrics_key, key_pem, mode=0o400, uid=10003 if root_uid is not None else None, gid=10003 if root_uid is not None else None)
                 atomic_write_bytes(metrics_crt, cert_pem, mode=0o644, uid=10003 if root_uid is not None else None, gid=10003 if root_uid is not None else None)

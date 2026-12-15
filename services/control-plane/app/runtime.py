@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from app.adapters.headscale import HeadscaleClient
 from app.config import Settings
 from app.db import migrate, schema
 from app.db.database import Database
@@ -79,19 +80,16 @@ class InMemoryRateLimiter:
 
 
 class FakeHeadscale:
-    """In-memory Headscale adapter for tests and ``development.fake_headscale``.
+    """In-memory adapter enabled only by the explicit development flag."""
 
-    Real Headscale integration is intentionally not part of M0.5; the adapter
-    boundary mirrors the calls the control plane makes (preauth keys, node
-    listing/adoption, node delete).
-    """
+    status = "fake"
 
     def __init__(self, settings: Settings) -> None:
         self.settings = settings
         self.nodes: dict[str, dict[str, Any]] = {}
         self.preauth: dict[str, dict[str, Any]] = {}
 
-    def create_preauth_key(self, device_id: str, now: int | None = None, ttl_s: int = 900) -> dict[str, Any]:
+    async def create_preauth_key(self, device_id: str, now: int | None = None, ttl_s: int = 900, *, user=None) -> dict[str, Any]:
         ts = now_s() if now is None else now
         key = "hskey-auth-" + secrets.token_hex(16)
         preauth_id = "pre_" + secrets.token_hex(4)
@@ -108,10 +106,10 @@ class FakeHeadscale:
         self.nodes[nid] = {"id": nid, "device_id": device_id, "addresses": addresses}
         return nid
 
-    def get_node(self, node_id: str) -> dict[str, Any] | None:
+    async def get_node(self, node_id: str) -> dict[str, Any] | None:
         return self.nodes.get(node_id)
 
-    def node_for_device(self, device_id: str) -> dict[str, Any] | None:
+    async def node_for_device(self, device_id: str, *, user=None) -> dict[str, Any] | None:
         for node in self.nodes.values():
             if node["device_id"] == device_id:
                 return node
@@ -130,13 +128,21 @@ class Runtime:
     db: Database
     secrets: SecretStore
     keys: KeyService
-    fake_headscale: FakeHeadscale
+    headscale: HeadscaleClient | FakeHeadscale
     instance_id: str
     hub: EventHub = field(default_factory=EventHub)
     limiter: InMemoryRateLimiter = field(default_factory=InMemoryRateLimiter)
     restore_env: bool = False
     started_at: int = field(default_factory=now_s)
     startup_freeze_cleared: bool = False
+    enrolling: set[str] = field(default_factory=set)
+    cleaning_headscale: set[str] = field(default_factory=set)
+
+    @property
+    def fake_headscale(self) -> FakeHeadscale:
+        if not isinstance(self.headscale, FakeHeadscale):
+            raise RuntimeError("fake Headscale is disabled")
+        return self.headscale
 
     # -- construction ------------------------------------------------------------
     @classmethod
@@ -150,6 +156,12 @@ class Runtime:
         env: dict[str, str] | None = None,
         fake_headscale: FakeHeadscale | None = None,
     ) -> Runtime:
+        if settings.development.fake_headscale:
+            adapter = fake_headscale or FakeHeadscale(settings)
+        else:
+            if fake_headscale is not None:
+                raise ValueError("fake Headscale requires development.fake_headscale")
+            adapter = HeadscaleClient(settings)
         db_path = settings.db.path
         head = migrate.head_revision()
         current = migrate.current_revision(db_path)
@@ -193,7 +205,7 @@ class Runtime:
             db=db,
             secrets=store,
             keys=KeyService(store),
-            fake_headscale=fake_headscale or FakeHeadscale(settings),
+            headscale=adapter,
             instance_id=str(instance_id),
             restore_env=((os.environ if env is None else env).get(RESTORE_ENV) == "1"),
         )

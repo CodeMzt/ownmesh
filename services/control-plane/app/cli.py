@@ -8,6 +8,7 @@ restore quarantine status/entry/reconciliation, and serving one listener.
 from __future__ import annotations
 
 import argparse
+from contextlib import contextmanager
 import getpass
 import json
 import os
@@ -44,6 +45,15 @@ def _open_runtime(settings: Settings, *, initialize: bool = False, admin_passwor
 def _cmd_db_upgrade(args) -> int:
     settings = _load(args)
     migrate.upgrade(settings.db.path, "head")
+    if args.bootstrap_keys:
+        from app.services.bootstrap_keys import import_bootstrap_keys
+        from app.services.secrets import SecretStore
+
+        db = Database(settings.db.path)
+        try:
+            import_bootstrap_keys(db, SecretStore(settings))
+        finally:
+            db.dispose()
     print(json.dumps({"ok": True, "db": settings.db.path, "revision": migrate.current_revision(settings.db.path)}))
     return 0
 
@@ -160,6 +170,44 @@ def _cmd_restore(args) -> int:
     return 2
 
 
+@contextmanager
+def _control_socket(path: str):
+    """Bind before serving so Uvicorn cannot expose the default mode 0666."""
+    import socket
+    import stat
+    from pathlib import Path
+
+    target = Path(path)
+    with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as sock:
+        try:
+            previous = target.lstat()
+        except FileNotFoundError:
+            previous = None
+        if previous:
+            if not stat.S_ISSOCK(previous.st_mode) or previous.st_uid != os.geteuid():
+                raise RuntimeError("unexpected file at control socket path")
+            with socket.socket(socket.AF_UNIX, socket.SOCK_STREAM) as probe:
+                probe.settimeout(1)
+                try:
+                    probe.connect(path)
+                except ConnectionRefusedError:
+                    target.unlink()
+                else:
+                    raise RuntimeError("control socket is already in use")
+        sock.bind(path)
+        inode = target.lstat().st_ino
+        try:
+            os.chown(target, -1, target.parent.stat().st_gid)
+            target.chmod(0o660)
+            yield sock
+        finally:
+            try:
+                if target.lstat().st_ino == inode:
+                    target.unlink()
+            except FileNotFoundError:
+                pass
+
+
 def _cmd_serve(args) -> int:
     import asyncio
     import uvicorn
@@ -205,15 +253,19 @@ def _cmd_serve(args) -> int:
                 lifespan="on",
             ),
         ]
-        servers = [uvicorn.Server(c) for c in configs]
+        class Listener(uvicorn.Server):
+            def handle_exit(self, sig, frame):
+                for listener in servers:
+                    listener.should_exit = True
+
+        servers = [Listener(c) for c in configs]
 
         async def _run_all() -> None:
-            # Shared runtime owns one lifespan; individual servers do not need
-            # to start/stop the runtime. We disable their lifespan and manage
-            # nothing else here: the runtime was already opened above.
-            for c in configs:
+            # The UDS app owns the shared runtime's Headscale worker.
+            for c in configs[1:]:
                 c.lifespan = "off"
-            await asyncio.gather(*(s.serve() for s in servers))
+            with _control_socket(settings.server.socket_path) as sock:
+                await asyncio.gather(servers[0].serve(sockets=[sock]), *(s.serve() for s in servers[1:]))
 
         try:
             asyncio.run(_run_all())
@@ -223,10 +275,8 @@ def _cmd_serve(args) -> int:
 
     app = create_app(runtime, args.listener)
     if args.listener == "uds":
-        if not os.environ.get("OWNMESH_ALLOW_DIRECT_UDS"):
-            # The restricted socket directory is normally created by the deployment unit.
-            pass
-        uvicorn.run(app, uds=settings.server.socket_path, log_level=settings.logging.level)
+        with _control_socket(settings.server.socket_path) as sock:
+            uvicorn.Server(uvicorn.Config(app, log_level=settings.logging.level)).run(sockets=[sock])
     else:
         bind = settings.server.ops_bind if args.listener == "ops" else settings.server.egress_auth_bind
         host, port_s = bind.rsplit(":", 1)
@@ -246,7 +296,9 @@ def build_parser() -> argparse.ArgumentParser:
 
     db = sub.add_parser("db", help="database migrations")
     db_sub = db.add_subparsers(dest="db_action", required=True)
-    db_sub.add_parser("upgrade")
+    db_sub.add_parser("upgrade").add_argument(
+        "--bootstrap-keys", action="store_true", help="import initial public keys from meshctl's mounted manifest"
+    )
     db_sub.add_parser("current")
 
     init = sub.add_parser("init", help="initialize secrets, keys and the admin verifier")

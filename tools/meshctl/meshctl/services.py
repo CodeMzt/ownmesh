@@ -2,12 +2,15 @@
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import re
 from typing import Any
 
 import yaml
 
 from .caddy import HEADSCALE_PIN
+from .config import DEFAULT_EGRESS_GID, Issue, error
 from .util import parse_duration
 
 ADOPTED_OVERLAY_PLACEHOLDER = "${OWNMESH_ADOPTED_OVERLAY_ADDRESS}"
@@ -19,7 +22,7 @@ GOST_STATS_LISTEN = "127.0.0.1:21091"
 EGRESS_RUNTIME_DIR = "/run/ownmesh/egress"
 EGRESS_TLS_DIR = "/var/lib/ownmesh/egress-tls"
 EGRESS_STATE_DIR = "/var/lib/ownmesh/egress-state"
-PROXY_STATS_SECRET_MOUNT = "/run/secrets/egress-proxy-stats.secret"
+NODE_ID_PLACEHOLDER = "${OWNMESH_EGRESS_NODE_ID}"
 
 
 def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
@@ -30,7 +33,6 @@ def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
     ports = dep.get("ports", {})
     features = dep.get("features", {})
     stun_port = ports.get("stun_udp", 3478)
-    derp_enabled = bool(features.get("embedded_derp", True)) and stun_port != 0 or bool(features.get("embedded_derp", True))
     stun_addr = f"0.0.0.0:{stun_port}" if stun_port else ""
     config: dict[str, Any] = {
         "server_url": f"https://{hs_host}",
@@ -81,7 +83,7 @@ def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
             "search_domains": [],
             "extra_records": [],
         },
-        "unix_socket": "/var/run/headscale/headscale.sock",
+        "unix_socket": "/var/lib/headscale/headscale.sock",
         "unix_socket_permission": "0770",
         "logtail": {"enabled": False},
         "randomize_client_port": False,
@@ -98,164 +100,99 @@ def render_headscale_yaml(dep: dict[str, Any]) -> str:
     return header + yaml.safe_dump(render_headscale_config(dep), sort_keys=False, allow_unicode=True)
 
 
-def egress_proxy_config(dep: dict[str, Any]) -> dict[str, Any]:
-    inst = dep.get("instance", {})
-    domain = inst.get("domain", "example.test")
-    egress_host = inst.get("egress_host", f"egress.{domain}")
-    ports = dep.get("ports", {})
-    egress = dep.get("egress", {})
-    traffic = dep.get("traffic", {})
+def _egress_paths() -> dict[str, str]:
     return {
-        "service": {
-            "name": "egress-proxy",
-            "uid": 10002,
-            "gid": 10002,
-            "supplementary_groups": ["ownmesh-egress"],
-            "rootfs": "read-only",
-            "tokens": "none",
-        },
-        "hy2": {
-            "listen": f"0.0.0.0:{ports.get('hy2_udp', 443)}",
-            "transport": "udp",
-            "sni": egress_host,
-            "cert_path": f"{EGRESS_TLS_DIR}/hy2/egress-tls.crt",
-            "key_path": f"{EGRESS_TLS_DIR}/hy2/egress-tls.key",
-            "auth_socket": f"{EGRESS_RUNTIME_DIR}/auth.sock",
-            "stats_listen": HY2_STATS_LISTEN,
-            "stats_secret_file": PROXY_STATS_SECRET_MOUNT,
-        },
-        "socks5": {
-            "listen": f"{ADOPTED_OVERLAY_PLACEHOLDER}:{ports.get('socks_tcp', 21080)}",
-            "udp_relay_range": ports.get("socks_udp_range", "21100-21199"),
-            "auth_socket": f"{EGRESS_RUNTIME_DIR}/gost-auth.sock",
-            "stats_listen": GOST_STATS_LISTEN,
-            "stats_secret_file": PROXY_STATS_SECRET_MOUNT,
-        },
-        "control_socket": {
-            "path": f"{EGRESS_RUNTIME_DIR}/proxy/control.sock",
-            "provider": "egress-proxy",
-            "provider_uid": 10002,
-            "provider_gid": "ownmesh-egress",
-            "mode": "0660",
-            "accepted_peer_uid": 10003,
-            "directory": f"{EGRESS_RUNTIME_DIR}/proxy",
-            "directory_mode": "0750",
-            "directory_owner": "10002:ownmesh-egress",
-        },
-        "policy": {
-            "allow_private_targets": bool(egress.get("allow_private_targets", False)),
-            "blocked_ports": list(egress.get("blocked_ports", [25, 465, 587])),
-            "outbound": "public-internet-only; loopback/private/link-local/CGNAT/overlay/multicast/metadata denied for UID 10002",
-            "loopback_outbound": "denied",
-        },
-        "traffic": {
-            "sample_seconds": traffic.get("sample_seconds", 2),
-            "quota_bytes": traffic.get("quota_bytes", 0),
-            "quota_cycle_day": traffic.get("quota_cycle_day", 4),
-            "quota_interface": traffic.get("quota_interface", "auto"),
-            "timezone": inst.get("timezone", "UTC"),
-        },
-        "firewall_plan": "/etc/ownmesh/egress/firewall-matrix.json",
+        "runtime_dir": EGRESS_RUNTIME_DIR,
+        "auth_socket": f"{EGRESS_RUNTIME_DIR}/auth.sock",
+        "gost_auth_socket": f"{EGRESS_RUNTIME_DIR}/gost-auth.sock",
+        "proxy_stats_socket": f"{EGRESS_RUNTIME_DIR}/proxy-stats.sock",
+        "control_socket": f"{EGRESS_RUNTIME_DIR}/proxy/control.sock",
+        "stats_auth_file": f"{EGRESS_RUNTIME_DIR}/stats-auth.json",
     }
 
 
-def egress_ctl_config(dep: dict[str, Any]) -> dict[str, Any]:
+def _egress_ports(dep: dict[str, Any]) -> dict[str, Any]:
+    ports = dep.get("ports", {})
+    first, last = ports.get("socks_udp_range", "21100-21199").split("-")
+    return {
+        "socks_port": ports.get("socks_tcp", 21080),
+        "relay_port_min": int(first),
+        "relay_port_max": int(last),
+        "blocked_ports": list(dep.get("egress", {}).get("blocked_ports", [25, 465, 587])),
+    }
+
+
+def egress_proxy_config(
+    dep: dict[str, Any], *, egress_gid: int = DEFAULT_EGRESS_GID,
+    overlay_ipv4: str = ADOPTED_OVERLAY_PLACEHOLDER,
+) -> dict[str, Any]:
+    """Match the strict ProxyConfig. Only ctl can read control credentials."""
+    return {
+        "identity": {"proxy_uid": 10002, "proxy_gid": 10002, "ctl_uid": 10003, "egress_gid": egress_gid},
+        "paths": {
+            **_egress_paths(),
+            "proxy_dir": f"{EGRESS_RUNTIME_DIR}/proxy",
+            "hy2_cert_file": f"{EGRESS_TLS_DIR}/hy2/cert.pem",
+            "hy2_key_file": f"{EGRESS_TLS_DIR}/hy2/key.pem",
+        },
+        "binaries": {"hy2": "/usr/local/libexec/ownmesh/hysteria", "gost": "/usr/local/libexec/ownmesh/gost"},
+        "listeners": {
+            "overlay_ip": overlay_ipv4,
+            "hy2_listen": f"0.0.0.0:{dep.get('ports', {}).get('hy2_udp', 443)}",
+            **_egress_ports(dep),
+        },
+        "stats": {"hy2_stats_bind": HY2_STATS_LISTEN, "gost_stats_bind": GOST_STATS_LISTEN},
+    }
+
+
+def egress_ctl_config(
+    dep: dict[str, Any], *, profile: str = "single-host", egress_gid: int = DEFAULT_EGRESS_GID,
+    node_id: str = NODE_ID_PLACEHOLDER, overlay_ipv4: str = ADOPTED_OVERLAY_PLACEHOLDER,
+    overlay_ipv6: str | None = None,
+) -> dict[str, Any]:
+    """Render CtlConfig with the Headscale identity of the infrastructure node."""
     inst = dep.get("instance", {})
     domain = inst.get("domain", "example.test")
     internal_host = inst.get("internal_host", f"internal.{domain}")
     control = dep.get("control", {})
     ports = dep.get("ports", {})
-    egress = dep.get("egress", {})
+    overlay = dep.get("overlay", {})
     traffic = dep.get("traffic", {})
-    traffic_ret = traffic.get("retention", {})
-    control_url = control.get("egress_auth_url", "http://127.0.0.1:8002/internal/v1/egress/auth")
+    single = profile == "single-host"
+    origin = "http://127.0.0.1:8002" if single else control.get("internal_url", f"https://{internal_host}")
+    if "egress_auth_url" in control:
+        origin = control["egress_auth_url"].removesuffix("/internal/v1/egress/auth")
     return {
-        "service": {
-            "name": "egress-ctl",
-            "uid": 10003,
-            "gid": 10003,
-            "supplementary_groups": ["ownmesh-egress"],
-            "rootfs": "read-only",
+        "identity": {
+            "proxy_uid": 10002, "proxy_gid": 10002, "ctl_uid": 10003,
+            "ctl_gid": 10003, "egress_gid": egress_gid,
         },
-        "runtime": {
-            "dir": EGRESS_RUNTIME_DIR,
-            "dir_mode": "0750",
-            "dir_owner": "10003:ownmesh-egress",
-            "auth_socket": f"{EGRESS_RUNTIME_DIR}/auth.sock",
-            "gost_auth_socket": f"{EGRESS_RUNTIME_DIR}/gost-auth.sock",
-            "proxy_stats_socket": f"{EGRESS_RUNTIME_DIR}/proxy-stats.sock",
-            "proxy_stats_optional": True,
-            "socket_mode": "0660",
-            "accepted_proxy_peer_uid": 10002,
-            "proxy_control_socket": f"{EGRESS_RUNTIME_DIR}/proxy/control.sock",
-            "proxy_control_peer_uid": 10002,
-            "stats_secret_file": PROXY_STATS_SECRET_MOUNT,
+        "paths": {**_egress_paths(), "tls_dir": EGRESS_TLS_DIR, "state_dir": EGRESS_STATE_DIR},
+        "secrets": {
+            "service_token_file": "/run/secrets/egress/egress.service_token",
+            "metrics_token_file": "/run/secrets/egress/egress.metrics_token",
+            "join_token_file": "/run/secrets/egress/join.token",
         },
-        "auth": {
-            "control_url": control_url,
-            "service_token_file": "/run/secrets/egress.service_token",
-            "metrics_token_file": "/run/secrets/egress.metrics_token",
-            "timeout_s": 1.0,
-            "fail_closed": True,
-            "cache_positive_authorizations": False,
+        "control": {"base_url": origin, "auth_timeout_ms": 1000},
+        "egress": {
+            "node_id": node_id,
+            "profile": "single-host" if single else "split",
+            "transport": "both",
+            "overlay_ipv4": overlay_ipv4,
+            **({"overlay_ipv6": overlay_ipv6} if overlay_ipv6 is not None else {}),
+            "overlay_prefixes": [overlay.get("ipv4_cidr", "100.64.0.0/16"), overlay.get("ipv6_cidr", "fd7a:115c:a1e0::/48")],
+            "metrics_port": ports.get("egress_metrics", 9100),
+            "hy2_public_port": ports.get("hy2_udp", 443),
+            **_egress_ports(dep),
         },
+        "tls": {"drain_wait_s": parse_duration(dep.get("profiles", {}).get("refresh_interval", "1h"))},
         "stats": {
-            "hy2_stats_url": f"http://{HY2_STATS_LISTEN}",
-            "gost_stats_url": f"http://{GOST_STATS_LISTEN}",
-            "secret_file": PROXY_STATS_SECRET_MOUNT,
-        },
-        "metrics": {
-            "listen": f"{ADOPTED_OVERLAY_PLACEHOLDER}:{ports.get('egress_metrics', 9100)}",
-            "tls": {
-                "cert_path": f"{EGRESS_TLS_DIR}/metrics/egress-tls.crt",
-                "key_path": f"{EGRESS_TLS_DIR}/metrics/egress-tls.key",
-            },
-            "tls_mode": egress.get("tls_mode", "pinned-self-signed"),
-            "require_pinned_spki": True,
-        },
-        "tls_dir": {
-            "root": EGRESS_TLS_DIR,
-            "mode": "0750",
-            "owner": "10003:ownmesh-egress",
-            "hy2_subdir": {"mode": "0750", "cert_mode": "0644", "key_mode": "0440", "key_group": "ownmesh-egress"},
-            "metrics_subdir": {"mode": "0700", "owner": "10003:10003", "cert_mode": "0644", "key_mode": "0400"},
-            "writer": "egress-ctl only",
-        },
-        "registration": {
-            "endpoint": "/internal/v1/egress/register",
-            "tls_pin_endpoint": "/internal/v1/egress/tls",
-            "split_internal_origin": f"https://{internal_host}",
-            "join_token_file": "/var/lib/ownmesh/egress-state/join.token",
-        },
-        "traffic": {
-            "sample_seconds": traffic.get("sample_seconds", 2),
-            "quota_bytes": traffic.get("quota_bytes", 0),
-            "quota_cycle_day": traffic.get("quota_cycle_day", 4),
-            "quota_interface": traffic.get("quota_interface", "auto"),
-            "collector_stale_after_s": parse_duration(traffic.get("collector_stale_after", "8s")),
-            "retention_raw_s": parse_duration(traffic_ret.get("raw", "15m")),
-            "retention_minute_s": parse_duration(traffic_ret.get("minute", "25h")),
-            "retention_hour_s": parse_duration(traffic_ret.get("hour", "31d")),
-        },
-        "outbound_allowlist": {
-            "loopback_tcp": [8002, 21090, 21091],
-            "overlay_internal_tcp": [443],
-            "dns_udp_tcp": [53],
-            "denied": [
-                "loopback (other ports and all new connections except the allowlist)",
-                "RFC1918 private",
-                "link-local",
-                "CGNAT/overlay (except internal.<domain>:443)",
-                "metadata 169.254.169.254 / fd00:ec2::254",
-                "multicast",
-                "public inbound",
-            ],
+            "hy2_poll_url": f"http://{HY2_STATS_LISTEN}/traffic",
+            "gost_poll_url": f"http://{GOST_STATS_LISTEN}/metrics",
+            "sample_interval_ms": traffic.get("sample_seconds", 2) * 1000,
+            "stale_after_s": parse_duration(traffic.get("collector_stale_after", "8s")),
         },
     }
-
-
-def render_egress_configs(dep: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any]]:
-    return egress_proxy_config(dep), egress_ctl_config(dep)
 
 
 def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
@@ -364,44 +301,71 @@ table inet ownmesh_egress {{
 """
 
 
-def check_egress_plan(proxy: dict[str, Any], ctl: dict[str, Any], matrix: dict[str, Any]) -> list[Any]:
-    """Self-check rendered egress configs/firewall plan (UID split, listeners, stats allowlist)."""
-    from .config import error
-
-    issues: list[Any] = []
-    if proxy.get("service", {}).get("uid") != 10002 or proxy.get("service", {}).get("gid") != 10002:
-        issues.append(error("EGR101", "egress-proxy.service", "egress-proxy must run as 10002:10002", "fixed identity matrix"))
-    if proxy.get("service", {}).get("tokens") != "none":
-        issues.append(error("EGR101", "egress-proxy.service", "egress-proxy must not hold control/service/metrics tokens", "only egress-ctl holds tokens"))
-    if ctl.get("service", {}).get("uid") != 10003 or ctl.get("service", {}).get("gid") != 10003:
-        issues.append(error("EGR101", "egress-ctl.service", "egress-ctl must run as 10003:10003", "fixed identity matrix"))
-    hy2 = proxy.get("hy2", {})
-    if hy2.get("transport") != "udp" or not str(hy2.get("listen", "")).startswith("0.0.0.0:"):
-        issues.append(error("EGR102", "egress-proxy.hy2", "HY2 must bind the configured public wildcard UDP address (0.0.0.0:<port>)", "public clients connect to HY2 independently of the overlay identity"))
-    for path, label in (("socks5", "egress-proxy.socks5"),):
-        listen = str(proxy.get(path, {}).get("listen", ""))
-        if not listen.startswith(f"{ADOPTED_OVERLAY_PLACEHOLDER}:"):
-            issues.append(error("EGR103", label, "SOCKS5 must bind the adopted overlay address only (never public/0.0.0.0)", "runtime substitutes the Headscale-adopted address"))
-    if not str(ctl.get("metrics", {}).get("listen", "")).startswith(f"{ADOPTED_OVERLAY_PLACEHOLDER}:"):
-        issues.append(error("EGR103", "egress-ctl.metrics", "metrics/health must bind the adopted overlay address only", "runtime substitutes the Headscale-adopted address"))
-    if proxy.get("hy2", {}).get("stats_listen") != HY2_STATS_LISTEN:
-        issues.append(error("EGR104", "egress-proxy.hy2.stats_listen", f"HY2 trafficStats must bind loopback {HY2_STATS_LISTEN}", "loopback-only stats API"))
-    if proxy.get("socks5", {}).get("stats_listen") != GOST_STATS_LISTEN:
-        issues.append(error("EGR104", "egress-proxy.socks5.stats_listen", f"GOST API/metrics must bind loopback {GOST_STATS_LISTEN}", "loopback-only stats API"))
-    cs = proxy.get("control_socket", {})
-    if cs.get("path") != f"{EGRESS_RUNTIME_DIR}/proxy/control.sock" or cs.get("accepted_peer_uid") != 10003:
-        issues.append(error("EGR105", "egress-proxy.control_socket", "control.sock must live in the provider-owned proxy subdir and accept only peer UID 10003", "G4-01"))
-    if cs.get("directory_owner") != "10002:ownmesh-egress" or cs.get("directory_mode") != "0750" or cs.get("mode") != "0660":
-        issues.append(error("EGR105", "egress-proxy.control_socket", "control.sock directory/mode must be 0750 10002:ownmesh-egress / socket 0660", "G4-01"))
-    allow = ctl.get("outbound_allowlist", {})
-    if allow.get("loopback_tcp") != [8002, 21090, 21091]:
-        issues.append(error("EGR106", "egress-ctl.outbound_allowlist", "ctl loopback allowlist must be exactly [8002, 21090, 21091]", "egress-auth 8002 + local HY2/GOST stats APIs"))
-    if allow.get("overlay_internal_tcp") != [443] or allow.get("dns_udp_tcp") != [53]:
-        issues.append(error("EGR106", "egress-ctl.outbound_allowlist", "ctl overlay/DNS allowlist must be exactly internal tcp/443 and dns 53", "narrow allowlist"))
-    if ctl.get("runtime", {}).get("gost_auth_socket") != f"{EGRESS_RUNTIME_DIR}/gost-auth.sock" or ctl.get("runtime", {}).get("auth_socket") != f"{EGRESS_RUNTIME_DIR}/auth.sock":
-        issues.append(error("EGR107", "egress-ctl.runtime", "ctl must provide auth.sock and gost-auth.sock in /run/ownmesh/egress", "sockets 0660, peer UID 10002"))
+def check_egress_plan(proxy: dict[str, Any], ctl: dict[str, Any], matrix: dict[str, Any]) -> list[Issue]:
+    """Verify the shared runtime contract and the host enforcement plan separately."""
+    issues: list[Issue] = []
+    pid = proxy.get("identity", {})
+    cid = ctl.get("identity", {})
+    for key, value in (("proxy_uid", 10002), ("proxy_gid", 10002), ("ctl_uid", 10003), ("egress_gid", cid.get("egress_gid"))):
+        if pid.get(key) != value or cid.get(key) != value or not value:
+            issues.append(error("EGR101", "egress.identity", f"invalid or inconsistent {key}", "check the fixed UIDs and installed egress GID"))
+    if cid.get("ctl_gid") != 10003 or "secrets" in proxy:
+        issues.append(error("EGR101", "egress.identity", "only ctl (10003:10003) may hold service credentials", "check UID separation"))
     matrix_proxy = matrix.get("uid_matrix", {}).get("egress-proxy", {})
     matrix_ctl = matrix.get("uid_matrix", {}).get("egress-ctl", {})
+    listeners = proxy.get("listeners", {})
+    egress = ctl.get("egress", {})
+    if listeners.get("hy2_listen") != f"0.0.0.0:{egress.get('hy2_public_port')}":
+        issues.append(error("EGR102", "listeners.hy2_listen", "HY2 must bind the configured wildcard UDP port", "check ports.hy2_udp"))
+    for key in ("socks_port", "relay_port_min", "relay_port_max", "blocked_ports"):
+        if listeners.get(key) != egress.get(key):
+            issues.append(error("EGR102", f"listeners.{key}", "ctl and proxy settings differ", "render both configs together"))
+
+    if egress.get("relay_port_max", 0) - egress.get("relay_port_min", 0) > 1000:
+        issues.append(error("EGR102", "ports.socks_udp_range", "relay port span exceeds the agent limit", "use a maximum difference of 1000"))
+    if ctl.get("stats", {}).get("stale_after_s", 0) > 300:
+        issues.append(error("EGR104", "traffic.collector_stale_after", "egress agent supports up to 300s", "shorten the stale interval"))
+    v4, v6 = egress.get("overlay_ipv4"), egress.get("overlay_ipv6")
+    node_id = egress.get("node_id")
+    pending = (v4, node_id, v6) == (ADOPTED_OVERLAY_PLACEHOLDER, NODE_ID_PLACEHOLDER, None)
+    if not pending:
+        try:
+            v4_net, v6_net = matrix["overlay_cidrs"]
+            ipv4 = ipaddress.IPv4Address(v4)
+            network = ipaddress.IPv4Network(v4_net)
+            if ipv4 not in network or ipv4 in (network.network_address, network.broadcast_address):
+                raise ValueError
+            if v6 is not None:
+                ipv6 = ipaddress.IPv6Address(v6)
+                if "%" in v6 or str(ipv6) != v6 or ipv6 not in ipaddress.IPv6Network(v6_net):
+                    raise ValueError
+            if not re.fullmatch(r"[1-9][0-9]{0,19}", node_id or "") or int(node_id) >= 2**64:
+                raise ValueError
+        except (ValueError, TypeError):
+            issues.append(error("EGR103", "egress", "invalid or incomplete Headscale identity", "supply --egress-node-id and --adopted-overlay-ipv4 together, with optional --adopted-overlay-ipv6 inside the configured prefixes"))
+    if listeners.get("overlay_ip") != v4 or egress.get("metrics_bind", v4) != v4 or egress.get("allow_loopback_metrics_for_tests"):
+        issues.append(error("EGR103", "egress", "SOCKS5 and metrics must bind the same adopted address", "check the Headscale node"))
+    for proto, bind, path in (("hy2", HY2_STATS_LISTEN, "traffic"), ("gost", GOST_STATS_LISTEN, "metrics")):
+        if (proxy.get("stats", {}).get(f"{proto}_stats_bind") != bind
+                or ctl.get("stats", {}).get(f"{proto}_poll_url") != f"http://{bind}/{path}"):
+            issues.append(error("EGR104", "egress.stats", f"{proto} stats must use loopback {bind}", "align poll URL and local listener"))
+    for key, path in _egress_paths().items():
+        if proxy.get("paths", {}).get(key) != path or ctl.get("paths", {}).get(key) != path:
+            issues.append(error("EGR105" if key == "control_socket" else "EGR107", f"paths.{key}", "incorrect shared runtime path", f"use {path}"))
+    if not any(
+        rule.get("path") == _egress_paths()["control_socket"] and rule.get("directory_owner") == "10002:ownmesh-egress"
+        and rule.get("directory_mode") == "0750" and rule.get("socket_mode") == "0660"
+        for rule in matrix_proxy.get("inbound", [])
+    ):
+        issues.append(error("EGR105", "egress-proxy.control_socket", "control.sock must use the provider-owned directory", "G4-01"))
+    allowed = matrix_ctl.get("outbound_allow", [])
+    if sorted(item.get("port") for item in allowed if "port" in item) != [53, 443, 8002, 21090, 21091]:
+        issues.append(error("EGR106", "egress-ctl.outbound_allow", "invalid control, stats or DNS ports", "see the egress firewall matrix"))
+    expected_url = "http://127.0.0.1:8002" if egress.get("profile") == "single-host" else next(
+        (f"https://{rule.get('destination')}" for rule in allowed if rule.get("port") == 443), None
+    )
+    if ctl.get("control", {}).get("base_url") != expected_url:
+        issues.append(error("EGR106", "control.egress_auth_url", "origin is outside this profile's allowlist", "use loopback port 8002 or the split internal host"))
     if matrix_proxy.get("uid") != 10002 or matrix_ctl.get("uid") != 10003:
         issues.append(error("EGR108", "egress/firewall-matrix.json", "firewall matrix must key rules to UIDs 10002 and 10003", "egress UID split"))
     deny_text = " ".join(matrix_proxy.get("outbound_deny", []))

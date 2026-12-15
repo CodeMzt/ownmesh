@@ -187,17 +187,16 @@ def _rotate_offline_keys(root: Path, *, now: datetime, admin_password: str, rota
                 uid=ctl_uid if sub == "control" else (10003 if root_priv else None),
                 gid=ctl_gid if sub == "control" else (10003 if root_priv else None),
             )
-    stats_secret = random_token()
+    # Only older archives contain a persistent stats token. New deployments
+    # regenerate both provider credentials in the shared runtime directory.
     stats_path = secrets_dir / "egress-proxy" / "stats.secret"
-    prev_stats_ids: tuple[int | None, int | None] = (10002 if root_priv else None, None)
-    if stats_path.exists() and root_priv:
-        try:
-            st = stats_path.stat()
-            prev_stats_ids = (st.st_uid, st.st_gid)
-        except OSError:
-            pass
-    ensure_dir(stats_path.parent, mode=0o750, uid=prev_stats_ids[0], gid=prev_stats_ids[1])
-    atomic_write_text(stats_path, stats_secret + "\n", mode=0o440, uid=prev_stats_ids[0], gid=prev_stats_ids[1])
+    legacy_stats = stats_path.exists()
+    if legacy_stats:
+        st = stats_path.stat()
+        atomic_write_text(
+            stats_path, random_token() + "\n", mode=0o440,
+            uid=st.st_uid if root_priv else None, gid=st.st_gid if root_priv else None,
+        )
     # ops.token rotates with the restore (helper copy / host helpers read it from the immutable root)
     ops_token = random_token()
     atomic_write_text(secrets_dir / "ops.token", ops_token + "\n", mode=0o400, uid=ctl_uid, gid=ctl_gid)
@@ -244,7 +243,7 @@ def _rotate_offline_keys(root: Path, *, now: datetime, admin_password: str, rota
         "totp_provisioning_uri": totp_uri,
         "egress_tokens_rotated": True,
         "ops_token_rotated": True,
-        "stats_secret_rotated": True,
+        "stats_secret_rotated": legacy_stats,
     }
 
 

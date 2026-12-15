@@ -308,7 +308,10 @@ describe('device lifecycle, bundle panel and recovery', () => {
     expect(revokeButton).toBeDisabled();
     await user.clear(field);
     await user.type(field, 'studio-laptop');
-    expect(revokeButton).toBeEnabled();
+    await waitFor(() => {
+      expect(field).toHaveValue('studio-laptop');
+      expect(revokeButton).toBeEnabled();
+    });
     await user.click(revokeButton);
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Revoke “Studio laptop”?' })).not.toBeInTheDocument());
     expect(await screen.findByTestId('toast')).toHaveTextContent('Device revoked');

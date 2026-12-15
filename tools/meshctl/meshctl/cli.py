@@ -151,6 +151,9 @@ def config_render(
     image_lock: Optional[Path] = typer.Option(None, "--image-lock", help="Image lock TOML."),
     http_gid: Optional[int] = typer.Option(None, "--http-gid", help="ownmesh-http group GID (preserved from existing .env when omitted)."),
     egress_gid: Optional[int] = typer.Option(None, "--egress-gid", help="ownmesh-egress group GID (preserved from existing .env when omitted)."),
+    egress_node_id: Optional[str] = typer.Option(None, "--egress-node-id", help="Headscale node ID of the control node (single host) or egress node (split)."),
+    adopted_overlay_ipv4: Optional[str] = typer.Option(None, "--adopted-overlay-ipv4", help="IPv4 assigned to that node by Headscale."),
+    adopted_overlay_ipv6: Optional[str] = typer.Option(None, "--adopted-overlay-ipv6", help="IPv6 assigned to that node by Headscale, if present."),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable render report."),
 ) -> None:
     """Render control.toml, Caddy JSON, Headscale/egress/overlay configs, firewall plan, Compose copies, .env and lock."""
@@ -169,7 +172,10 @@ def config_render(
                 print_err(issue.format_text())
             raise typer.Exit(EXIT_USAGE)
         lock = load_image_lock(image_lock)
-        result = render_all(dep, profile=profile, image_lock=lock, http_gid=http_gid, egress_gid=egress_gid, out_dir=Path(out_dir))
+        result = render_all(
+            dep, profile=profile, image_lock=lock, http_gid=http_gid, egress_gid=egress_gid, out_dir=Path(out_dir),
+            egress_node_id=egress_node_id, adopted_overlay_ipv4=adopted_overlay_ipv4, adopted_overlay_ipv6=adopted_overlay_ipv6,
+        )
         if any(i.severity == "error" for i in result.issues):
             for issue in result.issues:
                 print_err(issue.format_text())
@@ -211,7 +217,7 @@ def bootstrap_cmd(
     egress_tls_dir: Optional[Path] = typer.Option(None, "--egress-tls-dir", help="Writable egress TLS dir (default: <state-root>/egress-tls)."),
     profile: str = typer.Option("single-host", "--profile", help="single-host, control, or egress."),
     apply: bool = typer.Option(False, "--apply", help="Write files/directories (default is a dry-run plan)."),
-    with_egress: bool = typer.Option(False, "--with-egress", help="Also generate egress initial material (stats secret, HY2/metrics P-256 pairs+pins, local join token plan)."),
+    with_egress: bool = typer.Option(False, "--with-egress", help="Also generate egress initial material (HY2/metrics P-256 pairs+pins, local join token plan)."),
     with_totp: bool = typer.Option(False, "--with-totp", help="Generate admin.totp seed and print a one-time provisioning URI."),
     admin_password: Optional[str] = typer.Option(None, "--admin-password", help="Admin password (tests only; prefer --admin-password-env/stdin)."),
     admin_password_env: Optional[str] = typer.Option(None, "--admin-password-env", help="Environment variable holding the admin password."),

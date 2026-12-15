@@ -57,7 +57,13 @@ def test_quarantine_full_reconciliation(state_env, tmp_path):
     pre_old_signing = sorted(p.name for p in (target / "secrets" / "signing").glob("*.key"))
     pre_svc_token = (target / "secrets" / "control" / "egress.service_token").read_text().strip()
     pre_met_token = (target / "secrets" / "control" / "egress.metrics_token").read_text().strip()
-    pre_stats = (target / "secrets" / "egress-proxy" / "stats.secret").read_text().strip()
+    # Legacy backups used a shared persistent stats secret. Keep rotating
+    # this file for those restores even after new bootstrap stopped creating it.
+    legacy = target / "secrets" / "egress-proxy" / "stats.secret"
+    assert not legacy.exists()
+    legacy.parent.mkdir(exist_ok=True)
+    pre_stats = "legacy-stats"
+    legacy.write_text(pre_stats)
     pre_ops = (target / "secrets" / "ops.token").read_text().strip()
     pre_manifest = load_manifest(target / "secrets")
     assert ctx["restored"]["db_restore_state_set"] is True

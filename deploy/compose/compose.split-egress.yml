@@ -70,9 +70,7 @@ services:
     - egress-tls:/var/lib/ownmesh/egress-tls
     - /run/ownmesh/egress:/run/ownmesh/egress
     - ${MESH_STATE_ROOT}/config/egress:/etc/ownmesh/egress:ro
-    - ${MESH_STATE_ROOT}/secrets/egress/egress.service_token:/run/secrets/egress.service_token:ro
-    - ${MESH_STATE_ROOT}/secrets/egress/egress.metrics_token:/run/secrets/egress.metrics_token:ro
-    - ${MESH_STATE_ROOT}/secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro
+    - ${MESH_STATE_ROOT}/secrets/egress:/run/secrets/egress:ro
     tmpfs:
     - /tmp
     cap_drop:
@@ -110,7 +108,6 @@ services:
     - ${MESH_STATE_ROOT}/config/egress:/etc/ownmesh/egress:ro
     - ${MESH_STATE_ROOT}/egress-tls/hy2:/var/lib/ownmesh/egress-tls/hy2:ro
     - /run/ownmesh/egress:/run/ownmesh/egress
-    - ${MESH_STATE_ROOT}/secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro
     tmpfs:
     - /tmp
     cap_drop:

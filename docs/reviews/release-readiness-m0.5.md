@@ -10,8 +10,12 @@ Environment for the local runs below: Windows host with Python 3.12.10 (per-comp
 `.venv` directories), Go 1.24.5, Rust/cargo 1.100.1 (GNU toolchain), Node.js v24.22.3
 (package engines require Node >= 22), Git. A separate real Linux/Docker/Headscale run was
 performed earlier by the Linux integration workstream and is recorded in
-[linux-integration-report.md](linux-integration-report.md); a follow-up Linux re-verification
-(`integration-linux-2`) was still running when this snapshot was written.
+[linux-integration-report.md](linux-integration-report.md); the follow-up Linux
+re-verification is recorded in
+[linux-integration-report-2.md](linux-integration-report-2.md) (control-plane `serve --listener
+all`, host-agent 172 passing, egress 158 passing, meshctl fixes, control-plane/egress image
+builds). [Linux integration report 3](linux-integration-report-3.md) supersedes the
+earlier runtime conclusions. Sections 2, 3, 5 and 6 below preserve the original QA snapshot.
 
 ## 1. Verdict
 
@@ -20,11 +24,10 @@ performed earlier by the Linux integration workstream and is recorded in
 | Design baseline (design 00–15, ADRs, brand, zh-CN mirrors) | **Complete; conditionally frozen** | Four independent GPT-6-Astra xhigh review rounds; Round 4 verdict **APPROVE WITH REQUIRED CHANGES** (0 Blocker / 1 Major / 0 Minor). The only Major, **G4-01** (`egress-proxy` control-socket directory ownership), is fixed in the design, ADR-0004, the config contracts (`x-ownmesh-fixed-identities` verified by `check_contracts.py`) and the review/decision records (`gpt-6-astra-xhigh-round-4.md`, `gpt-3-decisions.md` context, `docs/README.md`). |
 | M0 foundation (contracts, vectors, checks, governance, CI definitions) | **Implemented and validated locally** | `check_contracts.py`: 5,922 checks OK; `build_vectors.py --check`: 8 files up to date; `check_repo.py`: OK; CI workflows parse and satisfy the policy checks. |
 | M0.5 reference implementations (control plane, `meshctl`, guards, host agent, egress agent, remote-go, desktop core + Tauri shell + noVNC, web, Android, HarmonyOS, deploy skeleton) | **Implemented with component tests and documented gaps** | Section 3 matrix; Android/HarmonyOS artifacts are unsigned local builds only. |
-| M0.5 integration gate | **NOT PASSED — BLOCKED** | No real Compose stack end to end, no real built/running images, no real Headscale join or two-client harness, no real host-agent/VNC/noVNC E2E, no privileged guard tests, no 24 h soak, no release signing. Section 4. |
+| M0.5 integration gate | **NOT PASSED — BLOCKED** | An isolated Compose run passed with real Headscale, two clients, Caddy, egress registration, verified metrics TLS and restore quarantine. Production networking, real HY2/GOST traffic, desktop/mobile E2E, kernel guards and soak remain open. |
 | Release artifacts | **None exist** | `security/release-keys.json` has `keys: []`; no release manifest/SBOM/provenance/signature; no signed installer, APK or HAP. |
 
-Nothing in this repository should be described as production-ready, and no real Headscale join,
-mobile VPN tunnel, Compose stack, or release signing has been verified as passing.
+The Linux test uses a disposable namespace. It does not certify production, mobile VPN or release artifacts.
 
 ## 2. Repository hygiene, candidate set, and checks
 
@@ -195,17 +198,12 @@ the M0.5 real-stack items remain **BLOCKED**.
 
 ## 4. BLOCKED / unverified items (environment or missing evidence)
 
-1. **Real Compose stack end to end (single-host and split)** — BLOCKED. Requires real built
-   images with resolved digests (the image lock is still synthetic), `docker compose up` with
-   pinned Headscale + Caddy + control plane + egress + overlay client, UID/GID and socket
-   ownership under the production matrix, Caddy with a pinned `dns.providers.rfc2136` build and
-   no `--adapter json`, Headscale `serve` with a real/DERP configuration and `server_url`,
-   vendored Hysteria 2.14.0/GOST 3.3.3 binaries, real nftables/iptables enforcement, public
-   HY2/UDP 443 and ACME validation. The Linux report records these failures; later fixes have
-   not yet been re-run on Linux.
-2. **Real Headscale join/re-auth and two independent real client harnesses** — BLOCKED. No
-   real join → final handshake with Tailscale/sing-box or a second real client exists; the
-   control plane still uses `FakeHeadscale` and has no real Headscale HTTP adapter.
+1. **Production Compose profiles** — The isolated single-host control path passed. Release
+   image digests, stock overlay-client packaging, full host networking, split deployment,
+   real Hysteria/GOST forwarding, guard enforcement and public ACME still require acceptance.
+2. **Two independent clients** — Two Tailscale 1.88.1 clients joined Headscale 0.27.0
+   and adopted distinct addresses. They shared a network namespace. Independent hosts,
+   re-authentication and end-user subscription delivery still need testing.
 3. **Real desktop remote desktop E2E** — BLOCKED. The packaged patched noVNC inside a release
    Tauri WebView, through the Rust VncAuth/loopback bridge, through the Go host-agent RFB
    policy guard, to real TightVNC/TigerVNC servers (wire offers, colours, pacing, clipboard)
@@ -230,19 +228,17 @@ the M0.5 real-stack items remain **BLOCKED**.
    (`security/release-keys.json` `keys: []`); the offline/HSM custody flow is designed only.
    `tools/check_licenses`, hash-locked Python dependency locks and automated SBOM generation
    are not implemented.
-8. **Control-plane implementation gaps (not only environment)** — real Headscale adapter,
-   egress traffic collector/ingestion, `/api/v1/traffic/stream` SSE endpoint, background
-   reaper/scheduler, persisted Idempotency-Key replay, real Caddy/UDS integration, OpenAPI
-   artifact/TS type generation, real outbox dispatch and real backup/freeze helper integration
-   are not implemented.
+8. **Control-plane gaps** — Traffic collection and ingestion, SSE, general scheduling,
+   persisted idempotency replay, generated OpenAPI and TS types, non-Headscale outbox
+   jobs and full backup reconciliation are open.
 9. **Web real-backend integration** — no real control-plane/SSE E2E, no Playwright suite, and
    the visual-check screenshots are against a synthetic in-process mock. API types are
    hand-written (no OpenAPI).
-10. **CI execution evidence** — the workflows are defined and locally YAML/policy validated,
-    but have not yet run on GitHub-hosted runners. The Linux Go jobs rely on post-Linux-report
-    fixes that still need Linux re-verification. Android and Tauri-shell jobs are intentionally
-    omitted until a verified CI run exists; the tag-only HAP job depends on a self-hosted
-    Windows DevEco Studio runner that is not provisioned here.
+10. **CI execution evidence** — GitHub Actions [run 49359292855](https://github.com/CodeMzt/ownmesh/actions/runs/49359292855)
+    for 8c30437 passed eight jobs. Linux desktop compilation, the Web revoke test and
+    a Python process crash during credential rotation require follow-up on hosted runners.
+    The Linux Docker tests in report 3 ran separately. Mobile device and packaging gates
+    remain open.
 11. **Cross-language exact-byte vector gate** — only the Python `check_contracts.py` validates
     all vectors; Rust/Go/Kotlin/ArkTS/TS tests consume frozen vectors but the six-runner
     exact-byte gate described in design 12 §5.1 is not wired.
@@ -283,12 +279,9 @@ After this report and the edits above, the checks were re-run with the repositor
 
 1. Provision the self-hosted Windows DevEco Studio runner for `harmony-hap.yml`; run the
    Android Gradle job on a hosted SDK-equipped runner and add it to CI once verified.
-2. Resolve the image lock/Dockerfile digests, rebuild control-plane/egress/Caddy/overlay
-   images, fix the Caddy DNS-module/JSON-adapter issue and Headscale DERP configuration, and
-   run the Linux `integration-linux-2` re-verification; record Compose bring-up evidence for
-   single-host and split profiles (M0.5 gate).
-3. Implement the missing control-plane pieces (real Headscale adapter, egress collector, SSE,
-   reaper, Idempotency-Key persistence, OpenAPI export) and real Caddy/UDS integration.
+2. Resolve immutable image digests and verify the full single-host and split profiles
+   with the packaged overlay client, HY2/GOST, host enforcement and external ACME.
+3. Implement traffic collection, SSE, reaping, idempotency persistence and OpenAPI export.
 4. Build mobile native artifacts (`libbox` AAR, `libmeshremote.so`/JNI + platform adapter,
    HarmonyOS NAPI/VPN + HUKS), then run device/emulator VPN and remote E2E with release-engine
    linking.

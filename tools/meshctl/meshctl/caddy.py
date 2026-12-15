@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
 
 from .config import Issue, error
@@ -54,16 +53,17 @@ def _not_found() -> dict[str, Any]:
     return {"handler": "static_response", "status_code": 404, "body": "not found"}
 
 
-def _forbidden() -> dict[str, Any]:
-    return {"handler": "static_response", "status_code": 403, "body": "forbidden"}
-
-
 def _subroute(routes: list[dict[str, Any]]) -> dict[str, Any]:
     return {"handler": "subroute", "routes": routes}
 
 
-def _route(match: list[dict[str, Any]], handle: list[dict[str, Any]]) -> dict[str, Any]:
-    return {"match": match, "handle": handle}
+def _route(match: dict[str, Any], handler: dict[str, Any]) -> dict[str, Any]:
+    # Each object in match is an OR alternative. Keep all constraints in one set.
+    return {"match": [match], "handle": [handler]}
+
+
+def _response_headers(headers: dict[str, list[str]]) -> dict[str, Any]:
+    return {"handler": "headers", "response": {"deferred": True, "set": headers}}
 
 
 def _overlay_ranges(cidrs: list[str]) -> list[str]:
@@ -71,18 +71,15 @@ def _overlay_ranges(cidrs: list[str]) -> list[str]:
 
 
 def _provider_config(dns_provider: str) -> dict[str, Any]:
-    # Module-specific fields are supplied through the Caddy process environment
-    # (ACME DNS secret is mounted read-only at /run/secrets/caddy/acme-dns.env).
-    # NOTE: real Caddy JSON env substitution for issuer providers and the exact pinned
-    # caddy-dns/rfc2136 field names are unverified in this repository until the image is built
-    # and `caddy validate` runs on a Linux host with the pinned module.
+    # caddy-dns/rfc2136 v1.0.0 expands placeholders in Provision. Caddy reads
+    # --envfile /run/secrets/caddy/acme-dns.env inside the container.
     if dns_provider == "rfc2136":
         return {
             "name": "rfc2136",
-            "nameserver": "{env.ACME_DNS_NAMESERVER}",
-            "tsig_key_name": "{env.ACME_DNS_TSIG_KEY_NAME}",
-            "tsig_key": "{env.ACME_DNS_TSIG_KEY}",
-            "tsig_algorithm": "{env.ACME_DNS_TSIG_ALGORITHM}",
+            "server": "{env.ACME_DNS_NAMESERVER}",
+            "key_name": "{env.ACME_DNS_TSIG_KEY_NAME}",
+            "key": "{env.ACME_DNS_TSIG_KEY}",
+            "key_alg": "{env.ACME_DNS_TSIG_ALGORITHM}",
         }
     return {"name": dns_provider}
 
@@ -105,41 +102,36 @@ def render_caddy(dep: dict[str, Any]) -> dict[str, Any]:
     dns_provider = acme.get("dns_provider", "rfc2136")
     acme_email = inst.get("acme_email", "ops@example.test")
 
-    acme_route = _route(
-        [{"path": ["/.well-known/acme-challenge/*"]}],
-        [{"handler": "static_response", "status_code": 404, "body": "not found"}],
+    acme_route = _route({"path": ["/.well-known/acme-challenge/*"]}, _not_found())
+    authority = portal_host if https_port == 443 else f"{portal_host}:{https_port}"
+    redirect_route = _route(
+        {"host": [portal_host]},
+        {
+            "handler": "static_response",
+            "status_code": 308,
+            "headers": {"Location": [f"https://{authority}{{http.request.uri}}"]},
+        },
     )
-    redirect_route = {
-        "handle": [
-            {
-                "handler": "static_response",
-                "status_code": 308,
-                "headers": {"Location": ["https://{http.request.host}{http.request.uri}"]},
-            }
-        ]
-    }
 
     # Public portal vhost: exactly /sub/*, /usage/*, GET /api/v1/well-known/mesh and
     # exact GET /api/v1/bootstrap/<32 lowercase hex>; everything else 404.
     app_sock = _unix_proxy(CONTROL_SOCKET)
     portal_routes = [
         _route(
-            [{"host": [portal_host]}, {"path": ["/sub/*", "/usage/*"]}, {"method": ["GET", "HEAD"]}],
-            [app_sock],
+            {"host": [portal_host], "path": ["/*"]},
+            _response_headers({"Content-Security-Policy": ["default-src 'none'; frame-ancestors 'none'"]}),
         ),
+        _route({"host": [portal_host], "path": ["/sub/*", "/usage/*"], "method": ["GET", "HEAD"]}, app_sock),
+        _route({"host": [portal_host], "path": ["/api/v1/well-known/mesh"], "method": ["GET"]}, app_sock),
         _route(
-            [{"host": [portal_host]}, {"path": ["/api/v1/well-known/mesh"]}, {"method": ["GET"]}],
-            [app_sock],
+            {
+                "host": [portal_host],
+                "method": ["GET"],
+                "path_regexp": {"name": "bootstrap_lookup", "pattern": BOOTSTRAP_REGEX},
+            },
+            app_sock,
         ),
-        _route(
-            [
-                {"host": [portal_host]},
-                {"method": ["GET"]},
-                {"path_regexp": {"name": "bootstrap_lookup", "pattern": BOOTSTRAP_REGEX}},
-            ],
-            [app_sock],
-        ),
-        _route([{"host": [portal_host]}], [_not_found()]),
+        _route({"host": [portal_host]}, _not_found()),
     ]
 
     # Headscale public vhost: pinned allowlist only.
@@ -147,47 +139,61 @@ def render_caddy(dep: dict[str, Any]) -> dict[str, Any]:
     for entry in HEADSCALE_ALLOWLIST:
         hs_routes.append(
             _route(
-                [
-                    {"host": [hs_host]},
-                    {"path": [entry["path"]]},
-                    {"method": entry["methods"]},
-                ],
-                [_tcp_proxy(HEADSCALE_HTTP_UPSTREAM, flush=True)],
+                {"host": [hs_host], "path": [entry["path"]], "method": entry["methods"]},
+                _tcp_proxy(HEADSCALE_HTTP_UPSTREAM, flush=True),
             )
         )
-    hs_routes.append(_route([{"host": [hs_host]}], [_not_found()]))
+    hs_routes.append(_route({"host": [hs_host]}, _not_found()))
 
     # Overlay-only management vhosts: any non-overlay source is rejected before routing.
-    non_overlay_deny = _route(
-        [{"host": [admin_host, internal_host]}],
-        [_forbidden()],
-    )
     overlay_matcher = {"remote_ip": {"ranges": _overlay_ranges(cidrs)}}
+    non_overlay_deny = _route({"host": [admin_host, internal_host], "not": [overlay_matcher]}, _not_found())
 
+    console_headers = {
+        "Content-Security-Policy": [
+            "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; "
+            "font-src 'self'; connect-src 'self'; frame-ancestors 'none'; base-uri 'none'; "
+            "form-action 'self'; object-src 'none'"
+        ],
+        "Cross-Origin-Opener-Policy": ["same-origin"],
+        "Cross-Origin-Resource-Policy": ["same-origin"],
+        "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
+        "X-Frame-Options": ["DENY"],
+    }
     admin_subroutes = [
-        _route([{"path_regexp": {"name": "admin_no_bootstrap", "pattern": r"^/api/v1/bootstrap/"}}], [_not_found()]),
-        _route([{"path": ["/internal/*"]}], [_not_found()]),
-        _route([{"path": ["/api/v1/well-known/mesh"]}, {"method": ["GET"]}], [_unix_proxy(CONTROL_SOCKET)]),
-        {"handle": [_unix_proxy(CONTROL_SOCKET, flush=True)]},
+        _route({"path": ["/api/v1/bootstrap", "/api/v1/bootstrap/*", "/api/v1/well-known/mesh", "/internal/*"]}, _not_found()),
+        {"handle": [_response_headers(console_headers), _unix_proxy(CONTROL_SOCKET, flush=True)]},
     ]
     admin_route = _route(
-        [{"host": [admin_host]}, overlay_matcher],
-        [_subroute(admin_subroutes)],
+        {"host": [admin_host], **overlay_matcher},
+        _subroute(admin_subroutes),
     )
 
     internal_subroutes = [
-        _route([{"path": ["/internal/v1/egress/auth"]}, {"method": ["POST"]}], [_unix_proxy(CONTROL_SOCKET)]),
-        _route([{"path": ["/internal/v1/egress/register"]}, {"method": ["POST"]}], [_unix_proxy(CONTROL_SOCKET)]),
-        _route([{"path": ["/internal/v1/egress/tls"]}, {"method": ["POST"]}], [_unix_proxy(CONTROL_SOCKET)]),
-        _route([{"path": ["/internal/v1/host-policy"]}, {"method": ["GET"]}], [_unix_proxy(CONTROL_SOCKET)]),
-        {"handle": [_not_found()]},
+        _route({"path": [path], "method": ["GET" if path == "/internal/v1/host-policy" else "POST"]}, app_sock)
+        for path in INTERNAL_PATHS
     ]
+    internal_subroutes.append({"handle": [_not_found()]})
     internal_route = _route(
-        [{"host": [internal_host]}, overlay_matcher],
-        [_subroute(internal_subroutes)],
+        {"host": [internal_host], **overlay_matcher},
+        _subroute(internal_subroutes),
     )
 
-    https_routes = [*portal_routes, *hs_routes, non_overlay_deny, admin_route, internal_route, {"handle": [_not_found()]}]
+    security_headers = {
+        "Strict-Transport-Security": ["max-age=31536000"],
+        "X-Content-Type-Options": ["nosniff"],
+        "Referrer-Policy": ["no-referrer"],
+    }
+    https_routes = [
+        {"handle": [_response_headers(security_headers)]},
+        _route({"host": [portal_host, admin_host, internal_host]}, {"handler": "request_body", "max_size": 1048576}),
+        *portal_routes,
+        *hs_routes,
+        non_overlay_deny,
+        admin_route,
+        internal_route,
+        {"handle": [_not_found()]},
+    ]
 
     if provider == "internal-ca":
         issuer: dict[str, Any] = {"module": "internal"}
@@ -196,10 +202,17 @@ def render_caddy(dep: dict[str, Any]) -> dict[str, Any]:
         issuer = {
             "module": "acme",
             "email": acme_email,
-            "challenges": {"dns": {"provider": _provider_config(dns_provider)}},
+            "challenges": {
+                "http": {"disabled": True},
+                "tls-alpn": {"disabled": True},
+                "dns": {"provider": _provider_config(dns_provider)},
+            },
         }
         subjects = [f"*.{domain}"]
     tls_app = {
+        # An automation policy alone only selects the issuer. Schedule exactly
+        # the wildcard, preventing per-host public ACME orders for private names.
+        "certificates": {"automate": [f"*.{domain}"]},
         "automation": {
             "policies": [
                 {
@@ -216,22 +229,41 @@ def render_caddy(dep: dict[str, Any]) -> dict[str, Any]:
             "logs": {
                 "default": {
                     "level": "INFO",
-                    "encoder": {"format": "json"},
+                    # Proxy errors can carry a full request even when access
+                    # logging is off. Never log locators, tokens or queries.
+                    "encoder": {
+                        "format": "filter",
+                        "wrap": {"format": "json"},
+                        "fields": {
+                            "request>uri": {"filter": "delete"},
+                            "request>headers": {"filter": "delete"},
+                        },
+                    },
                     "writer": {"output": "stdout"},
                 }
             }
         },
         "apps": {
+            **({"pki": {"certificate_authorities": {"local": {"install_trust": False}}}} if provider == "internal-ca" else {}),
             "http": {
+                "http_port": http_port,
+                "https_port": https_port,
                 "servers": {
                     "http": {
                         "listen": [f":{http_port}"],
                         "protocols": ["h1", "h2"],
-                        "routes": [acme_route, redirect_route],
+                        "automatic_https": {"disable": True},
+                        "routes": [acme_route, redirect_route, {"handle": [_not_found()]}],
                     },
                     "https": {
                         "listen": [f":{https_port}"],
                         "protocols": ["h1", "h2"],
+                        "automatic_https": {"disable": True},
+                        "strict_sni_host": True,
+                        "tls_connection_policies": [
+                            {"match": {"sni": [admin_host, internal_host]}, "protocol_min": "tls1.3"},
+                            {},
+                        ],
                         "routes": https_routes,
                     },
                 }
@@ -283,6 +315,20 @@ def check_caddy_config(cfg: dict[str, Any], dep: dict[str, Any]) -> list[Issue]:
             issues.append(error("CAD005", f"caddy.servers.{name}", "admin API address 2019 found in server config", "admin off"))
         if '"h3"' in blob or '"http3"' in blob:
             issues.append(error("CAD004", f"caddy.servers.{name}", "HTTP/3/QUIC found in server config", "protocols h1 h2 only"))
+    # OwnMesh only generates conjunctions. Splitting any set, including one in
+    # a subroute, turns a required condition into an independent alternative.
+    def validate_routes(routes: list[dict[str, Any]], location: str) -> None:
+        for i, route in enumerate(routes):
+            path = f"{location}[{i}]"
+            if "match" in route and (len(route["match"]) != 1 or not route["match"][0]):
+                issues.append(error("CAD010", path, "expected one nonempty matcher set per constrained route"))
+            for handler in route.get("handle", []):
+                if handler.get("handler") == "subroute":
+                    validate_routes(handler.get("routes", []), f"{path}.routes")
+
+    for name, server in servers.items():
+        validate_routes(server.get("routes", []), f"caddy.servers.{name}.routes")
+
     # bootstrap lookup must not exist on admin/internal/hs
     inst = dep.get("instance", {})
     domain = inst.get("domain", "example.test")

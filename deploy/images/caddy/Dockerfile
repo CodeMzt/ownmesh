@@ -13,7 +13,8 @@ RUN xcaddy build v2.10.2 --with github.com/caddy-dns/rfc2136@${DNS_MODULE_VERSIO
 
 FROM ${CADDY_IMAGE}
 # Install a tiny HTTPS health probe client; Caddy itself never uses its admin API.
-RUN apk add --no-cache curl ca-certificates \
+# The pinned Alpine image includes both. Fail the build if its probe dependencies change.
+RUN command -v curl && test -s /etc/ssl/certs/ca-certificates.crt \
  && addgroup -S -g 20001 ownmesh-caddy \
  && adduser -S -u 20001 -G ownmesh-caddy -H -h /nonexistent -s /sbin/nologin ownmesh-caddy \
  && addgroup -S -g 20002 ownmesh-http \

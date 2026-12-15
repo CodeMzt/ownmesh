@@ -41,7 +41,7 @@ def make_egress_cert(ips: list[str], now: int):
         .not_valid_before(datetime.fromtimestamp(now - 3600, UTC))
         .not_valid_after(datetime.fromtimestamp(now + 30 * 86400, UTC))
         .add_extension(
-            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip)) for ip in ips]),
+            x509.SubjectAlternativeName([x509.IPAddress(ipaddress.ip_address(ip)) for ip in ips] or [x509.DNSName('egress.test')]),
             critical=False,
         )
         .sign(key, hashes.SHA256())
@@ -50,6 +50,19 @@ def make_egress_cert(ips: list[str], now: int):
     der = key.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
     spki = b64url_encode(hashlib.sha256(der).digest())
     return pem, spki
+
+
+def test_metrics_certificate_without_ip_sans_rejected():
+    import pytest
+    from app.errors import ProblemError
+    from app.services.egress import validate_egress_certificate
+    from app.services.store import now_s
+
+    now = now_s()
+    pem, pin = make_egress_cert([], now)
+    with pytest.raises(ProblemError) as error:
+        validate_egress_certificate(pem, pin, [CTL_IP], now)
+    assert error.value.code == "validation_failed"
 
 
 def _admin(h: Harness, ipv4: str = XFF_ADMIN, name: str = "phone-a"):

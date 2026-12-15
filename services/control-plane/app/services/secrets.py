@@ -11,6 +11,7 @@ from __future__ import annotations
 import hashlib
 import os
 import re
+import stat
 from pathlib import Path
 
 from app.domain.crypto import b64url_encode, random_token
@@ -64,6 +65,9 @@ class SecretStore:
 
     def signing_key_path(self, purpose: str, kid: str) -> Path:
         prefix = SIGNING_FILE_PREFIX[purpose]
+        # meshctl includes the purpose in its kid. Legacy CLI ids use a short code.
+        if re.fullmatch(re.escape(prefix) + r"-[a-f0-9]{12}", kid):
+            return self.signing_dir / f"{kid}.key"
         return self.signing_dir / f"{prefix}-{kid}.key"
 
     # -- generic helpers -------------------------------------------------------
@@ -87,6 +91,23 @@ class SecretStore:
     # -- master key / tokens ---------------------------------------------------
     def has_master_key(self) -> bool:
         return self.master_key_path.exists()
+
+    def read_headscale_api_key(self) -> str:
+        path = self.dir / "headscale.api_key"
+        try:
+            fd = os.open(path, os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0))
+            with os.fdopen(fd, "rb") as f:
+                info = os.fstat(f.fileno())
+                if path.is_symlink() or not stat.S_ISREG(info.st_mode):
+                    raise ValueError
+                if os.name == "posix" and (stat.S_IMODE(info.st_mode) != 0o400 or info.st_uid != os.geteuid()):
+                    raise ValueError
+                value = f.read(1025)
+                if not re.fullmatch(rb"[!-~]{16,1000}(?:\r?\n)?", value):
+                    raise ValueError
+                return value.rstrip(b"\r\n").decode("ascii")
+        except (OSError, ValueError):
+            raise SecretsError("headscale.api_key must be a readable, owned 0400 file with one API key") from None
 
     def write_master_key(self, raw: bytes) -> None:
         if len(raw) != 32:
@@ -139,6 +160,13 @@ class SecretStore:
     def read_signing_seed(self, purpose: str, kid: str) -> bytes | None:
         path = self.signing_key_path(purpose, kid)
         try:
+            if path.name == f"{kid}.key":
+                if path.is_symlink():
+                    raise SecretsError("signing key must not be a symlink")
+                seed = path.read_bytes()
+                if len(seed) != 32:
+                    raise SecretsError("expected a raw 32-byte signing seed")
+                return seed
             text = self._read(path)
         except FileNotFoundError:
             return None

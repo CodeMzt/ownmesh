@@ -117,6 +117,8 @@ def high_water(conn) -> dict[str, Any]:
 
 def freeze(runtime, freeze_id: str, ttl_s: int | None, *, request_id: str = "", now: int | None = None) -> dict[str, Any]:
     ts = now_s() if now is None else now
+    if runtime.enrolling or runtime.cleaning_headscale:
+        raise ProblemError("conflict", "Headscale mutation in progress", retry_after_s=1)
     if not isinstance(freeze_id, str) or not FREEZE_HEX_RE.fullmatch(freeze_id):
         raise ProblemError("invalid_request", "freeze_id must be 32 lowercase hex")
     ttl = 600 if ttl_s is None else int(ttl_s)

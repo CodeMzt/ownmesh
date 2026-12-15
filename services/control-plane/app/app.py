@@ -36,6 +36,7 @@ from app.services import (
     inventory,
     ops,
 )
+from app.services.headscale_jobs import headscale_lifespan
 from app.services.store import (
     append_audit,
     bump_rev,
@@ -430,7 +431,10 @@ class FrontMiddleware:
 def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     if listener not in ("uds", "egress", "ops"):
         raise ValueError("listener must be uds, egress, or ops")
-    app = FastAPI(title="OwnMesh control plane", version=__version__, docs_url=None, redoc_url=None, openapi_url=None)
+    app = FastAPI(
+        title="OwnMesh control plane", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
+        lifespan=headscale_lifespan if listener == "uds" else None,
+    )
     app.router.redirect_slashes = False
     app.state.runtime = runtime
     app.state.listener = listener
@@ -901,7 +905,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         data = {
             "collected_at": iso(ts),
             "services": [
-                {"id": "headscale", "status": "fake"},
+                {"id": "headscale", "status": runtime.headscale.status},
                 {"id": "egress", "status": eg["phase"]},
                 {"id": "traffic_collector", "status": "unavailable"},
                 {"id": "database", "status": "ok"},
@@ -1035,13 +1039,27 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             raise ProblemError("fresh_login_required", "this operation requires a fresh password+TOTP session")
         payload = {k: v for k, v in body.items() if k != "action"}
         before = _read_revs(runtime)
+        with runtime.db.read() as conn:
+            snapshot = devices.get_device_row(conn, device)
+        if snapshot is None:
+            raise ProblemError("not_found", "device not found")
+        if ops.active_freeze(runtime):
+            raise ProblemError("maintenance_in_progress", retry_after_s=5)
         try:
-            with runtime.db.write() as conn:
-                row = devices.get_device_row(conn, device)
-                if row is None:
-                    raise ProblemError("not_found", "device not found")
-                handler = devices.ACTION_HANDLERS[action]
-                result = handler(runtime, conn, row, payload, ts, rid)
+            async with devices.prepare_action(runtime, snapshot, action, ts) as prepared:
+                if prepared:
+                    ts = _now()
+                    if runtime.is_quarantined():
+                        raise ProblemError("restore_quarantined")
+                    if ops.active_freeze(runtime, ts):
+                        raise ProblemError("maintenance_in_progress", retry_after_s=5)
+                    _require_auth(request, runtime, write=True, fresh=action in devices.FRESH_ACTIONS, now=ts)
+                with runtime.db.write() as conn:
+                    row = devices.get_device_row(conn, device)
+                    if row != snapshot:
+                        raise ProblemError("conflict", "device changed during operation")
+                    handler = devices.ACTION_HANDLERS[action]
+                    result = handler(runtime, conn, row, payload, ts, rid, **prepared)
         except Exception as exc:
             from app.services.store import SigningUnavailable
 
@@ -1532,7 +1550,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         _require_egress_service(request, runtime)
         ts = _now()
         body = await _read_json(request, runtime)
-        result = egress.register_egress(runtime, body, request_id=_rid(request), now=ts)
+        result = await egress.register_egress(runtime, body, request_id=_rid(request), now=ts)
         return _json_ok(request, result, cache="no-store")
 
     @app.post("/internal/v1/egress/tls")
@@ -1573,7 +1591,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         except Exception:  # noqa: BLE001
             ok = False
             deps["database"] = "error"
-        deps["headscale"] = "fake"
+        deps["headscale"] = runtime.headscale.status
         quarantined = runtime.is_quarantined()
         if quarantined:
             restore = ops.restore_status(runtime.db, env_override=runtime.restore_env)

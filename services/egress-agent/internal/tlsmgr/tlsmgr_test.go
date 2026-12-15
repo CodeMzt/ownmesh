@@ -3,8 +3,11 @@ package tlsmgr
 import (
 	"context"
 	"crypto/sha256"
+	"crypto/x509"
 	"encoding/base64"
+	"encoding/pem"
 	"errors"
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -105,7 +108,7 @@ func newManager(hy2, metrics Paths, api *fakeAPI, reloader *fakeReloader, draine
 		CommonName: "ownmesh-egress-hy2", DNSNames: []string{"egress.example.test"},
 		ValidDays: 365, RenewBefore: 30 * 24 * time.Hour,
 		Drain: DrainConfig{Mode: "wait", Seconds: 0},
-		API: api, Reloader: reloader, Drainer: drainer,
+		API:   api, Reloader: reloader, Drainer: drainer,
 		Hooks: Hooks{
 			OnStaged:           func(string) error { events = append(events, "staged"); return nil },
 			OnInstalled:        func(string, time.Time) error { events = append(events, "installed"); return nil },
@@ -518,5 +521,42 @@ func assertFilesEqual(t *testing.T, p Paths, cert, key []byte) {
 	}
 	if string(gotCert) != string(cert) || string(gotKey) != string(key) {
 		t.Fatal("TLS pair files changed when they should have been preserved/restored")
+	}
+}
+
+func TestBootstrapMetricsAdoptsAddressesWithoutRotatingPin(t *testing.T) {
+	dir := t.TempDir()
+	now := time.Now()
+	_, old, _, err := EnsureInitial(dir, 0, 365, now, nil, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	block, _ := pem.Decode(old.KeyPEM)
+	key, err := x509.ParseECPrivateKey(block.Bytes)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := x509.MarshalPKCS8PrivateKey(key)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, paths := DefaultPaths(dir, 0)
+	old.KeyPEM = pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: raw})
+	if _, err := InstallPair(paths, old); err != nil {
+		t.Fatal(err)
+	}
+	ips := []net.IP{net.ParseIP("100.64.0.2"), net.ParseIP("fd7a:115c:a1e0::2")}
+	_, leaf, changed, err := EnsureInitial(dir, 0, 365, now, nil, ips)
+	if err != nil || !changed || leaf.Pin != old.Pin {
+		t.Fatalf("adoption: %v", err)
+	}
+	for _, ip := range ips {
+		if err := leaf.Cert.VerifyHostname(ip.String()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	_, again, changed, err := EnsureInitial(dir, 0, 365, now, nil, ips)
+	if err != nil || changed || again.Pin != leaf.Pin {
+		t.Fatalf("restart: %v", err)
 	}
 }

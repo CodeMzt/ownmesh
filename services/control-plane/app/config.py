@@ -379,6 +379,8 @@ def _parse_b64url_32(value: str, label: str) -> None:
 
 def _parse_headscale_base(value: str) -> None:
     parts = urlsplit(value)
+    if parts.port == 0 or "\\" in value or any(c.isspace() for c in value) or "@" in parts.netloc:
+        raise ValueError("headscale.base_url must be an origin with a valid port and no userinfo")
     if parts.scheme not in ("http", "https") or parts.path not in ("", "/"):
         raise ValueError("headscale.base_url must be an origin")
     if parts.path == "/":
@@ -393,7 +395,10 @@ def _parse_headscale_base(value: str) -> None:
             ip = ipaddress.ip_address(host)
         except ValueError:
             ip = None
-        if not (host == "localhost" or (ip is not None and (ip.is_loopback or ip.is_private))):
+        allowed_networks = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "100.64.0.0/10", "fc00::/7")
+        if host != "localhost" and not (
+            ip is not None and (ip.is_loopback or any(ip in ipaddress.ip_network(cidr) for cidr in allowed_networks))
+        ):
             raise ValueError("headscale.base_url http is allowed only for loopback/private/overlay addresses")
 
 

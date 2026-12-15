@@ -14,13 +14,11 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 > **M0 基础与 M0.5 参考实现已落地**（contracts、控制面、主机/出口代理、共享 Go 引擎、
 > `meshctl`、guards、Rust 桌面核心 + Tauri 2 外壳 + 补丁版 noVNC、Web 控制台、Android 与
 > HarmonyOS 应用逻辑），各组件均带有组件测试与已记录的限制（见下表）。**OwnMesh 尚未达到
-> 生产可用，也没有发布制品：** M0.5 集成门禁尚未通过——真实 Compose 栈尚未端到端跑通
-> （未构建/运行镜像，未完成真实 Headscale/Compose 启动，Caddy、UID、防火墙与真实 HY2/GOST
-> 运行时均未验证），未验证真实 Headscale 加入、移动 VPN 隧道、桌面安装包或真机验收，内核
-> guards（nftables/WFP）测试、24 小时 soak 与发布签名均未执行。带日期的证据与阻塞项见
-> [M0.5 发布就绪报告](docs/reviews/release-readiness-m0.5.md)、
-> [Linux 集成报告](docs/reviews/linux-integration-report.md) 与各组件 README（各自状态与测试
-> 数量的权威来源）。
+> 生产可用，也没有发布制品。** 隔离 Compose 已验证真实 Headscale 双客户端加入、地址采纳、
+> 出口注册、指标 TLS 与恢复隔离。完整宿主网络、真实 HY2/GOST 转发、内核防护、移动 VPN、
+> 桌面安装包、24 小时持续测试和发布签名仍待验收。详见
+> [M0.5 发布就绪报告](docs/reviews/release-readiness-m0.5.md) 和
+> [Linux 集成报告 3](docs/reviews/linux-integration-report-3.md)。
 
 ![OwnMesh 品牌预览](design/brand/shots/social-preview.png)
 
@@ -32,8 +30,8 @@ M0 基础与 M0.5 参考实现已在仓库中落地。下表的测试数量是�
 | 领域 | 已实现 | 本仓库已验证 | 主要限制 |
 |---|---|---|---|
 | Contracts 与工具 | 版本账本、JSON Schema、引导/配置/tokens/i18n 契约、冻结向量、`tools/check_contracts.py` 与 `tools/check_repo.py` | `check_contracts.py` 5,922 项通过；向量新鲜度通过；`check_repo.py` 通过 | OpenAPI 导出与生成的 TS 类型仍是占位 |
-| 控制面（`services/control-plane`） | M0.5 纵向切片：密封 bundle 存储/门户、认证/CSRF/Fresh/step-up、设备、清单、主机策略/票据、出口认证/注册、ops 冻结、隔离恢复 | pytest **113 通过** | 仅 Fake Headscale；无出口采集/流量入库、SSE、后台清理任务、持久化 Idempotency-Key、真实 Caddy/UDS 属主或 OpenAPI |
-| `meshctl`（`tools/meshctl`） | 配置校验/渲染、bootstrap、密钥状态/轮换计划、备份/恢复、隔离、host-agent pin 辅助、doctor | 2026-12-14 Windows 实测 **126 通过、2 跳过**（仅 POSIX 测试被跳过） | `egress join/register/status` 与 `device`/`target` 为占位命令；备份使用主机本地 AES-256-GCM；Docker/Linux 运行时未验证 |
+| 控制面（`services/control-plane`） | M0.5 纵向切片：密封 bundle 存储/门户、认证/CSRF/Fresh/step-up、设备、清单、主机策略/票据、出口认证/注册、ops 冻结、隔离恢复 | Linux pytest **131 通过** | 已接入 Headscale 0.27，仍缺出口采集/流量入库、SSE、后台清理任务、持久化 Idempotency-Key、OpenAPI |
+| `meshctl`（`tools/meshctl`） | 配置校验/渲染、bootstrap、密钥状态/轮换计划、备份/恢复、隔离、host-agent pin 辅助、doctor | Linux **151 通过** | `egress join/register/status` 与 `device`/`target` 为占位命令；备份使用主机本地 AES-256-GCM |
 | Guards（`packages/guards`） | 策略/授权、审计、nonce 存储、恢复计划、nftables/WFP 计划生成、CLI | **189 项单元测试通过** | 内核/WFP 强制执行与 nftables 命名空间测试未运行（**BLOCKED**，需特权 runner） |
 | 主机代理（`services/host-agent`） | 进程内 SSH、白名单 SFTP、`ownmesh-transfer`、RFB 策略守卫、固定 exec 处理、签名主机策略租约、审计 | Windows 上 Go 1.24.5：8 个包 **52 个测试函数**全部通过，`go vet` 无错误 | 真实 TightVNC/TigerVNC、Windows 服务/ACL、系统剪贴板/改密辅助程序与 Linux 运行时复验仍待完成 |
 | 出口代理（`services/egress-agent`） | `egress-ctl` + `egress-proxy`：认证 HTTP/gRPC 适配、注册、流量采样、TLS 管理、metrics、防火墙计划、配置渲染、假子进程监管 | Windows 上 16 个包 **105 个测试函数**全部通过，`go vet` 无错误 | 真实 Hysteria 2.14.0/GOST 3.3.3 二进制、nftables/iptables、跨 UID 套接字与公网 HY2 运行时未验证；镜像未内置上述二进制 |
@@ -42,7 +40,7 @@ M0 基础与 M0.5 参考实现已在仓库中落地。下表的测试数量是�
 | Web 控制台（`apps/web`） | React/Vite 管理台、8 条路由、mock 后端测试、包体预算门禁、视觉自检 | **123 个 Vitest 测试通过**；`npm run build` 与包体门禁通过（首屏 JS 107.54 KiB gzip、CSS 7.95 KiB）；36 张截图、0 控制台/页面错误 | 无真实控制面端到端（真实服务器 SSE）或 Playwright 套件；API 类型为手写 |
 | Android（`apps/android`） | Kotlin/Compose 应用逻辑、JVM 测试、AIDL VPN 边界、未签名 debug 与 release APK | 按 README 与交付产物：**98 个 JVM 测试通过**；Windows 与 Linux 上 `assembleDebug` 构建成功（debug APK 约 14 MiB）；未签名 R8 release APK 2,091,182 字节（arm64-v8a，不含原生库） | `libbox` AAR 与 `libmeshremote.so` 未构建/链接（相关路径 fail closed）；无模拟器/真机、Android Lint/UI 测试或 VPN 验收 |
 | HarmonyOS（`apps/harmony`） | ArkTS/ArkUI 应用、Node 测试的核心逻辑、生成器、构建脚本 | **14 个 Node 逻辑测试**、**13 项工程检查**、i18n/token 漂移检查全部通过；本机用 DevEco Studio 构建出未签名 HAP（2,343,458 字节，SHA-256 `ca8e5c81…a740d2234`） | 原生 NAPI/VPN 未链接（fail closed）；无真机/模拟器、HUKS 配对、端到端或发布签名 |
-| 部署（`deploy/`） | Compose 配置、镜像 Dockerfile/入口脚本、env/示例配置、host-prep 与 tmpfiles 模板 | `meshctl` 中的 Compose 渲染/不变量测试；Dockerfile 已构建应用/代理源码（egress 未内置 HY2/GOST） | 镜像未在此实际构建或端到端运行；镜像锁中的 pin 摘要仍是合成占位；Caddy/DNS 模块与 Headscale DERP 配置问题见 Linux 集成报告 |
+| 部署（`deploy/`） | Compose 配置、镜像 Dockerfile/入口脚本、env/示例配置、host-prep 与 tmpfiles 模板 | `meshctl` 中的 Compose 渲染/不变量测试；Dockerfile 已构建应用/代理源码（egress 未内置 HY2/GOST） | 隔离环境验收通过，镜像锁仍为合成占位，完整部署待验证 |
 
 ## 核心能力
 

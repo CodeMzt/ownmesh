@@ -4,10 +4,12 @@ from __future__ import annotations
 
 import ipaddress
 import secrets
+from contextlib import asynccontextmanager
 from typing import Any
 
 from sqlalchemy import delete, select, update
 
+from app.adapters.headscale import user_for_device
 from app.db import schema
 from app.domain.crypto import (
     DEVICE_NAME_RE,
@@ -521,21 +523,75 @@ def validate_node_addresses(runtime, conn, device: dict[str, Any], node: dict[st
     return True, ipv4, ipv6, None
 
 
-def _node_for(runtime, device: dict[str, Any]) -> dict[str, Any] | None:
-    node = runtime.fake_headscale.node_for_device(device["id"])
-    if node is not None:
+async def _node_for(runtime, device: dict[str, Any]) -> dict[str, Any] | None:
+    if device["kind"] == "proxy_only":
+        return None
+    owner = device["headscale_user"]
+    if not runtime.settings.development.fake_headscale and not runtime.settings.headscale.base_url:
+        raise ProblemError("headscale_unavailable", retry_after_s=5)
+    if not runtime.settings.development.fake_headscale and not owner:
+        # An unissued device must never claim a node merely by guessing its name.
+        if device["headscale_node_id"]:
+            raise ProblemError("headscale_conflict", "device has no Headscale user mapping")
+        return None
+    if device["headscale_node_id"]:
+        node = await runtime.headscale.get_node(device["headscale_node_id"])
+    else:
+        node = await runtime.headscale.node_for_device(device["id"], user=owner)
+    if node is None or runtime.settings.development.fake_headscale:
         return node
-    if device.get("headscale_node_id"):
-        return runtime.fake_headscale.get_node(device["headscale_node_id"])
-    return None
+    if node["user"] != owner:
+        raise ProblemError("headscale_conflict", "node owner has changed")
+    if not device["headscale_node_id"] and (
+        not device["headscale_preauth_id"] or node["preauth_id"] != device["headscale_preauth_id"]
+    ):
+        raise ProblemError("headscale_conflict", "node does not match this enrollment")
+    return node
 
 
-def reconcile_device(runtime, conn, device: dict[str, Any], now: int, request_id: str = "") -> bool:
+@asynccontextmanager
+async def prepare_action(runtime, device: dict, action: str, now: int):
+    """Perform bounded network I/O outside SQLite. The caller rechecks the snapshot."""
+    if action in ("enable", "reset-enrollment", "recheck"):
+        if action in ("enable", "reset-enrollment") and device["status"] != "disabled":
+            raise ProblemError("device_state_invalid", "operation requires a disabled device")
+        if action == "recheck" and device["status"] == "revoked":
+            raise ProblemError("device_state_invalid", "device is revoked")
+        yield {"node": await _node_for(runtime, device)}
+        return
+    if action != "enroll" or device["kind"] == "proxy_only":
+        yield {}
+        return
+    if device["status"] != "pending":
+        raise ProblemError("device_state_invalid", "enroll requires a pending device")
+    did = device["id"]
+    if did in runtime.enrolling or did in runtime.cleaning_headscale:
+        raise ProblemError("idempotency_in_progress", retry_after_s=1)
+    runtime.enrolling.add(did)
+    try:
+        intent = None
+        user = device["headscale_user"]
+        if not runtime.settings.development.fake_headscale:
+            if not runtime.settings.headscale.base_url:
+                raise ProblemError("headscale_unavailable", retry_after_s=5)
+            user = user or user_for_device(did)
+            # Commit compensation BEFORE sending a non-idempotent request. If
+            # the API times out or the local commit fails, cleanup survives.
+            with runtime.db.write() as conn:
+                intent = enqueue_outbox(
+                    conn, "headscale_expire", did, {"user": user, "orphan_expiry": now + 900}, now=now
+                )
+        preauth = await runtime.headscale.create_preauth_key(did, now, user=user)
+        yield {"preauth": preauth, "intent": intent}
+    finally:
+        runtime.enrolling.discard(did)
+
+
+def reconcile_device(runtime, conn, device: dict[str, Any], now: int, request_id: str = "", *, node: dict | None) -> bool:
     """Adopt Headscale-reported addresses; promote pending overlay nodes to active."""
 
     if device["kind"] == "proxy_only":
         return False
-    node = _node_for(runtime, device)
     if node is None:
         return False
     valid, ipv4, ipv6, reason = validate_node_addresses(runtime, conn, device, node)
@@ -633,18 +689,22 @@ def _revoke_tokens(conn, device_id: str, now: int) -> int:
     return int(result.rowcount or 0)
 
 
-def action_enroll(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
+def action_enroll(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
+                  *, preauth: dict | None = None, intent: str | None = None) -> dict[str, Any]:
     if device["status"] != "pending":
         raise ProblemError("device_state_invalid", "enroll requires a pending device")
     membership_key: str | None = None
     values: dict[str, Any] = {"updated_at": now}
     if device["kind"] != "proxy_only":
-        if not runtime.settings.server.headscale_url:
-            raise ProblemError("headscale_unavailable", "server.headscale_url is not configured")
-        preauth = runtime.fake_headscale.create_preauth_key(device["id"], now, ttl_s=900)
+        if preauth is None:
+            raise ProblemError("headscale_unavailable")
+        if intent:
+            conn.execute(delete(schema.outbox_jobs).where(schema.outbox_jobs.c.id == intent))
+            values["headscale_user"] = preauth["user"]
         membership_key = preauth["key"]
         if device.get("headscale_preauth_id"):
-            enqueue_outbox(conn, "headscale_expire", device["id"], {"preauth_id": device["headscale_preauth_id"]}, now=now)
+            enqueue_outbox(conn, "headscale_expire", device["id"],
+                           {"preauth_id": device["headscale_preauth_id"], "user": device["headscale_user"]}, now=now)
         values["headscale_preauth_id"] = preauth["id"]
         values["preauth_expires_at"] = preauth["expires_at"]
     conn.execute(update(schema.devices).where(schema.devices.c.id == device["id"]).values(**values))
@@ -762,12 +822,12 @@ def action_disable(runtime, conn, device: dict[str, Any], payload: dict[str, Any
     return {"ok": True, "device": device_to_json(conn, row)}
 
 
-def action_enable(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
+def action_enable(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
+                  *, node: dict | None) -> dict[str, Any]:
     if device["status"] != "disabled":
         raise ProblemError("device_state_invalid", "enable requires a disabled device")
     values: dict[str, Any] = {"status": "active", "disabled_at": None, "updated_at": now}
     if device["kind"] != "proxy_only":
-        node = _node_for(runtime, device)
         valid, ipv4, ipv6, reason = validate_node_addresses(runtime, conn, device, node)
         if not valid:
             raise ProblemError(
@@ -805,12 +865,12 @@ def action_enable(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     return {"ok": True, "device": device_to_json(conn, row)}
 
 
-def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
+def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
+                            *, node: dict | None) -> dict[str, Any]:
     if device["status"] != "disabled":
         raise ProblemError("device_state_invalid", "reset-enrollment is allowed only from disabled")
     if device["kind"] == "proxy_only":
         raise ProblemError("device_state_invalid", "reset-enrollment is not allowed for proxy_only devices")
-    node = _node_for(runtime, device)
     valid, _v4, _v6, _reason = validate_node_addresses(runtime, conn, device, node)
     if valid:
         raise ProblemError(
@@ -854,7 +914,8 @@ def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict
     )
     supersede_open_bundles(conn, device["id"], now, request_id=request_id)
     if device.get("headscale_node_id") or node is not None:
-        enqueue_outbox(conn, "headscale_delete_node", device["id"], {"node_id": device.get("headscale_node_id")}, now=now)
+        enqueue_outbox(conn, "headscale_delete_node", device["id"],
+                       {"node_id": device["headscale_node_id"] or node["id"], "user": device["headscale_user"]}, now=now)
     enqueue_outbox(conn, "egress_kick", device["id"], {"reason": "reset-enrollment"}, now=now)
     enqueue_outbox(conn, "host_revoke", device["id"], {"reason": "reset-enrollment"}, now=now)
     conn.execute(
@@ -939,7 +1000,12 @@ def action_revoke(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     bump_rev(conn, "subscription_rev", now)
     if deleted_rules:
         bump_rev(conn, "access_rev", now)
-    enqueue_outbox(conn, "headscale_delete_node", device["id"], {"node_id": device.get("headscale_node_id")}, now=now)
+    enqueue_outbox(conn, "headscale_delete_node", device["id"],
+                   {"node_id": device["headscale_node_id"], "user": device["headscale_user"],
+                    "preauth_id": device["headscale_preauth_id"]}, now=now)
+    if device["headscale_preauth_id"]:
+        enqueue_outbox(conn, "headscale_expire", device["id"],
+                       {"preauth_id": device["headscale_preauth_id"], "user": device["headscale_user"]}, now=now)
     enqueue_outbox(conn, "egress_kick", device["id"], {"reason": "revoked"}, now=now)
     enqueue_outbox(conn, "cert_revoke", device["id"], {"reason": "revoked"}, now=now)
     enqueue_outbox(conn, "host_revoke", device["id"], {"reason": "revoked"}, now=now)
@@ -951,8 +1017,9 @@ def action_revoke(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     return {"ok": True, "device": out, "cleanup_pending": True}
 
 
-def action_recheck(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
-    changed = reconcile_device(runtime, conn, device, now, request_id)
+def action_recheck(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
+                   *, node: dict | None) -> dict[str, Any]:
+    changed = reconcile_device(runtime, conn, device, now, request_id, node=node)
     row = get_device_row(conn, device["id"])
     assert row is not None
     return {

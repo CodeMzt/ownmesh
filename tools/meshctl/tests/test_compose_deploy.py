@@ -64,6 +64,7 @@ def test_service_uid_matrix_and_groups(projects):
     }
     for svc, user in expected_users.items():
         assert single[svc]["user"] == user, svc
+    assert "${MESH_HTTP_GID}" in single["control-plane"]["group_add"]
     assert "${MESH_HTTP_GID}" in single["caddy"]["group_add"]
     assert "${MESH_EGRESS_GID}" in single["egress-proxy"]["group_add"]
     assert "${MESH_EGRESS_GID}" in single["egress-ctl"]["group_add"]
@@ -100,7 +101,7 @@ def test_control_plane_mounts_and_secrets_least_privilege(projects):
     # depends on migrations completing and supports the loopback listeners
     assert cp["depends_on"]["migrate"]["condition"] == "service_completed_successfully"
     # no TCP port exposed to Caddy: no command/config references of a bind listener
-    assert "8003" not in " ".join(cp.get("command", [])) or True
+    assert "8003" not in " ".join(cp.get("command", []))
     assert cp["entrypoint"] == ["/usr/local/bin/ownmesh-control-plane"]
 
 
@@ -133,7 +134,7 @@ def test_egress_proxy_services_and_g4_01(projects):
     assert any("egress-tls/hy2" in v and v.endswith(":ro") for v in pvols)
     assert "/run/ownmesh/egress:/run/ownmesh/egress" in pvols  # rw shared runtime dir (G4-01)
     assert not any(":ro" in v for v in pvols if "/run/ownmesh/egress:" in v and "/proxy" not in v)
-    assert any("secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro" in v for v in pvols)
+    assert "/secrets/" not in pjoined
     for forbidden in ("egress.service_token", "egress.metrics_token", "master.key", "ops.token", "auth-secrets", "egress-state", "egress-tls:/var/lib/ownmesh/egress-tls"):
         assert forbidden not in pjoined, forbidden
     assert proxy["cap_add"] == ["NET_BIND_SERVICE"]
@@ -145,9 +146,7 @@ def test_egress_proxy_services_and_g4_01(projects):
     assert "/run/ownmesh/egress:/run/ownmesh/egress" in cvols
     for required in (
         "config/egress:/etc/ownmesh/egress:ro",
-        "secrets/egress/egress.service_token:/run/secrets/egress.service_token:ro",
-        "secrets/egress/egress.metrics_token:/run/secrets/egress.metrics_token:ro",
-        "secrets/egress-proxy/stats.secret:/run/secrets/egress-proxy-stats.secret:ro",
+        "secrets/egress:/run/secrets/egress:ro",
     ):
         assert any(required in v for v in cvols), required
     cjoined = " ".join(cvols)
@@ -169,7 +168,7 @@ def test_headscale_and_overlay_services(projects):
     assert hs["cap_add"] == ["NET_BIND_SERVICE"]
     assert "headscale-data:/var/lib/headscale" in hs["volumes"]
     assert "config/headscale:/etc/headscale:ro" in " ".join(hs["volumes"])
-    assert "127.0.0.1:8080/health" in " ".join(hs["healthcheck"]["test"])
+    assert hs["healthcheck"]["test"] == ["CMD", "/ko-app/headscale", "health"]
     assert "50443" not in " ".join(hs.get("command", []))
     ov = single["overlay-client"]
     assert ov["user"] == "20003:20003"
@@ -253,7 +252,7 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     egress = (images / "egress" / "Dockerfile").read_text(encoding="utf-8")
     assert "10002" in egress and "10003" in egress
     assert "go build" in egress and "/usr/local/libexec/ownmesh/egress-ctl" in egress
-    assert "stub" in (images / "egress" / "README.md").read_text(encoding="utf-8").lower()
+    assert "chown 10003:10003 /var/lib/ownmesh/egress-tls/metrics" in egress
     egress_readme = (images / "egress" / "README.md").read_text(encoding="utf-8")
     for needle in ("app/v2.14.0", "v3.3.3", "SHA-256", "21090", "21091", "/run/ownmesh/egress/proxy/control.sock"):
         assert needle in egress_readme, needle

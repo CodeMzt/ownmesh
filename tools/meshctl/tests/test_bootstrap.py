@@ -168,7 +168,12 @@ def test_apply_creates_expected_tree_keys_and_verifier(tmp_path, repo):
     assert doc["groups"]["ownmesh-egress"]["members"] == [10002, 10003]
     assert doc["groups"]["ownmesh-http"]["gid"] == 21001 and doc["groups"]["ownmesh-egress"]["gid"] == 21002
     assert doc["group_actions"][0]["command"].startswith("groupadd --system --gid 21001 ownmesh-http")
-    assert any("Non-root" in lim or "Windows" in lim for lim in doc["limitations"])
+    if os.name == "nt" or os.geteuid() != 0:
+        assert any("Non-root" in lim or "Windows" in lim for lim in doc["limitations"])
+    else:
+        assert (secrets / "master.key").stat().st_uid == 10001
+        assert (secrets / "egress" / "egress.service_token").stat().st_uid == 10003
+        assert (secrets / "caddy" / "acme-dns.env").stat().st_uid == 20001
 
 
 def test_totp_is_optional(tmp_path, repo):
@@ -200,9 +205,9 @@ def test_posix_permissions_when_non_root(tmp_path, repo):
     assert mode(tmp_path / "run" / "egress") == 0o750
     assert mode(tmp_path / "run" / "egress" / "proxy") == 0o750
     assert mode(state / "egress-tls") == 0o750
-    assert mode(state / "egress-tls" / "hy2" / "egress-tls.key") == 0o440
-    assert mode(state / "egress-tls" / "metrics" / "egress-tls.key") == 0o400
-    assert mode(secrets / "egress-proxy" / "stats.secret") == 0o440
+    assert mode(state / "egress-tls" / "hy2" / "key.pem") == 0o440
+    assert mode(state / "egress-tls" / "metrics" / "key.pem") == 0o400
+    assert not (secrets / "egress-proxy" / "stats.secret").exists()
     # non-root test mode cannot chown: report says ownership was not applied
     if os.geteuid() != 0:
         assert any("Non-root" in lim for lim in rep.report["limitations"])
@@ -227,7 +232,7 @@ def test_idempotent_second_apply_keeps_secrets_and_generation(tmp_path, repo):
     third = run_bootstrap(tmp_path, repo, with_egress=True, admin_password=None)
     assert (secrets / "master.key").read_bytes() == before[secrets / "master.key"]
     assert (state / "egress-tls" / "pins.json").is_file()
-    assert (secrets / "egress-proxy" / "stats.secret").is_file()
+    assert not (secrets / "egress-proxy" / "stats.secret").exists()
     assert third.report["egress"]["enabled"] is True
 
 
@@ -251,8 +256,8 @@ def test_with_egress_generates_valid_p256_pairs_pins_and_join_plan(tmp_path, rep
     assert len(pins["hy2_spki_sha256"]) == 43 and len(pins["metrics_spki_sha256"]) == 43
     assert pins["hy2_spki_sha256"] != pins["metrics_spki_sha256"]
     for sub, pin_key in (("hy2", "hy2_spki_sha256"), ("metrics", "metrics_spki_sha256")):
-        cert_pem = (tls / sub / "egress-tls.crt").read_bytes()
-        key_pem = (tls / sub / "egress-tls.key").read_bytes()
+        cert_pem = (tls / sub / "cert.pem").read_bytes()
+        key_pem = (tls / sub / "key.pem").read_bytes()
         cert = x509.load_pem_x509_certificate(cert_pem)
         key = serialization.load_pem_private_key(key_pem, password=None)
         assert key.curve.name == "secp256r1"
@@ -267,7 +272,7 @@ def test_with_egress_generates_valid_p256_pairs_pins_and_join_plan(tmp_path, rep
         der = cert.public_key().public_bytes(serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo)
         assert b64u_encode(hashlib.sha256(der).digest()) == pins[pin_key]
     stats = state / "secrets" / "egress-proxy" / "stats.secret"
-    assert stats.is_file() and len(stats.read_text().strip()) == 43
+    assert not stats.exists()
     join_token_path = state / "secrets" / "egress" / "join.token"
     token = join_token_path.read_text().strip()
     plans = list((state / "secrets" / "rotation-plans").glob("egress-join-token-*.json"))
@@ -354,3 +359,15 @@ def test_invalid_deployment_rejected_before_writing(tmp_path, repo, dep_copy):
         bootstrap(deployment=bad, state_root=tmp_path / "state", apply=True, admin_password=ADMIN_PASSWORD, runtime_root=tmp_path / "run", backup_key_dir=tmp_path / "etc")
     assert "BOOT001" in str(getattr(exc.value, "code", "")) or "invalid" in str(exc.value)
     assert not (tmp_path / "state").exists()
+
+@pytest.mark.parametrize("existing", ["key.pem", "cert.pem", "egress-tls.key", "egress-tls.crt"])
+def test_egress_preserves_incomplete_or_legacy_tls_material(tmp_path, repo, existing):
+    from meshctl.util import MeshctlError
+
+    folder = tmp_path / "state/egress-tls/metrics"
+    folder.mkdir(parents=True)
+    (folder / existing).write_bytes(b"existing")
+    with pytest.raises(MeshctlError, match="TLS"):
+        run_bootstrap(tmp_path, repo, with_egress=True)
+    assert (folder / existing).read_bytes() == b"existing"
+    assert not (folder.parent / "hy2/key.pem").exists()

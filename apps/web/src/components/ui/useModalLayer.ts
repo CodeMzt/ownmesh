@@ -46,6 +46,8 @@ export function useModalLayer({ open, onClose, busy = false, panelRef }: ModalLa
     if (root) root.setAttribute('inert', '');
 
     const timer = window.setTimeout(() => {
+      // A late mount callback must not steal focus from a newer dialog or user input.
+      if (modalStack.at(-1) !== layerId || panelRef.current?.contains(document.activeElement)) return;
       const target = initialFocusTarget(panelRef.current);
       (target ?? panelRef.current)?.focus?.({ preventScroll: true });
     }, 0);

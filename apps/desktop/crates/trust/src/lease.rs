@@ -56,8 +56,9 @@ impl MonotonicClock for SystemMonotonicClock {
                 .saturating_mul(1000)
                 .saturating_add((ts.tv_nsec as u64) / 1_000_000)
         } else {
-            // Should not happen on supported Linux; fall back to monotonic without suspend.
-            fallback_instant_ms()
+            // Switching clock epochs could extend an existing authorization.
+            // Force expiry and reject any fetch started on this failed sample.
+            u64::MAX
         }
     }
 
@@ -263,7 +264,7 @@ impl LeaseTracker {
         let duration_ms = (signed_duration_s as u64).saturating_mul(1000);
         let deadline_ms = fetch_start_ms.saturating_add(duration_ms);
         let now = self.clock.now_ms();
-        if now >= deadline_ms {
+        if now < fetch_start_ms || now >= deadline_ms {
             // Even a validly signed response cannot authorize after the lease window from
             // the recorded fetch start has elapsed (delayed response/suspend).
             self.deadline_ms = Some(deadline_ms);
@@ -457,6 +458,18 @@ mod tests {
         assert!(t2.with_ttl_max_s(301).is_err());
         assert_eq!(expired.load(Ordering::SeqCst), 0);
         assert_eq!(t.install_lease(0, 300, 1).unwrap().deadline_ms, Some(300_000));
+    }
+
+    #[test]
+    fn failed_clock_read_cannot_extend_or_install_a_lease() {
+        let clock = Arc::new(ManualClock::new(100));
+        let (mut t, _, _, _) = tracker(&clock);
+        let start = t.begin_fetch();
+        clock.set(u64::MAX);
+        assert!(t.install_lease(start, 120, 1).is_err());
+        let failed_start = t.begin_fetch();
+        clock.set(101);
+        assert!(t.install_lease(failed_start, 120, 2).is_err());
     }
 
     #[test]

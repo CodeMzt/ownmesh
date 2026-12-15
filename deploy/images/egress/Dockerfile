@@ -34,6 +34,8 @@ RUN groupadd --system --gid 10002 egress-proxy \
  && chown 10003:10004 /run/ownmesh/egress && chmod 0750 /run/ownmesh/egress \
  && chown 10002:10004 /run/ownmesh/egress/proxy && chmod 0750 /run/ownmesh/egress/proxy \
  && chown 10003:10004 /var/lib/ownmesh/egress-tls && chmod 0750 /var/lib/ownmesh/egress-tls \
+ && chown 10003:10004 /var/lib/ownmesh/egress-tls/hy2 && chmod 0750 /var/lib/ownmesh/egress-tls/hy2 \
+ && chown 10003:10003 /var/lib/ownmesh/egress-tls/metrics && chmod 0700 /var/lib/ownmesh/egress-tls/metrics \
  && chown 10003:10003 /var/lib/ownmesh/egress-state
 
 COPY --from=builder /out/egress-ctl /usr/local/libexec/ownmesh/egress-ctl

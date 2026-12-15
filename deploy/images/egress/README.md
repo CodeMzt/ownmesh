@@ -1,8 +1,10 @@
-# Egress image (skeleton) — adding pinned Hysteria 2 and GOST binaries
+# Egress image
 
-The egress image is a **stub**: `hysteria` and `gost` binaries are not vendored in this
-repository, so the image builds only placeholder entrypoints that exit `70` with a clear
-message. This is intentional and must not be mistaken for a working egress runtime.
+The Dockerfile builds the Go controller and proxy supervisor from source. The ctl
+process owns the TLS tree. Its metrics directory is private (0700), while the
+proxy receives a read-only bind of just the HY2 directory. The ctl process creates
+two stats credentials in the shared runtime directory. Never give the proxy the
+control-plane service or metrics tokens.
 
 Pinned upstream versions (`contracts/version.json`):
 
@@ -40,6 +42,6 @@ Pinned upstream versions (`contracts/version.json`):
 
 ## Status
 
-- Dockerfile syntax has been reviewed by inspection only; **no Docker build was executed**
-  (Docker is not available in the development environment). Treat the image as unverified
-  until built on Linux and tested with real pinned binaries and production UIDs.
+The Linux image builds and the service binaries run. The pinned upstream children
+are still missing. A successful config load, socket probe or image build alone
+does not verify proxy traffic. See the [integration report](../../../docs/reviews/linux-integration-report-3.md).

@@ -28,6 +28,8 @@ from .config import (
     warning,
 )
 from .services import (
+    ADOPTED_OVERLAY_PLACEHOLDER,
+    NODE_ID_PLACEHOLDER,
     check_egress_plan,
     egress_ctl_config,
     egress_proxy_config,
@@ -139,6 +141,29 @@ class RenderResult:
     lock_digest: str = ""
 
 
+def _existing_egress_identity(out_dir: Path | None, profile: str, digest: str) -> tuple[str | None, str | None, str | None]:
+    """Reuse a complete binding only for the same deployment and unedited generated file."""
+    import tomllib
+
+    empty = (None, None, None)
+    if not out_dir:
+        return empty
+    rel = "egress/egress-ctl.toml"
+    try:
+        lock = json.loads((out_dir / "deployment.lock.json").read_text(encoding="utf-8"))
+        if lock["profile"] != profile or lock["deployment_lock"] != digest:
+            return empty
+        raw = (out_dir / rel).read_bytes()
+        if lock["files"][rel] != sha256_hex(raw):
+            return empty
+        node = tomllib.loads(raw.decode("utf-8"))["egress"]
+        if node["node_id"] != NODE_ID_PLACEHOLDER:
+            return node["node_id"], node["overlay_ipv4"], node.get("overlay_ipv6")
+    except (OSError, ValueError, TypeError, KeyError):
+        pass
+    return empty
+
+
 def render_all(
     dep: dict[str, Any],
     *,
@@ -146,6 +171,9 @@ def render_all(
     image_lock: dict[str, Any] | None = None,
     http_gid: int | None = None,
     egress_gid: int | None = None,
+    egress_node_id: str | None = None,
+    adopted_overlay_ipv4: str | None = None,
+    adopted_overlay_ipv6: str | None = None,
     out_dir: Path | None = None,
 ) -> RenderResult:
     result = RenderResult()
@@ -216,8 +244,25 @@ def render_all(
         env_lines.append(f"{key}={value}")
     env_text = "\n".join(env_lines) + "\n"
 
-    proxy_cfg = egress_proxy_config(dep)
-    ctl_cfg = egress_ctl_config(dep)
+    if egress_node_id is None and adopted_overlay_ipv4 is None and adopted_overlay_ipv6 is None:
+        egress_node_id, adopted_overlay_ipv4, adopted_overlay_ipv6 = _existing_egress_identity(out_dir, profile, lock_digest)
+    if egress_node_id is None and adopted_overlay_ipv4 is None and adopted_overlay_ipv6 is None:
+        if profile != "control" and dep.get("features", {}).get("egress"):
+            result.warnings.append(warning(
+                "EGR111", "egress", "egress configs are templates and cannot start until Headscale assigns the node identity",
+                "re-render with --egress-node-id and --adopted-overlay-ipv4, plus --adopted-overlay-ipv6 if assigned",
+            ))
+        egress_node_id, adopted_overlay_ipv4 = NODE_ID_PLACEHOLDER, ADOPTED_OVERLAY_PLACEHOLDER
+    if dep.get("features", {}).get("egress"):
+        if dep.get("egress", {}).get("tls_mode") == "acme":
+            result.issues.append(error("EGR112", "egress.tls_mode", "the current egress agent cannot issue ACME certificates", "use pinned-self-signed"))
+        if dep.get("traffic", {}).get("quota_bytes"):
+            result.warnings.append(warning("EGR113", "traffic.quota_bytes", "quota reporting is not supported by the egress agent yet", "do not rely on quota enforcement"))
+    proxy_cfg = egress_proxy_config(dep, egress_gid=egress_gid, overlay_ipv4=adopted_overlay_ipv4 or "")
+    ctl_cfg = egress_ctl_config(
+        dep, profile=profile, egress_gid=egress_gid, node_id=egress_node_id or "",
+        overlay_ipv4=adopted_overlay_ipv4 or "", overlay_ipv6=adopted_overlay_ipv6,
+    )
     matrix = firewall_matrix(dep)
     result.issues.extend(check_egress_plan(proxy_cfg, ctl_cfg, matrix))
     allowlist = headscale_allowlist_document()
@@ -227,7 +272,7 @@ def render_all(
         "caddy/caddy.json": json_dumps_pretty(caddy),
         "headscale/config.yaml": render_headscale_yaml(dep),
         "headscale/allowlist.json": json_dumps_pretty(allowlist),
-        "egress/egress-proxy.toml": toml_dumps(proxy_cfg, header_comment="egress-proxy runtime config — non-secret; UID 10002, no control/service/metrics tokens. $OWNMESH_ADOPTED_OVERLAY_ADDRESS is substituted at runtime after overlay address adoption."),
+        "egress/egress-proxy.toml": toml_dumps(proxy_cfg, header_comment="egress-proxy runtime config — non-secret; UID 10002, no control/service/metrics tokens. Re-render with the adopted Headscale identity before starting."),
         "egress/egress-ctl.toml": toml_dumps(ctl_cfg, header_comment="egress-ctl runtime config — non-secret; UID 10003. Token values live only in read-only secret files."),
         "egress/firewall-matrix.json": json_dumps_pretty(matrix),
         "egress/firewall.nft": render_firewall_nft(dep),

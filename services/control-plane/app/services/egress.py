@@ -16,6 +16,7 @@ from app.db import schema
 from app.domain.crypto import B64URL43_RE, b64url_decode, b64url_encode, derive_egress_credential
 from app.errors import ProblemError
 from app.services.bundles import egress_state
+from app.services.ops import active_freeze
 from app.services.store import append_audit, bump_rev, get_rev, now_s
 
 
@@ -115,7 +116,7 @@ def validate_egress_certificate(
         san_ips = {str(ip) for ip in san.get_values_for_type(x509.IPAddress)}
     except x509.ExtensionNotFound:
         san_ips = set()
-    if san_ips and not set(declared_addresses).issubset(san_ips):
+    if not set(declared_addresses).issubset(san_ips):
         raise ProblemError("validation_failed", "certificate SAN does not cover the declared addresses")
     return int(not_after)
 
@@ -141,7 +142,7 @@ def _in_mesh(runtime, ip: str, version: int) -> bool:
     return addr in net6
 
 
-def register_egress(runtime, body: Any, *, request_id: str = "", now: int | None = None) -> dict[str, Any]:
+async def register_egress(runtime, body: Any, *, request_id: str = "", now: int | None = None) -> dict[str, Any]:
     if runtime.is_quarantined():
         raise ProblemError("restore_quarantined")
     ts = now_s() if now is None else now
@@ -156,6 +157,10 @@ def register_egress(runtime, body: Any, *, request_id: str = "", now: int | None
     node_id = body.get("node_id")
     if not isinstance(node_id, str) or not node_id or len(node_id) > 128:
         raise ProblemError("validation_failed", "node_id is required")
+    if not runtime.settings.development.fake_headscale and (
+        not node_id.isascii() or not node_id.isdecimal() or node_id.startswith("0") or int(node_id) >= 2**64
+    ):
+        raise ProblemError("validation_failed", "node_id must be a positive decimal Headscale ID")
     addresses = body.get("addresses")
     if not isinstance(addresses, dict) or set(addresses) - {"ipv4", "ipv6"} or "ipv4" not in addresses:
         raise ProblemError("validation_failed", "addresses must contain ipv4 and optional ipv6")
@@ -189,7 +194,7 @@ def register_egress(runtime, body: Any, *, request_id: str = "", now: int | None
     if transport not in ("hy2", "socks5", "both"):
         raise ProblemError("validation_failed", "transport must be hy2, socks5, or both")
     token_hash = hashlib.sha256(join_token.encode("ascii")).digest()
-    with runtime.db.write() as conn:
+    with runtime.db.read() as conn:
         trow = conn.execute(
             select(schema.egress_join_tokens).where(schema.egress_join_tokens.c.token_hash == token_hash)
         ).first()
@@ -198,22 +203,33 @@ def register_egress(runtime, body: Any, *, request_id: str = "", now: int | None
         tm = trow._mapping
         if tm["consumed_at"] is not None or int(tm["expires_at"]) <= ts:
             raise ProblemError("join_token_invalid", "join token is expired or already used")
-        node = runtime.fake_headscale.get_node(node_id)
+    # Do not hold the SQLite writer during network I/O. The guarded UPDATE
+    # below revalidates expiry and one-time consumption after the await.
+    node = await runtime.headscale.get_node(node_id)
+    ts = max(ts, now_s())
+    if runtime.is_quarantined():
+        raise ProblemError("restore_quarantined")
+    if active_freeze(runtime, ts):
+        raise ProblemError("maintenance_in_progress", retry_after_s=5)
+    with runtime.db.write() as conn:
         if node is None:
             raise ProblemError("device_state_invalid", "Headscale node does not exist")
         if sorted(node.get("addresses") or []) != sorted(declared):
             raise ProblemError("device_state_invalid", "declared addresses do not match the Headscale node")
-        infra = conn.execute(
-            select(schema.devices).where(
-                (schema.devices.c.headscale_node_id == node_id) | (schema.devices.c.id == node["device_id"])
-            )
-        ).first()
+        owner = (
+            schema.devices.c.id == node["device_id"]
+            if runtime.settings.development.fake_headscale
+            else schema.devices.c.headscale_user == node["user"]
+        )
+        infra = conn.execute(select(schema.devices).where(owner)).first()
         if infra is None:
             raise ProblemError("device_state_invalid", "no infrastructure device matches this node")
         infra_d = dict(infra._mapping)
+        if infra_d["headscale_node_id"] not in (None, node_id):
+            raise ProblemError("device_state_invalid", "infrastructure device is bound to a different node")
         if infra_d["kind"] != "infrastructure" or infra_d["status"] != "active":
             raise ProblemError("device_state_invalid", "egress node must belong to an active infrastructure device")
-        if infra_d["ipv4"] not in (None, declared[0]):
+        if infra_d["ipv4"] not in (None, declared[0]) or infra_d["ipv6"] not in (None, ipv6):
             raise ProblemError("device_state_invalid", "infrastructure device address does not match")
         consume = conn.execute(
             update(schema.egress_join_tokens)

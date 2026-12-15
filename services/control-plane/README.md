@@ -12,7 +12,8 @@ app/
   config.py            strict control.toml + MESH__* env loader (four origins, binds, CIDR/TTL/rate bounds)
   errors.py            RFC 9457 problem details (status map mirrors contracts/protocol/errors.json)
   app.py               FastAPI factory, vhost/listener gate middleware and routes
-  runtime.py           Runtime (DB, SecretStore, KeyService, FakeHeadscale, EventHub, rate limiter)
+  runtime.py           Runtime (DB, SecretStore, KeyService, Headscale adapter, EventHub, rate limiter)
+  adapters/headscale.py  Headscale 0.27 HTTP client, identity checks, timeout and retry handling
   cli.py / __main__.py ownmesh-control operator helper (db/init/key/restore/serve)
   domain/
     canonical.py       RFC 8785-style canonical JSON (integers only, sorted keys, minimal escapes)
@@ -29,7 +30,8 @@ app/
     store.py           settings/revisions, audit hash chain, outbox, egress credential helpers
     secrets.py         immutable roots under secrets.dir + writable auth-secrets state_dir
     keys.py            signing keys (public DB / private 0400 files), document signing, key rotation
-    devices.py         device CRUD, actions, Headscale(fake) address adoption, certificates
+    devices.py         device CRUD, actions, Headscale address adoption, certificates
+    headscale_jobs.py  durable node deletion and preauth cleanup worker
     bundles.py         bundle signing/sealing, G3-01 sealed store, lookup, /sub profiles, master-key rotation
     inventory.py       per-subject signed inventory documents/cache/ETag/304
     hostpolicy.py      host-policy leases, drain/quarantine empty policies, desktop-password tickets
@@ -86,13 +88,72 @@ $env:OWNMESH_ADMIN_PASSWORD = "choose-a-strong-password"
 Operator commands: `db upgrade|current`, `init`, `key list`,
 `key announce-next-authority|promote-authority|transition-authority`,
 `key add-host-key|activate-host-key|retire-host-key`, `restore status|enter-quarantine|clear-quarantine --confirm`,
-`serve --listener uds|egress|ops`.
+`serve --listener uds|egress|ops|all`.
 
-In development there is no Headscale; the control plane uses `FakeHeadscale`
+The Compose migration command runs `db upgrade --bootstrap-keys`. On an empty
+signing table it checks the four active identities in the read-only meshctl manifest
+against the local raw Ed25519 seeds. It uses only the mounted signing directory
+and ignores host paths in the manifest. An existing signing table is left alone.
+See [Linux integration report 3](../../docs/reviews/linux-integration-report-3.md)
+for the isolated two-client, egress and quarantine checks.
+
+The generated development config explicitly enables `FakeHeadscale`
 (`runtime.fake_headscale.register_node(device_id, ipv4, ipv6?)`) and test/seed helpers.
 An active enrolled admin source device is required before `POST /api/v1/session` password
 login (the overlay source IP is resolved from the rightmost `X-Forwarded-For` entry on the
 Unix-socket vhost). Production Caddy/socket directory ownership configuration is not built here.
+
+## Headscale 0.27 integration
+
+The control plane uses the [0.27.0 management API](https://github.com/juanfont/headscale/blob/v0.27.0/proto/headscale/v1/headscale.proto).
+For a co-located Headscale, use these settings in `control.toml`.
+
+```toml
+[headscale]
+base_url = "http://127.0.0.1:8080"
+timeout_s = 2.0
+retries = 1
+circuit_open_s = 15
+
+[development]
+fake_headscale = false
+```
+
+Mount a valid Headscale API key at `<secrets.dir>/headscale.api_key` before starting the
+runtime. On Linux the control-plane UID must own this regular file with mode `0400`.
+Restart the control plane after rotation. A generated placeholder cannot authenticate to
+Headscale. Keep this management endpoint private. Clients connect to the separate public
+`server.headscale_url`. Setting `headscale.base_url=""` disables the integration. The
+in-memory adapter requires both `development.fake_headscale` and `development.insecure_http`.
+
+1. An authenticated admin issues `enroll` for a pending overlay device. A new device
+   `dev_<suffix>` uses a dedicated local Headscale user `om-dev-<suffix>`. Existing
+   `headscale_user` mappings are preserved. Reserve these users for OwnMesh only.
+2. The client consumes its bootstrap bundle and joins with the single-use 15-minute
+   membership key. The control plane stores identifiers and the sealed bootstrap material.
+3. After joining, an admin invokes `recheck`. The first adoption requires exactly one
+   unexpired node for the mapped user, the issued preauth ID, and unique in-prefix
+   addresses. Subsequent checks use the pinned node ID and verify its owner. The next
+   subscription refresh returns the final profile. Client hostnames confer no authority.
+4. Egress registration checks the declared node and addresses against the mapped active
+   infrastructure device. Its join token is consumed only after successful verification.
+
+Headscale I/O runs outside SQLite write transactions. GET connection failures may retry
+within the operation deadline. Key creation has a two-second upper bound and no automatic
+retry. Three consecutive failures open the circuit. Readiness reports the last observed
+dependency state, initially `unknown`, independently of local process readiness.
+
+The UDS app in `serve --listener all` or `uds` dispatches `headscale_delete_node` and
+`headscale_expire` jobs. Enrollment writes a compensation record before requesting a key
+and removes it in the successful local commit. After an ambiguous timeout the worker looks
+up unused keys for the dedicated user with the requested expiration, preserving the
+currently issued key. Jobs retain only metadata and retry with capped backoff. An active
+freeze or restore quarantine pauses cleanup. An in-flight Headscale mutation can return
+`409` with `Retry-After` to a concurrent freeze request.
+
+`tests/test_headscale.py` exercises the HTTP contract with an in-process mock transport,
+including join-to-final profiles, malformed responses, deadlines and cleanup after a lost
+response. A release still requires independent real-client join and revocation evidence.
 
 ## Implemented contracts (with evidence)
 
@@ -211,9 +272,9 @@ Unix-socket vhost). Production Caddy/socket directory ownership configuration is
 
 ## Deliberate M0.5 limitations / not implemented
 
-- **No real Headscale adapter**: tests/dev use `FakeHeadscale`; there is no HTTP client for
-  `headscale.base_url`, no real preauth-key/node registration, no network Headscale calls.
-  Real preauth deletion is only enqueued to `outbox_jobs`; there is no outbox dispatcher.
+- **Headscale scope**: first admin provisioning and automatic node reconciliation remain
+  external or manual. Only Headscale outbox jobs are dispatched. Egress kicks, host and
+  certificate revocation notifications remain queued. Run one control-plane process.
 - **No egress collector or traffic ingestion**: `/usage/{token}` returns `503
   traffic_unavailable` unless a `traffic_latest` row is populated out of band; egress health
   probing and `active ↔ degraded` transitions are not implemented (`degraded` is accepted in
@@ -224,7 +285,7 @@ Unix-socket vhost). Production Caddy/socket directory ownership configuration is
 - **No SSE stream endpoint**: `Runtime.hub` records `invalidate` events in-process and unit
   tests assert publication rules, but `/api/v1/traffic/stream` (SSE, heartbeats, revalidation)
   is not served.
-- **No background tasks/reaper**: expiry erasure (`erase_expired_bundles`), session/challenge
+- **No general reaper**: expiry erasure (`erase_expired_bundles`), session/challenge
   pruning and overdue revocation purges exist as helpers but no scheduler runs them; expiry
   and startup freeze cleanup are triggered on the request path/startup.
 - **Idempotency-Key**: accepted by write endpoints but not persisted/replayed; the
@@ -240,6 +301,6 @@ Unix-socket vhost). Production Caddy/socket directory ownership configuration is
   rotate the admin password, signing keys or delete/re-enroll targets (left to a full
   `meshctl restore --quarantine` host-side flow; there is no `tools/` implementation here).
 - **Not performed**: real Caddy/UDS socket ownership setup, Compose/deployment files, real
-  Headscale/egress/client/host-agent integration, WebVNC/RFB, transfer, traffic history,
+  end-to-end egress/client/host-agent integration, WebVNC/RFB, transfer, traffic history,
   OpenAPI artifact export, fuzzing. POSIX `0400`/`0700` modes are applied best-effort on
   Windows (atomic write handles read-only destinations there).
