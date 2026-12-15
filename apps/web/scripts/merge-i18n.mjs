@@ -24,7 +24,7 @@ const PLURAL_SUFFIX = /_(zero|one|two|few|many|other)$/;
 const PLACEHOLDER = /\{([^{}]*)\}/g;
 const ALLOWED_NAMESPACES = new Set([
   'nav', 'auth', 'devices', 'permissions', 'traffic', 'security', 'errors', 'stepUp', 'quarantine',
-  'bundle', 'onboarding', 'transfer', 'common', 'overview', 'settings', 'audit', 'onboarding', 'errors',
+  'bundle', 'onboarding', 'transfer', 'common', 'overview', 'settings', 'audit', 'remote', 'errors',
 ]);
 
 function readJson(path) {

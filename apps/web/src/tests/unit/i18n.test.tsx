@@ -66,6 +66,25 @@ describe('i18n catalog parity (contracts/i18n, 06 §9, 08 §5)', () => {
     expect(findForbiddenTerms(enCatalog as Catalog, forbidden)).toEqual([]);
     expect(findForbiddenTerms({ 'x.bad': '返回首页' }, ['首页'])).toEqual([{ key: 'x.bad', term: '首页' }]);
   });
+
+  it('retains the desktop remote pacing strings in both generated catalogs', () => {
+    const keys = [
+      'remote.pacingAriaLabel',
+      'remote.pacingBalanced',
+      'remote.pacingHint',
+      'remote.pacingLabel',
+      'remote.pacingLow',
+      'remote.pacingSmooth',
+    ];
+    const en = enCatalog as Catalog;
+    const zh = zhCatalog as Catalog;
+    for (const key of keys) {
+      expect(en[key], key).toBeTruthy();
+      expect(zh[key], key).toBeTruthy();
+      expect(en[key], key).not.toBe(key);
+      expect(zh[key], key).not.toBe(key);
+    }
+  });
 });
 
 describe('translation, plurals and placeholders', () => {
