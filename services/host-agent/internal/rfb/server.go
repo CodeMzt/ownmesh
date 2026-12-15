@@ -66,6 +66,10 @@ func (g *guard) forwardServerBytes(b []byte, where string) *violation {
 }
 
 func (g *guard) handleFramebufferUpdate() *violation {
+	// Snapshot once per frame so a concurrent client SetPixelFormat cannot
+	// change the interpretation of later rectangles in the same update.
+	pf, fbW, fbH := g.snapshotServerState()
+	bpp := pf.bytesPerPixel()
 	hdr, v := g.readServer(3, "framebuffer update header")
 	if v != nil {
 		return v
@@ -96,8 +100,8 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			if w < 1 || h < 1 {
 				return viol("protocol_error", "rectangle with zero dimension")
 			}
-			if x+w > g.fbW || y+h > g.fbH {
-				return viol("protocol_error", "rectangle %dx%d at %d,%d outside framebuffer %dx%d", w, h, x, y, g.fbW, g.fbH)
+			if x+w > fbW || y+h > fbH {
+				return viol("protocol_error", "rectangle %dx%d at %d,%d outside framebuffer %dx%d", w, h, x, y, fbW, fbH)
 			}
 			return nil
 		}
@@ -113,7 +117,6 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			if v := checkRect(); v != nil {
 				return v
 			}
-			bpp := g.srvPF.bytesPerPixel()
 			if bpp == 0 {
 				return viol("unsupported_pixel_format", "unknown server pixel format")
 			}
@@ -137,8 +140,8 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			}
 			sx := int(binary.BigEndian.Uint16(src[0:2]))
 			sy := int(binary.BigEndian.Uint16(src[2:4]))
-			if sx+w > g.fbW || sy+h > g.fbH {
-				return viol("protocol_error", "CopyRect source %dx%d at %d,%d outside framebuffer %dx%d", w, h, sx, sy, g.fbW, g.fbH)
+			if sx+w > fbW || sy+h > fbH {
+				return viol("protocol_error", "CopyRect source %dx%d at %d,%d outside framebuffer %dx%d", w, h, sx, sy, fbW, fbH)
 			}
 			if v := addBytes(4); v != nil {
 				return v
@@ -151,7 +154,6 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			if v := checkRect(); v != nil {
 				return v
 			}
-			bpp := g.srvPF.bytesPerPixel()
 			if bpp == 0 {
 				return viol("unsupported_pixel_format", "unknown server pixel format")
 			}
@@ -171,7 +173,7 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			if v := g.forwardServerBytes(rect, "forward tight rect header"); v != nil {
 				return v
 			}
-			consumed, v := g.parseTight(w, h)
+			consumed, v := g.parseTight(w, h, pf)
 			if v != nil {
 				return v
 			}
@@ -182,10 +184,11 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			if w < 1 || h < 1 || w > MaxFBWidth || h > MaxFBHeight || int64(w)*int64(h) > MaxFBPixels {
 				return viol("protocol_error", "DesktopSize dimensions %dx%d are invalid", w, h)
 			}
+			g.setFramebufferSize(w, h)
+			fbW, fbH = w, h
 			if v := g.forwardServerBytes(rect, "forward desktop size"); v != nil {
 				return v
 			}
-			g.fbW, g.fbH = w, h
 		case EncExtendedDesktop:
 			if w < 1 || h < 1 || w > MaxFBWidth || h > MaxFBHeight || int64(w)*int64(h) > MaxFBPixels {
 				return viol("protocol_error", "ExtendedDesktopSize dimensions %dx%d are invalid", w, h)
@@ -209,10 +212,11 @@ func (g *guard) handleFramebufferUpdate() *violation {
 			buf = append(buf, rect...)
 			buf = append(buf, layout...)
 			buf = append(buf, screenData...)
+			g.setFramebufferSize(w, h)
+			fbW, fbH = w, h
 			if v := g.forwardServerBytes(buf, "forward extended desktop size"); v != nil {
 				return v
 			}
-			g.fbW, g.fbH = w, h
 		case EncFence:
 			body, v := g.readServer(6, "fence pseudo-rect payload")
 			if v != nil {

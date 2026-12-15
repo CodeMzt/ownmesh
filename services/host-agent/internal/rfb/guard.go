@@ -61,10 +61,48 @@ type guard struct {
 	srvPF        pixelFormat
 	maxClipboard int
 
+	// stateMu protects the server pixel format and framebuffer dimensions,
+	// which are updated by one relay direction and read by the other. Hold it
+	// only for short snapshots/updates, never across blocking I/O.
+	stateMu sync.RWMutex
+
 	mu        sync.Mutex
 	closeCode string
 	closeWhy  string
 	done      chan struct{}
+}
+
+func (g *guard) snapshotServerState() (pixelFormat, int, int) {
+	g.stateMu.RLock()
+	defer g.stateMu.RUnlock()
+	return g.srvPF, g.fbW, g.fbH
+}
+
+func (g *guard) setServerState(pf pixelFormat, width, height int) {
+	g.stateMu.Lock()
+	g.srvPF = pf
+	g.fbW = width
+	g.fbH = height
+	g.stateMu.Unlock()
+}
+
+func (g *guard) setServerPixelFormat(pf pixelFormat) {
+	g.stateMu.Lock()
+	g.srvPF = pf
+	g.stateMu.Unlock()
+}
+
+func (g *guard) framebufferSize() (int, int) {
+	g.stateMu.RLock()
+	defer g.stateMu.RUnlock()
+	return g.fbW, g.fbH
+}
+
+func (g *guard) setFramebufferSize(width, height int) {
+	g.stateMu.Lock()
+	g.fbW = width
+	g.fbH = height
+	g.stateMu.Unlock()
 }
 
 // RunGuard relays one ownmesh-rfb subsystem channel to the local VNC backend

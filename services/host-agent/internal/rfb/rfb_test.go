@@ -20,14 +20,15 @@ import (
 // ---- fake VNC backend ----
 
 type vncOpts struct {
-	version        string
-	securityTypes  []byte
-	securityResult uint32
-	failReason     string
-	width, height  uint16
-	pf             [16]byte
-	name           []byte
-	password       string
+	version             string
+	securityTypes       []byte
+	securityResult      uint32
+	failReason          string
+	width, height       uint16
+	pf                  [16]byte
+	name                []byte
+	password            string
+	afterSetPixelFormat []byte
 }
 
 func defaultVNCOpts() vncOpts {
@@ -191,6 +192,11 @@ func (f *fakeVNC) handle(conn net.Conn) {
 		msg, err := readClientMessage(br)
 		if err != nil {
 			return
+		}
+		if msg[0] == MsgSetPixelFormat && len(o.afterSetPixelFormat) > 0 {
+			if _, err := conn.Write(o.afterSetPixelFormat); err != nil {
+				return
+			}
 		}
 		select {
 		case f.rx <- msg:

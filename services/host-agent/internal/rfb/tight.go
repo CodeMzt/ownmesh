@@ -70,8 +70,8 @@ func (g *guard) readTightCompactLength() (int, int64, *violation) {
 // independently and must produce exactly the expected number of bytes; any
 // failure closes the relay (fail closed). It returns the number of wire bytes
 // consumed for update-budget accounting.
-func (g *guard) parseTight(w, h int) (int64, *violation) {
-	bpp := g.srvPF.bytesPerPixel()
+func (g *guard) parseTight(w, h int, pf pixelFormat) (int64, *violation) {
+	bpp := pf.bytesPerPixel()
 	if bpp == 0 {
 		return 0, viol("unsupported_pixel_format", "unknown server pixel format")
 	}

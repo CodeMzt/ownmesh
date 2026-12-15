@@ -228,8 +228,7 @@ func (g *guard) handshake() *violation {
 	if nameLen > MaxTitleWireBytes {
 		return viol("protocol_error", "server desktop name length %d is too large", nameLen)
 	}
-	g.fbW, g.fbH = width, height
-	g.srvPF = pf
+	g.setServerState(pf, width, height)
 	// Clamp the forwarded desktop name to MaxTitleBytes without allocating the
 	// declared length; discard the remainder.
 	forwardLen := nameLen

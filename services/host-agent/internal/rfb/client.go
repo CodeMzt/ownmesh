@@ -40,10 +40,14 @@ func (g *guard) clientLoop() error {
 			if !validateCanonicalSetPixelFormat(full) {
 				return viol("unsupported_pixel_format", "SetPixelFormat must be the exact canonical 20-byte format (32bpp/depth24/LE/true-colour/max255/shifts16,8,0/zero padding)")
 			}
+			// Publish the new format before forwarding: the backend may answer
+			// immediately with a frame in the new format. The frame parser takes
+			// one synchronized snapshot per FramebufferUpdate and never holds
+			// stateMu across blocking I/O.
+			g.setServerPixelFormat(parsePixelFormat(full[4:20]))
 			if v := g.sendBackend(full, "forward set pixel format"); v != nil {
 				return v
 			}
-			g.srvPF = parsePixelFormat(full[4:20])
 
 		case MsgSetColourMapEntries:
 			return viol("unsupported_message", "SetColourMapEntries is not allowed in true-colour mode")
@@ -98,8 +102,9 @@ func (g *guard) clientLoop() error {
 			y := int(binary.BigEndian.Uint16(body[3:5]))
 			w := int(binary.BigEndian.Uint16(body[5:7]))
 			h := int(binary.BigEndian.Uint16(body[7:9]))
-			if w == 0 || h == 0 || x+w > g.fbW || y+h > g.fbH {
-				return viol("protocol_error", "FramebufferUpdateRequest rectangle %dx%d at %d,%d outside framebuffer %dx%d", w, h, x, y, g.fbW, g.fbH)
+			fbW, fbH := g.framebufferSize()
+			if w == 0 || h == 0 || x+w > fbW || y+h > fbH {
+				return viol("protocol_error", "FramebufferUpdateRequest rectangle %dx%d at %d,%d outside framebuffer %dx%d", w, h, x, y, fbW, fbH)
 			}
 			full := append([]byte{typ}, body...)
 			if v := g.sendBackend(full, "forward framebuffer update request"); v != nil {
@@ -140,8 +145,9 @@ func (g *guard) clientLoop() error {
 			}
 			x := int(binary.BigEndian.Uint16(body[1:3]))
 			y := int(binary.BigEndian.Uint16(body[3:5]))
-			if x >= g.fbW || y >= g.fbH {
-				return viol("protocol_error", "PointerEvent at %d,%d outside framebuffer %dx%d", x, y, g.fbW, g.fbH)
+			fbW, fbH := g.framebufferSize()
+			if x >= fbW || y >= fbH {
+				return viol("protocol_error", "PointerEvent at %d,%d outside framebuffer %dx%d", x, y, fbW, fbH)
 			}
 			full := append([]byte{typ}, body...)
 			if v := g.sendBackend(full, "forward pointer event"); v != nil {
