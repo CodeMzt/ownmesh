@@ -30,10 +30,16 @@ func TestDesktopLoopbackPeer(t *testing.T) {
 	opts.width, opts.height = 640, 480
 	opts.name, opts.password = []byte("fake-vnc"), string(init.Credential)
 	var backend string
+	var fixture *tigerVNCFixture
 	if init.TigerVNC {
-		backend = newTigerVNC(t, init.Credential)
+		f := newTigerVNCFixture(t, init.Credential)
+		fixture = &f
+		backend = f.backend
 	}
 	h := newHarnessWithBackend(t, &opts, backend)
+	if fixture != nil && os.Getenv(desktopLoopbackMotionEnv) == "1" {
+		startControlledScreenUpdates(t, h.trace, *fixture)
+	}
 	const source = "dev_home_pc"
 	h.grantsMu.Lock()
 	h.grants = []grant{{ID: source, Name: "home-pc", Pub: init.Public, Remote: "deny", Files: "read"}}

@@ -35,6 +35,19 @@ impl GoPeer {
         tiger: bool,
         timeout_s: u64,
     ) -> (Self, SshClientConfig, Value) {
+        Self::start_with_hello_motion(dir, signer, tiger, timeout_s, false)
+    }
+
+    /// Start the loopback peer with an explicit opt-in controlled screen-update
+    /// fixture. Only the GUI E2E enables motion; every other test keeps the static
+    /// first-frame and existing RFB assertions unchanged.
+    pub fn start_with_hello_motion(
+        dir: &Path,
+        signer: &SoftwareP256Signer,
+        tiger: bool,
+        timeout_s: u64,
+        motion: bool,
+    ) -> (Self, SshClientConfig, Value) {
         let executable = dir.join(format!("host-test{}", std::env::consts::EXE_SUFFIX));
         let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../services/host-agent");
         assert!(Command::new("go")
@@ -47,6 +60,7 @@ impl GoPeer {
             .success());
         let mut child = Command::new(executable)
             .env("OWNMESH_DESKTOP_LOOPBACK", "1")
+            .env("OWNMESH_DESKTOP_LOOPBACK_MOTION", if motion { "1" } else { "0" })
             .arg("-test.run=^TestDesktopLoopbackPeer$")
             .arg(format!("-test.timeout={timeout_s}s"))
             .stdin(Stdio::piped())

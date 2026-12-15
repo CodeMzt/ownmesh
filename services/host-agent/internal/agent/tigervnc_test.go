@@ -17,9 +17,22 @@ import (
 	"time"
 )
 
+type tigerVNCFixture struct {
+	backend  string
+	display  string
+	authPath string
+	dir      string
+	baseEnv  []string
+}
+
 // newTigerVNC only ever starts its own disposable X server. There is no
 // configured display, port, password file or backend URL to inherit or override.
 func newTigerVNC(t *testing.T, credential []byte) string {
+	t.Helper()
+	return newTigerVNCFixture(t, credential).backend
+}
+
+func newTigerVNCFixture(t *testing.T, credential []byte) tigerVNCFixture {
 	t.Helper()
 	if runtime.GOOS != "linux" {
 		t.Fatal("the isolated TigerVNC fixture requires Linux")
@@ -125,13 +138,17 @@ func newTigerVNC(t *testing.T, credential []byte) string {
 	if err != nil || state.Mode()&os.ModeSocket == 0 || state.Mode().Perm() != 0o600 {
 		t.Fatal("Xtigervnc did not create the private RFB socket")
 	}
+	display := ":" + strconv.FormatUint(displayNumber, 10)
 	// Set a deterministic non-grey root on the fixture's own private display.
 	// The environment is explicit so no host/user DISPLAY or XAUTHORITY leaks in.
 	rootEnv := append(append([]string{}, baseEnv...),
-		"DISPLAY=:"+strconv.FormatUint(displayNumber, 10), "XAUTHORITY="+authPath,
+		"DISPLAY="+display, "XAUTHORITY="+authPath,
 	)
 	if _, err := runBounded(rootEnv, nil, "xsetroot", "-solid", "#102030"); err != nil {
 		t.Fatal("cannot set the private X fixture root colour")
 	}
-	return "unix://" + socket
+	return tigerVNCFixture{
+		backend: "unix://" + socket, display: display, authPath: authPath,
+		dir: dir, baseEnv: append([]string{}, baseEnv...),
+	}
 }

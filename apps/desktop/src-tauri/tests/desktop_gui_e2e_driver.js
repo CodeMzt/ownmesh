@@ -11,6 +11,16 @@
   "use strict";
 
   const REPORT_EVENT = "ownmesh-gui-e2e-report";
+  const EXPECTED_CENTER_RGB = [16, 32, 48];
+  const PACING_PRESETS = [
+    { name: "smooth", rate: 60, index: 0 },
+    { name: "balanced", rate: 30, index: 1 },
+    { name: "low", rate: 15, index: 2 },
+  ];
+  const PACING_WARMUP_MS = 800;
+  const PACING_WINDOW_MS = 1500;
+  const PACING_SYNC_TIMEOUT_MS = 10_000;
+  const REVOKE_TIMEOUT_MS = 15_000;
   const emit = (payload) =>
     window.__TAURI_INTERNALS__.invoke("plugin:event|emit", {
       event: REPORT_EVENT,
@@ -26,6 +36,22 @@
       await sleep(intervalMs);
       timeoutMs -= intervalMs;
     }
+  }
+
+  function centerPixel(canvas) {
+    if (!canvas || !canvas.isConnected || canvas.width <= 0 || canvas.height <= 0) return null;
+    const ctx = canvas.getContext("2d");
+    if (!ctx) return null;
+    const d = ctx.getImageData(Math.floor(canvas.width / 2), Math.floor(canvas.height / 2), 1, 1).data;
+    return [d[0], d[1], d[2], d[3]];
+  }
+
+  function expectedCenter(pixel) {
+    return !!pixel
+      && pixel[3] === 255
+      && pixel[0] === EXPECTED_CENTER_RGB[0]
+      && pixel[1] === EXPECTED_CENTER_RGB[1]
+      && pixel[2] === EXPECTED_CENTER_RGB[2];
   }
 
   async function run() {
@@ -131,6 +157,75 @@
       }
 
       await emit({ stage: "first-frame", ok: true, pixel, canvas: size });
+
+      stage = "pacing_controls";
+      window.__ownmeshE2eAck = "";
+      const canvas = document.querySelector(".desk-display canvas");
+      const pacingRoot = document.querySelector('[data-testid="remote-pacing"]');
+      const radios = pacingRoot ? Array.from(pacingRoot.querySelectorAll('[role="radio"]')) : [];
+      if (!canvas || !pacingRoot || radios.length !== PACING_PRESETS.length) {
+        throw new Error("pacing_controls");
+      }
+
+      for (const preset of PACING_PRESETS) {
+        stage = "pacing_apply";
+        const control = document.querySelector('[data-testid="remote-pacing"]');
+        const options = control ? Array.from(control.querySelectorAll('[role="radio"]')) : [];
+        const radio = options[preset.index];
+        if (!radio || radio.disabled) throw new Error("pacing_apply");
+        radio.click();
+        if (!await waitFor(() => {
+          const root = document.querySelector('[data-testid="remote-pacing"]');
+          const buttons = root ? Array.from(root.querySelectorAll('[role="radio"]')) : [];
+          return !!root
+            && root.getAttribute("data-pacing") === preset.name
+            && !!buttons[preset.index]
+            && buttons[preset.index].getAttribute("aria-checked") === "true";
+        }, 5_000)) {
+          throw new Error("pacing_apply");
+        }
+        await sleep(PACING_WARMUP_MS);
+
+        stage = "pacing_window";
+        if (document.querySelector(".desk-display canvas") !== canvas
+            || !expectedCenter(centerPixel(canvas))) {
+          throw new Error("pacing_window");
+        }
+        await emit({
+          stage: "pacing-start",
+          ok: true,
+          preset: preset.name,
+          rate: preset.rate,
+          window_ms: PACING_WINDOW_MS,
+        });
+        await sleep(PACING_WINDOW_MS);
+        if (document.querySelector(".desk-display canvas") !== canvas
+            || !expectedCenter(centerPixel(canvas))) {
+          throw new Error("pacing_window");
+        }
+        await emit({
+          stage: "pacing-done",
+          ok: true,
+          preset: preset.name,
+          rate: preset.rate,
+          window_ms: PACING_WINDOW_MS,
+        });
+        stage = "pacing_sync";
+        if (!await waitFor(() => window.__ownmeshE2eAck === "pacing", PACING_SYNC_TIMEOUT_MS)) {
+          throw new Error("pacing_sync");
+        }
+        window.__ownmeshE2eAck = "";
+      }
+
+      stage = "revoke";
+      await emit({ stage: "revoke-request", ok: true });
+      if (!await waitFor(() => {
+        const canvases = Array.from(document.querySelectorAll(".desk-display canvas"));
+        return canvases.length === 0 || canvases.every((item) => item.width === 0 || item.height === 0);
+      }, REVOKE_TIMEOUT_MS)) {
+        throw new Error("revoke");
+      }
+      await emit({ stage: "revoke-cleared", ok: true });
       await sleep(100);
       await emit({ stage: "done", ok: true });
     } catch (_) {

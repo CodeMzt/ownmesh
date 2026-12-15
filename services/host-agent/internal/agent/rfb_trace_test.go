@@ -3,6 +3,7 @@
 package agent_test
 
 import (
+	"context"
 	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
@@ -35,12 +36,15 @@ type rfbTraceRecorder struct {
 	fburMs           []int64
 	clipboardCounts  map[string]int
 	continuousCounts map[string]int
+	firstFBUROnce    sync.Once
+	firstFBUR        chan struct{}
 }
 
 func newRFBTraceRecorder() *rfbTraceRecorder {
 	return &rfbTraceRecorder{
 		clipboardCounts:  map[string]int{"6": 0},
 		continuousCounts: map[string]int{"150": 0},
+		firstFBUR:        make(chan struct{}),
 	}
 }
 
@@ -60,6 +64,19 @@ func (r *rfbTraceRecorder) recordFBUR(at time.Time) {
 	r.mu.Lock()
 	r.fburMs = append(r.fburMs, at.UnixMilli())
 	r.mu.Unlock()
+	r.firstFBUROnce.Do(func() { close(r.firstFBUR) })
+}
+
+// waitForFirstFBUR lets the opt-in screen update fixture start only after the
+// trace has observed a real client FramebufferUpdateRequest, without adding a
+// field to the wire snapshot schema.
+func (r *rfbTraceRecorder) waitForFirstFBUR(ctx context.Context) error {
+	select {
+	case <-r.firstFBUR:
+		return nil
+	case <-ctx.Done():
+		return ctx.Err()
+	}
 }
 
 func (r *rfbTraceRecorder) recordMessageType(typ byte) {
