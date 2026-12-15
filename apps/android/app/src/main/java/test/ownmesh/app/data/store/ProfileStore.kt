@@ -9,9 +9,12 @@ import test.ownmesh.app.data.secure.StorageUnavailableException
 import test.ownmesh.app.domain.BootstrapBundle
 import test.ownmesh.app.domain.BundlePurpose
 import test.ownmesh.app.domain.DeviceKind
+import test.ownmesh.app.domain.DnsRule
+import test.ownmesh.app.domain.MobileBinding
 import test.ownmesh.app.domain.ProfilePhase
 import test.ownmesh.app.domain.ValidatedProfile
 import java.io.File
+import java.security.SecureRandom
 
 /**
  * Persisted onboarding state and profile slots (docs/design/09 §1.3, §5.5 rule 3).
@@ -67,6 +70,7 @@ data class OnboardingRecord(
     val token: String,
     val bootstrapId: String? = null,
     val membershipKeyPresent: Boolean = false,
+    val membershipDigest: String? = null,
     val controlCa: String? = null,
     val authorityKeys: List<StoredKey>,
     val hostPolicyKeys: List<StoredKey> = emptyList(),
@@ -87,10 +91,22 @@ data class OnboardingRecord(
     val confirmedAtMs: Long? = null,
     val savedAtMs: Long = 0,
     val revokedOrDisabled: Boolean = false,
+    val revision: Long = 0,
 ) {
     val deviceKindEnum: DeviceKind get() = DeviceKind.entries.firstOrNull { it.wire == deviceKind } ?: DeviceKind.CLIENT
     val purposeEnum: BundlePurpose get() = BundlePurpose.entries.firstOrNull { it.wire == purpose } ?: BundlePurpose.ENROLL
     val isOverlay: Boolean get() = deviceKindEnum.isOverlay
+    val mobileBinding: MobileBinding get() = MobileBinding(deviceId, dnsRules.map { DnsRule(it.name, it.address) }, membershipDigest)
+}
+
+private val revisionRandom = SecureRandom()
+
+/** Fresh local identity for every durable replacement, independent of portal ETags. */
+internal fun newRevision(): Long {
+    while (true) {
+        val value = revisionRandom.nextLong() and Long.MAX_VALUE
+        if (value > 0) return value
+    }
 }
 
 object RecordMapper {
@@ -108,6 +124,7 @@ object RecordMapper {
         token = bundle.token,
         bootstrapId = bundle.bootstrapId,
         membershipKeyPresent = bundle.membershipKey != null,
+        membershipDigest = bundle.membershipKey?.let(MobileBinding::digest),
         controlCa = bundle.controlCa,
         authorityKeys = bundle.authorityKeys.map { StoredKey(it.kid, it.purpose, it.publicKey, it.notBefore.toString(), it.notAfter.toString(), it.status.wire) },
         hostPolicyKeys = bundle.hostPolicyKeys.map { StoredKey(it.kid, it.purpose, it.publicKey, it.notBefore.toString(), it.notAfter.toString()) },
@@ -117,6 +134,7 @@ object RecordMapper {
         issuedAt = bundle.issuedAt.toString(),
         expires = bundle.expires.toString(),
         savedAtMs = nowMs,
+        revision = newRevision(),
     )
 
     fun slot(phase: ProfilePhase, validated: ValidatedProfile, rawJson: String, etag: String?, subscriptionRev: Long?, nowMs: Long): StoredProfileSlot =
@@ -143,6 +161,27 @@ interface ProfileRepository {
     fun clear()
 }
 
+/** UI is the only writer of onboarding.enc. Calls from different Activities share this lock. */
+internal fun ProfileRepository.replaceIfCurrent(record: OnboardingRecord): OnboardingRecord? =
+    synchronized(this) {
+        val current = load()
+        if (current == null || current.revision != record.revision ||
+            current.instanceId != record.instanceId || current.deviceId != record.deviceId
+        ) null else record.copy(revision = newRevision()).also(::save)
+    }
+
+internal fun OnboardingRecord.purged() = copy(
+    confirmed = null, candidate = null, previous = null, token = "", subscriptionUrl = "",
+    bootstrapId = null, membershipKeyPresent = false, membershipDigest = null,
+    profilesPurged = true, needsNewBundle = true, revokedOrDisabled = true, adoptedAddresses = emptyList(),
+)
+
+internal fun OnboardingRecord.sameEnrollment(other: OnboardingRecord): Boolean =
+    !other.revokedOrDisabled && !other.profilesPurged && deviceId == other.deviceId &&
+        instanceId == other.instanceId && deviceKind == other.deviceKind && origin == other.origin &&
+        portalOrigin == other.portalOrigin && internalOrigin == other.internalOrigin &&
+        headscaleUrl == other.headscaleUrl
+
 class EncryptedProfileRepository(private val store: EncryptedFileStore) : ProfileRepository {
     private val json = Json { ignoreUnknownKeys = true; encodeDefaults = true; explicitNulls = false }
 
@@ -152,16 +191,25 @@ class EncryptedProfileRepository(private val store: EncryptedFileStore) : Profil
             json.decodeFromString(OnboardingRecord.serializer(), bytes.toString(Charsets.UTF_8))
         } catch (e: Exception) {
             throw StorageUnavailableException("record_corrupt", e)
+        } finally {
+            bytes.fill(0)
         }
         if (record.schemaVersion != SCHEMA_VERSION) throw StorageUnavailableException("record_schema_unsupported")
         return record
     }
 
+    @Synchronized
     override fun save(record: OnboardingRecord) {
         val encoded = json.encodeToString(OnboardingRecord.serializer(), record.copy(schemaVersion = SCHEMA_VERSION))
-        store.write(FILE_NAME, encoded.toByteArray(Charsets.UTF_8))
+        val plaintext = encoded.toByteArray(Charsets.UTF_8)
+        try {
+            store.write(FILE_NAME, plaintext)
+        } finally {
+            plaintext.fill(0)
+        }
     }
 
+    @Synchronized
     override fun clear() {
         store.delete(FILE_NAME)
     }

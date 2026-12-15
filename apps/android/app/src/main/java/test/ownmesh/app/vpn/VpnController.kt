@@ -13,15 +13,21 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.serialization.json.JsonObject
-import test.ownmesh.app.data.api.ApiJson
+import android.os.Binder
+import android.os.Process
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import test.ownmesh.app.data.api.SubscriptionFetchOutcome
-import test.ownmesh.app.data.api.bool
-import test.ownmesh.app.data.api.int
-import test.ownmesh.app.data.api.str
+import test.ownmesh.app.data.store.FetchPurpose
+import test.ownmesh.app.data.store.FetchStatus
+import test.ownmesh.app.data.store.FetchTicket
+import test.ownmesh.app.data.store.OnboardingRecord
+import test.ownmesh.app.data.store.ProfileMailbox
+import test.ownmesh.app.data.store.newRevision
 import test.ownmesh.app.data.store.DirectoryRawFileStore
 import test.ownmesh.app.data.store.RawFileStore
-import test.ownmesh.app.domain.TransportError
 import java.io.File
 import kotlin.coroutines.resume
 
@@ -32,8 +38,7 @@ interface VpnController {
     fun uiState(nowMs: Long = System.currentTimeMillis()): VpnUiState
     suspend fun connect(userInitiated: Boolean = true): Boolean
     suspend fun disconnect()
-    suspend fun refreshProfile()
-    suspend fun fetchSubscriptionProtected(url: String, bootstrapHeader: String?, etag: String?): SubscriptionFetchOutcome
+    suspend fun fetchSubscriptionProtected(record: OnboardingRecord, purpose: FetchPurpose): SubscriptionFetchOutcome
     fun close()
 }
 
@@ -42,11 +47,14 @@ interface VpnController {
  * callbacks and also reads the persisted non-secret snapshot so status survives binding gaps
  * (a stale snapshot or lost binding reports "unknown", never "connected").
  */
-class ServiceVpnController(
+internal class ServiceVpnController(
     context: Context,
-    private val rawStore: RawFileStore = DirectoryRawFileStore(File(context.applicationContext.filesDir, "state")),
+    rawStore: RawFileStore = DirectoryRawFileStore(File(context.applicationContext.filesDir, "state")),
+    private val mailbox: ProfileMailbox,
+    private val currentRevision: () -> Long,
 ) : VpnController {
     private val appContext = context.applicationContext
+    private val bindLock = Mutex()
     private val _snapshot = MutableStateFlow(VpnSnapshot.parse(rawStore.readText(OwnMeshVpnService.SNAPSHOT_FILE)) ?: VpnSnapshot.idle())
     private val _binding = MutableStateFlow(false)
     override val snapshot: StateFlow<VpnSnapshot> = _snapshot.asStateFlow()
@@ -57,42 +65,55 @@ class ServiceVpnController(
     @Volatile
     private var pendingResume: ((Boolean) -> Unit)? = null
 
-    private val listener = object : IVpnStateListener.Stub() {
-        override fun onSnapshot(snapshotJson: String?) {
-            VpnSnapshot.parse(snapshotJson)?.let { _snapshot.value = it }
+    @Volatile
+    private var listener: IVpnStateListener? = null
+
+    private fun newListener() = object : IVpnStateListener.Stub() {
+        override fun onSnapshot(fields: LongArray?) {
+            VpnWire.checkUid(Binder.getCallingUid(), Process.myUid())
+            if (listener === this && _binding.value) VpnWire.decode(fields)?.let { _snapshot.value = it }
         }
+    }
+
+    private fun invalidateBinding() {
+        _binding.value = false
+        listener = null
+        service = null
     }
 
     private val connection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
             val stub = IVpnService.Stub.asInterface(binder)
-            service = stub
-            _binding.value = true
+            invalidateBinding()
             try {
-                stub.registerListener(listener)
-                VpnSnapshot.parse(stub.snapshot)?.let { _snapshot.value = it }
-            } catch (e: RemoteException) {
-                service = null
-                _binding.value = false
+                val callback = newListener()
+                stub.registerListener(callback)
+                val initial = checkNotNull(VpnWire.decode(stub.snapshot))
+                _snapshot.value = initial
+                service = stub
+                listener = callback
+                _binding.value = true
+            } catch (_: Exception) {
+                invalidateBinding()
             }
             pendingResume?.invoke(service != null)
             pendingResume = null
         }
 
         override fun onServiceDisconnected(name: ComponentName?) {
-            service = null
-            _binding.value = false
+            invalidateBinding()
         }
 
         override fun onBindingDied(name: ComponentName?) {
-            service = null
-            _binding.value = false
+            invalidateBinding()
         }
     }
 
     override fun uiState(nowMs: Long): VpnUiState = VpnUiState(_snapshot.value, _binding.value, nowMs)
 
-    private suspend fun ensureBound(): Boolean {
+    private suspend fun ensureBound(): Boolean = bindLock.withLock { bindServiceOnce() }
+
+    private suspend fun bindServiceOnce(): Boolean {
         if (service != null) return true
         val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) {
             suspendCancellableCoroutine { cont ->
@@ -116,6 +137,8 @@ class ServiceVpnController(
     }
 
     override suspend fun connect(userInitiated: Boolean): Boolean {
+        val revision = currentRevision()
+        if (revision <= 0L) return false
         // Start the foreground service first (foreground UI path or system always-on path),
         // then issue the bound connect call. The service never reports connected without the kernel.
         try {
@@ -125,11 +148,10 @@ class ServiceVpnController(
         }
         if (!ensureBound()) return false
         return try {
-            service?.connect(userInitiated)
-            true
-        } catch (e: RemoteException) {
-            _binding.value = false
-            service = null
+            if (revision != currentRevision()) return false
+            service?.connect(userInitiated, revision) == true
+        } catch (_: Exception) {
+            invalidateBinding()
             false
         }
     }
@@ -138,60 +160,46 @@ class ServiceVpnController(
         if (!ensureBound()) return
         try {
             service?.disconnect()
-        } catch (e: RemoteException) {
-            _binding.value = false
-            service = null
+        } catch (_: Exception) {
+            invalidateBinding()
         }
     }
 
-    override suspend fun refreshProfile() {
-        if (!ensureBound()) return
-        try {
-            service?.refreshProfile()
-        } catch (e: RemoteException) {
-            _binding.value = false
-            service = null
+    override suspend fun fetchSubscriptionProtected(
+        record: OnboardingRecord,
+        purpose: FetchPurpose,
+    ): SubscriptionFetchOutcome {
+        if (record.revision != currentRevision() || !purpose.accepts(record)) return FetchStatus.STALE.outcome()
+        if (!ensureBound()) return FetchStatus.PROTECT_FAILED.outcome()
+        val remote = service ?: return FetchStatus.PROTECT_FAILED.outcome()
+        val ticket = FetchTicket(purpose, record.revision, newRevision())
+        // Both the blocking Binder call and decryption stay off the UI thread.
+        return withContext(Dispatchers.IO) {
+            try {
+                val code = remote.requestProfile(purpose.wire, ticket.revision, ticket.requestId)
+                val status = FetchStatus.entries.firstOrNull { it.wire == code } ?: FetchStatus.INVALID
+                if (status != FetchStatus.STAGED) return@withContext status.outcome()
+                val result = runCatching { mailbox.readCandidate(ticket, record) }
+                // Consume even malformed offers. Losing the binding invalidates the result.
+                val accepted = remote.finishProfile(ticket.revision, ticket.requestId)
+                if (!accepted || service !== remote || currentRevision() != ticket.revision) FetchStatus.STALE.outcome()
+                else result.getOrThrow() ?: FetchStatus.INVALID.outcome()
+            } catch (_: RemoteException) {
+                FetchStatus.PROTECT_FAILED.outcome()
+            } catch (_: Exception) {
+                FetchStatus.LOCKED.outcome()
+            }
         }
-    }
-
-    override suspend fun fetchSubscriptionProtected(url: String, bootstrapHeader: String?, etag: String?): SubscriptionFetchOutcome {
-        if (!ensureBound()) return SubscriptionFetchOutcome.Failed("errors.networkUnreachable", TransportError.PROTECT_UNAVAILABLE)
-        val text = try {
-            service?.fetchSubscription(url, bootstrapHeader, etag)
-        } catch (e: RemoteException) {
-            _binding.value = false
-            service = null
-            null
-        } ?: return SubscriptionFetchOutcome.Failed("errors.networkUnreachable", TransportError.PROTECT_UNAVAILABLE)
-        return parseFetchResult(text)
     }
 
     override fun close() {
         pendingResume = null
         val boundService = service
         if (boundService != null) {
-            runCatching { boundService.unregisterListener(listener) }
+            listener?.let { callback -> runCatching { boundService.unregisterListener(callback) } }
             runCatching { appContext.unbindService(connection) }
         }
-        service = null
-        _binding.value = false
-    }
-
-    private fun parseFetchResult(text: String): SubscriptionFetchOutcome {
-        val obj = try {
-            ApiJson.json.parseToJsonElement(text) as? JsonObject
-        } catch (e: Exception) {
-            null
-        } ?: return SubscriptionFetchOutcome.Failed("errors.invalidResponse", TransportError.INVALID_RESPONSE)
-        return when (obj.str("status")) {
-            "ok" -> SubscriptionFetchOutcome.Ok(obj.str("body") ?: "", obj.str("etag"))
-            "not_modified" -> SubscriptionFetchOutcome.NotModified
-            "unavailable" -> SubscriptionFetchOutcome.Unavailable
-            "consumed" -> SubscriptionFetchOutcome.BootstrapConsumed
-            "rejected" -> SubscriptionFetchOutcome.BootstrapRejected(obj.str("code") ?: "bootstrap_invalid")
-            "rate_limited" -> SubscriptionFetchOutcome.RateLimited(obj.int("retry_after"))
-            else -> SubscriptionFetchOutcome.Failed(obj.str("error_key") ?: "errors.networkUnreachable", TransportError.NETWORK)
-        }
+        invalidateBinding()
     }
 
     companion object {

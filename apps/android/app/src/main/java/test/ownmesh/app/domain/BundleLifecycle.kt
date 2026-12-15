@@ -105,7 +105,7 @@ sealed interface OnboardingEvent {
     data class ApplyResult(val ok: Boolean, val egressAvailable: Boolean = false) : OnboardingEvent
 
     /** Explicit profile refresh while RUNNING (egress became active, subscription_rev bumped). */
-    data class RefreshResult(val ok: Boolean, val egressAvailable: Boolean = false, val notModified: Boolean = false) : OnboardingEvent
+    data class RefreshResult(val ok: Boolean, val egressAvailable: Boolean = false, val notModified: Boolean = false, val profileChanged: Boolean = false) : OnboardingEvent
 
     data class Failed(val error: OnboardingError, val retryable: Boolean = error.retryable) : OnboardingEvent
     data object BootstrapConsumed : OnboardingEvent
@@ -296,9 +296,9 @@ object BundleLifecycle {
         is OnboardingEvent.RefreshResult -> when {
             // Network/5xx/304 keep the last confirmed profile untouched.
             !event.ok || event.notModified -> state
-            // egress_available changed: stage the refreshed final profile and reconnect/restart
+            // A credential or pin rotation can keep the same egress flag. Reconnect
             // with the same overlay identity and state directory.
-            event.egressAvailable != state.egressAvailable ->
+            event.profileChanged || event.egressAvailable != state.egressAvailable ->
                 state.copy(stage = OnboardingStage.APPLYING_FINAL, egressAvailable = event.egressAvailable)
             else -> state
         }

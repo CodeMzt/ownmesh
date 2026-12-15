@@ -6,6 +6,7 @@ import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import test.ownmesh.app.data.api.InMemoryCookieJar
 import test.ownmesh.app.data.api.OwnMeshApiClient
 import test.ownmesh.app.data.api.PortalFetcher
+import test.ownmesh.app.data.api.physicalPortalNetwork
 import test.ownmesh.app.data.api.TlsPins
 import test.ownmesh.app.data.secure.AndroidKeystoreFileCipher
 import test.ownmesh.app.data.secure.AndroidKeystoreSigner
@@ -17,6 +18,7 @@ import test.ownmesh.app.data.store.DirectoryRawFileStore
 import test.ownmesh.app.data.store.EncryptedProfileRepository
 import test.ownmesh.app.data.store.OnboardingRecord
 import test.ownmesh.app.data.store.ProfileRepository
+import test.ownmesh.app.data.store.ProfileMailbox
 import test.ownmesh.app.data.store.RawFileStore
 import test.ownmesh.app.nativebridge.JniRemoteEngine
 import test.ownmesh.app.nativebridge.RemoteEngine
@@ -54,9 +56,10 @@ class AppContainer(context: Context) {
     )
 
     /** UI-process portal fetcher (bootstrap lookup and initial join fetch before any tunnel). */
-    val portalFetcher = PortalFetcher()
+    val portalFetcher = PortalFetcher { physicalPortalNetwork(app) }
 
-    val vpnController: VpnController = ServiceVpnController(app, rawStore)
+    internal val mailbox = ProfileMailbox(app.filesDir)
+    val vpnController: VpnController = ServiceVpnController(app, rawStore, mailbox) { record?.revision ?: 0L }
 
     /** Production JNI engine boundary; reports unavailable until libmeshremote.so is packaged. */
     val remoteEngine: RemoteEngine = JniRemoteEngine()

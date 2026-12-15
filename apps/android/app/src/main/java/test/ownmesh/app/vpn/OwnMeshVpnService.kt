@@ -13,22 +13,27 @@ import android.net.VpnService
 import android.os.Build
 import android.os.IBinder
 import android.os.ParcelFileDescriptor
-import android.util.Log
+import android.os.Binder
+import android.os.Process
+import android.os.SystemClock
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
-import kotlinx.serialization.json.buildJsonObject
-import kotlinx.serialization.json.put
 import test.ownmesh.app.MainActivity
 import test.ownmesh.app.R
 import test.ownmesh.app.data.api.PortalFetcher
-import test.ownmesh.app.data.api.ProtectedSocketFactory
-import test.ownmesh.app.data.api.SubscriptionFetchOutcome
+import test.ownmesh.app.data.api.physicalPortalNetwork
+import test.ownmesh.app.data.store.FetchPurpose
+import test.ownmesh.app.data.store.FetchStatus
+import test.ownmesh.app.data.store.FetchTicket
+import test.ownmesh.app.data.store.ProfileMailbox
+import test.ownmesh.app.data.store.ProtectedProfileExchange
 import test.ownmesh.app.data.secure.AndroidKeystoreFileCipher
 import test.ownmesh.app.data.secure.EncryptedFileStore
 import test.ownmesh.app.data.secure.StorageUnavailableException
@@ -46,6 +51,8 @@ import test.ownmesh.app.domain.ProfileValidator
 import test.ownmesh.app.domain.ValidatedProfile
 import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicLong
 
 /**
  * OwnMesh VpnService in its own `:vpn` process (docs/design/09 §4.3, §5.2-§5.3).
@@ -58,11 +65,11 @@ import java.util.concurrent.CopyOnWriteArrayList
  *  - VpnService.Builder populated only from a validated profile (TUN addresses, routes, DNS,
  *    MTU, metered flag, session), `establish()` result checked, `onRevoke` teardown;
  *  - protected physical-network fetch (`VpnService.protect`) for subscription refreshes;
- *  - honest failure when the libbox kernel is unavailable: the TUN is closed and the state
+ *  - honest failure when the libbox kernel is unavailable: no TUN is opened and the state
  *    becomes FAILED(libbox_not_linked) — it NEVER reports CONNECTED without the kernel.
  */
 class OwnMeshVpnService : VpnService() {
-    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val scope = CoroutineScope(SupervisorJob() + engineDispatcher)
     private val listeners = CopyOnWriteArrayList<IVpnStateListener>()
 
     private val profileRepository: ProfileRepository by lazy {
@@ -76,48 +83,87 @@ class OwnMeshVpnService : VpnService() {
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
 
-    @Volatile
-    private var connecting: Boolean = false
+    private val connecting = AtomicBoolean()
+    private val generation = AtomicLong()
+    @Volatile private var destroyed = false
+    private val engine by lazy { createVpnEngine(this) }
+    private val mailbox by lazy { ProfileMailbox(filesDir) }
+    private val exchange by lazy {
+        ProtectedProfileExchange(profileRepository, mailbox, { if (destroyed) -1L else generation.get() }, SystemClock::elapsedRealtime) {
+            disconnectInternal("subscription_revoked", broadcastAlert = false)
+        }
+    }
+    private var activeRevision = 0L
 
-    /** Production always uses LibboxVpnEngine; tests may substitute FakeVpnEngine directly. */
-    internal var engine: VpnEngine = LibboxVpnEngine
+    private fun checkCaller() = VpnWire.checkUid(Binder.getCallingUid(), Process.myUid())
 
     private val binder = object : IVpnService.Stub() {
-        override fun getSnapshot(): String = VpnSnapshot.encode(this@OwnMeshVpnService.snapshot)
+        override fun getSnapshot(): LongArray {
+            checkCaller()
+            return VpnWire.encode(this@OwnMeshVpnService.snapshot)
+        }
 
-        override fun connect(userInitiated: Boolean) {
+        override fun connect(userInitiated: Boolean, revision: Long): Boolean {
+            checkCaller()
+            if (revision <= 0 || destroyed) return false
             ensureForeground(getString(R.string.vpn_notification_preparing))
-            startConnect(userInitiated)
+            return startConnect(userInitiated, expected = revision)
         }
 
         override fun disconnect() {
+            checkCaller()
             disconnectInternal(VpnSnapshot.REASON_USER_DISCONNECT, broadcastAlert = false)
         }
 
-        override fun refreshProfile() {
-            ensureForeground(getString(R.string.vpn_notification_preparing))
-            startConnect(userInitiated = false)
-        }
-
         override fun registerListener(listener: IVpnStateListener?) {
+            checkCaller()
             if (listener == null) return
             listeners.addIfAbsent(listener)
-            runCatching { listener.onSnapshot(VpnSnapshot.encode(this@OwnMeshVpnService.snapshot)) }
+            runCatching { listener.onSnapshot(VpnWire.encode(this@OwnMeshVpnService.snapshot)) }
         }
 
         override fun unregisterListener(listener: IVpnStateListener?) {
+            checkCaller()
             if (listener != null) listeners.remove(listener)
         }
 
-        override fun fetchSubscription(url: String?, bootstrapHeader: String?, etag: String?): String {
-            if (url == null) {
-                return buildJsonObject { put("status", "failed"); put("error_key", "errors.invalidResponse") }.toString()
+        override fun requestProfile(purpose: Int, revision: Long, requestId: Long): Int {
+            checkCaller()
+            val kind = FetchPurpose.entries.firstOrNull { it.wire == purpose } ?: return FetchStatus.INVALID.wire
+            synchronized(writer) {
+                if (destroyed || fetchBusy) return FetchStatus.BUSY.wire
+                fetchBusy = true
             }
-            // Protected physical-network fetch: every socket is protected before connecting, so
-            // subscription polling never traverses the candidate/current tunnel (09 §5.2).
-            val fetcher = PortalFetcher(ProtectedSocketFactory { socket -> protectSocket(socket) })
-            val outcome = runBlocking(Dispatchers.IO) { fetcher.fetchSubscription(url, bootstrapHeader, etag) }
-            return encodeFetchOutcome(outcome)
+            return try {
+                val fetcher = PortalFetcher { physicalPortalNetwork(this@OwnMeshVpnService, ::protectSocket) }
+                exchange.request(FetchTicket(kind, revision, requestId)) { url, bootstrap, etag ->
+                    runBlocking(Dispatchers.IO) { fetcher.fetchSubscription(url, bootstrap, etag) }
+                }.also { status ->
+                    if (status == FetchStatus.STAGED) scope.launch {
+                        delay(ProtectedProfileExchange.LEASE_MS)
+                        clearExpired()
+                    }
+                }.wire
+            } catch (_: Exception) {
+                FetchStatus.LOCKED.wire
+            } finally {
+                synchronized(writer) { fetchBusy = false }
+            }
+        }
+
+        override fun finishProfile(revision: Long, requestId: Long): Boolean {
+            checkCaller()
+            return synchronized(writer) {
+                !destroyed && !fetchBusy && exchange.finish(revision, requestId)
+            }
+        }
+    }
+
+    private fun clearExpired() = synchronized(writer) {
+        try {
+            if (!destroyed && !fetchBusy) exchange.clearExpired()
+        } catch (_: StorageUnavailableException) {
+            // A leftover offer has no live lease and the next request retries cleanup.
         }
     }
 
@@ -127,34 +173,18 @@ class OwnMeshVpnService : VpnService() {
         false
     }
 
-    private fun encodeFetchOutcome(outcome: SubscriptionFetchOutcome): String = buildJsonObject {
-        when (outcome) {
-            is SubscriptionFetchOutcome.Ok -> {
-                put("status", "ok"); put("body", outcome.profileJson); outcome.etag?.let { put("etag", it) }
-            }
-            SubscriptionFetchOutcome.NotModified -> put("status", "not_modified")
-            SubscriptionFetchOutcome.Unavailable -> put("status", "unavailable")
-            SubscriptionFetchOutcome.BootstrapConsumed -> put("status", "consumed")
-            is SubscriptionFetchOutcome.BootstrapRejected -> {
-                put("status", "rejected"); put("code", outcome.code)
-            }
-            is SubscriptionFetchOutcome.RateLimited -> {
-                put("status", "rate_limited"); outcome.retryAfterSeconds?.let { put("retry_after", it) }
-            }
-            is SubscriptionFetchOutcome.Failed -> {
-                put("status", "failed"); put("error_key", outcome.errorKey)
-                outcome.transport?.let { put("transport", it.code) }
-            }
-        }
-    }.toString()
-
     override fun onCreate() {
         super.onCreate()
         createChannels()
-        snapshot = VpnSnapshot.parse(snapshotStore.readText(SNAPSHOT_FILE)) ?: VpnSnapshot.idle()
+        // No active native instance can survive death of the :vpn process.
+        snapshot = VpnSnapshot.idle()
+        scope.launch { clearExpired() }
     }
 
-    override fun onBind(intent: Intent?): IBinder = binder
+    // Android uses its own binder to deliver revocation. The app binds with
+    // an explicit class intent without the platform service action.
+    override fun onBind(intent: Intent?): IBinder? =
+        if (intent?.action == SERVICE_INTERFACE) super.onBind(intent) else binder
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         when (intent?.action) {
@@ -162,9 +192,9 @@ class OwnMeshVpnService : VpnService() {
                 disconnectInternal(VpnSnapshot.REASON_USER_DISCONNECT, broadcastAlert = false)
                 return START_NOT_STICKY
             }
-            ACTION_CONNECT -> {
+            SERVICE_INTERFACE -> {
                 ensureForeground(getString(R.string.vpn_notification_preparing))
-                startConnect(userInitiated = true)
+                if (!snapshot.isRunning) startConnect(userInitiated = false, alwaysOn = true)
             }
             else -> ensureForeground(getString(R.string.vpn_notification_preparing))
         }
@@ -178,60 +208,90 @@ class OwnMeshVpnService : VpnService() {
     }
 
     override fun onTaskRemoved(rootIntent: Intent?) {
-        // Keep an active VPN running; in this build nothing is ever active, so stop cleanly.
-        if (!snapshot.isRunning) stopSelf()
+        if (!snapshot.isRunning && !connecting.get()) stopSelf()
         super.onTaskRemoved(rootIntent)
     }
 
     override fun onDestroy() {
-        closeTun()
-        runCatching { engine.stop() }
-        scope.cancel()
+        destroyed = true
+        generation.incrementAndGet()
         listeners.clear()
+        // Never block the main or Binder thread waiting for native network teardown.
+        scope.launch {
+            releaseEngine()
+            scope.cancel()
+        }
         super.onDestroy()
     }
 
-    // ------------------------------------------------------------------ connect flow
-
-    private fun startConnect(userInitiated: Boolean) {
-        if (connecting) return
-        connecting = true
-        scope.launch {
-            try {
-                connectInternal(userInitiated)
-            } finally {
-                connecting = false
-            }
-        }
+    private fun releaseEngine() {
+        runCatching { engine.stop() }
+        closeTun()
     }
 
-    private fun connectInternal(userInitiated: Boolean) {
-        closeTun()
-        publish(
-            VpnSnapshot(
-                state = VpnSnapshot.PREPARING,
-                reason = "preparing_profile",
-                updatedAtMs = System.currentTimeMillis(),
-                userInitiated = userInitiated,
-                engineVersion = engine.version(),
-            ),
-        )
-        val record = try {
-            profileRepository.load()
-        } catch (e: StorageUnavailableException) {
-            fail(VpnSnapshot.REASON_STORAGE_LOCKED, "errors.storageUnavailable", userInitiated)
+    private fun startConnect(userInitiated: Boolean, expected: Long = 0, alwaysOn: Boolean = false): Boolean {
+        if (destroyed || !connecting.compareAndSet(false, true)) return false
+        val ticket = generation.incrementAndGet()
+        scope.launch {
+            try {
+                if (ticket == generation.get()) connectInternal(userInitiated, ticket, expected, alwaysOn)
+            } catch (_: StorageUnavailableException) {
+                if (ticket == generation.get()) fail(VpnSnapshot.REASON_STORAGE_LOCKED, "errors.storageUnavailable", userInitiated)
+            } catch (_: Exception) {
+                if (ticket == generation.get()) fail("libbox_start_failed", "errors.vpnEngineUnavailable", userInitiated)
+            } finally {
+                connecting.set(false)
+            }
+        }
+        return true
+    }
+
+    private fun connectInternal(userInitiated: Boolean, ticket: Long, expected: Long, alwaysOn: Boolean) {
+        activeRevision = expected
+        val record = profileRepository.load()
+        if (record != null && !alwaysOn && record.revision != expected) {
+            // A delayed start for an old record cannot tear down a newer working tunnel.
+            if (!snapshot.isRunning) fail("profile_changed", "errors.profileInvalid", userInitiated)
             return
         }
-        val slot = selectRunnableSlot(record)
-        if (record == null || slot == null || record.profilesPurged) {
+        activeRevision = record?.revision ?: expected
+        publish(VpnSnapshot(
+            state = VpnSnapshot.PREPARING,
+            reason = "preparing_profile",
+            profileRevision = activeRevision,
+            updatedAtMs = System.currentTimeMillis(),
+            userInitiated = userInitiated,
+            engineVersion = engine.version(),
+        ))
+        if (record == null || record.revokedOrDisabled || record.profilesPurged || mailbox.revoked(record)) {
             fail(VpnSnapshot.REASON_NO_CONFIRMED_PROFILE, "errors.noProfile", userInitiated)
             return
         }
-        val phase = ProfilePhase.fromWire(slot.phase) ?: run {
-            fail(VpnSnapshot.REASON_PROFILE_INVALID, "errors.profileInvalid", userInitiated)
-            return
+        val problem = activateProfile(record, alwaysOn) { slot, rollback ->
+            if (ticket != generation.get() || !current(record)) return@activateProfile changed()
+            releaseEngine()
+            activateSlot(record, slot, rollback, ticket, userInitiated)
         }
+        if (problem != null && ticket == generation.get()) fail(problem.reason, problem.key, userInitiated)
+    }
+
+    private fun current(record: OnboardingRecord) =
+        !destroyed && profileRepository.load()?.revision == record.revision && !mailbox.revoked(record)
+
+    private fun changed() = ActivationFailure("profile_changed", "errors.profileInvalid")
+
+    private fun activateSlot(
+        record: OnboardingRecord,
+        slot: StoredProfileSlot,
+        rollback: Boolean,
+        ticket: Long,
+        userInitiated: Boolean,
+    ): ActivationFailure? {
+        val invalid = ActivationFailure(VpnSnapshot.REASON_PROFILE_INVALID, "errors.profileInvalid", allowRollback = true)
+        val consent = ActivationFailure(VpnSnapshot.REASON_CONSENT_REQUIRED, "errors.vpnConsentRequired")
+        val phase = ProfilePhase.fromWire(slot.phase) ?: return invalid
         val ctx = ProfileContext(
+            binding = record.mobileBinding,
             deviceKind = record.deviceKindEnum,
             expectedPhase = phase,
             headscaleUrl = record.headscaleUrl,
@@ -245,33 +305,26 @@ class OwnMeshVpnService : VpnService() {
         )
         val validated = when (val result = ProfileValidator.validate(slot.rawJson, ctx)) {
             is ProfileValidation.Valid -> result.profile
-            is ProfileValidation.Invalid -> {
-                Log.w(TAG, "profile rejected in :vpn: ${result.code}")
-                fail(VpnSnapshot.REASON_PROFILE_INVALID, "errors.profileInvalid", userInitiated, extraReason = result.code)
-                return
-            }
+            is ProfileValidation.Invalid -> return invalid
         }
 
-        // Only a validated overlay profile with a TUN inbound creates a TUN. proxy_only has none.
-        val isOverlay = record.isOverlay
-        var tun: ParcelFileDescriptor? = null
-        if (isOverlay) {
-            tun = try {
-                establishTun(validated, phase, userInitiated)
-            } catch (e: SecurityException) {
-                fail(VpnSnapshot.REASON_CONSENT_REQUIRED, "errors.vpnConsentRequired", userInitiated)
-                return
-            } catch (e: Exception) {
-                Log.w(TAG, "establish failed: ${e.javaClass.simpleName}")
-                fail(VpnSnapshot.REASON_ESTABLISH_FAILED, "errors.vpnConflict", userInitiated)
-                return
-            }
-            if (tun == null) {
-                fail(VpnSnapshot.REASON_ESTABLISH_FAILED, "errors.vpnConflict", userInitiated)
-                return
-            }
-            tunInterface = tun
+        if (!engine.isAvailable()) {
+            return ActivationFailure(VpnSnapshot.REASON_LIBBOX_NOT_LINKED, "errors.vpnEngineUnavailable")
         }
+        if (!record.isOverlay || record.instanceId.isBlank()) return invalid
+        val config = kernelProfile(slot.rawJson, record.instanceId, record.deviceId, noBackupFilesDir)
+        if (!engine.accepts(config)) return invalid
+        if (ticket != generation.get() || !current(record)) return changed()
+        val tun = try {
+            if (prepare(this) != null) return consent
+            establishTun(validated, phase)
+        } catch (_: SecurityException) {
+            return consent
+        } catch (_: Exception) {
+            null
+        } ?: return ActivationFailure(VpnSnapshot.REASON_ESTABLISH_FAILED, "errors.vpnConflict")
+        tunInterface = tun
+        if (ticket != generation.get()) return changed()
 
         publish(
             VpnSnapshot(
@@ -280,7 +333,7 @@ class OwnMeshVpnService : VpnService() {
                 phase = phase.wire,
                 egressAvailable = validated.egressAvailable,
                 overlayOnly = validated.overlayOnly,
-                profileRevision = slot.subscriptionRev?.toString() ?: slot.etag,
+                profileRevision = record.revision,
                 updatedAtMs = System.currentTimeMillis(),
                 userInitiated = userInitiated,
                 engineVersion = engine.version(),
@@ -289,67 +342,58 @@ class OwnMeshVpnService : VpnService() {
 
         // Hand the TUN fd and validated profile to the kernel boundary. The engine borrows the
         // fd only for the start call; VpnService owns and closes the ParcelFileDescriptor.
-        val tunFd = tun?.fd ?: -1
-        when (val start = engine.start(slot.rawJson, tunFd) { fd -> protect(fd) }) {
+        when (val start = engine.start(config, tun.fd) { fd -> protect(fd) }) {
             VpnEngineStart.Started -> {
+                if (ticket != generation.get() || !current(record)) {
+                    releaseEngine()
+                    return changed()
+                }
                 publish(
                     VpnSnapshot(
                         state = VpnSnapshot.CONNECTED,
+                        reason = when {
+                            rollback -> "restored_previous"
+                            slot === record.candidate -> "candidate_active"
+                            else -> null
+                        },
                         phase = phase.wire,
                         egressAvailable = validated.egressAvailable,
                         overlayOnly = validated.overlayOnly,
-                        profileRevision = slot.subscriptionRev?.toString() ?: slot.etag,
+                        profileRevision = record.revision,
                         engineVersion = engine.version(),
                         updatedAtMs = System.currentTimeMillis(),
                         connectedSinceMs = System.currentTimeMillis(),
-                        overlayAddresses = if (phase == ProfilePhase.FINAL) validated.tunAddresses.map { it.substringBefore('/') } else emptyList(),
                         userInitiated = userInitiated,
                     ),
                 )
             }
-            is VpnEngineStart.Failed -> {
-                closeTun()
-                fail(start.code, start.errorKey, userInitiated)
-            }
+            is VpnEngineStart.Failed -> return ActivationFailure(
+                start.code, start.errorKey, allowRollback = start.code != "libbox_permission_denied",
+            )
         }
-    }
-
-    private fun selectRunnableSlot(record: OnboardingRecord?): StoredProfileSlot? {
-        if (record == null || record.revokedOrDisabled) return null
-        // Candidate first (join or refreshed final), then the confirmed profile.
-        return record.candidate ?: record.confirmed ?: record.previous
+        return null
     }
 
     @Throws(Exception::class)
-    private fun establishTun(validated: ValidatedProfile, phase: ProfilePhase, userInitiated: Boolean): ParcelFileDescriptor? {
+    private fun establishTun(validated: ValidatedProfile, phase: ProfilePhase): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession(getString(R.string.app_name))
             .setMtu(validated.mtu)
             .setBlocking(false)
             .setConfigureIntent(openAppIntent())
-        if (!userInitiated) {
-            // Always-on starts are system-initiated; consent is already granted by the system.
-        }
-        builder.setMetered(isActiveNetworkMetered())
-        var hasIpv4 = false
-        var hasIpv6 = false
+        if (Build.VERSION.SDK_INT >= 29) builder.setMetered(isActiveNetworkMetered())
         for (cidr in validated.tunAddresses) {
             val prefix = Ip.parseCidr(cidr) ?: throw IllegalArgumentException("bad_address")
             val addr = Ip.format(prefix.bytes)
             builder.addAddress(addr, prefix.prefix)
-            if (prefix.family == Ip.FAMILY_V4) hasIpv4 = true else hasIpv6 = true
         }
         if (phase == ProfilePhase.FINAL) {
-            val routes = validated.routes.mapNotNull { Ip.parseCidr(it) }
-            val hasV4Default = routes.any { it.family == Ip.FAMILY_V4 && it.isDefaultRoute }
-            val hasV6Default = routes.any { it.family == Ip.FAMILY_V6 && it.isDefaultRoute }
-            for (route in routes) builder.addRoute(Ip.format(route.bytes), route.prefix)
-            // Auto-route full-tunnel profiles declare default routes implicitly via the kernel
-            // route.final; the Builder still needs the full-tunnel routes (09 §5.2).
-            if (!hasV4Default) builder.addRoute("0.0.0.0", 0)
-            if (!hasV6Default && hasIpv6) builder.addRoute("::", 0)
+            for (cidr in validated.routes) {
+                val route = requireNotNull(Ip.parseCidr(cidr))
+                builder.addRoute(Ip.format(route.bytes), route.prefix)
+            }
             for (dns in validated.dnsServers) {
-                val address = Ip.parseAddress(dns) ?: continue
+                val address = requireNotNull(Ip.parseAddress(dns))
                 builder.addDnsServer(Ip.format(address))
             }
         }
@@ -369,8 +413,13 @@ class OwnMeshVpnService : VpnService() {
     }
 
     private fun disconnectInternal(reason: String, broadcastAlert: Boolean) {
-        runCatching { engine.stop() }
-        closeTun()
+        generation.incrementAndGet()
+        scope.launch { stopAndPublish(reason, broadcastAlert) }
+    }
+
+    private fun stopAndPublish(reason: String, broadcastAlert: Boolean) {
+        releaseEngine()
+        clearExpired()
         publish(
             VpnSnapshot(
                 state = VpnSnapshot.STOPPED,
@@ -383,10 +432,13 @@ class OwnMeshVpnService : VpnService() {
         stopSelf()
     }
 
-    private fun fail(reason: String, errorKey: String, userInitiated: Boolean, extraReason: String? = null, alert: Boolean = false) {
+    private fun fail(reason: String, errorKey: String, userInitiated: Boolean) {
+        releaseEngine()
+        if (destroyed) return
         publish(
             VpnSnapshot(
                 state = VpnSnapshot.FAILED,
+                profileRevision = activeRevision,
                 reason = reason,
                 errorKey = errorKey,
                 phase = snapshot.phase,
@@ -395,8 +447,6 @@ class OwnMeshVpnService : VpnService() {
                 engineVersion = engine.version(),
             ),
         )
-        if (extraReason != null) Log.w(TAG, "vpn failed: $reason ($extraReason)")
-        if (alert) notifyAlert(getString(R.string.vpn_notification_failed))
         ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
         stopSelf()
     }
@@ -410,10 +460,10 @@ class OwnMeshVpnService : VpnService() {
     private fun publish(next: VpnSnapshot) {
         snapshot = next
         runCatching { snapshotStore.writeTextAtomic(SNAPSHOT_FILE, VpnSnapshot.encode(next)) }
-        val json = VpnSnapshot.encode(next)
+        val wire = VpnWire.encode(next)
         for (listener in listeners) {
             try {
-                listener.onSnapshot(json)
+                listener.onSnapshot(wire)
             } catch (e: Exception) {
                 listeners.remove(listener)
             }
@@ -498,8 +548,10 @@ class OwnMeshVpnService : VpnService() {
     }
 
     companion object {
-        private const val TAG = "OwnMeshVpn"
-        const val ACTION_CONNECT = "test.ownmesh.app.action.VPN_CONNECT"
+        // Includes asynchronous cleanup from a previous service in the same process.
+        private val engineDispatcher = Dispatchers.IO.limitedParallelism(1)
+        private val writer = Any()
+        private var fetchBusy = false
         const val ACTION_DISCONNECT = "test.ownmesh.app.action.VPN_DISCONNECT"
         const val NOTIFICATION_ID = 4021
         const val ALERT_NOTIFICATION_ID = 4022

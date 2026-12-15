@@ -113,6 +113,8 @@ enum class TransportError(val code: String) {
     CONSENT_REQUIRED("vpn_consent_required"),
     VPN_CONFLICT("vpn_conflict"),
     PROTECT_UNAVAILABLE("protect_unavailable"),
+    PHYSICAL_UNAVAILABLE("physical_network_unavailable"),
+    PHYSICAL_CHANGED("physical_network_changed"),
 }
 
 class ApiException(
@@ -153,7 +155,7 @@ object ErrorCatalog {
         "headscale_timeout", "egress_timeout" -> "errors.timeout"
         "bootstrap_fetch_failed" -> "errors.bundleFetchFailed"
         "trust_anchor_mismatch", "bundle_fingerprint_mismatch", "bundle_binding_mismatch" -> "errors.trustAnchorMismatch"
-        "network_unreachable" -> "errors.networkUnreachable"
+        "network_unreachable", "physical_network_unavailable", "physical_network_changed" -> "errors.networkUnreachable"
         "timeout" -> "errors.timeout"
         "tls_failed" -> "errors.tlsFailed"
         "redirect_blocked" -> "errors.redirectBlocked"

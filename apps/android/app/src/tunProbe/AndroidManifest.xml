@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android"
+    xmlns:tools="http://schemas.android.com/tools">
+    <!-- Isolated debug APK. Normal application entry points and IP sockets are absent. -->
+    <uses-permission android:name="android.permission.INTERNET" tools:node="remove" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" tools:node="remove" />
+    <application android:label="OwnMesh Offline Probe" tools:replace="android:label">
+        <activity android:name=".MainActivity" tools:node="remove" />
+        <service android:name=".vpn.OwnMeshVpnService" tools:node="remove" />
+        <activity android:name=".vpn.OfflineTunActivity" android:exported="false" />
+        <service
+            android:name=".vpn.OfflineTunService"
+            android:exported="false"
+            android:permission="android.permission.BIND_VPN_SERVICE"
+            android:process=":vpn"
+            android:foregroundServiceType="specialUse">
+            <intent-filter>
+                <action android:name="android.net.VpnService" />
+            </intent-filter>
+            <meta-data android:name="android.net.VpnService.SUPPORTS_ALWAYS_ON" android:value="false" />
+            <property android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="user-confirmed offline VPN descriptor test"/>
+        </service>
+    </application>
+</manifest>

@@ -6,7 +6,6 @@ import kotlinx.coroutines.withContext
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
-import test.ownmesh.app.domain.ApiException
 import test.ownmesh.app.domain.Base64Url
 import test.ownmesh.app.domain.Hex
 import test.ownmesh.app.domain.Locator
@@ -14,13 +13,10 @@ import test.ownmesh.app.domain.Problem
 import test.ownmesh.app.domain.TransportError
 import java.io.ByteArrayOutputStream
 import java.io.IOException
-import java.net.InetSocketAddress
-import java.net.Socket
 import java.net.SocketTimeoutException
 import java.security.KeyStore
 import java.security.cert.CertificateFactory
 import java.util.concurrent.TimeUnit
-import javax.net.SocketFactory
 import javax.net.ssl.SSLContext
 import javax.net.ssl.SSLException
 import javax.net.ssl.SSLSocketFactory
@@ -82,57 +78,12 @@ class TlsPins {
     }
 }
 
-/**
- * Physical-network socket factory: every socket is handed to [protect] (VpnService.protect
- * in the :vpn process) before it connects, so portal/profile requests never traverse the
- * candidate/current tunnel. If protection fails the socket is closed and the fetch fails closed.
- */
-class ProtectedSocketFactory(private val protect: (Socket) -> Boolean) : SocketFactory() {
-    private val delegate: SocketFactory = getDefault()
-
-    private fun guarded(socket: Socket): Socket {
-        if (!protect(socket)) {
-            runCatching { socket.close() }
-            throw IOException("protect_failed")
-        }
-        return socket
-    }
-
-    override fun createSocket(): Socket = guarded(delegate.createSocket())
-
-    override fun createSocket(host: String?, port: Int): Socket {
-        val socket = guarded(delegate.createSocket())
-        socket.connect(InetSocketAddress(host, port))
-        return socket
-    }
-
-    override fun createSocket(host: String?, port: Int, localHost: java.net.InetAddress?, localPort: Int): Socket {
-        val socket = guarded(delegate.createSocket())
-        socket.bind(InetSocketAddress(localHost, localPort))
-        socket.connect(InetSocketAddress(host, port))
-        return socket
-    }
-
-    override fun createSocket(host: java.net.InetAddress?, port: Int): Socket {
-        val socket = guarded(delegate.createSocket())
-        socket.connect(InetSocketAddress(host, port))
-        return socket
-    }
-
-    override fun createSocket(address: java.net.InetAddress?, port: Int, localAddress: java.net.InetAddress?, localPort: Int): Socket {
-        val socket = guarded(delegate.createSocket())
-        socket.bind(InetSocketAddress(localAddress, localPort))
-        socket.connect(InetSocketAddress(address, port))
-        return socket
-    }
-}
-
 sealed interface BootstrapFetchOutcome {
     data class Ok(val bundleJson: String) : BootstrapFetchOutcome
     /** Uniform 404 (unknown/expired/consumed/superseded/revoked/disabled/erased) — never state-specific. */
     data object Unavailable : BootstrapFetchOutcome
     /** Network, TLS, redirect, non-200, 429, invalid content type, or oversized response. */
-    data class Failed(val errorKey: String) : BootstrapFetchOutcome
+    data class Failed(val errorKey: String, val transport: TransportError? = null) : BootstrapFetchOutcome
 }
 
 sealed interface SubscriptionFetchOutcome {
@@ -155,9 +106,12 @@ sealed interface SubscriptionFetchOutcome {
  * (docs/design/09 §2.3, §5.2; 02 §4.3). No cookies, no credentials, no proxy, redirects
  * refused, strict body caps (8 KiB lookup, 8 MiB profile), GET only.
  */
-class PortalFetcher(private val socketFactory: SocketFactory? = null) {
-    private fun newClient(): OkHttpClient {
-        val builder = OkHttpClient.Builder()
+class PortalFetcher internal constructor(private val capture: () -> PortalNetwork) {
+    private inline fun <T> requestOnPhysicalNetwork(request: Request, consume: (Response) -> T): T {
+        val network = capture()
+        val client = OkHttpClient.Builder()
+            .dns(network)
+            .socketFactory(network.sockets)
             .followRedirects(false)
             .followSslRedirects(false)
             .retryOnConnectionFailure(false)
@@ -165,8 +119,17 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
             .connectTimeout(7, TimeUnit.SECONDS)
             .readTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
-        socketFactory?.let { builder.socketFactory(it) }
-        return builder.build()
+            .build()
+        try {
+            val result = client.newCall(request).execute().use(consume)
+            network.checkRoute()
+            return result
+        } catch (e: IOException) {
+            if (e !is PortalNetworkException) network.checkRoute()
+            throw e
+        } finally {
+            client.connectionPool.evictAll()
+        }
     }
 
     suspend fun fetchBootstrap(portalOrigin: String, bootstrapId: String): BootstrapFetchOutcome = withContext(Dispatchers.IO) {
@@ -180,10 +143,10 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
             .get()
             .build()
         try {
-            newClient().newCall(request).execute().use { res ->
+            requestOnPhysicalNetwork(request) { res ->
                 val status = res.code
-                if (status in 300..399) return@use BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
-                val text = readCapped(res, MAX_BOOTSTRAP_BYTES) ?: return@use BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
+                if (status in 300..399) return@requestOnPhysicalNetwork BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
+                val text = readCapped(res, MAX_BOOTSTRAP_BYTES) ?: return@requestOnPhysicalNetwork BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
                 when {
                     status == 404 -> BootstrapFetchOutcome.Unavailable
                     status != 200 -> BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
@@ -192,6 +155,8 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
                     else -> BootstrapFetchOutcome.Ok(text)
                 }
             }
+        } catch (e: PortalNetworkException) {
+            BootstrapFetchOutcome.Failed("errors.networkUnreachable", e.code)
         } catch (e: Exception) {
             BootstrapFetchOutcome.Failed("errors.bundleFetchFailed")
         }
@@ -213,16 +178,16 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
         if (bootstrapHeader != null) builder.header("X-OwnMesh-Bootstrap", bootstrapHeader)
         if (etag != null) builder.header("If-None-Match", etag)
         try {
-            newClient().newCall(builder.build()).execute().use { res ->
+            requestOnPhysicalNetwork(builder.build()) { res ->
                 val status = res.code
-                if (status in 300..399) return@use SubscriptionFetchOutcome.Failed("errors.redirectBlocked", TransportError.REDIRECT_BLOCKED)
+                if (status in 300..399 && status != 304) return@requestOnPhysicalNetwork SubscriptionFetchOutcome.Failed("errors.redirectBlocked", TransportError.REDIRECT_BLOCKED)
                 when (status) {
                     304 -> SubscriptionFetchOutcome.NotModified
                     404 -> SubscriptionFetchOutcome.Unavailable
                     200 -> {
                         val text = readCapped(res, MAX_PROFILE_BYTES)
-                        if (text == null) return@use SubscriptionFetchOutcome.Failed("errors.responseTooLarge", TransportError.OVERSIZE)
-                        if (text.isBlank()) return@use SubscriptionFetchOutcome.Failed("errors.invalidResponse", TransportError.INVALID_RESPONSE)
+                        if (text == null) return@requestOnPhysicalNetwork SubscriptionFetchOutcome.Failed("errors.responseTooLarge", TransportError.OVERSIZE)
+                        if (text.isBlank()) return@requestOnPhysicalNetwork SubscriptionFetchOutcome.Failed("errors.invalidResponse", TransportError.INVALID_RESPONSE)
                         SubscriptionFetchOutcome.Ok(text, res.header("ETag"))
                     }
                     409 -> {
@@ -246,6 +211,8 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
                     else -> SubscriptionFetchOutcome.Failed("errors.invalidResponse", TransportError.INVALID_RESPONSE)
                 }
             }
+        } catch (e: PortalNetworkException) {
+            SubscriptionFetchOutcome.Failed("errors.networkUnreachable", e.code)
         } catch (e: SSLException) {
             SubscriptionFetchOutcome.Failed("errors.tlsFailed", TransportError.TLS)
         } catch (e: SocketTimeoutException) {
@@ -292,6 +259,8 @@ class PortalFetcher(private val socketFactory: SocketFactory? = null) {
                 value.startsWith("http://localhost/") || value.startsWith("http://[::1]/")
             if (!value.startsWith("https://") && !devLoopback) return false
             val afterScheme = value.substringAfter("://")
+            val origin = value.substringBefore("/sub/")
+            if (Locator.validatePortalOrigin(origin) != null) return false
             val hostPart = afterScheme.substringBefore('/')
             if (hostPart.isEmpty() || hostPart.contains('@') || hostPart.contains('?') || hostPart.contains('#')) return false
             val path = afterScheme.substringAfter('/', "")

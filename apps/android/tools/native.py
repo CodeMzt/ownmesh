@@ -1,0 +1,146 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: GPL-3.0-or-later
+"""Build the JNI engine, or inspect native libraries inside an APK or AAR."""
+
+import argparse
+import hashlib
+import json
+import os
+import platform
+import struct
+import subprocess
+import tempfile
+import zipfile
+from pathlib import Path, PurePosixPath
+
+ANDROID = Path(__file__).resolve().parents[1]
+REMOTE = ANDROID.parents[1] / "packages/remote-go"
+OUT = ANDROID / "build/native"
+LOCK_PATH = Path(__file__).with_name("native.lock.json")
+LOCK = json.loads(LOCK_PATH.read_text("utf-8"))
+ABIS = {"arm64-v8a": ("arm64", "aarch64", 183), "x86_64": ("amd64", "x86_64", 62)}
+JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nativeCallPfd", "nativeSetCallback", "nativeClose")
+PAGE = 16384
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def require(condition, message):
+    if not condition:
+        raise SystemExit(message)
+
+
+def ndk_tools():
+    root = Path(os.environ["ANDROID_NDK_HOME"])
+    props = dict(line.split("=", 1) for line in (root / "source.properties").read_text().splitlines() if "=" in line)
+    version = next((v.strip() for k, v in props.items() if k.strip() == "Pkg.Revision"), "")
+    require(version == LOCK["ndk"], "Unexpected NDK version")
+    host = platform.system().lower() + "-x86_64"
+    return root / "toolchains/llvm/prebuilt" / host / "bin"
+
+
+def verify_elf(data, abi):
+    require(data[:6] == b"\x7fELF\x02\x01", "Expected a little-endian ELF64 library")
+    require(struct.unpack_from("<HH", data, 16) == (3, ABIS[abi][2]), "Wrong shared object or ABI")
+    offset = struct.unpack_from("<Q", data, 32)[0]
+    size, count = struct.unpack_from("<HH", data, 54)
+    require(size == 56 and offset + count * size <= len(data), "Malformed ELF program headers")
+    loads = 0
+    for i in range(count):
+        kind, _, off, va, _, _, _, align = struct.unpack_from("<II6Q", data, offset + i * size)
+        if kind == 1:
+            loads += 1
+            require(align >= PAGE and align & (align - 1) == 0 and (off - va) % PAGE == 0,
+                    f"Unaligned ELF PT_LOAD in {abi}")
+    require(loads, "No ELF PT_LOAD segments")
+
+
+def manifest(name, files):
+    record = {"schema": 1, "lock_sha256": sha(LOCK_PATH.read_bytes()), "sha256": files}
+    (OUT / f"{name}.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", "utf-8")
+    print(json.dumps(record, sort_keys=True))
+
+
+def build_remote():
+    env = dict(os.environ, CGO_ENABLED="1", GOOS="android", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="")
+    # The cgo cache does not track includes outside the package directory.
+    inputs = (REMOTE / "jni/ownmesh_jni.c").read_bytes() + (REMOTE / "include/ownmesh.h").read_bytes()
+    env["CGO_CPPFLAGS"] = "-DOWNMESH_JNI_REV=rev_" + sha(inputs)
+    require(subprocess.check_output(["go", "env", "GOVERSION"], env=env, text=True).strip() == LOCK["remote_go"],
+            "Wrong Go toolchain for remote-go")
+    tools = ndk_tools()
+    suffix = ".exe" if os.name == "nt" else ""
+    clang = tools / ("clang" + suffix)
+    nm = tools / ("llvm-nm" + suffix)
+    OUT.mkdir(parents=True, exist_ok=True)
+    (OUT / "remote.json").unlink(missing_ok=True)
+    records = {}
+    for abi, (arch, target, _) in ABIS.items():
+        env.update(GOARCH=arch, CC=f'"{clang.as_posix()}" --target={target}-linux-android{LOCK["api"]}')
+        dest = OUT / "jniLibs" / abi / "libmeshremote.so"
+        dest.parent.mkdir(parents=True, exist_ok=True)
+        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+            lib = Path(tmp) / dest.name
+            subprocess.run(["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false",
+                            "-ldflags", "-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384",
+                            "-o", lib, "./cabi"], cwd=REMOTE, env=env, check=True)
+            data = lib.read_bytes()
+            verify_elf(data, abi)
+            symbols = subprocess.check_output([nm, "-D", "--defined-only", lib], text=True).split()
+            required = {"JNI_OnLoad", "JNI_OnUnload", "mesh_open", "mesh_call", "mesh_close"}
+            required.update("Java_dev_ownmesh_remote_NativeEngine_" + method for method in JNI)
+            require(required.issubset(symbols), "Missing JNI or C ABI exports")
+            records[dest.relative_to(OUT).as_posix()] = sha(data)
+            lib.replace(dest)
+    manifest("remote", records)
+
+
+def inspect(path, release=False, full=False):
+    aar = path.suffix == ".aar"
+    if full and release:
+        require(path.suffix == ".apk", "Release size check requires an APK")
+        size = path.stat().st_size
+        print(f"Release APK {size} bytes, target 50 MiB, limit 65 MiB")
+        require(size <= 65 * 1024 * 1024, "Release APK exceeds 65 MiB")
+    expected = set(ABIS) if not release else {"arm64-v8a"}
+    required = {"libbox.so"} if aar else {"libmeshremote.so"}
+    if full:
+        required.add("libbox.so")
+    found = set()
+    with zipfile.ZipFile(path) as zf, path.open("rb") as raw:
+        for entry in zf.infolist():
+            require(entry.filename not in {"assets/mobile.json", "assets/bootstrap.json"},
+                    "Instrumentation fixture leaked into application artifact")
+            if not entry.filename.endswith(".so"):
+                continue
+            folder, abi, lib = PurePosixPath(entry.filename).parts
+            require(folder == ("jni" if aar else "lib") and abi in expected, "Unexpected native ABI or path")
+            require((abi, lib) not in found, "Duplicate native library")
+            found.add((abi, lib))
+            data = zf.read(entry)
+            verify_elf(data, abi)
+            if not aar:
+                raw.seek(entry.header_offset + 26)
+                name_len, extra_len = struct.unpack("<HH", raw.read(4))
+                offset = entry.header_offset + 30 + name_len + extra_len
+                require(entry.compress_type == zipfile.ZIP_STORED and offset % PAGE == 0,
+                        f"APK library compressed or ZIP-unaligned: {entry.filename}")
+            print(f"{entry.filename} {len(data)} bytes {sha(data)}")
+    require(all((abi, lib) in found for abi in expected for lib in required), "Missing required native artifacts")
+
+
+if __name__ == "__main__":
+    cli = argparse.ArgumentParser(description=__doc__)
+    sub = cli.add_subparsers(dest="action", required=True)
+    sub.add_parser("remote")
+    check = sub.add_parser("check")
+    check.add_argument("path", type=Path)
+    check.add_argument("--release", action="store_true")
+    check.add_argument("--full", action="store_true")
+    args = cli.parse_args()
+    if args.action == "remote":
+        build_remote()
+    else:
+        inspect(args.path, args.release, args.full)

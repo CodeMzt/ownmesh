@@ -1,4 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
+import groovy.json.JsonSlurper
+import java.security.MessageDigest
 import org.jetbrains.kotlin.gradle.dsl.JvmTarget
 
 plugins {
@@ -6,6 +8,47 @@ plugins {
     alias(libs.plugins.kotlin.android)
     alias(libs.plugins.kotlin.compose)
     alias(libs.plugins.kotlin.serialization)
+}
+
+// Explicit opt-in keeps stale local artifacts out of ordinary source-only builds.
+val nativeMode = providers.gradleProperty("ownmeshNative").orElse("none").get()
+require(nativeMode in setOf("none", "remote", "full")) { "Unknown ownmeshNative mode" }
+val offlineTun = providers.gradleProperty("ownmeshOfflineTun").orNull == "true"
+if (offlineTun) {
+    require(nativeMode == "full" && providers.gradleProperty("ownmeshMobileFixtures").orNull != "true")
+}
+val nativeDir = rootProject.file("build/native")
+val verifyNative by tasks.registering {
+    doLast {
+        fun digest(file: File): String {
+            val hash = MessageDigest.getInstance("SHA-256")
+            file.inputStream().buffered().use { source ->
+                val buffer = ByteArray(65536)
+                while (true) {
+                    val count = source.read(buffer)
+                    if (count < 0) break
+                    hash.update(buffer, 0, count)
+                }
+            }
+            return hash.digest().joinToString("") { "%02x".format(it) }
+        }
+        fun verify(name: String, paths: Set<String>) {
+            val manifest = nativeDir.resolve("$name.json")
+            check(manifest.isFile) { "Missing native build manifest for $name" }
+            val record = JsonSlurper().parse(manifest) as Map<*, *>
+            check(record["lock_sha256"] == digest(rootProject.file("tools/native.lock.json"))) { "Stale native lock" }
+            val hashes = record["sha256"] as Map<*, *>
+            check(hashes.keys == paths && paths.all { hashes[it] == digest(nativeDir.resolve(it)) }) {
+                "Mismatched native build for $name"
+            }
+        }
+        val libs = setOf("arm64-v8a", "x86_64").map { "jniLibs/$it/libmeshremote.so" }.toSet()
+        val present = nativeDir.resolve("jniLibs").walkTopDown().filter { it.isFile && it.extension == "so" }
+            .map { it.relativeTo(nativeDir).invariantSeparatorsPath }.toSet()
+        check(present == libs) { "Expected exactly the two JNI libraries. Run python tools/native.py remote" }
+        verify("remote", libs)
+        if (nativeMode == "full") verify("libbox", setOf("libbox.aar"))
+    }
 }
 
 android {
@@ -20,15 +63,49 @@ android {
         versionCode = 1
         versionName = "1.0.0"
         vectorDrawables { useSupportLibrary = true }
-        // No native libraries are bundled yet (libbox AAR and libmeshremote.so are not built
-        // or linked in this snapshot). Release packaging will restrict to arm64-v8a and debug
-        // will add x86_64 once the native artifacts exist; see README "未完成 / Not done".
+        buildConfigField("boolean", "BUNDLED_REMOTE", (nativeMode != "none").toString())
+        buildConfigField("boolean", "BUNDLED_LIBBOX", (nativeMode == "full").toString())
+        testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
+    }
+
+    sourceSets["main"].java.srcDir(if (nativeMode == "full") "src/libbox/java" else "src/noLibbox/java")
+    if (nativeMode == "full") sourceSets["androidTest"].java.srcDir("src/libboxAndroidTest/java")
+    sourceSets["androidTest"].assets.srcDir("src/test/resources/vectors")
+    if (offlineTun) {
+        sourceSets["debug"].manifest.srcFile("src/tunProbe/AndroidManifest.xml")
+        sourceSets["debug"].java.srcDir("src/tunProbe/java")
+        sourceSets["androidTest"].java.srcDir("src/tunProbeTest/java")
+    }
+    // Test APK only. Explicit opt-in keeps ordinary builds independent of Python and the server.
+    if (providers.gradleProperty("ownmeshMobileFixtures").orNull == "true") {
+        require(nativeMode == "full")
+        val python = providers.environmentVariable("OWNMESH_CONTROL_PYTHON").get()
+        val generator = rootProject.file("../../tools/mobile_profile_fixture.py")
+        val data = layout.buildDirectory.file("generated/testMobileProfiles/mobile.json")
+        val generateProfiles = tasks.register("generateTestMobileProfiles") {
+            outputs.file(data)
+            outputs.upToDateWhen { false }
+            doLast {
+                val file = data.get().asFile
+                file.parentFile.mkdirs()
+                val child = ProcessBuilder(python, "-X", "utf8", generator.path)
+                    .redirectOutput(file).redirectError(ProcessBuilder.Redirect.DISCARD).start()
+                check(child.waitFor() == 0 && file.length() > 0) { "Failed to generate offline fixtures" }
+            }
+        }
+        sourceSets["androidTest"].assets.srcDir(files(data.get().asFile.parentFile).builtBy(generateProfiles))
+        tasks.matching { it.name == "mergeDebugAndroidTestAssets" }.configureEach { dependsOn(generateProfiles) }
+    }
+
+    if (nativeMode != "none") {
+        sourceSets["main"].jniLibs.srcDir(nativeDir.resolve("jniLibs"))
+        tasks.named("preBuild").configure { dependsOn(verifyNative) }
     }
 
     buildTypes {
         debug {
             isMinifyEnabled = false
-            applicationIdSuffix = ".debug"
+            applicationIdSuffix = if (offlineTun) ".tunprobe" else ".debug"
             versionNameSuffix = "-debug"
             // Debug builds add x86_64 for emulators (docs/design/09 §4.1).
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
@@ -36,8 +113,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            // Release artifacts are arm64-v8a only (native artifacts are not bundled yet;
-            // this also filters AndroidX's transitive .so files to the single release ABI).
+            // Filter the JNI engine, libbox and transitive AndroidX libraries.
             ndk { abiFilters += "arm64-v8a" }
             proguardFiles(
                 getDefaultProguardFile("proguard-android-optimize.txt"),
@@ -57,7 +133,11 @@ android {
         buildConfig = true
     }
 
+    // Keep dependency strings in the two supported locales (plus the default).
+    androidResources { localeFilters += listOf("en", "zh-rCN") }
+
     packaging {
+        jniLibs.useLegacyPackaging = false
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -88,7 +168,20 @@ kotlin {
     }
 }
 
+tasks.withType<Test>().configureEach {
+    val fixtureEnabled = providers.environmentVariable("OWNMESH_CONTROL_PYTHON").isPresent
+    inputs.property("mobileContract", fixtureEnabled)
+    if (fixtureEnabled) {
+        inputs.files(rootProject.file("../../tools/mobile_profile_fixture.py"),
+            rootProject.file("../../services/control-plane/app/services/mobile_profile.py"))
+        outputs.upToDateWhen { false }
+    }
+}
+
 dependencies {
+    if (nativeMode == "full") implementation(files(nativeDir.resolve("libbox.aar")))
+    androidTestImplementation(libs.androidx.test.runner)
+    androidTestImplementation(libs.junit)
     implementation(platform(libs.androidx.compose.bom))
     implementation(libs.androidx.core.ktx)
     implementation(libs.androidx.activity.compose)

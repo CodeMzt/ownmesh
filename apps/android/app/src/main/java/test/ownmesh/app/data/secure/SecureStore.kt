@@ -7,6 +7,8 @@ import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.io.File
+import java.nio.file.Files
+import java.nio.file.StandardCopyOption
 import java.security.KeyPairGenerator
 import java.security.KeyStore
 import java.security.SecureRandom
@@ -107,10 +109,12 @@ class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_sto
         }
     }
 
-    private fun key(): SecretKey {
+    private fun key(create: Boolean): SecretKey {
         try {
             val existing = keyStore.getKey(alias, null) as? SecretKey
             if (existing != null) return existing
+            // The reader of a shared file must never create or replace its writer's key.
+            if (!create) throw StorageUnavailableException("keystore_key_unavailable")
             val generator = KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore")
             generator.init(
                 KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
@@ -129,7 +133,7 @@ class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_sto
     override fun encrypt(plaintext: ByteArray): ByteArray {
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.ENCRYPT_MODE, key())
+            cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
             val iv = cipher.iv
             val sealed = cipher.doFinal(plaintext)
             byteArrayOf(FORMAT_V1) + byteArrayOf(iv.size.toByte()) + iv + sealed
@@ -148,7 +152,7 @@ class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_sto
             val iv = ciphertext.copyOfRange(2, 2 + ivLen)
             val sealed = ciphertext.copyOfRange(2 + ivLen, ciphertext.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-            cipher.init(Cipher.DECRYPT_MODE, key(), GCMParameterSpec(128, iv))
+            cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, iv))
             cipher.doFinal(sealed)
         } catch (e: StorageUnavailableException) {
             throw e
@@ -190,11 +194,9 @@ class EncryptedFileStore(
                 out.flush()
                 out.fd.sync()
             }
-            if (!temp.renameTo(target)) {
-                // Windows/Android rename semantics: replace existing target explicitly.
-                if (target.exists() && !target.delete()) throw StorageUnavailableException("storage_replace_failed")
-                if (!temp.renameTo(target)) throw StorageUnavailableException("storage_rename_failed")
-            }
+            // Both paths share the app-private filesystem. Never unlink a confirmed
+            // record if atomic replacement is unavailable or storage is full.
+            Files.move(temp.toPath(), target.toPath(), StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING)
         } catch (e: StorageUnavailableException) {
             throw e
         } catch (e: Exception) {
@@ -204,7 +206,11 @@ class EncryptedFileStore(
 
     fun delete(name: String) {
         val file = File(directory, name)
-        if (file.exists()) file.delete()
+        try {
+            Files.deleteIfExists(file.toPath())
+        } catch (_: Exception) {
+            throw StorageUnavailableException("storage_delete_failed")
+        }
     }
 
     fun exists(name: String): Boolean = File(directory, name).exists()

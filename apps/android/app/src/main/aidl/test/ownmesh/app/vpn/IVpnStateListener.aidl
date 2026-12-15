@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.vpn;
 
-/** One-way state callback from the :vpn process to the UI process (JSON VpnSnapshot). */
+/** One-way, fixed-width numeric state frame. */
 oneway interface IVpnStateListener {
-    void onSnapshot(String snapshotJson);
+    void onSnapshot(in long[] fields);
 }

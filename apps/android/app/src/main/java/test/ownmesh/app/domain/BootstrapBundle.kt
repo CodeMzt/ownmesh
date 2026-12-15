@@ -134,9 +134,8 @@ sealed interface BundleVerification {
 }
 
 /**
- * Ed25519 verification boundary. On Android the JVM provider exposes Ed25519 on API 33+;
- * older devices and release builds should route verification through the native remote-go
- * engine. When no verifier is available the bundle fails closed (`signature_verifier_unavailable`).
+ * The app selects a single provider before any signature is processed. Android's Ed25519
+ * Signature API alone does not imply an available public-key import provider.
  */
 fun interface Ed25519Verify {
     fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean
@@ -144,12 +143,22 @@ fun interface Ed25519Verify {
 
 class SignatureVerifierUnavailable : Exception("ed25519_verifier_unavailable")
 
-/** JCA Ed25519 verifier used by JVM unit tests and as a best-effort Android fallback. */
+/** JCA Ed25519 verifier for JVM unit tests and Android builds without JNI. */
 object JcaEd25519Verify : Ed25519Verify {
     override fun verify(publicKey: ByteArray, message: ByteArray, signature: ByteArray): Boolean {
         if (publicKey.size != 32 || signature.size != 64) return false
-        val verifier = try {
-            Signature.getInstance("Ed25519")
+        val verifier: Signature
+        val factory: java.security.KeyFactory
+        try {
+            verifier = Signature.getInstance("Ed25519")
+            factory = try {
+                java.security.KeyFactory.getInstance("Ed25519")
+            } catch (_: java.security.NoSuchAlgorithmException) {
+                java.security.KeyFactory.getInstance("EdDSA")
+            }
+            // AndroidKeyStoreKeyFactorySpi.engineGeneratePublic rejects external X.509
+            // keys, even when getInstance("Ed25519") found a registered implementation.
+            if (factory.provider.name == "AndroidKeyStore") throw SignatureVerifierUnavailable()
         } catch (e: GeneralSecurityException) {
             throw SignatureVerifierUnavailable()
         }
@@ -159,7 +168,7 @@ object JcaEd25519Verify : Ed25519Verify {
                 0x30, 0x2a, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x03, 0x21, 0x00,
             )
             val encoded = prefix + publicKey
-            verifier.initVerify(java.security.KeyFactory.getInstance("Ed25519").generatePublic(java.security.spec.X509EncodedKeySpec(encoded)))
+            verifier.initVerify(factory.generatePublic(java.security.spec.X509EncodedKeySpec(encoded)))
             verifier.update(message)
             verifier.verify(signature)
         } catch (e: Exception) {

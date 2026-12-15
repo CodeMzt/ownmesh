@@ -5,6 +5,11 @@
 # registers Java_dev_ownmesh_remote_NativeEngine_* symbols by name).
 -keep class dev.ownmesh.remote.NativeEngine { *; }
 -keep class dev.ownmesh.remote.FrameListener { *; }
+-keepclassmembers class * implements dev.ownmesh.remote.FrameListener {
+    void onEvent(long, java.lang.String);
+}
+-keep class io.nekohasekai.libbox.** { *; }
+-keep class go.** { *; }
 -keepclasseswithmembernames class * { native <methods>; }
 
 # kotlinx.serialization: keep generated serializers for DTOs and persisted snapshots.

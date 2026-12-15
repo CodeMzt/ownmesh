@@ -17,9 +17,8 @@ import java.io.Closeable
  * Android boundary to the shared Go remote engine (packages/remote-go, ADR-0006, 09 §6.1).
  *
  * Layering: Kotlin facade -> JNI shim (dev.ownmesh.remote.NativeEngine, ownmesh_jni.c) ->
- * C ABI v1 (include/ownmesh.h) -> Go engine. The JNI library `libmeshremote.so` and the
- * Android platform adapter registering remote ops are NOT built/wired in this snapshot, so
- * [JniRemoteEngine] reports `native_unavailable` and the UI shows honest not-connected states.
+ * C ABI v1 (include/ownmesh.h) -> Go engine. Native builds load libmeshremote.so lazily.
+ * The platform adapter for SSH, RFB and files is still pending.
  *
  * Implemented Go ops today: ping, version, fd.hash, notify. Remote desktop/files/clipboard ops
  * listed in [RemoteProtocol] are the Android-side envelopes agreed with the C ABI shape; they

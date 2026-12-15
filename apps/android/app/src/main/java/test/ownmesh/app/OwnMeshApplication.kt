@@ -4,11 +4,6 @@ package test.ownmesh.app
 import android.app.Application
 
 class OwnMeshApplication : Application() {
-    lateinit var container: AppContainer
-        private set
-
-    override fun onCreate() {
-        super.onCreate()
-        container = AppContainer(this)
-    }
+    // Only the UI process uses the remote JNI stack, DataStore and view models.
+    val container by lazy { AppContainer(this) }
 }

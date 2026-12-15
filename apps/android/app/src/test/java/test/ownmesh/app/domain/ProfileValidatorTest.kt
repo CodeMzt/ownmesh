@@ -66,6 +66,8 @@ class ProfileValidatorTest {
         """.trimIndent()
     }
 
+    private val pinnedHy2 = """{"type":"hysteria2","tag":"egress-hy2","server":"gw.example.test","tls":{"enabled":true,"server_name":"gw.example.test","certificate_public_key_sha256":["AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA="]}}"""
+
     private fun finalProfile(
         tunAddresses: List<String> = listOf("100.64.0.5/32"),
         routes: String = "[\"0.0.0.0/0\"]",
@@ -77,7 +79,7 @@ class ProfileValidatorTest {
         controlUrl: String = headscale,
         authKey: String? = null,
         stateDirectory: String = "tailscale-state",
-        tls: String = "\"tls\":{\"enabled\":true,\"certificate_public_key_sha256\":[\"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\"]},",
+        tls: String = "",
         phase: String = "final",
         dns: String = "\"dns\":{\"servers\":[{\"tag\":\"overlay-dns\",\"address\":\"100.64.0.5\"}]},",
         schemaVersion: Int = 1,
@@ -220,7 +222,7 @@ class ProfileValidatorTest {
         assertInvalid("egress_missing_when_available", finalProfile(egressAvailable = true, outbounds = selector), ctx)
         val active = finalProfile(
             egressAvailable = true,
-            outbounds = "[{\"type\":\"selector\",\"tag\":\"egress\",\"outbounds\":[\"egress-hy2\",\"egress-socks\"]},{\"type\":\"hysteria2\",\"tag\":\"egress-hy2\"},{\"type\":\"socks\",\"tag\":\"egress-socks\"}]",
+            outbounds = "[{\"type\":\"selector\",\"tag\":\"egress\",\"outbounds\":[\"egress-hy2\",\"egress-socks\"]},$pinnedHy2,{\"type\":\"socks\",\"tag\":\"egress-socks\"}]",
             routeFinal = "egress",
         )
         val result = ProfileValidator.validate(active, ctx)
@@ -236,7 +238,19 @@ class ProfileValidatorTest {
         assertInvalid("final_auth_key_present", finalProfile(authKey = "hskey-still-here"), ctx)
         assertInvalid("state_directory_changed", finalProfile(stateDirectory = "other-state"), ctx)
         assertInvalid("final_dns_missing", finalProfile(dns = ""), ctx)
-        assertInvalid("final_tls_pin_missing", finalProfile(tls = ""), ctx)
+        assertTrue(ProfileValidator.validate(finalProfile(tls = ""), ctx) is ProfileValidation.Valid)
+        for (bad in listOf(
+            pinnedHy2.replace("AAA=", "AAA"),
+            pinnedHy2.replace("true", "false"),
+            pinnedHy2.replace("server_name", "other_name"),
+            pinnedHy2.replace("certificate_public_key_sha256", "certificate"),
+        )) {
+            assertInvalid(
+                "final_tls_pin_missing",
+                finalProfile(egressAvailable = true, routeFinal = "egress-hy2", outbounds = "[$bad]"),
+                ctx,
+            )
+        }
         assertInvalid("tls_insecure_forbidden", finalProfile(tls = "\"tls\":{\"enabled\":true,\"insecure\":true,\"certificate_public_key_sha256\":[\"AAAA\"]},"), ctx)
         assertInvalid("mtu_out_of_range", finalProfile(tunMtu = 1200, vpnMtu = 1200), ctx)
         assertInvalid("unsupported_profile_version", finalProfile(schemaVersion = 2), ctx)
@@ -271,7 +285,7 @@ class ProfileValidatorTest {
         assertInvalid("proxy_only_requires_final", noTun.replace("\"phase\":\"final\"", "\"phase\":\"join\""), ctx)
         assertInvalid("proxy_only_overlay_forbidden", noTun.replace("\"outbounds\"", "\"endpoints\":[{\"type\":\"tailscale\"}],\"outbounds\""), ctx)
         val withHy2 = noTun
-            .replace("\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"}]", "\"outbounds\":[{\"type\":\"hysteria2\",\"tag\":\"egress-hy2\"}]")
+            .replace("\"outbounds\":[{\"type\":\"direct\",\"tag\":\"direct\"}]", "\"outbounds\":[$pinnedHy2]")
             .replace("\"egress_available\":false", "\"egress_available\":true")
         assertTrue(ProfileValidator.validate(withHy2, ctx) is ProfileValidation.Valid)
         assertInvalid("egress_present_when_unavailable", withHy2.replace("\"egress_available\":true", "\"egress_available\":false"), ctx)

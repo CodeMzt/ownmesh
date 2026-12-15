@@ -34,7 +34,11 @@ import test.ownmesh.app.data.api.obj
 import test.ownmesh.app.data.api.parseInstantLoose
 import test.ownmesh.app.data.api.str
 import test.ownmesh.app.data.secure.StorageUnavailableException
+import test.ownmesh.app.data.store.FetchPurpose
 import test.ownmesh.app.data.store.OnboardingRecord
+import test.ownmesh.app.data.store.purged
+import test.ownmesh.app.data.store.replaceIfCurrent
+import test.ownmesh.app.data.store.sameEnrollment
 import test.ownmesh.app.data.store.RecordMapper
 import test.ownmesh.app.data.store.StoredProfileSlot
 import test.ownmesh.app.domain.AccessGrant
@@ -68,7 +72,7 @@ import test.ownmesh.app.domain.InputOwnership
 import test.ownmesh.app.domain.InventoryTrust
 import test.ownmesh.app.domain.InventoryTrustState
 import test.ownmesh.app.domain.InventoryVerification
-import test.ownmesh.app.domain.JcaEd25519Verify
+import test.ownmesh.app.nativebridge.AndroidEd25519
 import test.ownmesh.app.domain.KeyStatus
 import test.ownmesh.app.domain.Locator
 import test.ownmesh.app.domain.OnboardingError
@@ -78,6 +82,7 @@ import test.ownmesh.app.domain.OnboardingStage
 import test.ownmesh.app.domain.OnboardingState
 import test.ownmesh.app.domain.PermissionPolicy
 import test.ownmesh.app.domain.PostActionHint
+import test.ownmesh.app.domain.MobileProfileWire
 import test.ownmesh.app.domain.ProfileContext
 import test.ownmesh.app.domain.ProfilePhase
 import test.ownmesh.app.domain.ProfileValidation
@@ -165,7 +170,13 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private fun startup() {
         viewModelScope.launch {
             val record = try {
-                container.profileRepository.load()
+                container.profileRepository.load()?.let { stored ->
+                    when {
+                        container.mailbox.revoked(stored) -> container.profileRepository.replaceIfCurrent(stored.purged())
+                        stored.revision == 0L -> container.profileRepository.replaceIfCurrent(stored)
+                        else -> stored
+                    }
+                }
             } catch (e: StorageUnavailableException) {
                 _state.update { it.copy(actionNotice = ActionNotice.Message("errors.storageUnavailable")) }
                 null
@@ -206,12 +217,23 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     // ------------------------------------------------------------------ VPN snapshot -> onboarding reducer
 
     private fun onVpnSnapshotChanged(snapshot: VpnSnapshot) {
+        val record = container.record ?: return
+        val live = container.vpnController.binding.value
+        if (live && snapshot.reason == "subscription_revoked" && !record.profilesPurged) {
+            if (runCatching { container.mailbox.revoked(record) }.getOrDefault(false)) {
+                purgeProfilesAfterUnavailable()
+                reduceOnboarding(OnboardingEvent.DeviceUnavailable)
+            }
+            return
+        }
+        if (!snapshot.appliesTo(record.revision, live, System.currentTimeMillis())) return
         val st = _state.value
         when (st.onboarding.stage) {
             OnboardingStage.STARTING_JOIN -> {
                 if (snapshot.updatedAtMs < vpnEventGuardMs) return
                 when (snapshot.state) {
                     VpnSnapshot.CONNECTED -> {
+                        if (snapshot.reason != "candidate_active" || snapshot.phase != "join") return
                         reduceOnboarding(OnboardingEvent.JoinStarted(true))
                         launchPollingFinal()
                     }
@@ -228,13 +250,30 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 if (snapshot.updatedAtMs < vpnApplyGuardMs) return
                 when (snapshot.state) {
                     VpnSnapshot.CONNECTED -> {
+                        if (snapshot.phase != "final") return
                         val egress = snapshot.egressAvailable
-                        val overlayOnlyFinal = st.kindIsOverlay() && !egress
-                        confirmAdoptedOnRunning(overlayOnlyFinal || snapshot.overlayOnly)
+                        when (snapshot.reason) {
+                            "restored_previous" -> {
+                                if (record.confirmed == null || !saveRecord(record.copy(candidate = null, previous = null))) {
+                                    reduceOnboarding(OnboardingEvent.ApplyResult(false))
+                                    return
+                                }
+                                _state.update { it.copy(actionNotice = ActionNotice.Message("errors.profileInvalid")) }
+                            }
+                            "candidate_active" -> {
+                                if (!confirmAdoptedOnRunning(st.kindIsOverlay() && !egress || snapshot.overlayOnly)) {
+                                    reduceOnboarding(OnboardingEvent.ApplyResult(false))
+                                    viewModelScope.launch { container.vpnController.disconnect() }
+                                    return
+                                }
+                            }
+                            else -> return
+                        }
                         reduceOnboarding(OnboardingEvent.ApplyResult(true, egress))
                         _state.update { it.copy(vpn = container.vpnController.uiState()) }
                     }
                     VpnSnapshot.FAILED -> {
+                        if (record.confirmed != null) saveRecord(record.copy(candidate = null, previous = null))
                         if (snapshot.reason == VpnSnapshot.REASON_LIBBOX_NOT_LINKED) {
                             reduceOnboarding(OnboardingEvent.Failed(OnboardingError.VPN_ENGINE_UNAVAILABLE, retryable = false))
                         } else {
@@ -251,9 +290,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private fun AppUiState.kindIsOverlay(): Boolean = (onboarding.kind ?: record?.deviceKindEnum)?.isOverlay ?: false
 
     /** On final RUNNING, promote the candidate profile slot to confirmed (atomic switch). */
-    private fun confirmAdoptedOnRunning(overlayOnly: Boolean) {
-        val record = container.record ?: return
-        val candidate = record.candidate ?: record.confirmed ?: return
+    private fun confirmAdoptedOnRunning(overlayOnly: Boolean): Boolean {
+        val record = container.record ?: return false
+        val candidate = record.candidate?.takeIf { it.phase == "final" } ?: return false
         val confirmed = candidate.copy(egressAvailable = !overlayOnly && candidate.egressAvailable, overlayOnly = overlayOnly)
         val updated = record.copy(
             confirmed = confirmed,
@@ -266,7 +305,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             lastRefreshAtMs = System.currentTimeMillis(),
             revokedOrDisabled = false,
         )
-        saveRecord(updated)
+        return saveRecord(updated)
     }
 
     // ------------------------------------------------------------------ preferences
@@ -383,7 +422,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             when (outcome) {
                 is BootstrapFetchOutcome.Ok -> {
                     val now = Instant.now()
-                    when (val verified = BundleVerifier.verify(outcome.bundleJson, BundleBinding.from(locator), now)) {
+                    when (val verified = BundleVerifier.verify(outcome.bundleJson, BundleBinding.from(locator), now, AndroidEd25519)) {
                         is BundleVerification.Verified -> _state.update { s ->
                             s.copy(
                                 onboardingBusy = false,
@@ -430,7 +469,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             _state.update { it.copy(pendingBundle = null, onboardingErrorKey = "errors.bundleInvalid", onboardingErrorDetail = "bundle_too_large") }
             return
         }
-        when (val verified = BundleVerifier.verify(text, null, Instant.now())) {
+        when (val verified = BundleVerifier.verify(text, null, Instant.now(), AndroidEd25519)) {
             is BundleVerification.Verified -> _state.update {
                 it.copy(
                     pendingBundle = verified.bundle,
@@ -455,7 +494,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             val nowMs = System.currentTimeMillis()
             val previous = container.record
             var record = RecordMapper.fromBundle(bundle, nowMs)
-            if (previous != null && previous.deviceId == record.deviceId) {
+            if (previous != null && record.sameEnrollment(previous)) {
                 // Re-onboarding/reauth keeps previously adopted addresses and confirmed profile as
                 // the rollback target; the old trust is only replaced after the new state is stored.
                 record = record.copy(
@@ -464,8 +503,14 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                     previous = previous.confirmed,
                 )
             }
-            bundle.controlCa?.let { container.tlsPins.pin(record.origin, it) }
             val saved = try {
+                if (container.mailbox.revoked(record)) {
+                    _state.update { it.copy(onboardingBusy = false, onboardingErrorKey = "errors.bundleUnavailable") }
+                    return@launch
+                }
+                if (previous != null && container.mailbox.revoked(previous)) {
+                    record = record.copy(confirmed = null, previous = null)
+                }
                 container.profileRepository.save(record)
                 true
             } catch (e: StorageUnavailableException) {
@@ -473,6 +518,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 false
             }
             if (!saved) return@launch
+            bundle.controlCa?.let { container.tlsPins.pin(record.origin, it) }
             container.record = record
             _state.update { s ->
                 s.copy(
@@ -492,9 +538,11 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private fun saveRecord(updated: OnboardingRecord): Boolean {
         return try {
-            container.profileRepository.save(updated)
-            container.record = updated
-            _state.update { it.copy(record = updated) }
+            if (container.record?.revision != updated.revision || updated.revision <= 0) return false
+            if (!updated.profilesPurged && container.mailbox.revoked(updated)) return false
+            val replacement = container.profileRepository.replaceIfCurrent(updated) ?: return false
+            container.record = replacement
+            _state.update { it.copy(record = replacement) }
             true
         } catch (e: StorageUnavailableException) {
             _state.update { it.copy(onboardingErrorKey = "errors.storageUnavailable") }
@@ -520,10 +568,12 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         viewModelScope.launch {
             _state.update { it.copy(onboardingBusy = true) }
             val outcome = container.portalFetcher.fetchSubscription(record.subscriptionUrl, bootstrapHeader = record.bootstrapId, etag = null)
+            if (container.record?.revision != record.revision) return@launch
             _state.update { it.copy(onboardingBusy = false) }
             when (outcome) {
                 is SubscriptionFetchOutcome.Ok -> {
                     val ctx = ProfileContext(
+                        binding = record.mobileBinding,
                         deviceKind = record.deviceKindEnum,
                         expectedPhase = ProfilePhase.JOIN,
                         headscaleUrl = record.headscaleUrl,
@@ -570,13 +620,13 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val record = container.record ?: return
         viewModelScope.launch {
             _state.update { it.copy(onboardingBusy = true) }
-            val bootstrapHeader = if (!record.bundleConsumed) record.bootstrapId else null
-            val etag = if (record.confirmed != null && bootstrapHeader == null) record.confirmed.etag else null
-            val outcome = fetchSubscriptionSmart(record.subscriptionUrl, bootstrapHeader, etag)
+            val outcome = fetchSubscriptionSmart(record, FetchPurpose.FINAL)
+            if (container.record?.revision != record.revision) return@launch
             _state.update { it.copy(onboardingBusy = false) }
             when (outcome) {
                 is SubscriptionFetchOutcome.Ok -> {
                     val ctx = ProfileContext(
+                        binding = record.mobileBinding,
                         deviceKind = record.deviceKindEnum,
                         expectedPhase = ProfilePhase.FINAL,
                         headscaleUrl = record.headscaleUrl,
@@ -647,11 +697,13 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         }
     }
 
-    private fun requestVpnApplyForFinal() {
+    private fun requestVpnApplyForFinal(userInitiated: Boolean = true) {
+        val record = container.record ?: return
         vpnApplyGuardMs = System.currentTimeMillis()
         viewModelScope.launch {
-            val ok = container.vpnController.connect(userInitiated = true)
-            if (!ok) {
+            val ok = container.vpnController.connect(userInitiated)
+            if (!ok && container.record?.revision == record.revision) {
+                if (record.confirmed != null) saveRecord(record.copy(candidate = null, previous = null))
                 reduceOnboarding(OnboardingEvent.Failed(OnboardingError.VPN_ENGINE_UNAVAILABLE, retryable = false))
             }
         }
@@ -671,12 +723,14 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 if (nowMs - lastPollAt < cur.nextPollDelaySeconds * 1000L) continue
                 lastPollAt = nowMs
                 val record = container.record ?: break
-                val outcome = fetchSubscriptionSmart(record.subscriptionUrl, bootstrapHeader = null, etag = null)
+                val outcome = fetchSubscriptionSmart(record, FetchPurpose.POLL)
+                if (container.record?.revision != record.revision) break
                 when (outcome) {
                     is SubscriptionFetchOutcome.Ok -> {
                         val latest = container.record ?: record
                         val joinSlot = latest.candidate?.takeIf { it.phase == ProfilePhase.JOIN.wire } ?: latest.confirmed
                         val ctx = ProfileContext(
+                            binding = latest.mobileBinding,
                             deviceKind = latest.deviceKindEnum,
                             expectedPhase = ProfilePhase.FINAL,
                             headscaleUrl = latest.headscaleUrl,
@@ -686,6 +740,10 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                             adoptedAddresses = latest.adoptedAddresses,
                             expectedStateDirectory = joinSlot?.stateDirectory,
                         )
+                        if (MobileProfileWire.waiting(outcome.profileJson, ctx)) {
+                            reduceOnboarding(OnboardingEvent.Polled(ProfilePhase.JOIN))
+                            continue
+                        }
                         when (val validation = ProfileValidator.validate(outcome.profileJson, ctx)) {
                             is ProfileValidation.Valid -> {
                                 val now = System.currentTimeMillis()
@@ -731,29 +789,23 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private fun purgeProfilesAfterUnavailable() {
         pollJob?.cancel()
         val record = container.record ?: return
-        val purged = record.copy(
-            confirmed = null,
-            candidate = null,
-            previous = null,
-            token = "",
-            subscriptionUrl = "",
-            profilesPurged = true,
-            needsNewBundle = true,
-            revokedOrDisabled = true,
-            adoptedAddresses = emptyList(),
-        )
-        saveRecord(purged)
+        if (!saveRecord(record.purged())) {
+            // The service tombstone blocks future starts. Also remove secrets from the live UI.
+            container.record = null
+            _state.update { it.copy(record = null, actionNotice = ActionNotice.Message("errors.storageUnavailable")) }
+        }
+        _state.update { it.copy(onboardingBusy = false, refreshing = false) }
     }
 
-    private suspend fun fetchSubscriptionSmart(url: String, bootstrapHeader: String?, etag: String?): SubscriptionFetchOutcome {
+    private suspend fun fetchSubscriptionSmart(record: OnboardingRecord, purpose: FetchPurpose): SubscriptionFetchOutcome {
         val controller = container.vpnController
         val snap = controller.snapshot.value
-        val tunnelActive = snap.isRunning || snap.state == VpnSnapshot.PREPARING || snap.state == VpnSnapshot.CONNECTING
-        return if (tunnelActive) {
-            // Protected physical-network fetch executed in :vpn (VpnService.protect).
-            controller.fetchSubscriptionProtected(url, bootstrapHeader, etag)
+        val active = snap.isRunning || snap.state == VpnSnapshot.PREPARING || snap.state == VpnSnapshot.CONNECTING
+        return if (purpose != FetchPurpose.FINAL || active || record.bundleConsumed) {
+            controller.fetchSubscriptionProtected(record, purpose)
         } else {
-            container.portalFetcher.fetchSubscription(url, bootstrapHeader, etag)
+            // Before first VPN consent the signed, unconsumed bootstrap is bound to a physical Network.
+            container.portalFetcher.fetchSubscription(record.subscriptionUrl, bootstrapHeader = record.bootstrapId, etag = null)
         }
     }
 
@@ -783,6 +835,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     fun cancelOnboarding() {
         pollJob?.cancel()
         val stage = _state.value.onboarding.stage
+        container.record?.let { current ->
+            saveRecord(if (current.confirmed != null) current.copy(candidate = null, previous = null) else current)
+        }
         reduceOnboarding(OnboardingEvent.Cancel)
         if (stage == OnboardingStage.STARTING_JOIN || stage == OnboardingStage.POLLING_FINAL || stage == OnboardingStage.APPLYING_FINAL) {
             viewModelScope.launch { container.vpnController.disconnect() }
@@ -798,12 +853,14 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         _state.update { it.copy(refreshing = true) }
         viewModelScope.launch {
             val confirmed = record.confirmed
-            val outcome = fetchSubscriptionSmart(record.subscriptionUrl, bootstrapHeader = null, etag = confirmed?.etag)
+            val outcome = fetchSubscriptionSmart(record, FetchPurpose.REFRESH)
             _state.update { it.copy(refreshing = false) }
+            if (container.record?.revision != record.revision) return@launch
             when (outcome) {
                 SubscriptionFetchOutcome.NotModified -> reduceOnboarding(OnboardingEvent.RefreshResult(ok = true, egressAvailable = st.onboarding.egressAvailable, notModified = true))
                 is SubscriptionFetchOutcome.Ok -> {
                     val ctx = ProfileContext(
+                        binding = record.mobileBinding,
                         deviceKind = record.deviceKindEnum,
                         expectedPhase = ProfilePhase.FINAL,
                         headscaleUrl = record.headscaleUrl,
@@ -816,13 +873,13 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                     when (val validation = ProfileValidator.validate(outcome.profileJson, ctx)) {
                         is ProfileValidation.Valid -> {
                             val slot = RecordMapper.slot(ProfilePhase.FINAL, validation.profile, outcome.profileJson, outcome.etag, record.subscriptionRev, System.currentTimeMillis())
-                            if (!saveRecord(record.copy(candidate = slot))) return@launch
-                            val next = BundleLifecycle.reduce(_state.value.onboarding, OnboardingEvent.RefreshResult(true, validation.profile.egressAvailable))
-                            _state.update { it.copy(onboarding = next) }
-                            if (next.stage == OnboardingStage.APPLYING_FINAL) {
-                                vpnApplyGuardMs = System.currentTimeMillis()
-                                container.vpnController.connect(userInitiated = false)
+                            if (confirmed?.rawJson == slot.rawJson) {
+                                saveRecord(record.copy(confirmed = slot, lastRefreshAtMs = System.currentTimeMillis()))
+                                return@launch
                             }
+                            if (!saveRecord(record.copy(candidate = slot))) return@launch
+                            reduceOnboarding(OnboardingEvent.RefreshResult(true, validation.profile.egressAvailable, profileChanged = true))
+                            requestVpnApplyForFinal(userInitiated = false)
                         }
                         is ProfileValidation.Invalid -> {
                             _state.update { it.copy(onboardingErrorDetail = validation.code, actionNotice = ActionNotice.Message("errors.profileInvalid")) }
@@ -1181,7 +1238,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             val raw = container.api.getInventoryRaw()
             val now = Instant.now()
             val prior = _state.value.inventory.takeIf { it.subjectDeviceId == record.deviceId } ?: initialTrustState(record)
-            when (val result = InventoryTrust.evaluate(raw.body, prior, record.deviceId, now, JcaEd25519Verify)) {
+            when (val result = InventoryTrust.evaluate(raw.body, prior, record.deviceId, now, AndroidEd25519)) {
                 is InventoryVerification.Verified -> {
                     val newState = result.newState
                     val targets = newState.targets.values.map {
@@ -1817,8 +1874,14 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             closeFilesInternal()
             val record = container.record
             runCatching { container.api.logout() }
+            if (container.record?.revision != record?.revision) return@launch
             container.api.clearSession()
-            runCatching { container.profileRepository.clear() }
+            try {
+                container.profileRepository.clear()
+            } catch (_: StorageUnavailableException) {
+                _state.update { it.copy(actionNotice = ActionNotice.Message("errors.storageUnavailable")) }
+                return@launch
+            }
             container.rawStore.delete("vpn-snapshot.json")
             record?.let { container.tlsPins.unpin(it.origin) }
             runCatching { container.pairingSigner.deleteKey() }

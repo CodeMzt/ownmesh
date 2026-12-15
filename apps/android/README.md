@@ -11,13 +11,10 @@ refused, strict body caps). Desktop pixels, input, clipboard text and file bytes
 travel only through the shared Go engine (`packages/remote-go`) over the host-agent's allowlisted
 SSH channels; the control plane never proxies pixels or file bytes.
 
-> **Honest status.** This snapshot is built and unit-tested, but **the real VPN kernel
-> (`libbox` AAR) and the native remote engine (`libmeshremote.so` + Android platform adapter) are
-> not built or linked**. The app never fakes a connection, transfer, frame or clipboard action:
-> those paths fail closed with explicit states (`VPN_ENGINE_UNAVAILABLE`,
-> `errors.remoteNativeUnavailable`, transfer `NATIVE_UNAVAILABLE`) while all surrounding
-> plumbing, state machines and UI are real. No device/emulator was available, so no on-device or
-> VPN acceptance was performed. See [Not done / unverified](#not-done--unverified).
+> **Native integration status.** The opt-in Android build links the shared remote-go
+> JNI engine and a pinned sing-box libbox AAR. The VPN service validates a bound profile
+> and runs the native configuration check before opening a TUN. A missing kernel blocks
+> startup. Routed VPN acceptance, SSH, RFB and file operations are still pending.
 
 ## Build & test
 
@@ -60,14 +57,169 @@ chmod +x gradlew
   repository itself always resolves the official repositories; no mirror configuration is
   committed.
 
+### Native builds and verification
+
+Run the following from `apps/android` after a clean checkout. Use Python 3.10+, Go 1.24.5,
+the SDK above and NDK `28.0.13004108`. The scripts accept tool locations through the
+environment. The [toolchain lock](tools/native.lock.json) records archive digests and
+module checksums. Install the NDK through the Android SDK manager. Check externally
+downloaded Go archives against the lock before extraction.
+
+```sh
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/28.0.13004108"
+export OWNMESH_CONTROL_PYTHON="/absolute/path/to/control-plane/.venv/bin/python"
+python3 tools/native.py remote
+./gradlew -PownmeshNative=remote testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleRelease
+python3 tools/native.py check app/build/outputs/apk/debug/app-debug.apk
+python3 tools/native.py check --release app/build/outputs/apk/release/app-release-unsigned.apk
+"$ANDROID_HOME/build-tools/36.0.0/zipalign" -c -P 16 4 app/build/outputs/apk/debug/app-debug.apk
+```
+
+The control-plane Python path enables an offline test using
+[`mobile_profile_fixture.py`](../../tools/mobile_profile_fixture.py). The test consumes
+temporary values in memory. Avoid logging the generator output. Without this variable
+the cross-language test is skipped. The default Gradle mode `none` ignores native outputs.
+The `remote` mode requires both JNI ABIs, checks their hashes against the build manifest,
+then filters to arm64-v8a for release. Rebuild after a clean or a native source change.
+A local manifest checks for accidental drift, it does not authenticate a release.
+
+For an isolated, fresh development emulator, run the instrumentation with the selected
+emulator serial. The optional disposable-device flag enables a separate-process service
+test that requires empty app storage. The test suite requires no VPN consent.
+
+```sh
+adb -s "$TEST_EMULATOR_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$TEST_EMULATOR_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$TEST_EMULATOR_SERIAL" shell am instrument -w -e ownmeshDisposable true \
+  test.ownmesh.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The libbox build uses OpenJDK 17, Go 1.26.12 and the same NDK. Run
+`python3 tools/libbox.py` to build the unmodified
+[sing-box v1.14.3](https://github.com/SagerNet/sing-box/tree/v1.14.3) module with the
+[pinned gomobile tools](https://github.com/SagerNet/sing-box/blob/v1.14.3/Makefile).
+The [upstream build parameters](https://github.com/SagerNet/sing-box/blob/v1.14.3/cmd/internal/build_libbox/main.go)
+are narrowed to the required transports and 64-bit targets. This build omits the
+legacy SHA-1 TLS compatibility setting. Its AAR, manifest and JNI libraries stay in
+`build/native/`. Use `-PownmeshNative=full` to require both artifacts during Gradle
+packaging and `tools/native.py check --full` for APK verification.
+
+After building both native components, select JDK 21 for Gradle. With the Python path
+set as above, enable mobile fixtures only on an isolated disposable emulator with
+empty app storage and **no VPN consent**. The flag places temporary synthetic credentials
+in the test APK under `app/build/`. Keep these local. Do not publish the test APK.
+
+```sh
+./gradlew -PownmeshNative=full -PownmeshMobileFixtures=true \
+  testDebugUnitTest assembleDebug assembleDebugAndroidTest assembleRelease
+python3 tools/native.py check --full app/build/outputs/apk/debug/app-debug.apk
+python3 tools/native.py check --full --release app/build/outputs/apk/release/app-release-unsigned.apk
+adb -s "$TEST_EMULATOR_SERIAL" install -r app/build/outputs/apk/debug/app-debug.apk
+adb -s "$TEST_EMULATOR_SERIAL" install -r app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+adb -s "$TEST_EMULATOR_SERIAL" shell am instrument -w -e ownmeshDisposable true \
+  -e ownmeshMobileFixtures true -e notClass test.ownmesh.app.vpn.LibboxLifecycleTest \
+  test.ownmesh.app.debug.test/androidx.test.runner.AndroidJUnitRunner
+```
+
+The `full` build compiles the typed `src/libbox/` adapter. The other modes compile
+`src/noLibbox/` and reject VPN startup. In `:vpn`, the service revalidates the encrypted
+profile, removes the mobile envelope, and resolves the endpoint state directory under
+`noBackupFilesDir` using a digest of the instance and device identifiers. Routing, DNS,
+TLS and credentials stay unchanged. Only an overlay profile can start this adapter.
+The server must set `stack: "gvisor"` for the single-address TUN. The pinned
+[default mixed stack](https://github.com/SagerNet/sing-tun/blob/bca4bf029237/stack_mixed.go#L28-L36)
+uses a [system stack requiring an adjacent address](https://github.com/SagerNet/sing-tun/blob/bca4bf029237/stack_system.go#L97-L109).
+With a /32 or /128, validating the JSON alone can succeed before startup fails.
+The service serializes native startup and shutdown. It uses
+[`startOrReloadService`](https://github.com/SagerNet/sing-box/blob/v1.14.3/experimental/libbox/command_server.go)
+without starting a gRPC listener. The platform adapter exposes the service-owned TUN
+descriptor for [libbox to duplicate](https://github.com/SagerNet/sing-box/blob/v1.14.3/experimental/libbox/service.go),
+filters physical networks and requires `VpnService.protect` for outbound sockets.
+Shell, SSH agent, bridge and system-proxy operations are unavailable.
+Release provenance, dependency verification, SBOM, notices and device acceptance remain open.
+
+### Protected subscription handoff
+
+The UI process alone replaces the encrypted onboarding record, including its
+candidate and confirmed slots. Every replacement gets a new unpredictable positive
+revision. The VPN process alone writes a fixed, private staging file with a separate
+Android Keystore AES-GCM key. A request names a purpose, the expected revision and
+a one-use random request number. The service checks the caller UID, reads the
+matching record and derives the portal, bootstrap header and ETag locally.
+Binder carries a numeric request and result, with an 11-long state frame for
+callbacks. The UI checks the issuing record and subject, claims the live request
+once within 30 seconds, validates the profile again, and replaces the candidate
+only if the encrypted record is still current. The UI cannot supply a destination,
+path, profile, auth material or conditional header through Binder.
+
+Only a valid final profile can enter the staging file. A pending join keeps the
+current session. A conditional 304 keeps the confirmed profile. A 404 records an
+encrypted marker bound to the instance, device and token digest. This also covers
+a local revision change with the same token. The service stops the VPN and the
+UI purges the main record, including on restart after a missed 404. A replacement
+token stays independent. If a marker write fails the service still blocks that
+subject in memory and requests a purge. Losing both writes to a storage fault
+requires revalidation before relying on a restart.
+
+A stale response, concurrent fetch, lost binding, changed revision, interrupted
+write or unauthenticated file cannot authorize a replacement. A staged body left
+after process death has no live acknowledgement. The service removes stale
+ciphertext at startup, on subsequent requests or when a lease expires. Always-on
+can only restore a confirmed final. A failed candidate check or kernel start can
+retry the previous confirmed final once. Permission loss stops activation. Only a
+fresh, matching live callback for the active candidate can promote it. A successful
+rollback keeps the old confirmed record and shows the candidate error.
+
+### Disposable offline VPN probe
+
+The normal app and its test runner never grant VPN permission. A separate debug-only
+build can exercise the OS dialog, TUN descriptor and revocation on an isolated
+emulator. The `test.ownmesh.app.tunprobe` manifest removes `INTERNET`, the launcher,
+the regular VPN service and notification permission. Its synthetic configuration has
+one link-local /32 address, no DNS, routes, endpoints, credentials or listeners.
+Use a new disposable emulator with Wi-Fi and mobile networks disabled, no default
+network, no personal accounts, and no ADB forwarding. Check the exact serial first.
+Run the two tests separately, with the unprivileged test first.
+
+```sh
+./gradlew -PownmeshNative=full -PownmeshOfflineTun=true assembleDebug assembleDebugAndroidTest
+adb -s "$TEST_EMULATOR_SERIAL" install app/build/outputs/apk/debug/app-debug.apk
+adb -s "$TEST_EMULATOR_SERIAL" install app/build/outputs/apk/androidTest/debug/app-debug-androidTest.apk
+runner=test.ownmesh.app.tunprobe.test/androidx.test.runner.AndroidJUnitRunner
+adb -s "$TEST_EMULATOR_SERIAL" shell am instrument -w -e ownmeshDisposable true \
+  -e class test.ownmesh.app.vpn.LibboxLifecycleTest "$runner"
+adb -s "$TEST_EMULATOR_SERIAL" shell am instrument -w -e ownmeshConsentProbe true \
+  -e class test.ownmesh.app.vpn.OfflineTunTest "$runner"
+```
+
+The second test requires explicit consent in Android. Use system VPN settings to
+forget the probe once the VPN is connected. The test checks the original and duplicated
+TUN descriptors, the revocation callback, service destruction and loss of consent.
+Use a new disposable emulator for a fresh run. If a startup failure released the
+descriptors while consent is still valid, an explicit diagnostic rerun with
+`-e ownmeshResumeConsent true` requires the previous probe record and that same
+grant. It cannot open a new consent dialog.
+
+On the isolated API 35 emulator, the unprivileged command server lifecycle and
+invalid pipe descriptor rollback test passed. The first authorized /32 run with
+the default stack established the TUN but failed at native startup and released
+the descriptor. With the existing grant and explicit gVisor, the probe established
+`tun0` at `169.254.20.1/32`, verified nonblocking mode and started libbox.
+Android reported the VPN as connected. Forgetting it in Settings delivered
+`onRevoke`, released the descriptors, destroyed the service and removed the interface.
+The emulator had no physical default network, SIM, Wi-Fi or forwarded ports.
+Real join and routing still need separate tests.
+
 ### Test results (this snapshot)
 
-Actually executed with Gradle 8.14.3, Temurin JDK 21, Android SDK Platform 36 / Build-Tools
-36.0.0, both on a Windows development host and on a separate Linux build workstation with the
-commands above. Both runs finished with `BUILD SUCCESSFUL` (the Linux run executed all 46 tasks
-from a clean tree: `testDebugUnitTest` + `assembleDebug`).
+Windows, JDK 21, SDK 36, NDK r28, Go 1.24.5, Gradle 8.14.3.
 
-- `:app:testDebugUnitTest` — **98 tests, 0 failed, 0 skipped** across 12 JVM test classes:
+- `:app:testDebugUnitTest` passed 118 tests including `MobileProfileContractTest` against
+  the live Python renderer. Coverage includes a one-time join, a keyless pending poll,
+  overlay-only and egress profiles, altered DNS rules, invalid TLS pins, identity mismatch
+  and a SOCKS detour outside the overlay. Both IPv4-only and dual-stack test fixtures
+  include a signed bundle and locator. `PortalNetworkTest` covers physical DNS and
+  socket selection, network loss, protection failure and rejection before dialing.
   - `LocatorTest` (8): 3 valid + 22 invalid frozen locator vectors, canonical rebuild, host
     display, fingerprint summary, confirm-before-fetch form state, loopback exception.
   - `BundleTest` (10): both bundle vectors (canonical bytes, signature input SHA-256, bundle
@@ -110,27 +262,31 @@ from a clean tree: `testDebugUnitTest` + `assembleDebug`).
   - `ErrorsFormattersTest` (6): problem+json mapping, error catalog, transport errors,
     freshness/future-dated/clock skew, locale-aware byte/rate formatting and gaps, relative
     time, semver gate, overview traffic staleness.
-- `:app:assembleDebug` — builds `app/build/outputs/apk/debug/app-debug.apk`, arm64-v8a +
-  x86_64 (only AndroidX transitive native libs are present — no OwnMesh native libraries yet):
-  - Linux build workstation: **14,762,554 bytes (14.08 MiB)**, SHA-256
-    `d7b2be9bb1ac38fe7fc5c681d130f2122b9c6fff5948422e737ffca7359478a8`.
-  - Windows host: **14,983,016 bytes (14.29 MiB)**, SHA-256
-    `06f1a8b179426da17bbbae5bb4fca5f7427dc4cb2b47bcec938412d8e08168c9`.
-  - Debug APK hashes differ between hosts because debug packaging is not byte-reproducible
-    (build paths/timestamps in debug metadata); both are unsigned debug-signed artifacts.
-- `:app:assembleRelease` — R8 minify + resource shrinking, **unsigned** APK
-  `app/build/outputs/apk/release/app-release-unsigned.apk`, **2,091,182 bytes (1.99 MiB)**,
-  SHA-256 `602ed29605a5b39a557ab340145fbb5d1705a986b767d10cb5f00bd5b12b9170`, arm64-v8a only
-  (built on the Windows host; verified with `aapt2 dump badging` / `dump xmltree`:
-  `test.ownmesh.app`, minSdk 26, targetSdk/compileSdk 36, permissions INTERNET /
-  ACCESS_NETWORK_STATE / FOREGROUND_SERVICE / FOREGROUND_SERVICE_SPECIAL_USE /
-  POST_NOTIFICATIONS; `allowBackup=false`, `usesCleartextTraffic=false`, `:vpn` service with
-  `foregroundServiceType=0x40000000` specialUse and `BIND_VPN_SERVICE`). Size is far below the
-  65 MiB / 50 MiB budget because libbox/libmeshremote are not bundled; re-measure after adding
-  native artifacts.
-- Not run / not verified: Android Lint, Robolectric/Compose UI tests, instrumentation tests,
-  device or emulator install/launch, signing with a release key, release R8 output on a device,
-  any real VPN/remote/files acceptance.
+- `ProfileHandoffTest` covers fixed Binder fields and UID rejection along with AES-GCM
+  staging, a body exceeding 1 MiB, concurrent requests, lease expiry, process
+  restart, 404 handling, failed storage and rollback across 16 tests. The control-plane fixture
+  test also stages both address families through the production handoff logic.
+  The updated Android instrumentation APK was compiled. The new Binder path,
+  cross-process Keystore behavior and forced process death await device execution.
+- Before this Binder change, JNI instrumentation ran on a disposable x86_64 API 35 emulator with
+  `debug.checkjni=1`. The real JNI and Go library passed native handle and input bounds,
+  callback reentry/replacement, shutdown during a callback and file descriptor ownership
+  tests. The emulator uses 4096-byte pages. APK/ELF alignment is checked separately.
+  The full build passed eight offline ART tests. The VPN service loaded libbox
+  1.14.3 in its own process and checked eight valid gVisor configurations through
+  the consent boundary. The AIDL client observed rejections for pending polls,
+  malformed DNS or certificate pins, and missing or mixed TUN stack selections.
+  The three source-only ART boundary tests also passed. The Android 15 emulator
+  registered only [AndroidKeyStore for Ed25519 key import](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/keystore/java/android/security/keystore2/AndroidKeyStoreKeyFactorySpi.java),
+  which cannot import an external public key. That build reports verifier unavailable.
+- Native debug packages arm64-v8a and x86_64. Release uses R8 and arm64-v8a only.
+  In this local build the debug APK was 150,472,103 bytes. The unsigned release APK
+  was 67,882,151 bytes (64.74 MiB), leaving 275,289 bytes below the 65 MiB limit.
+  Both passed `zipalign -c -P 16 4` and the ELF checks in `tools/native.py`.
+  The release size gate and the rejection of leaked test fixtures also passed
+  deliberate negative tests. These local results exclude production signatures.
+  The production signing key, physical devices, 16 KiB kernel, VPN and remote
+  desktop interoperability still require separate verification.
 
 ### Test vectors provenance
 
@@ -151,8 +307,8 @@ split is represented by packages to keep the build lean; see "Deviations"):
 | `.domain` | Pure Kotlin, no Android imports: locator grammar, canonical JSON + strict parser, bootstrap bundle verification, two-phase onboarding reducer, phase-specific profile validator, permissions/clipboard linkage, Fresh/step-up dispatch, device action policy, inventory trust state machine, transfer queue, remote desktop policy + RFB guard constants, errors/problem+json, formatters |
 | `.data.api` | `OwnMeshApiClient` (OkHttp, in-memory cookie jar + CSRF, problem+json, redirects refused, base URL from verified origin/overlay or dev override), tolerant normalizers, `PortalFetcher` (bootstrap lookup ≤8 KiB, subscription fetches, no cookies/credentials, no proxy, optional protected socket factory), `TlsPins` (pinned control CA) |
 | `.data.secure` | `AndroidSecretStore` (EncryptedSharedPreferences), `AndroidKeystoreFileCipher` + `EncryptedFileStore` (AES-256-GCM, atomic replace), `AndroidKeystoreSigner` (EC P-256 sign-only, DER→P1363, pairing challenge messages) |
-| `.data.store` | `AppPreferences` (DataStore: theme, language, auto-reconnect, dev API base), `OnboardingRecord` + encrypted `ProfileRepository` (join/candidate/previous/confirmed slots), raw snapshot store |
-| `.vpn` | `OwnMeshVpnService` (separate `:vpn` process, AIDL), `VpnController`/`ServiceVpnController`, `VpnEngine` boundary + `LibboxVpnEngine` (unavailable, not faked), `FakeVpnEngine` (tests only), `VpnSnapshot` |
+| `.data.store` | `AppPreferences` (DataStore: theme, language, auto-reconnect, dev API base), `OnboardingRecord` + encrypted `ProfileRepository` (join/candidate/previous/confirmed slots), `ProtectedProfileExchange` and `ProfileMailbox`, raw snapshot store |
+| `.vpn` | `OwnMeshVpnService` (separate `:vpn` process, AIDL), `VpnController`/`ServiceVpnController`, `VpnEngine` boundary + `LibboxVpnEngine` (full builds), `FakeVpnEngine` (tests only), `VpnSnapshot` |
 | `.nativebridge` + `dev.ownmesh.remote` | JNI facade matching `packages/remote-go/jni/ownmesh_jni.c` and `include/ownmesh.h` (`OwnMeshNative.kt`, lazy load, fd detach + finally close, callbacks), `RemoteEngine` interface, `JniRemoteEngine`, `UnavailableRemoteEngine`, `FakeRemoteEngine`, `RemoteProtocol` op envelopes |
 | `.ui` | `AppViewModel` (StateFlow coordinator), `OwnMeshApp` (adaptive shell: bottom bar <600 dp, rail ≥600 dp), `ui/theme` (`OwnMeshTokens` mapped from `contracts/design/tokens.json`, `OwnMeshTheme`), `ui/components` (cards, glass nav bar with solid fallback, status pills, notices, segmented controls, step-up/confirm dialogs, own vector icons, orbit brand mark), `ui/screens` (onboarding, login, overview, devices, permissions, remote desktop, files, security & settings) |
 | `res/` | `values/strings.xml` (en) + `values-zh-rCN/strings.xml` (zh-CN), 600 keys + 4 plurals with verified key/placeholder parity; adaptive icon; network security config (cleartext off except loopback dev exception); data extraction rules (no backup/transfer) |
@@ -165,10 +321,10 @@ split is represented by packages to keep the build lean; see "Deviations"):
 | 09 §2.1–2.3 trust, bootstrap, profiles | `Locator`, `StrictJson`/`CanonicalJson`, `BundleVerifier`, `ProfileValidator` (phase-specific), `InventoryTrust` (pre-existing eligible signer only, mandatory active+retiring signatures, authenticated catch-up, forward-only key transitions, permanent tombstones, sequence/revision/digest rules, target certificate verification, revoked targets), `PortalFetcher`, `TlsPins` |
 | 09 §2.4 Fresh / step-up | `StepUpDispatcher`, `StepUpReducer`, `StepUpDialog` (draft kept, 403 step_up_failed / 429 inline with countdown, only 401 session_invalid expires), server-enforced Fresh with one retry after success |
 | 09 §4 Android architecture, process topology | Single Activity + Compose; `:vpn` service via AIDL bound controller + persisted snapshot; tokens never logged; UI state survives binding loss with honest "unknown" after 10 s |
-| 09 §5 VPN/libbox/VpnService/FGS | Real `VpnService` skeleton: Builder populated only from a validated profile, `establish()` result checked, `onRevoke`/`onTaskRemoved`, `specialUse` foreground service in `:vpn`, `vpn_status`/`vpn_alerts` channels, protected physical-network subscription fetch via `VpnService.protect`; kernel boundary `VpnEngine` with libbox NOT linked (fails honestly) |
+| 09 §5 VPN/libbox/VpnService/FGS | Builder populated only from a validated profile, `establish()` result checked, `onRevoke`/`onTaskRemoved`, `specialUse` foreground service in `:vpn`, `vpn_status`/`vpn_alerts` channels, protected physical-network subscription fetch via `VpnService.protect`, typed `VpnEngine` with libbox in full builds |
 | 09 §5.5 state machine | `BundleLifecycle` reducer (join→final, proxy_only, 409 consumed, 404 purge, pending activation after 60 s, egress_available false overlay-only + refresh/reconnect, invalid final, retry semantics) |
 | 09 §6.1–6.4 remote/files/keys/clipboard | `RemoteDesktopPolicy`, `RfbGuard` (canonical 32-bpp bytes, allowlisted encodings, no Continuous Updates), `TransferQueue` (32-item cap, per-direction concurrency, no-overwrite conflicts, cancel-before-commit, needs_reselect rules, settings mapping), `RemoteProtocol`/fd ownership in JNI facade |
-| 03 §3.3 mobile envelope, §3.5 validation | `ProfileParser` accepts envelope nested under `profile` or inline; validates schema version, phase, egress_available, TUN/envelope consistency, join link-local 169.254/16 route-less, final adopted overlay addresses (100.64.0.0/10, fd7a:115c:a1e0::/48), default routes, control_url == headscale_url, state directory reuse, no auth_key in final, no egress when unavailable, egress selector when available, DNS rules, TLS material |
+| 03 §3.3 mobile envelope, §3.5 validation | `MobileProfileWire` requires the mobile envelope under `profile` and a matching binding from the encrypted record. `ProfileParser` validates schema version, phase, egress_available, TUN/envelope consistency, join link-local 169.254/16 route-less, final adopted overlay addresses (100.64.0.0/10, fd7a:115c:a1e0::/48), default routes, control_url == headscale_url, state directory reuse, no auth_key in final, no egress when unavailable, egress selector when available, DNS rules and canonical per-HY2 SPKI pins |
 | 04 / ADR-0011 envelopes | `InventoryTrust` Ed25519 over `OwnMesh inventory v1\n` + canonical payload, `OwnMesh target-certificate v1\n`; bundle fingerprint over `OwnMesh bootstrap v1\n` + canonical complete bundle; bundle signature over canonical JSON without `signature` |
 | 06/07 visual & UX | Warm alabaster/obsidian tokens, blue accent, no Material purple, dynamic color off, 44 dp minimum touch targets, glass only on floating bars/sheets with solid fallback under reduced transparency, dark remote viewport, reduced-motion-friendly (no looping decorative animations), adaptive layouts, bilingual copy |
 | 05 brand | OwnMesh wordmark text + natively drawn OwnMesh Orbit mark (open ring + accent node), own vector icons, no external images/fonts |
@@ -178,35 +334,32 @@ split is represented by packages to keep the build lean; see "Deviations"):
 
 These are deliberately called out and are **not** claimed to work:
 
-1. **Real VPN tunnel (libbox / sing-box).** The `libbox` AAR is not built from pinned sing-box
-   v1.14.3 (`gomobile`/NDK r28, arm64 release + x86_64 debug, 16 KiB alignment, checksums/SBOM).
-   `LibboxVpnEngine` reports unavailable; `OwnMeshVpnService` closes the TUN and reports
-   `FAILED(libbox_not_linked)` instead of connecting. No join→final switch, egress recovery,
-   always-on restart, Wi-Fi↔cellular switch or 30-min screen-off test could be run.
-2. **Native remote engine (`libmeshremote.so`).** `OwnMeshNative.kt` mirrors
-   `packages/remote-go/jni/` and is not compiled against a built `.so` or C shim. The JNI shim's
-   callback context ownership (release via `nativeReleaseCallback`) is a known upstream gap.
-   Remote desktop, file browsing and transfers therefore stay disconnected/failed with
-   `native_unavailable`; no frames, input, clipboard or file bytes are exchanged. The
-   `RemoteProtocol` adapter ops (`rfb.*`, `files.*`) are Android-side envelopes that still need
-   matching platform-adapter ops registered in `packages/remote-go` (only `ping`, `version`,
-   `fd.hash`, `notify` exist there today). The frame surface is a viewport placeholder; no
-   SurfaceView/Bitmap blit exists yet.
-3. **Android platform adapter / libbox / device acceptance:** no emulator or device available;
-   `VpnService.prepare` consent flow, foreground notifications, AIDL binding, Keystore crypto,
-   EncryptedSharedPreferences, SAF pickers and the Compose UI were compiled but not executed on
-   Android. Robolectric/Compose UI tests and instrumentation tests are not present. `adb`-level
-   checks and manual acceptance (09 §7) remain open.
+1. **Routed VPN.** The ordinary application still needs consented operation against
+   real peers. The isolated probe above exercises local descriptor ownership only.
+   Join → final, egress recovery, always-on restart, network changes and the 30-minute
+   screen-off test still require a routed deployment. Before VPN consent, the first
+   bootstrap and subscription fetches require a physical default network. They bind
+   DNS and sockets to that network and fail closed if a VPN is the default. They
+   have no authorized service for Android socket protection yet. Verifying that
+   pre-consent path against §5.2 remains open. Poll and refresh requests require
+   the VPN service to protect every socket even while the tunnel is down or rebuilding.
+   The new numeric Binder protocol still needs end-to-end routed verification.
+2. **Native remote operations.** The JNI layer exposes session management, `ping`,
+   `version`, `fd.hash`, and `notify`. The application still needs the platform-specific
+   SSH, `rfb.*` and `files.*` operations and a real frame surface.
+3. **Device acceptance.** Validate VPN consent and revocation, notifications, SAF,
+   Compose navigation and real remote sessions on Android hardware.
 4. **Camera QR scanning.** Not implemented (no ML Kit/CameraX dependency). The manifest
    intentionally declares no `CAMERA` permission because no shipped feature uses it. Paste and
    the `ownmesh://join/v1` deep link are supported and unit-tested; a QR code carries the same
    locator string.
-5. **Trust signature verification provider.** `BundleVerifier`/`InventoryTrust` take an
-   `Ed25519Verify`; JVM tests use JCA Ed25519. On Android the default `JcaEd25519Verify` uses the
-   platform `Signature.getInstance("Ed25519")`, which is not available on every API 26–32 device;
-   where unavailable the code fails closed (`signature_verifier_unavailable` /
-   `inventory_no_pretrusted_signature`). Routing verification through the native remote-go engine
-   is required for release on older devices.
+5. **Trust signature verification provider.** Android `remote` and `full` select
+   Go `crypto/ed25519` at build time for bootstrap and inventory. The bounded JNI
+   primitive verifies only a signature. Kotlin enforces the canonical envelope, time
+   window, locator binding and pretrusted signing keys. The `none` build uses JCA and
+   rejects verification if either the signature algorithm or public-key import provider
+   is missing. No build retries failed signatures with a different implementation.
+   Device testing on API 26–32 is still required.
 6. **Pairing-key login proof encoding.** `signInWithDeviceKey` signs the exact challenge message
    (`OwnMesh v1\n{origin}\nlogin\n{device_id}\n{nonce}`) with the Keystore P-256 key and submits
    `{purpose, nonce, public, signature}` (base64url, DER). The proof encoding and the registration
@@ -219,17 +372,14 @@ These are deliberately called out and are **not** claimed to work:
 8. **Two-phase final profile validation before sign-in.** Onboarding accepts `phase=final`
    addresses inside the supported overlay prefixes (100.64.0.0/10, fd7a:115c:a1e0::/48) and
    records them as adopted; exact matching against server-reported adopted addresses applies on
-   reauth/refresh and must be cross-checked with signed inventory after sign-in. `ProfileParser`
-   assumes the envelope fields (`profile.schema_version/phase/vpn/egress_available/...`) as
-   documented in 03 §3.3, with or without the `profile` wrapper; unknown sing-box body fields are
-   tolerated. Full sing-box schema / `sing-box check` validation is libbox/CI work.
-9. **libbox AAR packaging, signed release, APK size budget (≤65 MiB, target 50).**
-   R8 release build with resource shrinking was executed and produced an unsigned
-   arm64-v8a-only APK of 1.99 MiB (see [Test results](#test-results-this-snapshot)); ABI filters
-   (arm64-v8a release, arm64-v8a + x86_64 debug) are configured. The release APK is unsigned
-   (no signing material exists here), has not been installed or run on a device, and is small
-   only because libbox and libmeshremote are not bundled — size, R8 keep rules and JNI/native
-   packaging must be re-verified after the native artifacts and libbox AAR are added.
+   reauth/refresh and must be cross-checked with signed inventory after sign-in.
+   The final mobile profile binds its management hosts to the verified bundle, uses a
+   full tunnel with overlay-first routing and rejects invalid HY2 pins. The pending
+   join poll never replaces a running join. The TUN data path still needs verification
+   against a routed deployment.
+9. **Release.** Re-run the 65 MiB gate after signing. The current full build exceeds
+   the 50 MiB target. The arm64 libbox library alone occupies 63,071,456 bytes.
+   No release key is present.
 10. **Transfer UX details.** `needs_reselect` is modeled and unit-tested, but on a real device
     without the native engine every queued transfer fails with `native_unavailable` before a
     grant can be lost; Reselect currently reports that honestly. Host `ownmesh-transfer` RPCs,

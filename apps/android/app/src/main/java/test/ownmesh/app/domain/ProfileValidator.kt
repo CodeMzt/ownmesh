@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.domain
 
+import java.util.Base64
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
@@ -10,17 +11,9 @@ import kotlinx.serialization.json.JsonPrimitive
  * Phase-specific validator for rendered sing-box subscription profiles
  * (docs/design/09 §2.3, §5.1; docs/design/03 §3.2-§3.5).
  *
- * Wire shape assumed (the control-plane envelopes the sing-box config with the mobile
- * envelope from 03 §3.3): either
- *   { "profile": { "schema_version":1, "kind":"mobile", "device_id":"…", "phase":"join|final",
- *                  "vpn": {"ipv4_cidr":[…],"ipv6_cidr":[…],"dns4":[…],"dns6":[…],"mtu":1280},
- *                  "refresh_interval_seconds":3600, "egress_available":false },
- *     "inbounds":[…],"endpoints":[…],"outbounds":[…],"route":{…},"dns":{…} }
- * or the same envelope fields inline at the top level. Unknown extra fields are tolerated in
- * the sing-box body (the kernel owns full schema validation); envelope semantics below are strict.
- *
- * Real libbox / sing-box schema validation and the `sing-box check` gate remain native/CI work;
- * this class covers the phase, addressing, routes, egress_available and binding rules.
+ * During onboarding and again in :vpn the stored binding requires MobileProfileWire's exact
+ * control-plane shape. Unbound parser callers (e.g. local model tests) cannot start the VPN.
+ * Full builds also run libbox.checkConfig on the exact kernel JSON before creating a TUN.
  */
 enum class ProfilePhase(val wire: String) {
     JOIN("join"), FINAL("final");
@@ -69,8 +62,9 @@ data class ParsedProfile(
     val hasEgressUpdatePolicy: Boolean,
     val hasDnsSection: Boolean,
     val tlsInsecure: Boolean,
-    val hasTlsMaterial: Boolean,
+    val invalidHy2Tls: Boolean,
     val rawJson: String,
+    val body: JsonObject,
 )
 
 data class ProfileContext(
@@ -82,6 +76,7 @@ data class ProfileContext(
     val internalOrigin: String,
     val adoptedAddresses: List<String> = emptyList(),
     val expectedStateDirectory: String? = null,
+    val binding: MobileBinding? = null,
 )
 
 data class ValidatedProfile(
@@ -106,6 +101,22 @@ object ProfileParser {
     private val EGRESS_TAG = Regex("^egress($|[-_])")
 
     fun isEgressTag(tag: String): Boolean = EGRESS_TAG.containsMatchIn(tag)
+
+    // Pin evidence belongs to this exact HY2 outbound, never a sibling or a global field.
+    private fun validHy2Tls(outbound: JsonObject): Boolean {
+        val tls = outbound["tls"] as? JsonObject ?: return false
+        val server = outbound.text("server") ?: return false
+        if (server.isBlank() || tls.text("server_name") != server || tls.bool("enabled") != true) return false
+        if (tls.keys != setOf("enabled", "server_name", "certificate_public_key_sha256")) return false
+        val pins = tls["certificate_public_key_sha256"] as? JsonArray ?: return false
+        if (pins.size !in 1..2 || pins.distinct().size != pins.size) return false
+        return pins.all { entry ->
+            val pin = (entry as? JsonPrimitive)?.takeIf { it.isString }?.content ?: return@all false
+            if (pin.length != 44) return@all false
+            val bytes = runCatching { Base64.getDecoder().decode(pin) }.getOrNull() ?: return@all false
+            bytes.size == 32 && Base64.getEncoder().encodeToString(bytes) == pin
+        }
+    }
 
     fun parse(jsonText: String): ParsedProfile? {
         val root = try {
@@ -154,6 +165,7 @@ object ProfileParser {
         // Mesh endpoints (sing-box `endpoints` array, or a tailscale outbound for tolerance).
         val endpoints = ArrayList<MeshEndpointSpec>()
         val outbounds = ArrayList<OutboundSpec>()
+        var invalidHy2Tls = false
         fun readEndpoint(obj: JsonObject, type: String, tag: String) {
             val control = obj.text("control_url")
                 ?: (obj["settings"] as? JsonObject)?.text("control_url")
@@ -188,6 +200,7 @@ object ProfileParser {
             if (type == "tailscale") {
                 readEndpoint(o, type, tag)
             } else {
+                if (type == "hysteria2" && !validHy2Tls(o)) invalidHy2Tls = true
                 outbounds.add(OutboundSpec(tag, type, o.stringList("outbounds") ?: emptyList()))
             }
         }
@@ -208,21 +221,11 @@ object ProfileParser {
         var egressUpdatePolicy = root.containsKey("egress_update_policy") || root.containsKey("egress_update") ||
             env.containsKey("egress_update_policy") || env.containsKey("egress_update")
         var tlsInsecure = false
-        var tlsMaterial = false
         fun scan(element: JsonElement) {
             when (element) {
                 is JsonObject -> for ((k, v) in element) {
                     if (k == "egress_update_policy" || k == "egress_update") egressUpdatePolicy = true
-                    if (k == "insecure" && (v as? JsonPrimitive)?.content == "true") tlsInsecure = true
-                    if (k == "certificate_public_key_sha256") {
-                        val arr = v as? JsonArray
-                        if (arr != null && arr.isNotEmpty()) tlsMaterial = true
-                        if (v is JsonPrimitive && v.isString && v.content.isNotEmpty()) tlsMaterial = true
-                    }
-                    if (k == "certificate" || k == "certificate_path" || k == "client_certificate") {
-                        if ((v as? JsonPrimitive)?.isString == true) tlsMaterial = true
-                        if (v is JsonArray && v.isNotEmpty()) tlsMaterial = true
-                    }
+                    if ((k == "insecure" || k == "disable_sni") && v != JsonPrimitive(false)) tlsInsecure = true
                     scan(v)
                 }
                 is JsonArray -> element.forEach { scan(it) }
@@ -253,8 +256,9 @@ object ProfileParser {
             hasEgressUpdatePolicy = egressUpdatePolicy,
             hasDnsSection = hasDns,
             tlsInsecure = tlsInsecure,
-            hasTlsMaterial = tlsMaterial,
+            invalidHy2Tls = invalidHy2Tls,
             rawJson = jsonText,
+            body = root,
         )
     }
 
@@ -284,7 +288,11 @@ object ProfileValidator {
 
     fun validate(jsonText: String, ctx: ProfileContext): ProfileValidation {
         val p = ProfileParser.parse(jsonText) ?: return invalid("profile_malformed")
-        return validate(p, ctx)
+        val validated = validate(p, ctx)
+        if (validated is ProfileValidation.Valid && ctx.binding != null && ctx.deviceKind.isOverlay &&
+            !MobileProfileWire.matches(p, ctx)
+        ) return invalid("mobile_profile_mismatch")
+        return validated
     }
 
     fun validate(p: ParsedProfile, ctx: ProfileContext): ProfileValidation {
@@ -307,7 +315,11 @@ object ProfileValidator {
         val egressSelectors = p.outbounds.filter { it.type in SELECTOR_TYPES && it.members.any { m -> ProfileParser.isEgressTag(m) } }
         val egressRefs = p.routeRuleOutbounds.filter { ProfileParser.isEgressTag(it) } +
             listOfNotNull(p.routeFinal?.takeIf { ProfileParser.isEgressTag(it) })
-        val egressPresent = egressOutbounds.isNotEmpty() || egressRefs.isNotEmpty() || p.hasEgressUpdatePolicy
+        val egressPresent = p.outbounds.any {
+            it.type !in NON_PROXY_TYPES || ProfileParser.isEgressTag(it.tag)
+        } || egressRefs.isNotEmpty() || p.hasEgressUpdatePolicy
+        if (!egress && egressPresent) return invalid("egress_present_when_unavailable")
+        if (p.invalidHy2Tls) return invalid("final_tls_pin_missing")
 
         if (ctx.deviceKind == DeviceKind.PROXY_ONLY) {
             if (phase != ProfilePhase.FINAL) return invalid("proxy_only_requires_final")
@@ -407,7 +419,6 @@ object ProfileValidator {
         // range and is the required full-tunnel route, so it is not an overlap here).
         if (parsedRoutes.any { it.family == Ip.FAMILY_V4 && it.prefix > 0 && it.overlaps(Ip.LINK_LOCAL_V4) }) return invalid("final_routes_invalid")
         if (!p.hasDnsSection) return invalid("final_dns_missing")
-        if (!p.hasTlsMaterial) return invalid("final_tls_pin_missing")
 
         if (!egress) {
             if (egressPresent) return invalid("egress_present_when_unavailable")
@@ -422,7 +433,7 @@ object ProfileValidator {
                 egressAvailable = egress,
                 overlayOnly = !egress,
                 tunAddresses = tun.addresses,
-                routes = p.routes + tun.routes,
+                routes = (p.routes + tun.routes).distinct(),
                 dnsServers = p.dns4 + p.dns6,
                 mtu = mtu,
                 stateDirectory = stateDir,

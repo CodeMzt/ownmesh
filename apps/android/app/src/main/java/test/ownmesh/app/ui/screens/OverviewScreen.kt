@@ -202,10 +202,11 @@ private fun VpnCard(
                 color = c.inkSecondary,
             )
         }
-        if (vpn.isConnected && snapshot.overlayAddresses.isNotEmpty()) {
+        val addresses = state.record?.adoptedAddresses.orEmpty()
+        if (vpn.isConnected && phase == "final" && addresses.isNotEmpty()) {
             Spacer(Modifier.height(10.dp))
             Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                snapshot.overlayAddresses.forEach { addr ->
+                addresses.forEach { addr ->
                     Text(
                         addr,
                         style = OwnMeshType.mono,

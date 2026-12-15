@@ -4,10 +4,7 @@
 // match packages/remote-go/jni/ownmesh_jni.c (Java_dev_ownmesh_remote_NativeEngine_*), which
 // wraps packages/remote-go/include/ownmesh.h (C ABI v1).
 //
-// Verification status: NOT compiled or executed against a built libmeshremote.so in this
-// repository snapshot (the native library is not built/packaged). The class loads lazily and
-// reports NativeEngine.ensureLoaded() == false, so the app degrades honestly to
-// `native_unavailable` instead of crashing. See app/README.md.
+// The bridge loads lazily. A build without the native engine returns native_unavailable.
 //
 // File-descriptor ownership (normative, ADR-0006, 09 §6.1):
 //   detachFd() -> raw fd passed to the engine (engine duplicates internally and NEVER closes
@@ -16,7 +13,6 @@
 package dev.ownmesh.remote
 
 import android.os.ParcelFileDescriptor
-import android.system.Os
 import java.io.Closeable
 
 /** Frame/session event listener invoked on engine threads; hand heavy work off-thread. */
@@ -48,13 +44,13 @@ object NativeEngine {
 
     fun loadError(): String? = loadError
 
+    @JvmStatic external fun nativeVerifyEd25519(key: ByteArray, message: ByteArray, signature: ByteArray): Int
     @JvmStatic external fun nativeVersion(): String
     @JvmStatic external fun nativeOpen(requestJson: String, fd: Int, resultHolder: Array<String?>): Long
     @JvmStatic external fun nativeCall(handle: Long, requestJson: String, fd: Int): String
     @JvmStatic external fun nativeClose(handle: Long): String
     @JvmStatic external fun nativeCallPfd(handle: Long, requestJson: String, pfd: ParcelFileDescriptor): String
     @JvmStatic external fun nativeSetCallback(handle: Long, listener: FrameListener?): String
-    @JvmStatic external fun nativeReleaseCallback(ctxPtr: Long)
 }
 
 /** Result of opening an engine session. */

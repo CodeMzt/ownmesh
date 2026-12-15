@@ -1,0 +1,31 @@
+{
+  "schema": 1,
+  "ndk": "28.0.13004108",
+  "sdk_manager_sha1": {
+    "android-ndk-r28-linux.zip": "894f469c5192a116d21f412de27966140a530ebc",
+    "android-ndk-r28-windows.zip": "f79a00c721dc5c15b2bf093d7bb2af96496a42b2"
+  },
+  "api": 26,
+  "remote_go": "go1.24.5",
+  "libbox_go": "go1.26.12",
+  "go_sha256": {
+    "go1.24.5.linux-amd64.tar.gz": "10ad9e86233e74c0f6590fe5426895de6bf388964210eac34a6d83f38918ecdc",
+    "go1.24.5.windows-amd64.zip": "658f432689106d4e0a401a2ebb522b1213f497bc8357142fe8def18d79f02957",
+    "go1.26.12.linux-amd64.tar.gz": "625e6b3f7170876645a980a9c5813c1bba8b3182ba2d06f002b8dcbb599b9f1f"
+  },
+  "libbox": {
+    "module": "github.com/sagernet/sing-box",
+    "tag": "v1.14.3",
+    "commit": "7054cac5124465ffdb145870d7c01885566711b1",
+    "sum": "h1:cBg8TP5SPWoMAlWqTqbSNdHGKPUciZisjQbLtqFlMZA=",
+    "gomobile": "github.com/sagernet/gomobile",
+    "tool_tag": "v0.1.13",
+    "tool_sum": "h1:foTOGKJetah9VwaJl1XJx5TswIAVg8NfYmHOhrOc95I=",
+    "tags": [
+      "with_gvisor", "with_quic", "with_wireguard", "with_tailscale",
+      "badlinkname", "tfogo_checklinkname0", "ts_omit_logtail", "ts_omit_ssh",
+      "ts_omit_drive", "ts_omit_taildrop", "ts_omit_webclient", "ts_omit_doctor",
+      "ts_omit_capture", "ts_omit_kube", "ts_omit_aws", "ts_omit_synology", "ts_omit_bird"
+    ]
+  }
+}

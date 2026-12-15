@@ -16,14 +16,13 @@ data class VpnSnapshot(
     val state: String = "idle",
     val reason: String? = null,
     val errorKey: String? = null,
-    val profileRevision: String? = null,
+    val profileRevision: Long = 0,
     val phase: String? = null,
     val egressAvailable: Boolean = false,
     val overlayOnly: Boolean = false,
     val engineVersion: String? = null,
     val updatedAtMs: Long = 0,
     val connectedSinceMs: Long? = null,
-    val overlayAddresses: List<String> = emptyList(),
     val userInitiated: Boolean = false,
     val reconnectAttempts: Int = 0,
 ) {
@@ -36,6 +35,11 @@ data class VpnSnapshot(
         if (active && (bindingLost || nowMs - updatedAtMs > Freshness.VPN_SNAPSHOT_STALE_AFTER_MS)) return UNKNOWN
         return state
     }
+
+    /** Only fresh, live callbacks for this exact encrypted slot can drive onboarding. */
+    internal fun appliesTo(revision: Long, bound: Boolean, nowMs: Long): Boolean =
+        bound && revision > 0 && profileRevision == revision &&
+            nowMs - updatedAtMs in 0..Freshness.VPN_SNAPSHOT_STALE_AFTER_MS
 
     val isRunning: Boolean get() = state == CONNECTED || state == RECONNECTING
 
@@ -83,7 +87,7 @@ data class VpnUiState(
     val binding: Boolean = false,
     val nowMs: Long = System.currentTimeMillis(),
 ) {
-    val state: String get() = snapshot.effectiveState(nowMs, bindingLost = !binding && snapshot.isRunning)
+    val state: String get() = snapshot.effectiveState(nowMs, bindingLost = !binding)
     val isUnknown: Boolean get() = state == VpnSnapshot.UNKNOWN
     val isConnected: Boolean get() = state == VpnSnapshot.CONNECTED
 }
