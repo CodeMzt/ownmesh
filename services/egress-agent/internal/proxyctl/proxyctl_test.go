@@ -8,6 +8,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -16,10 +17,10 @@ import (
 )
 
 type fakeHandler struct {
-	mu       sync.Mutex
-	calls    []string
+	mu        sync.Mutex
+	calls     []string
 	reloadErr error
-	status   Response
+	status    Response
 }
 
 func (f *fakeHandler) Handle(_ context.Context, command string) Response {
@@ -37,6 +38,12 @@ func (f *fakeHandler) Handle(_ context.Context, command string) Response {
 	default:
 		return Response{OK: false, Command: command, Error: "unknown_command"}
 	}
+}
+
+func (f *fakeHandler) setReloadErr(err error) {
+	f.mu.Lock()
+	defer f.mu.Unlock()
+	f.reloadErr = err
 }
 
 type serverHarness struct {
@@ -85,30 +92,31 @@ func TestClientServerReloadPingStatus(t *testing.T) {
 		t.Fatalf("reload failed: %+v err=%v", resp, err)
 	}
 	// Reload failure is surfaced as an error.
-	h.handler.reloadErr = errors.New("cert/key mismatch")
+	h.handler.setReloadErr(errors.New("cert/key mismatch"))
 	if _, err := h.client.Reload(context.Background()); err == nil || !strings.Contains(err.Error(), "reload") {
 		t.Fatalf("expected reload error, got %v", err)
 	}
 	// Adapter maps success/failure to error.
-	h.handler.reloadErr = nil
+	h.handler.setReloadErr(nil)
 	if err := h.client.ReloadAdapter()(context.Background()); err != nil {
 		t.Fatalf("adapter failed: %v", err)
 	}
-	h.handler.reloadErr = errors.New("boom")
+	h.handler.setReloadErr(errors.New("boom"))
 	if err := h.client.ReloadAdapter()(context.Background()); err == nil {
 		t.Fatal("adapter must propagate reload error")
 	}
 }
 
 func TestPeerUIDEnforcement(t *testing.T) {
-	var uid uint32 = 10099
-	h := startServer(t, 10003, func() uint32 { return uid })
+	var uid atomic.Uint32
+	uid.Store(10099)
+	h := startServer(t, 10003, func() uint32 { return uid.Load() })
 	// Peer UID 10099 is rejected by the proxy's control.sock server: no
 	// response reaches the client.
 	if _, err := h.client.Ping(context.Background()); err == nil {
 		t.Fatal("non-10003 peer must be rejected")
 	}
-	uid = 10003
+	uid.Store(10003)
 	if _, err := h.client.Ping(context.Background()); err != nil {
 		t.Fatalf("UID 10003 peer should be accepted: %v", err)
 	}

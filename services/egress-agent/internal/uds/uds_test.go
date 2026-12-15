@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -83,19 +84,22 @@ func TestCheckerWithInjectedProvider(t *testing.T) {
 	}
 	defer ln.Close()
 
-	var providerUID uint32 = 10002
+	var providerUID atomic.Uint32
+	providerUID.Store(10002)
 	checker := Checker{
 		ExpectedUID: 10002,
 		Provider: PeerUIDFunc(func(net.Conn) (uint32, bool, error) {
-			return providerUID, true, nil
+			return providerUID.Load(), true, nil
 		}),
 	}
-	var rejects int
-	checker.RejectLog = func(reason string, uid uint32, known bool) { rejects++ }
+	var rejects atomic.Int32
+	checker.RejectLog = func(reason string, uid uint32, known bool) { rejects.Add(1) }
 
 	// Same UID -> accepted, payload flows.
-	providerUID = 10002
+	providerUID.Store(10002)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		c, err := ln.Accept()
 		if err != nil {
 			return
@@ -116,10 +120,13 @@ func TestCheckerWithInjectedProvider(t *testing.T) {
 		t.Fatalf("same-uid peer should be accepted: %v %q", err, buf)
 	}
 	_ = conn.Close()
+	<-done
 
 	// Different UID -> rejected.
-	providerUID = 10099
+	providerUID.Store(10099)
+	done = make(chan struct{})
 	go func() {
+		defer close(done)
 		c, err := ln.Accept()
 		if err != nil {
 			return
@@ -138,21 +145,24 @@ func TestCheckerWithInjectedProvider(t *testing.T) {
 	_ = conn.SetReadDeadline(time.Now().Add(2 * time.Second))
 	n, _ := conn.Read(buf)
 	_ = conn.Close()
+	<-done
 	if n > 0 && string(buf[:n]) == "leak" {
 		t.Fatal("different uid must be rejected")
 	}
-	if rejects == 0 {
+	if rejects.Load() == 0 {
 		t.Fatal("RejectLog was not called")
 	}
 
 	// Unsupported platform (ok=false) -> fail closed.
-	providerUID = 0
-	checker.Provider = PeerUIDFunc(func(net.Conn) (uint32, bool, error) { return 0, false, ErrPeerUnsupported })
+	unsupported := Checker{
+		ExpectedUID: 10002,
+		Provider:    PeerUIDFunc(func(net.Conn) (uint32, bool, error) { return 0, false, ErrPeerUnsupported }),
+	}
 	conn, err = Dial(sock, time.Second)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := checker.Check(conn); !errors.Is(err, ErrPeerRejected) {
+	if err := unsupported.Check(conn); !errors.Is(err, ErrPeerRejected) {
 		t.Fatalf("unsupported peer credentials must reject, got %v", err)
 	}
 	_ = conn.Close()
@@ -165,11 +175,12 @@ func TestFilteredListenerDropsRejectedPeers(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer ln.Close()
-	var uid uint32 = 10099
+	var uid atomic.Uint32
+	uid.Store(10099)
 	fl := NewFilteredListener(ln, Checker{
 		ExpectedUID: 10002,
 		Provider: PeerUIDFunc(func(net.Conn) (uint32, bool, error) {
-			return uid, true, nil
+			return uid.Load(), true, nil
 		}),
 	})
 	accepted := make(chan net.Conn, 4)
@@ -202,7 +213,7 @@ func TestFilteredListenerDropsRejectedPeers(t *testing.T) {
 	}
 
 	// Accepted peer: surfaces.
-	uid = 10002
+	uid.Store(10002)
 	good, err := Dial(sock, time.Second)
 	if err != nil {
 		t.Fatal(err)

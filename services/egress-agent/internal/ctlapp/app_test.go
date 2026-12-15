@@ -18,6 +18,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -37,11 +38,11 @@ import (
 )
 
 const (
-	svcToken    = "SERVICE-TOKEN-0123456789abcdef0123456789abcdef"
-	metricsTok  = "METRICS-TOKEN-0123456789abcdef0123456789abcdef"
-	joinTok     = "JOIN-0123456789abcdef0123456789abcdef012345" // 43-char base64url
-	goodDevice  = "dev-1"
-	goodCred    = "credential-GOOD-1"
+	svcToken   = "SERVICE-TOKEN-0123456789abcdef0123456789abcdef"
+	metricsTok = "METRICS-TOKEN-0123456789abcdef0123456789abcdef"
+	joinTok    = "JOIN-0123456789abcdef0123456789abcdef012345" // 43-char base64url
+	goodDevice = "dev-1"
+	goodCred   = "credential-GOOD-1"
 )
 
 // ---------- mock control plane ----------
@@ -294,21 +295,21 @@ func (h fakeProxyHandler) Handle(_ context.Context, command string) proxyctl.Res
 // ---------- harness ----------
 
 type ctlHarness struct {
-	t           *testing.T
-	app         *App
-	cfg         *config.CtlConfig
-	mock        *mockControl
-	dir         string
-	logs        *bytes.Buffer
-	logger      *logx.Logger
-	proxyUID    *uint32
-	fakeProxy   *fakeProxy
-	hy2Stats    *fakeHY2Stats
-	gostStats   *httptest.Server
-	gostOutMu   *sync.Mutex
-	gostOut     *uint64
-	cancel      context.CancelFunc
-	done        chan error
+	t         *testing.T
+	app       *App
+	cfg       *config.CtlConfig
+	mock      *mockControl
+	dir       string
+	logs      *bytes.Buffer
+	logger    *logx.Logger
+	proxyUID  atomic.Uint32
+	fakeProxy *fakeProxy
+	hy2Stats  *fakeHY2Stats
+	gostStats *httptest.Server
+	gostOutMu *sync.Mutex
+	gostOut   *uint64
+	cancel    context.CancelFunc
+	done      chan error
 }
 
 func baseConfig(t *testing.T, dir string, ctlURL string, hy2URL, gostURL string) *config.CtlConfig {
@@ -386,12 +387,11 @@ func (h *ctlHarness) newApp() *App {
 	if err != nil {
 		h.t.Fatalf("New app: %v", err)
 	}
-	h.proxyUID = new(uint32)
-	*h.proxyUID = uint32(h.cfg.Identity.ProxyUID)
+	h.proxyUID.Store(uint32(h.cfg.Identity.ProxyUID))
 	// Synthetic peer credential (tests run on Windows where SO_PEERCRED is
 	// unavailable; Linux CI exercises the real SO_PEERCRED path in internal/uds).
 	app.PeerProvider = uds.PeerUIDFunc(func(net.Conn) (uint32, bool, error) {
-		return *h.proxyUID, true, nil
+		return h.proxyUID.Load(), true, nil
 	})
 	app.Drainer = tlsmgr.RealDrain{}
 	h.app = app
@@ -659,7 +659,7 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 	gclose()
 
 	// --- Peer UID rejection (provider returns an unexpected UID) ---
-	*h.proxyUID = 10099
+	h.proxyUID.Store(10099)
 	if _, _, err := h.postAuth("/auth/hy2", fmt.Sprintf(`{"protocol":"hy2","username":"%s","password":"%s"}`, goodDevice, goodCred)); err == nil {
 		t.Fatal("auth.sock must reject a peer whose UID is not proxy_uid")
 	}
@@ -670,7 +670,7 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 	}
 	gcancel2()
 	gclose2()
-	*h.proxyUID = uint32(h.cfg.Identity.ProxyUID)
+	h.proxyUID.Store(uint32(h.cfg.Identity.ProxyUID))
 	// auth.sock works again for the rightful UID.
 	if code, body, err := h.postAuth("/auth/hy2", fmt.Sprintf(`{"protocol":"hy2","username":"%s","password":"%s"}`, goodDevice, goodCred)); err != nil || code != 200 || !strings.Contains(body, `"ok":true`) {
 		t.Fatalf("auth.sock should recover for proxy UID: %d %s %v", code, body, err)
@@ -704,7 +704,7 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 		time.Sleep(15 * time.Millisecond)
 	}
 	// Rejected peer on proxy-stats.sock must not update the store.
-	*h.proxyUID = 10098
+	h.proxyUID.Store(10098)
 	badConn, err := net.DialTimeout("unix", h.cfg.Paths.ProxyStatsSocket, 2*time.Second)
 	if err == nil {
 		line2, _ := stats.EncodePushMessage(stats.PushMessage{Type: "stats", Protocol: stats.ProtoHY2,
@@ -716,7 +716,7 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 	if _, evil := h.app.AuxStore().Counters().HY2["evil-dev"]; evil {
 		t.Fatal("push from unexpected UID must be rejected")
 	}
-	*h.proxyUID = uint32(h.cfg.Identity.ProxyUID)
+	h.proxyUID.Store(uint32(h.cfg.Identity.ProxyUID))
 
 	// --- Traffic sampler polling the loopback stats APIs ---
 	var pkt stats.Packet

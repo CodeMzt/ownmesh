@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -24,7 +25,7 @@ type runtimeHarness struct {
 	tlsDir  string
 	marker  string
 	client  *proxyctl.Client
-	peerUID *uint32
+	peerUID *atomic.Uint32
 	cancel  context.CancelFunc
 	done    chan error
 }
@@ -72,8 +73,9 @@ func setupRuntime(t *testing.T, reloadMode string, exitNow bool) *runtimeHarness
 	m.restartMin = 30 * time.Millisecond
 	m.restartMax = 80 * time.Millisecond
 	m.stopGrace = 400 * time.Millisecond
-	uid := uint32(cfg.Identity.CtlUID)
-	rt.ControlPeerChecker.Provider = uds.PeerUIDFunc(func(net.Conn) (uint32, bool, error) { return uid, true, nil })
+	uid := new(atomic.Uint32)
+	uid.Store(uint32(cfg.Identity.CtlUID))
+	rt.ControlPeerChecker.Provider = uds.PeerUIDFunc(func(net.Conn) (uint32, bool, error) { return uid.Load(), true, nil })
 	client := &proxyctl.Client{Socket: cfg.Paths.ControlSocket, Timeout: 2 * time.Second}
 	ctx, cancel := context.WithCancel(context.Background())
 	done := make(chan error, 1)
@@ -85,7 +87,7 @@ func setupRuntime(t *testing.T, reloadMode string, exitNow bool) *runtimeHarness
 		case <-time.After(5 * time.Second):
 		}
 	})
-	h := &runtimeHarness{rt: rt, cfg: cfg, tlsDir: tlsDir, marker: marker, client: client, peerUID: &uid, cancel: cancel, done: done}
+	h := &runtimeHarness{rt: rt, cfg: cfg, tlsDir: tlsDir, marker: marker, client: client, peerUID: uid, cancel: cancel, done: done}
 	// Wait until control.sock answers ping.
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -307,11 +309,11 @@ func TestRuntimeRestartModeReload(t *testing.T) {
 
 func TestRuntimePeerUIDRejectionOnControlSocket(t *testing.T) {
 	h := setupRuntime(t, "hot", false)
-	*h.peerUID = 10099
+	h.peerUID.Store(10099)
 	if _, err := h.client.Ping(context.Background()); err == nil {
 		t.Fatal("peer UID != ctl_uid must be rejected on control.sock")
 	}
-	*h.peerUID = uint32(h.cfg.Identity.CtlUID)
+	h.peerUID.Store(uint32(h.cfg.Identity.CtlUID))
 	if _, err := h.client.Ping(context.Background()); err != nil {
 		t.Fatalf("peer UID == ctl_uid should be accepted: %v", err)
 	}

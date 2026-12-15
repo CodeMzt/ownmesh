@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -240,23 +241,24 @@ func TestAuthAdapterLogsNeverContainCredentials(t *testing.T) {
 }
 
 func TestAuthAdapterPeerUIDRejection(t *testing.T) {
-	var uid uint32 = 10002
+	var uid atomic.Uint32
+	uid.Store(10002)
 	h := startAuthServer(t, func(authclient.AuthRequest) (authclient.AuthResult, error) {
 		return authclient.AuthResult{OK: true, DeviceID: "dev-1"}, nil
-	}, func() uint32 { return uid }, DefaultLimits())
+	}, func() uint32 { return uid.Load() }, DefaultLimits())
 	// Same UID works.
 	if code, body := h.post(t, "/auth/hy2", "application/json", `{"protocol":"hy2","username":"u","password":"p"}`); code != 200 || !strings.Contains(body, `"ok":true`) {
 		t.Fatalf("peer 10002 should pass: %d %s", code, body)
 	}
 	// Different UID is dropped at accept (no HTTP response).
-	uid = 10099
+	uid.Store(10099)
 	req, _ := http.NewRequest(http.MethodPost, "http://unix/auth/hy2", strings.NewReader(`{"protocol":"hy2","username":"u","password":"p"}`))
 	req.Header.Set("Content-Type", "application/json")
 	if resp, err := h.client.Do(req); err == nil {
 		_ = resp.Body.Close()
 		t.Fatal("peer with wrong UID must be rejected")
 	}
-	uid = 10002
+	uid.Store(10002)
 }
 
 func TestControlAuthorizerFailClosed(t *testing.T) {
@@ -458,12 +460,17 @@ func TestGOSTGRPCPlugin(t *testing.T) {
 		t.Fatalf("gost control failure must deny: %+v err=%v", reply, err)
 	}
 	// Unexpected service name -> rejected without calling control.
+	api.mu.Lock()
 	before := len(api.calls)
+	api.mu.Unlock()
 	reply, err = cli.Authenticate(ctx, &authproto.AuthenticateRequest{Service: "other-service", Username: "dev-1", Password: "goodcred"})
 	if err != nil || reply.Ok {
 		t.Fatalf("unexpected service must be rejected: %+v err=%v", reply, err)
 	}
-	if len(api.calls) != before {
+	api.mu.Lock()
+	after := len(api.calls)
+	api.mu.Unlock()
+	if after != before {
 		t.Fatal("request for another service reached control")
 	}
 	// Empty credentials -> rejected.
@@ -474,10 +481,11 @@ func TestGOSTGRPCPlugin(t *testing.T) {
 }
 
 func TestGOSTGRPCPluginPeerRejection(t *testing.T) {
-	var uid uint32 = 10099
+	var uid atomic.Uint32
+	uid.Store(10099)
 	sock, _ := startGostPlugin(t, func(authclient.AuthRequest) (authclient.AuthResult, error) {
 		return authclient.AuthResult{OK: true, DeviceID: "dev-1"}, nil
-	}, func() uint32 { return uid }, testGOSTService)
+	}, func() uint32 { return uid.Load() }, testGOSTService)
 	cli := grpcClient(t, sock)
 	ctx, cancel := context.WithTimeout(context.Background(), 400*time.Millisecond)
 	defer cancel()
@@ -486,7 +494,7 @@ func TestGOSTGRPCPluginPeerRejection(t *testing.T) {
 	}
 	// With the expected UID the same socket works (fresh client: the previous
 	// transport was closed by the peer rejection).
-	uid = 10002
+	uid.Store(10002)
 	cli = grpcClient(t, sock)
 	ctx2, cancel2 := context.WithTimeout(context.Background(), 3*time.Second)
 	defer cancel2()
