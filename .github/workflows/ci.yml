@@ -347,6 +347,8 @@ jobs:
           python tools/native.py check app/build/outputs/apk/debug/app-debug.apk
           python tools/native.py check app/build/outputs/apk/release/app-release-unsigned.apk --release
 
+      - name: Verify the libbox build can use a read-only Go module cache
+        run: python -m unittest discover -s tools -p test_libbox.py
       - name: Compile pinned libbox for Android with Go 1.26.12 and JDK 17
         shell: bash
         run: |
@@ -407,11 +409,11 @@ jobs:
         run: |
           cargo test --locked -j 2 -p ownmesh-desktop
           set -o pipefail
-          cargo test --locked -j 2 -p ownmesh-desktop --test remote_flow -- go_host_agent_files_rfb_and_revocation --ignored --exact | tee "$RUNNER_TEMP/remote-flow.log"
+          cargo test --locked -j 2 -p ownmesh-desktop --test remote_flow -- go_loopback::go_host_agent_files_rfb_and_revocation --ignored --exact | tee "$RUNNER_TEMP/remote-flow.log"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/remote-flow.log"
       - name: Verify a disposable TigerVNC display over the Go host agent
         working-directory: apps/desktop
         run: |
           set -o pipefail
-          cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_host_agent_tigervnc_loopback --ignored --exact | tee "$RUNNER_TEMP/tigervnc.log"
+          cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_loopback::go_host_agent_tigervnc_loopback --ignored --exact | tee "$RUNNER_TEMP/tigervnc.log"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/tigervnc.log"

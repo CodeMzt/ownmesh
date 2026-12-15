@@ -6,11 +6,23 @@ import json
 import os
 import platform
 import shutil
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
 
 from native import ANDROID, LOCK, OUT, inspect, manifest, ndk_tools, require, sha
+
+
+def copy_source(source, tree):
+    shutil.copytree(source, tree)
+    tree.chmod(stat.S_IMODE(tree.stat().st_mode) | stat.S_IWUSR)
+    for path in tree.rglob("*"):
+        if path.is_dir():
+            path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
+    for name in ("go.mod", "go.sum"):
+        path = tree / name
+        path.chmod(stat.S_IMODE(path.stat().st_mode) | stat.S_IWUSR)
 
 
 def build():
@@ -49,12 +61,7 @@ def build():
             subprocess.run(["go", "install", f"{pin['gomobile']}/cmd/{cmd}@{pin['tool_tag']}"],
                            cwd=root, env=env, check=True)
         tree = root / "src"
-        shutil.copytree(source["Dir"], tree)
-        for path in tree.rglob("*"):
-            if path.is_dir():
-                path.chmod(0o755)
-        for name in ("go.mod", "go.sum"):
-            (tree / name).chmod(0o644)
+        copy_source(source["Dir"], tree)
         aar = root / "libbox.aar"
         # No legacy SHA-1 TLS fallback, clash control API, runtime plugins or debugging tags.
         ldflags = ("-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384 "
