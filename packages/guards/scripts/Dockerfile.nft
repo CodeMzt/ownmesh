@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Disposable test fixture only. Build with packages/guards as the context:
+#   docker build --file scripts/Dockerfile.nft --tag ownmesh-guards-nft:test .
+# Do not add VOLUME or host mounts; verify_nft_namespace.sh rejects them.
+# Test-only fixture; no Debian snapshot, unverified digest, or release lock.
+FROM python:3.12-slim-bookworm
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends conntrack nftables \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /opt/ownmesh-guards
+COPY requirements.txt .
+RUN python -m pip install --no-cache-dir --disable-pip-version-check -r requirements.txt
+ENV PYTHONPATH=/opt/ownmesh-guards/src
+COPY src/ownmesh_guards/ src/ownmesh_guards/
+COPY scripts/nft_probe.py scripts/
+CMD ["python3", "--version"]

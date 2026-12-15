@@ -127,6 +127,16 @@ jobs:
         run: python -m pip install --disable-pip-version-check --no-input -e ".[dev]"
       - name: Run guards unit tests (kernel/WFP enforcement is NOT tested here)
         run: python -m pytest -q
+      - name: Build isolated nftables kernel-test image (main/dispatch only)
+        if: success() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+        timeout-minutes: 8
+        run: docker build --file scripts/Dockerfile.nft --tag ownmesh-guards-nft:test .
+      - name: Run isolated Linux nftables kernel tests (main/dispatch only)
+        if: success() && ((github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'workflow_dispatch')
+        timeout-minutes: 5
+        run: |
+          set -euo pipefail
+          bash scripts/verify_nft_namespace.sh ownmesh-guards-nft:test
 
   go-host-agent:
     name: Host agent (Go ${{ matrix.os }})

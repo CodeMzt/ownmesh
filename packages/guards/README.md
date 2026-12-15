@@ -6,10 +6,15 @@ routes or DNS, and are **not a defense against a local administrator or kernel c
 This package implements the core planners, signed recovery grant verification, expiry supervisor,
 Linux nftables rendering/apply runner, Windows WFP plan generation, CLI, and unit tests.
 
-> **Verification status is deliberately split:** all unit tests in this package pass locally, but
-> **no real kernel enforcement was executed** (no Linux host/root/nftables in this environment, and
-> Windows WFP native backend/kernel tests are not run). Everything not executed is marked
-> **BLOCKED** below; unit tests and generated plans are not M5 kernel evidence.
+> **Verification status is deliberately split:** isolated Linux Docker kernel runs now pass for
+> basic block/allow enforcement, atomic rollback, recovery-window TCP/UDP, kernel-timeout data
+> blocking at expiry, and supervisor conntrack cleanup on two Ubuntu kernels
+> (`6.8.0-149-generic` with nftables `1.0.6`, `6.8.0-155-generic` with nftables `1.0.9`). Those
+> runs used a separate local offline dependency image, **not** the new `scripts/Dockerfile.nft`
+> build recipe. The result proves data-plane blocking and conntrack cleanup, **not** forced closure
+> of an application TCP socket. Windows WFP kernel tests and real-host/systemd checks are not run;
+> everything not verified is marked below. Unit tests and generated plans are not M5 kernel
+> evidence.
 
 ---
 
@@ -36,9 +41,11 @@ packages/guards/
 │   └── schemas/guard-policy.schema.json  # byte-identical copy of contracts/config/guard-policy.schema.json
 ├── scripts/
 │   ├── verify_wfp_persistence.ps1   # read-only WFP persistence checklist script (NOT EXECUTED here)
-│   └── verify_nft_namespace.sh      # privileged Linux namespace test skeleton (NOT EXECUTED here; exits 1)
+│   ├── Dockerfile.nft               # test-only isolated Linux kernel-fixture build recipe (not yet built here)
+│   ├── nft_probe.py                 # private peer/probe/client traffic fixture run inside the isolated containers
+│   └── verify_nft_namespace.sh      # host-side launcher for the isolated Docker nftables kernel tests
 ├── packaging/systemd/ownmesh-guard.service  # optional Linux boot persistence unit (not enabled by default)
-└── tests/                 # 189 pytest tests (genuine unit tests, no fake nft/WFP binaries)
+└── tests/                 # pytest unit tests (genuine unit tests, no fake nft/WFP binaries)
 ```
 
 The bundle root directory is `packages/guards/` (design shorthand `package/guards`), following
@@ -58,9 +65,50 @@ Dependencies: `cryptography>=42,<52`, `jsonschema>=4.22,<5`; tests also need `py
 The dev environment used Python 3.12 and a package-local
 `.venv`.
 
-Latest local result: **189 passed** (ruff clean). Tests generate ephemeral Ed25519 keys with the OS
-CSPRNG; no production key material is stored in the repository. Unit tests do **not** invoke a real
-`nft`, `conntrack`, or WFP API; command runners and adapters are injected at the unit boundary.
+Run `pytest -q` for the current result. Tests generate ephemeral Ed25519 keys with the OS CSPRNG;
+no production key material is stored in the repository. Unit tests do **not** invoke a real `nft`,
+`conntrack`, or WFP API; command runners and adapters are injected at the unit boundary.
+
+### Isolated Linux nftables kernel fixture
+
+The kernel fixture is a separate, disposable Docker run, not part of `pytest`. It needs a Linux
+host with a local Docker daemon; it never installs nftables on the host and the host launcher
+never calls `nft`, `ip`, or host network-namespace tools. Build with `packages/guards` as context
+(`.dockerignore` keeps `.venv`, caches, tests and host-only scripts out of the image):
+
+```bash
+cd packages/guards
+docker build --file scripts/Dockerfile.nft --tag ownmesh-guards-nft:test .
+bash scripts/verify_nft_namespace.sh ownmesh-guards-nft:test
+```
+
+`Dockerfile.nft` uses `.dockerignore` to bound the build context, installs bookworm's default
+`conntrack` and `nftables` packages, and installs the package requirements from
+`requirements.txt`. It does not use a Debian snapshot service, does not hard-code an unverified
+base-image digest, and is a test fixture rather than a release lock. **The new Dockerfile build
+recipe has not itself been built or kernel-tested in this round:** the Linux kernel evidence
+below was collected with a separate local offline dependency image containing the same `src/`,
+`scripts/nft_probe.py`, nftables and conntrack. CI builds and runs this recipe on GitHub-hosted
+`ubuntu-24.04` only after the unit tests on `push` to `main` or `workflow_dispatch`; pull
+requests run unit tests only. Both kernel steps have bounded timeouts and no
+failure-swallowing flags.
+
+The launcher creates a unique internal bridge network and two disposable containers with
+`--read-only`, `--cap-drop ALL`, `no-new-privileges`, a size-limited `/tmp` tmpfs, a PID limit,
+no volumes/binds/volumes-from and no published ports. Only the probe container receives
+`NET_ADMIN`, inside its own network namespace; the fixture asserts that it is PID 1, differs from
+the host network namespace, has exactly `NET_ADMIN`, sees only `lo` plus the isolated bridge
+interface, and has no default route. The launcher rejects local images declaring volumes,
+verifies the created container settings, treats omitted/null/empty Docker 29 `Volumes`/`Binds`
+fields as empty via map-index inspect templates, and removes the captured container and network
+IDs on exit, signals or failures while preserving the failing status. It never passes privileged
+mode, host networking or bind mounts.
+
+Current verified kernel scope on the two environments above: blocked direct TCP/UDP, allowed
+loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny,
+atomic rollback preserving an unrelated sentinel table, recovery-window TCP/UDP, kernel-timeout
+data blocking, supervisor conntrack cleanup and baseline restoration. It proves data-plane
+blocking and conntrack cleanup, **not** forced closure of an application TCP socket.
 
 ## 3. Security model and non-goals
 
@@ -177,10 +225,17 @@ counter drop                           # guarded subjects: default drop (rescue 
   instant UDP close is claimed.
 * Runtime rules are **not persistent across reboot** unless the operator installs and enables
   `packaging/systemd/ownmesh-guard.service` (not enabled by default; reload is idempotent).
-* **Pinned nftables syntax caveat:** unit tests validate text/structure and command sequencing only.
-  `ct direction reply`, concatenated timeout sets, and `ct mark` expressions were **not** executed
-  against a real kernel here. Verify with `nft --check --file -` on the pinned Linux nftables version
-  in the self-hosted M5 job before relying on them.
+* **Kernel verification scope:** real-kernel fixture runs (using a separate local offline
+  dependency image containing `scripts/nft_probe.py`) passed on Ubuntu kernels
+  `6.8.0-149-generic` / nftables `1.0.6` and `6.8.0-155-generic` / nftables `1.0.9`.
+  The first recovery `nft -f` load had a 1.50 s delay; the probe started at the original
+  signed expiry +0.25 s, before the supervisor ran, and established and new TCP/UDP flows
+  could no longer carry data. The supervisor then ran to +3.13 s, cleared the marked
+  conntrack entries, restored the baseline, and left the unrelated sentinel table unchanged.
+  This proves
+  data-plane blocking and conntrack cleanup, **not** forced closure of an application TCP
+  socket; no such socket-close claim is made. The new `scripts/Dockerfile.nft` build recipe
+  itself is not yet kernel-tested.
 
 ## 7. Windows WFP design (plan data; native backend not shipped unverified)
 
@@ -276,10 +331,12 @@ python -m ownmesh_guards cleanup policy.json --apply
 
 | Check | Status in this environment | Evidence / required runner |
 |---|---|---|
-| Unit tests (`pytest`) | **PASS** — 189 passed | `packages/guards/tests/` (policy/schema/canonical/fingerprint, nft rendering & structural lint, grant verify negative matrix, nonce locking/replay/concurrency across processes, supervisor expiry order/teardown, Windows plan structure, CLI dry-run/sign/status/apply gating, planner/privilege helpers) |
-| Ruff lint | **PASS** | `ruff check src tests` |
-| Real `nft --check` / ruleset load | **BLOCKED** — not executed | No Linux/nft kernel here. Run on pinned nftables version; check `ct direction reply`, timeout set, `ct mark` syntax. |
-| Linux namespace kernel tests (blocked direct connect, allowed loopback/interface, reply-only not exempting established outbound, UID isolation, recovery set timeout, connection kept past expiry closed, UDP residual, atomic rollback, no persistence without unit) | **BLOCKED** — not executed | Privileged self-hosted Linux runner. Skeleton `scripts/verify_nft_namespace.sh` is unverified and intentionally exits 1 with TODOs. |
+| Unit tests (`pytest`) | Run `pytest -q` for current result | `packages/guards/tests/` (policy/schema/canonical/fingerprint, nft rendering & structural lint, grant verify negative matrix, nonce locking/replay/concurrency across processes, supervisor expiry order/teardown, Windows plan structure, CLI dry-run/sign/status/apply gating, planner/privilege helpers, nft fixture checks) |
+| Ruff lint | Run `ruff check src tests` for current result | |
+| Real `nft --check` / ruleset load | **PASS** in isolated Linux fixture | Real nftables `1.0.6` and `1.0.9` loaded baseline, rollback and recovery rulesets in the isolated probe; `ct direction reply`, timeout sets and `ct mark` expressions executed against a real kernel. |
+| Linux namespace kernel tests — basic enforcement and rollback | **PASS** on two isolated Ubuntu kernels | `6.8.0-149-generic` / nft `1.0.6` and `6.8.0-155-generic` / nft `1.0.9` using a local offline dependency image: blocked direct TCP/UDP, allowed loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny, atomic rollback preserving unrelated sentinel table. |
+| Linux namespace kernel tests — recovery expiry and cleanup | **PASS** for data blocking and conntrack cleanup on the same two kernels | Recovery `nft -f` delayed 1.50 s; at signed expiry +0.25 s with supervisor not yet run, established and new TCP/UDP flows could not carry data; supervisor at +3.13 s cleared marked conntrack entries, restored baseline, preserved unrelated table. Proves data-plane blocking and conntrack cleanup, **not** forced closure of an application TCP socket. |
+| New `scripts/Dockerfile.nft` build recipe | **NOT EXECUTED** in this round | Provided as the test-only CI fixture recipe; the kernel evidence above used a separate local offline dependency image. CI is configured to build/run it in GitHub-hosted `python-guards` (only push to `main` or `workflow_dispatch`). |
 | Windows WFP kernel tests (transactional persistent apply/rollback, survives installer exit/service stop/reboot, blocked without interface, rescue denied by default, dynamic recovery teardown on handle close/process exit, TCP kept past expiry closed, UDP residual, removal leaves other providers) | **BLOCKED** — not executed; native backend not shipped | Privileged self-hosted Windows runner; use plan JSON + `scripts/verify_wfp_persistence.ps1` (not executed here). |
 | Windows admin/privilege denial path | Unit-tested via injected admin flag | Real WFP API was never called; no host firewall was modified. |
 | systemd unit reload/boot persistence | **BLOCKED** — file provided, not executed | Validate on target Linux distribution. |
@@ -287,19 +344,26 @@ python -m ownmesh_guards cleanup policy.json --apply
 
 Commands to collect missing evidence on proper runners:
 
-* **Linux (disposable VM/netns, root):** run `scripts/verify_nft_namespace.sh` after replacing its
-  TODOs with real connect(2) probes and a test-signed grant; record `nft --version`,
-  `uname -r`, outputs, and cleanup.
+* **Linux (disposable Docker host):** build `scripts/Dockerfile.nft` with `packages/guards` as
+  context and run `bash scripts/verify_nft_namespace.sh <local-image>` as shown in §2; record
+  `docker version`, `nft --version`, `uname -r`, full outputs, and verify no labeled containers
+  or network remain. CI runs this only for push to `main` or `workflow_dispatch` on
+  GitHub-hosted `ubuntu-24.04`, after the unit tests; pull requests run unit tests only.
 * **Windows (admin, disposable VM with fixture executable and test tunnel):**
   `plan policy.json --out plan.json`; implement/run the native transactional backend against plan
   JSON; run `scripts/verify_wfp_persistence.ps1 -PlanJson plan.json` after installer exit,
   supervisor stop, and reboot; run the fixture connectivity matrix and recovery expiry test;
   record results in the M5 acceptance ledger.
 
-No kernel/WFP pass is claimed anywhere in this package. Unit tests never use a fake `nft`/`conntrack`
-binary or a fake WFP to claim success; command runners are injected only to test our command order,
-failure handling, and expiry logic.
+Linux kernel evidence currently covers basic block/allow, atomic rollback, recovery-window
+TCP/UDP, kernel-timeout data blocking at expiry, conntrack cleanup and baseline restoration on
+two Ubuntu kernels; it does not demonstrate forced closure of application TCP sockets. Windows
+WFP kernel evidence remains **BLOCKED** / native backend not shipped. Unit tests never use a fake
+`nft`/`conntrack` binary or a fake WFP to claim success; command runners are injected only to
+test our command order, failure handling, and expiry logic.
 
-Environment observed while running these tests (for honesty about "no privileges"): Windows host,
-`ownmesh_guards.privileges.is_admin() == False`, and neither `nft` nor `conntrack` is present on
-`PATH`; the Windows WFP native backend is not shipped in this build regardless of elevation.
+Environment observed while running the unit tests (for honesty about "no privileges"): Windows
+host, `ownmesh_guards.privileges.is_admin() == False`, and neither `nft` nor `conntrack` is
+present on `PATH`; the Linux kernel evidence above came from separate isolated Docker runs on
+Linux hosts, not from this Windows workspace, and the new `scripts/Dockerfile.nft` was not built
+here. The Windows WFP native backend is not shipped in this build regardless of elevation.

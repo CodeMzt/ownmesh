@@ -23,6 +23,7 @@ from ownmesh_guards.nftables import (
     delete_marked_connections,
     list_marked_connections,
     parse_conntrack_output,
+    remaining_timeout_seconds,
     render_baseline_ruleset,
     render_cleanup_ruleset,
     render_expiry_drop_ruleset,
@@ -32,6 +33,7 @@ from ownmesh_guards.nftables import (
 )
 from ownmesh_guards.planner import build_plan
 from ownmesh_guards.recovery import make_recovery_window
+from ownmesh_guards.timeutil import utc_epoch_seconds
 
 
 def _window(policy, grant_factory) -> RecoveryWindow:
@@ -134,11 +136,26 @@ def test_recovery_ruleset_has_timeout_set_ct_mark_and_accept_only_for_rescue(lin
     assert "elements = { 100.64.0.10 . 22 };" in text
     assert window.mark_hex in text
     assert f"ct mark set {window.mark_hex} accept" in text
+    expires_epoch = utc_epoch_seconds(window.expires_at)
+    assert expires_epoch == 1780272120
+    assert f"meta time < {expires_epoch}" in text
+    assert 'meta time < "' not in text  # numeric UTC epoch, never local-date text parsing
+    allow_rule_lines = [
+        line.strip()
+        for line in text.splitlines()
+        if "ownmesh-guard-recovery-allow" in line and not line.lstrip().startswith("#")
+    ]
+    assert len(allow_rule_lines) == 2
+    assert all(f"meta time < {expires_epoch}" in line for line in allow_rule_lines)
+    assert all("meta skuid 1000 " in line for line in allow_rule_lines)
+    assert all("ip daddr . " in line for line in allow_rule_lines)
+    assert any("tcp dport @recovery_allow" in line for line in allow_rule_lines)
+    assert any("udp dport @recovery_allow" in line for line in allow_rule_lines)
     # Recovery allow rules are rendered before the explicit rescue default-deny.
     assert text.index("ownmesh-guard-recovery-allow-tcp") < text.index("ownmesh-guard-rescue-default-deny")
     assert text.count("ownmesh-guard-rescue-default-deny") == 2
-    assert 'meta skuid 1000 ip daddr . tcp dport @recovery_allow ct mark set' in text
-    assert 'meta skuid 1000 ip daddr . udp dport @recovery_allow ct mark set' in text
+    assert "meta skuid 1000 meta time < 1780272120 ip daddr . tcp dport @recovery_allow ct mark set" in text
+    assert "meta skuid 1000 meta time < 1780272120 ip daddr . udp dport @recovery_allow ct mark set" in text
     assert "ownmesh-guard-recovery-allow-tcp" in text
     assert "ownmesh-guard-recovery-allow-udp" in text
     assert "ct direction reply accept" in text
@@ -150,6 +167,7 @@ def test_recovery_ruleset_has_timeout_set_ct_mark_and_accept_only_for_rescue(lin
     later = now + timedelta(seconds=1, milliseconds=900)
     text_later = render_recovery_ruleset(linux_policy, window, now=later)
     assert "timeout 58s;" in text_later
+    assert "meta time < 1780272120" in text_later
 
 
 def test_recovery_ruleset_timeout_bounds_and_expiry(linux_policy, grant_factory) -> None:
@@ -157,9 +175,19 @@ def test_recovery_ruleset_timeout_bounds_and_expiry(linux_policy, grant_factory)
     with pytest.raises(GuardError) as exc:
         render_recovery_ruleset(linux_policy, window, now=window.expires_at)
     assert exc.value.code == RECOVERY_WINDOW_TOO_SHORT
-    # one second remaining (fraction truncated) still renders a 1s kernel timeout
-    text = render_recovery_ruleset(linux_policy, window, now=window.expires_at - timedelta(milliseconds=200))
+    # Less than one full second remaining is never rounded up to a 1s allow window.
+    with pytest.raises(GuardError) as exc_short:
+        render_recovery_ruleset(linux_policy, window, now=window.expires_at - timedelta(milliseconds=200))
+    assert exc_short.value.code == RECOVERY_WINDOW_TOO_SHORT
+    with pytest.raises(GuardError) as exc_direct:
+        remaining_timeout_seconds(window, window.expires_at - timedelta(milliseconds=1))
+    assert exc_direct.value.code == RECOVERY_WINDOW_TOO_SHORT
+    # Exactly one second remaining renders a 1s timeout plus the absolute expiry guard.
+    text = render_recovery_ruleset(linux_policy, window, now=window.expires_at - timedelta(seconds=1))
     assert "timeout 1s;" in text
+    assert "meta time < 1780272120" in text
+    assert remaining_timeout_seconds(window, window.expires_at - timedelta(seconds=1)) == 1
+    assert remaining_timeout_seconds(window, window.expires_at - timedelta(milliseconds=1200)) == 1
 
 
 def test_recovery_ruleset_ipv6_uses_ip6_and_v6_set(policy_factory, grant_factory) -> None:
@@ -168,7 +196,7 @@ def test_recovery_ruleset_ipv6_uses_ip6_and_v6_set(policy_factory, grant_factory
     text = render_recovery_ruleset(policy, window, now=NOW)
     assert "type ipv6_addr . inet_service;" in text
     assert "elements = { fd00::10 . 22 };" in text
-    assert "meta skuid 1000 ip6 daddr . tcp dport @recovery_allow" in text
+    assert "meta skuid 1000 meta time < 1780272120 ip6 daddr . tcp dport @recovery_allow" in text
     assert "ip daddr" not in text
     assert window.family == "ipv6"
     validate_ruleset_text(text)

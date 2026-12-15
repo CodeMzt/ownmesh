@@ -31,6 +31,7 @@ from .nftables import (
     apply_ruleset_atomic,
     delete_marked_connections,
     list_marked_connections,
+    remaining_timeout_seconds,
     render_baseline_ruleset,
     render_expiry_drop_ruleset,
     render_recovery_ruleset,
@@ -39,7 +40,7 @@ from .nftables import (
     udp_residual_note,
 )
 from .nonce_store import RecoveryStateStore
-from .timeutil import format_utc, now_utc
+from .timeutil import format_utc, now_utc, utc_epoch_seconds
 from .windows_wfp import build_recovery_dynamic_plan
 
 DEFAULT_POLL_INTERVAL_S = 0.25
@@ -122,7 +123,10 @@ def build_recovery_plan(
     remaining = (window.expires_at - now).total_seconds()
     if remaining <= 0:
         raise GuardError(RECOVERY_WINDOW_TOO_SHORT, "recovery window has already expired")
-    timeout_floor = max(1, int(remaining))
+    if policy.platform == "linux":
+        timeout_floor = remaining_timeout_seconds(window, now)
+    else:
+        timeout_floor = max(1, int(remaining))
 
     plan: dict[str, Any] = {
         "schema": PLAN_SCHEMA,
@@ -167,6 +171,7 @@ def build_recovery_plan(
     }
 
     if policy.platform == "linux":
+        expires_epoch = utc_epoch_seconds(window.expires_at)
         active_ruleset = render_recovery_ruleset(policy, window, now=now)
         expiry_ruleset = render_expiry_drop_ruleset(policy, window.mark)
         baseline_ruleset = render_baseline_ruleset(policy)
@@ -186,6 +191,8 @@ def build_recovery_plan(
             },
             "mark": window.mark_hex,
             "kernel_timeout_seconds": timeout_floor,
+            "expires_at_epoch": expires_epoch,
+            "absolute_time_guard": f"meta time < {expires_epoch}",
             "udp_residual": udp_residual_note(),
         }
         plan["wfp"] = None
@@ -216,7 +223,11 @@ def recovery_summary_lines(plan: dict[str, Any]) -> list[str]:
         "  dry-run: nonce NOT consumed, no firewall change",
     ]
     if plan["platform"] == "linux":
-        lines.append(f"  nftables: temporary allow with kernel timeout {window['kernel_timeout_seconds']}s and ct mark {window['mark']}; expiry drops marked flows and deletes marked conntrack entries")
+        lines.append(
+            f"  nftables: temporary allow with kernel timeout {window['kernel_timeout_seconds']}s, "
+            f"absolute {plan['nft']['absolute_time_guard']}, and ct mark {window['mark']}; "
+            "expiry drops marked flows and deletes marked conntrack entries"
+        )
     else:
         lines.append("  WFP: dynamic session (FWPM_SESSION_FLAG_DYNAMIC) holds temporary permits; expiry closes handle and tears down tracked TCP 5-tuples")
     lines.append("  expiry supervisor: removes allow first, then tears down tracked TCP connections; UDP residual bounded/reported, no instant UDP close claimed")
@@ -514,7 +525,8 @@ class ExpirySupervisor:
     ) -> dict[str, Any]:
         """Start and run until expiry/policy change; returns the finalize summary."""
 
-        self.start(now_fn())
+        if not self.started:
+            self.start(now_fn())
         ticks = 0
         while True:
             now = now_fn()
@@ -543,6 +555,7 @@ def prepare_recovery_apply(
     *,
     store: RecoveryStateStore,
     now: datetime | None = None,
+    clock: Callable[[], datetime] | None = None,
     expected_kid: str | None = None,
     key_status: str = "active",
     audit: AuditLogger | None = None,
@@ -557,9 +570,12 @@ def prepare_recovery_apply(
     marker is cleared.
     """
 
-    now = (now or now_utc()).astimezone(UTC)
-    plan = build_recovery_plan(grant, policy, now=now, expected_kid=expected_kid, key_status=key_status, dry_run=False)
-    verified = verify_grant(grant, policy, now=now, expected_kid=expected_kid, key_status=key_status)
+    clock = clock or now_utc
+    requested_now = (now if now is not None else clock()).astimezone(UTC)
+    plan = build_recovery_plan(
+        grant, policy, now=requested_now, expected_kid=expected_kid, key_status=key_status, dry_run=False
+    )
+    verified = verify_grant(grant, policy, now=requested_now, expected_kid=expected_kid, key_status=key_status)
     window = make_recovery_window(verified)
     if policy.platform == "linux":
         adapter = adapter or LinuxRecoveryAdapter(policy, runner=runner)
@@ -569,7 +585,7 @@ def prepare_recovery_apply(
 
     consume = store.consume_and_activate(
         nonce=window.nonce,
-        now=now,
+        now=requested_now,
         issued_at=window.issued_at,
         expires_at=window.expires_at,
         grant_sha256=window.grant_sha256,
@@ -582,7 +598,7 @@ def prepare_recovery_apply(
         try:
             audit.append(
                 "recovery_nonce_consumed",
-                now=now,
+                now=requested_now,
                 nonce=window.nonce,
                 policy_sha256=window.policy_sha256,
                 key_id=window.key_id,
@@ -597,6 +613,10 @@ def prepare_recovery_apply(
             store.clear_active(nonce=window.nonce)
             raise
 
+    # Production callers pass now=None: sample the wall clock again after
+    # preflight, nonce persistence and audit so the relative nft timeout is not
+    # computed from a stale pre-install time. Tests/dry-run may inject a clock.
+    install_now = requested_now if now is not None else clock().astimezone(UTC)
     fp_provider = policy_fingerprint or (lambda: policy.fingerprint)
     supervisor = ExpirySupervisor(
         adapter,
@@ -606,14 +626,26 @@ def prepare_recovery_apply(
         clear_active_state=lambda: store.clear_active(nonce=window.nonce),
     )
     try:
-        supervisor.start(now)
+        installed_ruleset: str | None = None
+        installed_timeout: int | None = None
+        if policy.platform == "linux" and install_now != requested_now:
+            installed_ruleset = render_recovery_ruleset(policy, window, now=install_now)
+            installed_timeout = remaining_timeout_seconds(window, install_now)
+        supervisor.start(install_now)
+        if installed_ruleset is not None:
+            assert installed_timeout is not None
+            plan["nft"]["ruleset"] = installed_ruleset
+            plan["nft"]["kernel_timeout_seconds"] = installed_timeout
+            plan["window"]["kernel_timeout_seconds"] = installed_timeout
+            plan["window"]["remaining_seconds"] = (window.expires_at - install_now).total_seconds()
+            plan["installed_at"] = format_utc(install_now)
     except GuardError as exc:
         # Installation failed: no allow was installed, release the active marker; nonce stays burned.
         store.clear_active(nonce=window.nonce)
         if audit is not None:
             audit.append(
                 "recovery_install_failed",
-                now=now,
+                now=requested_now,
                 error_code=exc.code,
                 nonce=window.nonce,
                 policy_sha256=window.policy_sha256,

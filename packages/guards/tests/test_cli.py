@@ -4,7 +4,7 @@ import json
 import os
 import subprocess
 import sys
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 from conftest import (
@@ -422,20 +422,39 @@ def test_recover_apply_requires_admin_and_does_not_consume_nonce(monkeypatch, ca
     write_grant_file(grant_path, grant)
     state = tmp_path / "state"
     monkeypatch.setattr("ownmesh_guards.privileges.is_admin", lambda: False)
-    code = cli.main(["recover", str(grant_path), str(policy_path), "--apply", "--json", "--state-dir", str(state), "--now", "2026-06-01T00:01:00Z"])
+    code = cli.main(["recover", str(grant_path), str(policy_path), "--apply", "--json", "--state-dir", str(state)])
     out = capsys.readouterr().out
     assert code == 3 and json.loads(out)["error"]["code"] == "privilege_required"
     assert not (state / "recovery-state.json").exists()
 
 
-def test_recover_apply_windows_blocked_before_nonce_consumed(monkeypatch, capsys, tmp_path: Path, recovery_private, recovery_pub_hex: str) -> None:
-    policy_path = _policy_file(tmp_path, "windows", recovery_pub_hex)
+def test_recover_apply_rejects_simulated_clock(tmp_path: Path, recovery_private, recovery_pub_hex: str) -> None:
+    policy_path = _policy_file(tmp_path, "linux", recovery_pub_hex)
     grant, _ = _valid_grant(policy_path, recovery_private)
     grant_path = tmp_path / "grant.json"
     write_grant_file(grant_path, grant)
     state = tmp_path / "state"
+    res = run_cli(
+        "recover", str(grant_path), str(policy_path), "--apply",
+        "--now", "2026-06-01T00:01:00Z", "--json", "--state-dir", str(state),
+    )
+    assert res.returncode == 2, (res.stdout, res.stderr)
+    err = json.loads(res.stdout)["error"]
+    assert err["code"] == "usage_error"
+    assert "--now" in err["message"] and "recover --apply" in err["message"]
+    assert not (state / "recovery-state.json").exists()
+    assert not (state / "audit.jsonl").exists()
+
+
+def test_recover_apply_windows_blocked_before_nonce_consumed(monkeypatch, capsys, tmp_path: Path, recovery_private, recovery_pub_hex: str) -> None:
+    policy_path = _policy_file(tmp_path, "windows", recovery_pub_hex)
+    issued_now = datetime.now(UTC).replace(microsecond=0)
+    grant, _ = _valid_grant(policy_path, recovery_private, issued_at=issued_now)
+    grant_path = tmp_path / "grant.json"
+    write_grant_file(grant_path, grant)
+    state = tmp_path / "state"
     monkeypatch.setattr("ownmesh_guards.privileges.is_admin", lambda: True)
-    code = cli.main(["recover", str(grant_path), str(policy_path), "--apply", "--json", "--state-dir", str(state), "--now", "2026-06-01T00:01:00Z"])
+    code = cli.main(["recover", str(grant_path), str(policy_path), "--apply", "--json", "--state-dir", str(state)])
     out = capsys.readouterr().out
     assert code == 1 and json.loads(out)["error"]["code"] == "wfp_native_recovery_unverified"
     assert not (state / "recovery-state.json").exists()
@@ -561,6 +580,32 @@ def test_sign_windows_policy_with_path_subject(tmp_path: Path, recovery_private,
     grant = json.loads(grant_path.read_text(encoding="utf-8"))
     verified = verify_grant(grant, policy, now=NOW)
     assert verified.subject == WINDOWS_SUBJECT and verified.port == 443 and verified.validity_seconds == 300
+
+
+def test_sign_without_issued_at_keeps_second_precision_format(
+    monkeypatch, capsys, tmp_path: Path, recovery_private, recovery_pub_hex: str
+) -> None:
+    fixed = datetime(2026, 6, 1, 0, 1, 0, 987654, tzinfo=UTC)
+    monkeypatch.setattr(cli, "now_utc", lambda: fixed)
+    policy_path = _policy_file(tmp_path, "linux", recovery_pub_hex)
+    key_path = tmp_path / "recovery.key"
+    write_private_key_pem(key_path, recovery_private)
+    grant_path = tmp_path / "grant.json"
+    code = cli.main(
+        [
+            "sign", str(policy_path), str(key_path), str(grant_path),
+            "--subject", "1000", "--ip", "100.64.0.10", "--port", "22", "--seconds", "120",
+            "--nonce", NONCE, "--state-dir", str(tmp_path / "state"), "--json",
+        ]
+    )
+    captured = capsys.readouterr()
+    assert code == 0, captured.out + captured.err
+    result = json.loads(captured.out)
+    assert result["issued_at"] == "2026-06-01T00:01:00Z"
+    assert result["expires_at"] == "2026-06-01T00:03:00Z"
+    grant = json.loads(grant_path.read_text(encoding="utf-8"))
+    assert grant["issued_at"] == "2026-06-01T00:01:00Z"
+    assert grant["expires_at"] == "2026-06-01T00:03:00Z"
 
 
 def test_cli_error_codes_for_bad_policy(tmp_path: Path) -> None:

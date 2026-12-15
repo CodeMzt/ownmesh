@@ -15,9 +15,14 @@ Design invariants (15-guards.md 3.2, G1-20):
   Expiry swaps to a ruleset with the allow removed and a mark drop rule, deletes marked
   conntrack entries (``conntrack -D -m <mark>``), then swaps back to the baseline.
 
-The exact nftables grammar for ``ct direction reply``, concatenated timeout sets and
-``ct mark`` expressions has not been executed against a real kernel in this test
-environment (see README "Verification status" - BLOCKED evidence for M5).
+Unit tests here only validate rendered text structure and command sequencing; they
+never invoke ``nft`` or touch a host firewall. Real-kernel verification is tracked
+separately: an isolated Linux 6.8 probe with nftables 1.0.6 and 1.0.9 exercised the
+generated recovery rules (including the numeric UTC ``meta time`` absolute cut-off)
+and observed post-expiry data blocking plus marked-conntrack cleanup. That evidence
+covers packet blocking and conntrack cleanup only; it does not claim that an existing
+application socket is forcibly closed, and other kernels/nftables versions remain
+unverified.
 """
 
 from __future__ import annotations
@@ -43,7 +48,7 @@ from .errors import (
     GuardError,
 )
 from .models import GuardPolicy, RecoveryWindow
-from .timeutil import format_utc
+from .timeutil import format_utc, utc_epoch_seconds
 
 TABLE_FAMILY = "inet"
 TABLE_REF = f"{TABLE_FAMILY} {GUARD_TABLE}"
@@ -99,12 +104,14 @@ def _recovery_set_lines(window: RecoveryWindow, timeout_s: int) -> list[str]:
     ]
 
 
-def _recovery_allow_rules(window: RecoveryWindow, timeout_s: int) -> list[str]:
+def _recovery_allow_rules(window: RecoveryWindow) -> list[str]:
     addr_key = "ip" if window.family == "ipv4" else "ip6"
+    expires_epoch = utc_epoch_seconds(window.expires_at)
     rules: list[str] = []
     for proto in ("tcp", "udp"):
         rules.append(
-            f"meta skuid {window.subject} {addr_key} daddr . {proto} dport @recovery_allow "
+            f"meta skuid {window.subject} meta time < {expires_epoch} "
+            f"{addr_key} daddr . {proto} dport @recovery_allow "
             f"ct mark set {window.mark_hex} accept comment \"ownmesh-guard-recovery-allow-{proto}\";"
         )
     return rules
@@ -129,12 +136,17 @@ def _rescue_default_deny_rules(policy: GuardPolicy) -> list[str]:
 
 
 def remaining_timeout_seconds(window: RecoveryWindow, now: datetime) -> int:
-    """Whole seconds left, rounded down (never beyond expires_at); minimum 1."""
+    """Whole seconds left, rounded down; requires at least one full second remaining."""
 
-    remaining = (window.expires_at - now).total_seconds()
+    if now.tzinfo is None:
+        raise GuardError(RULESET_INVALID, "recovery verification time must be timezone-aware")
+    remaining = (window.expires_at - now.astimezone(UTC)).total_seconds()
     if remaining <= 0:
         raise GuardError(RECOVERY_WINDOW_TOO_SHORT, "recovery window has expired")
-    return max(1, int(math.floor(remaining)))
+    whole = int(math.floor(remaining))
+    if whole < 1:
+        raise GuardError(RECOVERY_WINDOW_TOO_SHORT, "recovery window has less than 1 second remaining")
+    return whole
 
 
 def render_runtime_ruleset(
@@ -171,10 +183,15 @@ def render_runtime_ruleset(
         lines.append("# Configured interfaces: none")
     lines.append(_rescue_comment(policy))
     if recovery is not None:
+        expires_epoch = utc_epoch_seconds(recovery.expires_at)
         lines.append(
             f"# ACTIVE RECOVERY WINDOW: subject {recovery.subject} -> {recovery.endpoint} "
-            f"until {format_utc(recovery.expires_at)}; ct mark {recovery.mark_hex}; "
+            f"until {format_utc(recovery.expires_at)} (UTC epoch {expires_epoch}); ct mark {recovery.mark_hex}; "
             f"kernel set timeout {timeout_s}s (fail-closed if the supervisor dies)."
+        )
+        lines.append(
+            f"# Recovery allow rules also require meta time < {expires_epoch} (numeric Unix epoch seconds in UTC; "
+            "nft 1.0.6 interprets integers as epoch seconds, independent of local timezone)."
         )
         lines.append(f"# Recovery nonce {recovery.nonce} (single-use); policy_sha256 {recovery.policy_sha256}.")
     if expired_mark is not None:
@@ -203,7 +220,7 @@ def render_runtime_ruleset(
     if recovery is not None:
         assert timeout_s is not None
         lines.append("        # Temporary signed-grant allow (subject -> rescue endpoint only).")
-        for rule in _recovery_allow_rules(recovery, timeout_s):
+        for rule in _recovery_allow_rules(recovery):
             lines.append(f"        {rule}")
     lines.append("        # The rescue endpoint is denied by default for every guarded subject (even via allowed paths).")
     for rule in _rescue_default_deny_rules(policy):

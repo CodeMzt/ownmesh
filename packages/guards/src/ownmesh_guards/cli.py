@@ -391,6 +391,12 @@ def _resolve_recover_policy_path(args: argparse.Namespace) -> Path:
 def cmd_recover(args: argparse.Namespace) -> int:
     if args.apply and args.dry_run:
         raise GuardError(USAGE_ERROR, "--apply and --dry-run are mutually exclusive", exit_code=2)
+    if args.apply and getattr(args, "now", None) is not None:
+        raise GuardError(
+            USAGE_ERROR,
+            "--now (simulated clock) cannot be used with recover --apply; real wall-clock time governs grant expiry",
+            exit_code=2,
+        )
     policy_path = _resolve_recover_policy_path(args)
     if not policy_path.exists():
         raise GuardError(
@@ -403,10 +409,10 @@ def cmd_recover(args: argparse.Namespace) -> int:
         from .errors import PLATFORM_MISMATCH
 
         raise GuardError(PLATFORM_MISMATCH, f"--platform {args.platform} does not match policy platform {policy.platform}")
-    now = _parse_now(args)
     grant_obj = load_grant(args.grant)
 
     if not args.apply:
+        now = _parse_now(args)
         try:
             plan = build_recovery_plan(
                 grant_obj, policy, now=now, expected_kid=args.key_id, key_status=ACTIVE_KEY_STATUS, dry_run=True
@@ -442,6 +448,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
     require_admin("recover")
     from .nonce_store import RecoveryStateStore
 
+    now = now_utc()
     audit = _strict_audit(
         args, "recover_requested", now=now, policy_sha256=policy.fingerprint, key_id=policy.key_id, platform=policy.platform
     )
@@ -451,7 +458,6 @@ def cmd_recover(args: argparse.Namespace) -> int:
             grant_obj,
             policy,
             store=store,
-            now=now,
             expected_kid=args.key_id,
             key_status=ACTIVE_KEY_STATUS,
             audit=audit,
@@ -496,7 +502,7 @@ def cmd_recover(args: argparse.Namespace) -> int:
 def cmd_sign(args: argparse.Namespace) -> int:
     policy = load_policy(args.policy)
     now = _parse_now(args)
-    issued_at = parse_utc_timestamp(args.issued_at, field="--issued-at") if args.issued_at else now
+    issued_at = parse_utc_timestamp(args.issued_at, field="--issued-at") if args.issued_at else now.replace(microsecond=0)
     private_key = load_private_key(args.recovery_key)
     subject = _parse_subject_arg(args.subject, policy.platform)
     grant = create_signed_grant(

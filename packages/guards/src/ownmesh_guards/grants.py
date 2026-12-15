@@ -407,7 +407,10 @@ def build_grant_payload(
     if port != policy.rescue.port:
         raise GuardError(SIGN_REQUEST_INVALID, "grant port must equal the policy rescue.port")
     if issued_at is None:
-        issued_at = now_utc()
+        # Signed timestamps stay strict YYYY-MM-DDTHH:MM:SSZ; only the signing
+        # default is floored to whole seconds, while runtime expiry checks keep
+        # full microsecond precision.
+        issued_at = now_utc().replace(microsecond=0)
     if issued_at.tzinfo is None:
         raise GuardError(SIGN_REQUEST_INVALID, "issued_at must be timezone-aware")
     issued_at = issued_at.astimezone(UTC)

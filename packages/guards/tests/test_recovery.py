@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import timedelta
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +15,7 @@ from ownmesh_guards.errors import (
     NFT_UNAVAILABLE,
     NONCE_REPLAYED,
     RECOVERY_ALREADY_ACTIVE,
+    RECOVERY_WINDOW_TOO_SHORT,
     WFP_NATIVE_RECOVERY_UNVERIFIED,
     GuardError,
 )
@@ -134,10 +135,13 @@ def test_linux_recovery_plan_dry_run_contains_timeout_mark_and_teardown(linux_po
     assert plan["default_policy"]["rescue_endpoint"]["temporary"] is True
     assert plan["window"]["expires_at"] == "2026-06-01T00:02:00Z"
     assert plan["window"]["kernel_timeout_seconds"] == 60
+    assert plan["nft"]["expires_at_epoch"] == 1780272120
+    assert plan["nft"]["absolute_time_guard"] == "meta time < 1780272120"
     assert plan["window"]["mark"] == f"0x{recovery_mark(grant['nonce']):08x}"
     assert plan["nonce"]["consumed"] is False and plan["nonce"]["dry_run_does_not_consume"] is True
     nft = plan["nft"]
     assert "flags timeout;" in nft["ruleset"] and "timeout 60s;" in nft["ruleset"]
+    assert "meta time < 1780272120" in nft["ruleset"]
     assert "elements = { 100.64.0.10 . 22 };" in nft["ruleset"]
     assert "ct direction reply" in nft["ruleset"] and "ct state" not in nft["ruleset"]
     assert "ownmesh-guard-recovery-expired-marked-drop" in nft["expiry_mark_drop_ruleset"]
@@ -148,6 +152,22 @@ def test_linux_recovery_plan_dry_run_contains_timeout_mark_and_teardown(linux_po
     assert plan["wfp"] is None
     assert any("VERIFIED" in line for line in plan["summary"])
     assert any("nonce NOT consumed" in line for line in plan["summary"])
+
+
+def test_linux_recovery_plan_does_not_inflate_subsecond_window(linux_policy, grant_factory) -> None:
+    grant = grant_factory(linux_policy)
+    # 0.5s remaining: verify_grant accepts now < expires_at, but the plan must not
+    # round the window up to a full second.
+    with pytest.raises(GuardError) as exc:
+        build_recovery_plan(grant, linux_policy, now=datetime(2026, 6, 1, 0, 1, 59, 500000, tzinfo=UTC))
+    assert exc.value.code == RECOVERY_WINDOW_TOO_SHORT
+    # 1.5s remaining floors to a 1s kernel timeout; the absolute meta time guard
+    # still cuts traffic exactly at expires_at.
+    plan = build_recovery_plan(grant, linux_policy, now=datetime(2026, 6, 1, 0, 1, 58, 500000, tzinfo=UTC))
+    assert plan["window"]["remaining_seconds"] == pytest.approx(1.5)
+    assert plan["window"]["kernel_timeout_seconds"] == 1
+    assert "timeout 1s;" in plan["nft"]["ruleset"]
+    assert "meta time < 1780272120" in plan["nft"]["ruleset"]
 
 
 def test_windows_recovery_plan_uses_dynamic_session_and_teardown(windows_policy, grant_factory) -> None:
@@ -297,6 +317,18 @@ def test_supervisor_run_loop_with_injected_clock(linux_policy, grant_factory) ->
     assert adapter.events[0] == "begin" and adapter.events[-1] == "finish"
 
 
+def test_supervisor_run_after_prepare_start_does_not_restart(linux_policy, grant_factory) -> None:
+    window = _window(linux_policy, grant_factory(linux_policy))
+    adapter = FakeAdapter()
+    supervisor = ExpirySupervisor(adapter, window, policy_fingerprint=lambda: window.policy_sha256)
+    supervisor.start(NOW)
+    times = iter([NOW + timedelta(seconds=10), window.expires_at])
+    summary = supervisor.run(now_fn=lambda: next(times), sleep_fn=lambda _: None)
+    assert summary["ok"] is True and summary["reason"] == "expired"
+    assert adapter.events.count("begin") == 1
+    assert adapter.events[-1] == "finish"
+
+
 # --------------------------------------------------------------------------- Linux adapter + apply path
 def test_linux_adapter_real_command_plan_with_fake_runner(linux_policy, grant_factory) -> None:
     window = _window(linux_policy, grant_factory(linux_policy))
@@ -383,6 +415,62 @@ def test_prepare_recovery_apply_end_to_end_with_fake_runner(tmp_path: Path, linu
     assert store.is_consumed(grant["nonce"]) is True
     names = [e["event"] for e in audit.read_events()]
     assert "recovery_nonce_consumed" in names and "recovery_started" in names and names[-1] == "recovery_teardown_complete"
+
+
+def test_prepare_recovery_apply_samples_install_clock_after_persistence(
+    tmp_path: Path, linux_policy, grant_factory
+) -> None:
+    grant = grant_factory(linux_policy)
+    store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
+    runner = FakeLinuxRunner()
+    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    samples = iter(
+        [
+            NOW + timedelta(milliseconds=400),  # verification/plan: 59.6s left -> 59s floor
+            NOW + timedelta(milliseconds=1800),  # after persist/audit: 58.2s left -> 58s floor
+        ]
+    )
+    seen: list[datetime] = []
+
+    def clock() -> datetime:
+        sample = next(samples)
+        seen.append(sample)
+        return sample
+
+    session = prepare_recovery_apply(grant, linux_policy, store=store, clock=clock, adapter=adapter)
+    assert len(seen) == 2
+    install_rules = runner.inputs_for("-f", "-")
+    assert len(install_rules) == 1
+    assert "timeout 58s;" in install_rules[0]
+    assert "timeout 59s;" not in install_rules[0]
+    assert "meta time < 1780272120" in install_rules[0]
+    assert session.plan["window"]["kernel_timeout_seconds"] == 58
+    assert session.plan["nft"]["kernel_timeout_seconds"] == 58
+    assert session.plan["nft"]["ruleset"] == install_rules[0]
+    assert session.plan["window"]["remaining_seconds"] == pytest.approx(58.2)
+
+
+def test_prepare_recovery_apply_rechecks_subsecond_window_at_install(
+    tmp_path: Path, linux_policy, grant_factory
+) -> None:
+    grant = grant_factory(linux_policy)
+    store = RecoveryStateStore(tmp_path / "state" / "recovery-state.json")
+    runner = FakeLinuxRunner()
+    adapter = LinuxRecoveryAdapter(linux_policy, runner=runner, nft="nft", conntrack="conntrack")
+    samples = iter(
+        [
+            NOW + timedelta(milliseconds=58500),  # 1.5s left: plan still valid
+            NOW + timedelta(milliseconds=59500),  # 0.5s left at install: refuse, never round up
+        ]
+    )
+    with pytest.raises(GuardError) as exc:
+        prepare_recovery_apply(grant, linux_policy, store=store, clock=lambda: next(samples), adapter=adapter)
+    assert exc.value.code == RECOVERY_WINDOW_TOO_SHORT
+    assert runner.calls == []  # no nft apply was attempted
+    snap = store.snapshot(NOW + timedelta(seconds=60))
+    assert snap["active_recovery"] is None
+    assert snap["consumed_count"] == 1  # single-use nonce stays burned
+
 
 def test_second_grant_rejected_while_window_active(tmp_path: Path, linux_policy, grant_factory, recovery_private) -> None:
     grant1 = grant_factory(linux_policy, nonce="11" * 16)

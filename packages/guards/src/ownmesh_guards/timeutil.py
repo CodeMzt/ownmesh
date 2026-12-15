@@ -1,4 +1,4 @@
-"""UTC timestamp helpers with a strict RFC 3339 ``...Z`` second-precision profile."""
+"""UTC timestamp helpers; signed timestamps keep a strict RFC 3339 ``...Z`` second-precision profile."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 from .errors import GRANT_TIME_INVALID, GuardError
 
 _UTC_RE = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+_EPOCH = datetime(1970, 1, 1, tzinfo=UTC)
 
 
 def parse_utc_timestamp(value: object, *, field: str = "timestamp", code: str = GRANT_TIME_INVALID) -> datetime:
@@ -36,7 +37,20 @@ def format_utc(value: datetime) -> str:
 
 
 def now_utc() -> datetime:
-    return datetime.now(UTC).replace(microsecond=0)
+    """Return the current aware UTC time without truncating sub-second precision."""
+
+    return datetime.now(UTC)
+
+
+def utc_epoch_seconds(value: datetime) -> int:
+    """Return whole Unix epoch seconds for an aware datetime (UTC epoch, no local TZ)."""
+
+    if value.tzinfo is None:
+        raise ValueError("datetime must be timezone-aware")
+    delta = value.astimezone(UTC) - _EPOCH
+    if delta.microseconds != 0:
+        raise ValueError("absolute expiry must have whole-second precision")
+    return delta.days * 86400 + delta.seconds
 
 
 def parse_duration_seconds(start: datetime, end: datetime) -> int:

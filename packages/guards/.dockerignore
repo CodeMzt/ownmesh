@@ -1,0 +1,22 @@
+# Build context is packages/guards. Keep local environments, caches, tests and
+# host scripts out of the reproducible kernel-fixture build.
+.venv/
+.venv*/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/
+.guard-state/
+tests/
+packaging/
+README.md
+pyproject.toml
+requirements-dev.txt
+REUSE.toml
+.gitignore
+scripts/*
+!scripts/Dockerfile.nft
+!scripts/nft_probe.py

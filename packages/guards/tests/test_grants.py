@@ -119,6 +119,19 @@ def test_expired_grant_rejected_at_and_after_expiry(linux_policy, grant_factory)
     assert verify_grant(grant, linux_policy, now=at_expiry - timedelta(seconds=1)).remaining_seconds(at_expiry - timedelta(seconds=1)) == 1.0
 
 
+def test_default_verification_clock_keeps_subsecond_expiry_precision(monkeypatch, linux_policy, grant_factory) -> None:
+    import ownmesh_guards.grants as grants_mod
+
+    grant = grant_factory(linux_policy)
+    expiry = datetime(2026, 6, 1, 0, 2, 0, tzinfo=UTC)
+    monkeypatch.setattr(grants_mod, "now_utc", lambda: expiry + timedelta(microseconds=1))
+    with pytest.raises(GuardError) as exc:
+        verify_grant(grant, linux_policy)
+    assert exc.value.code == GRANT_EXPIRED
+    monkeypatch.setattr(grants_mod, "now_utc", lambda: expiry - timedelta(microseconds=1))
+    assert verify_grant(grant, linux_policy).remaining_seconds(expiry) == pytest.approx(0.0)
+
+
 def test_not_yet_valid_grant_rejected(linux_policy, grant_factory) -> None:
     grant = grant_factory(linux_policy)
     with pytest.raises(GuardError) as exc:
