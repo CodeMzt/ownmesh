@@ -24,6 +24,14 @@ export interface RouterValue {
   navigate: (to: string, options?: { replace?: boolean }) => void;
 }
 
+function containsControlCharacter(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || (code >= 0x7f && code <= 0x9f)) return true;
+  }
+  return false;
+}
+
 function normalizePathname(pathname: string): string {
   if (!pathname) return '/';
   const trimmed = pathname.replace(/\/+$/, '');
@@ -39,14 +47,65 @@ function readWindowLocation(): RouterLocation {
   };
 }
 
+/**
+ * Resolve and validate an internal navigation target against the document URL.
+ *
+ * Tauri's packaged desktop origin is `tauri://localhost` on Linux, where
+ * `window.location.origin` is the opaque string `"null"`. Never use that value as a
+ * trust decision; compare the parsed protocol, hostname, port, and reject credentials.
+ */
+export function resolveInternalLocation(to: string, baseHref: string): RouterLocation | null {
+  if (typeof to !== 'string' || typeof baseHref !== 'string' || !baseHref) return null;
+  if (containsControlCharacter(to) || to.includes('\\')) return null;
+  if (to.trimStart().startsWith('//')) return null;
+
+  let base: URL;
+  let url: URL;
+  try {
+    base = new URL(baseHref);
+    url = new URL(to, base);
+  } catch {
+    return null;
+  }
+
+  // Credentials are never valid for internal console navigation, including empty
+  // userinfo syntax in an explicit authority (`https://@host/...`).
+  if (url.username !== '' || url.password !== '') return null;
+  const trimmed = to.trimStart();
+  const explicitScheme = /^[A-Za-z][A-Za-z0-9+.-]*:/.exec(trimmed);
+  if (explicitScheme) {
+    const afterScheme = trimmed.slice(explicitScheme[0].length);
+    if (afterScheme.startsWith('//')) {
+      const authority = afterScheme.slice(2).split(/[/?#]/, 1)[0];
+      if (authority.includes('@')) return null;
+    }
+  }
+
+  if (
+    url.protocol !== base.protocol
+    || url.hostname !== base.hostname
+    || url.port !== base.port
+  ) {
+    return null;
+  }
+
+  // Reject protocol-relative paths that survived parsing and paths whose dot-segment
+  // normalization produces an authority-like `//` prefix.
+  if (!url.pathname.startsWith('/') || url.pathname.startsWith('//')) return null;
+  const pathname = normalizePathname(url.pathname);
+  if (!pathname.startsWith('/') || pathname.startsWith('//')) return null;
+  return { pathname, search: url.search, hash: url.hash };
+}
+
 /** Validate a post-login return path: same-origin internal paths only (07 §1.2). */
 export function safeReturnTo(candidate: string | null | undefined): string {
   if (!candidate) return '/overview';
-  if (!candidate.startsWith('/') || candidate.startsWith('//') || candidate.startsWith('/\\')) return '/overview';
-  if (/[\r\n\t]/.test(candidate)) return '/overview';
-  const path = candidate.split('?')[0].split('#')[0].replace(/\/+$/, '') || '/';
-  if (path === '/login') return '/overview';
-  if (!/^\/[A-Za-z0-9\-._~/%]*$/.test(candidate.split('?')[0].split('#')[0])) return '/overview';
+  if (containsControlCharacter(candidate) || candidate.includes('\\')) return '/overview';
+  if (!candidate.startsWith('/') || candidate.startsWith('//')) return '/overview';
+  const rawPath = candidate.split('?')[0].split('#')[0];
+  if (!/^\/[A-Za-z0-9\-._~/%]*$/.test(rawPath)) return '/overview';
+  const resolved = resolveInternalLocation(candidate, 'https://ownmesh.invalid/');
+  if (!resolved || resolved.pathname === '/login') return '/overview';
   return candidate;
 }
 
@@ -77,8 +136,10 @@ const loaderCache = routeLoaders();
 
 /** Preload a route chunk on nav hover/focus intent (08 §3). Never called for desktop-only routes. */
 export function preloadRoute(path: string): void {
-  const key = normalizePathname(path.split('?')[0]);
-  const loader = (loaderCache as Record<string, (() => Promise<unknown>) | undefined>)[key];
+  if (typeof window === 'undefined') return;
+  const resolved = resolveInternalLocation(path, window.location.href);
+  if (!resolved) return;
+  const loader = (loaderCache as Record<string, (() => Promise<unknown>) | undefined>)[resolved.pathname];
   if (loader) void loader().catch(() => undefined);
 }
 
@@ -94,15 +155,20 @@ export function RouterProvider({ children }: { children: ReactNode }) {
   }, []);
 
   const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
-    const url = new URL(to, window.location.origin);
-    if (url.origin !== window.location.origin) return; // external URLs are never navigated by the console
-    const next = `${normalizePathname(url.pathname)}${url.search}${url.hash}`;
+    const resolved = resolveInternalLocation(to, window.location.href);
+    if (!resolved) return; // external or unsafe URLs are never navigated by the console
+    const next = `${resolved.pathname}${resolved.search}${resolved.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (next !== current) {
-      if (options?.replace) window.history.replaceState(null, '', next);
-      else window.history.pushState(null, '', next);
+      try {
+        if (options?.replace) window.history.replaceState(null, '', next);
+        else window.history.pushState(null, '', next);
+      } catch {
+        // Some embedded custom-scheme WebViews reject history updates; keep the
+        // validated in-memory route active instead of breaking navigation.
+      }
     }
-    setLocation({ pathname: normalizePathname(url.pathname), search: url.search, hash: url.hash });
+    setLocation(resolved);
   }, []);
 
   const value = useMemo<RouterValue>(() => ({ location, navigate }), [location, navigate]);
