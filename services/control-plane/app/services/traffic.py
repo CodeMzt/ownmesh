@@ -14,7 +14,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import schema
 from app.domain.crypto import B64URL43_RE
-from app.services import traffic_data, traffic_transport
+from app.services import traffic_data
 from app.services.ops import active_freeze
 from app.services.secrets import SecretsError
 from app.services.store import bump_rev, get_setting, now_s, set_setting
@@ -142,7 +142,9 @@ async def poll_once(runtime) -> int | None:
     try:
         endpoint = _endpoint(runtime, row)
         token = await asyncio.to_thread(_metrics_token, runtime)
-        packet = await traffic_transport.fetch(endpoint, token, min(3.5, runtime.settings.egress.timeout_s))
+        packet = await runtime.egress_metrics.fetch(
+            endpoint, token, min(3.5, runtime.settings.egress.timeout_s)
+        )
         return await asyncio.to_thread(ingest, runtime, packet, expected=endpoint)
     except MetricsError as exc:
         await asyncio.to_thread(_failure, runtime, row, str(exc))

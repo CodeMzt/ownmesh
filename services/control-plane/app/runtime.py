@@ -9,6 +9,7 @@ from typing import Any
 
 from sqlalchemy import select, update
 
+from app.adapters.egress_metrics import EgressMetricsAdapter, HttpEgressMetricsAdapter
 from app.adapters.headscale import HeadscaleClient
 from app.config import Settings
 from app.db import migrate, schema
@@ -122,6 +123,7 @@ class Runtime:
     startup_freeze_cleared: bool = False
     enrolling: set[str] = field(default_factory=set)
     cleaning_headscale: set[str] = field(default_factory=set)
+    egress_metrics: EgressMetricsAdapter = field(default_factory=HttpEgressMetricsAdapter)
 
     @property
     def fake_headscale(self) -> FakeHeadscale:
@@ -140,6 +142,7 @@ class Runtime:
         totp_secret: str | None = None,
         env: dict[str, str] | None = None,
         fake_headscale: FakeHeadscale | None = None,
+        egress_metrics: EgressMetricsAdapter | None = None,
     ) -> Runtime:
         if settings.development.fake_headscale:
             adapter = fake_headscale or FakeHeadscale(settings)
@@ -193,6 +196,7 @@ class Runtime:
             headscale=adapter,
             instance_id=str(instance_id),
             restore_env=((os.environ if env is None else env).get(RESTORE_ENV) == "1"),
+            egress_metrics=HttpEgressMetricsAdapter() if egress_metrics is None else egress_metrics,
         )
         db.on_revisions = runtime.hub.committed
         reconcile_auth_digests(runtime)

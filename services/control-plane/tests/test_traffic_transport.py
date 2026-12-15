@@ -13,6 +13,7 @@ from cryptography import x509
 from cryptography.hazmat.primitives import hashes, serialization
 from cryptography.hazmat.primitives.asymmetric import ec
 
+from app.adapters.egress_metrics import HttpEgressMetricsAdapter
 from app.domain.crypto import b64url_encode, random_token
 from app.services.traffic_transport import Endpoint, MetricsError, fetch
 
@@ -86,3 +87,48 @@ def test_tls_peer_verified_before_request(tmp_path, case, monkeypatch, caplog):
 
     asyncio.run(run())
     assert sent == ([] if case in ("wrong-pin", "expired", "missing-ip") else [True])
+
+
+@pytest.mark.parametrize("pin_kind", ["good", "wrong"])
+def test_http_adapter_preserves_pinned_tls_before_credentials(tmp_path, pin_kind, monkeypatch, caplog):
+    ctx, pin = _certificate(tmp_path / "adapter-tls.pem")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    token = random_token(32)
+    sent = []
+    done = asyncio.Event()
+
+    async def server(reader, writer):
+        try:
+            try:
+                data = await reader.readuntil(b"\r\n\r\n")
+            except asyncio.IncompleteReadError as exc:
+                data = exc.partial
+            if data:
+                sent.append(
+                    b"Authorization: Bearer " + token.encode() in data
+                    and data.startswith(b"GET /traffic ")
+                )
+                writer.write(
+                    b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\n"
+                    b"Transfer-Encoding: chunked\r\n\r\n2\r\n{}\r\n0\r\n\r\n"
+                )
+                await writer.drain()
+        finally:
+            writer.close()
+            done.set()
+
+    async def run():
+        async with await asyncio.start_server(server, "127.0.0.1", 0, ssl=ctx) as listener:
+            port = listener.sockets[0].getsockname()[1]
+            adapter = HttpEgressMetricsAdapter()
+            end = Endpoint("127.0.0.1", port, pin if pin_kind == "good" else "x" * 43, "23", 1)
+            if pin_kind == "good":
+                assert await adapter.fetch(end, token, 3) == b"{}"
+            else:
+                with pytest.raises(MetricsError) as error:
+                    await adapter.fetch(end, token, 3)
+                assert token not in str(error.value) + caplog.text
+            await asyncio.wait_for(done.wait(), timeout=3)
+
+    asyncio.run(run())
+    assert sent == ([True] if pin_kind == "good" else [])

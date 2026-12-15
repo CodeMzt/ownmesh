@@ -5,17 +5,20 @@ from __future__ import annotations
 import asyncio
 import json
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import pytest
 from sqlalchemy import select, update
 from sqlalchemy.exc import IntegrityError
 from support import make_harness, reopen_harness
 
+from app.adapters.egress_metrics import FakeEgressMetricsAdapter, HttpEgressMetricsAdapter
 from app.db import migrate, schema
 from app.errors import ProblemError
-from app.services import egress, ops, traffic, traffic_data, traffic_transport
+from app.runtime import Runtime
+from app.services import egress, ops, traffic, traffic_data
 from app.services.store import append_audit, get_rev, get_setting, now_s
-from app.services.traffic_transport import MetricsError
+from app.services.traffic_transport import Endpoint, MetricsError
 
 AT = 1_800_000_000
 DID = "dev_test1"
@@ -176,8 +179,9 @@ def test_packet_validation(invalid):
         traffic_data.decode(invalid, AT, 8)
 
 
-def test_poll_freeze_quarantine_health_endpoint_race_and_credentials(harness, monkeypatch, caplog):
+def test_poll_freeze_quarantine_health_endpoint_race_and_credentials(harness, caplog):
     runtime = harness.runtime
+    assert isinstance(runtime.egress_metrics, HttpEgressMetricsAdapter)
     calls = []
     epoch = now_s() // 2 * 2
 
@@ -196,7 +200,8 @@ def test_poll_freeze_quarantine_health_endpoint_race_and_credentials(harness, mo
                 conn.execute(update(schema.egress_registration).values(metrics_spki_sha256="Q"*43))
         return json.dumps(packet(epoch + 2, 50)).encode()
 
-    monkeypatch.setattr(traffic_transport, "fetch", fetch)
+    adapter = FakeEgressMetricsAdapter(fetch)
+    runtime.egress_metrics = adapter
 
     def poll():
         return asyncio.run(traffic.poll_once(runtime))
@@ -227,21 +232,25 @@ def test_poll_freeze_quarantine_health_endpoint_race_and_credentials(harness, mo
         state = str(conn.execute(select(schema.egress_registration)).first())
     assert "never-store-response" not in caplog.text + state
     assert harness.metrics_token not in caplog.text + state
+    assert len(adapter.calls) == len(calls)
+    assert harness.metrics_token not in repr(adapter.calls)
 
 
-def test_untrusted_legacy_subscription_pin_requires_registration(harness, monkeypatch):
+def test_untrusted_legacy_subscription_pin_requires_registration(harness):
     path = harness.settings.db.path
     harness.runtime.close()
     migrate.downgrade(path, "0001_initial")
     migrate.upgrade(path)
-    runtime = reopen_harness(harness).runtime
-    with runtime.db.read() as conn:
-        assert conn.scalar(select(schema.egress_registration.c.metrics_spki_sha256)) is None
 
     async def no_fetch(*args):
         pytest.fail("missing metrics pin must not send a token")
-    monkeypatch.setattr(traffic_transport, "fetch", no_fetch)
+
+    adapter = FakeEgressMetricsAdapter(no_fetch)
+    runtime = reopen_harness(harness, egress_metrics=adapter).runtime
+    with runtime.db.read() as conn:
+        assert conn.scalar(select(schema.egress_registration.c.metrics_spki_sha256)) is None
     assert asyncio.run(traffic.poll_once(runtime)) is None and runtime.egress_phase() == "pending"
+    assert adapter.calls == []
 
 
 def test_migration_binds_only_the_successful_metrics_registration(harness):
@@ -424,3 +433,217 @@ def test_maximum_signed_integer_is_a_valid_delta(harness):
     history = traffic.query(runtime, "5m", "hy2", now=AT+2)
     assert history["points"][-1]["download_bps"] == 3 * (2**62)
     assert history["total"]["upload_bytes"] == 3 * n
+
+
+LEGACY_FIXTURE = Path(__file__).parent / "fixtures" / "legacy_traffic.json"
+
+
+def _legacy_harness(tmp_path, *, transport="both"):
+    fixture = json.loads(LEGACY_FIXTURE.read_text(encoding="utf-8"))
+    h = make_harness(tmp_path)
+    for device in fixture["devices"]:
+        h.seed_device(device["name"], device_id=device["device_id"], ipv4=device["ipv4"])
+    with h.db.write() as conn:
+        conn.execute(update(schema.egress_registration).values(
+            phase="active",
+            addresses_json=json.dumps(["100.64.0.1"]),
+            metrics_url=REG_URL,
+            metrics_port=9100,
+            node_id="23",
+            registered_at=1,
+            transport=transport,
+            metrics_spki_sha256=PIN,
+            spki_sha256=HY2,
+            pin_set_json=json.dumps([HY2, PIN]),
+        ))
+    return h, fixture
+
+
+def test_legacy_fixture_replay_combined_rollup_and_device_attribution(tmp_path):
+    h, fixture = _legacy_harness(tmp_path)
+    try:
+        runtime = h.runtime
+        base = fixture["base_at"]
+        packets = fixture["scenarios"]["combined_rollup"]["packets"]
+        assert traffic.ingest(runtime, packets[0], now=base) == base
+        baseline = traffic.query(runtime, now=base)["current"]
+        assert baseline["upload_bps"] is None and baseline["download_bps"] is None
+        assert baseline["devices"] == {}
+
+        assert traffic.ingest(runtime, packets[1], now=base + 2) == base + 2
+        live = traffic.query(runtime, now=base + 2)["current"]
+        assert live["upload_bps"] == 120 and live["download_bps"] == 160
+        assert live["unattributed_bytes"] == 0
+        assert live["devices"]["dev_legacy_phone_a"]["download_bps"] == 120
+        assert live["devices"]["dev_legacy_work_pc"]["upload_bps"] == 40
+        assert traffic.ingest(runtime, packets[2], now=base + 4) == base + 4
+
+        history = traffic.query(runtime, "5m", now=base + 4)
+        assert history["total"] == {"upload_bytes": 300, "download_bytes": 400}
+        by_device = {row["device"]: row for row in history["devices"]}
+        assert by_device == {
+            "dev_legacy_phone_a": {"device": "dev_legacy_phone_a", "upload_bytes": 200, "download_bytes": 300},
+            "dev_legacy_work_pc": {"device": "dev_legacy_work_pc", "upload_bytes": 100, "download_bytes": 100},
+        }
+        assert history["points"][-3]["download_bps"] is None
+        assert [(point["upload_bps"], point["download_bps"]) for point in history["points"][-2:]] == [
+            (120, 160), (30, 40),
+        ]
+        assert traffic.query(runtime, "5m", "socks", "phone-a", now=base + 4)["total"]["upload_bytes"] == 100
+        assert traffic.query(runtime, now=base + 33)["stale"] is True
+    finally:
+        h.runtime.close()
+
+
+def test_legacy_fixture_replay_resets_gaps_and_partial_source(tmp_path):
+    h, fixture = _legacy_harness(tmp_path)
+    try:
+        runtime = h.runtime
+        base = fixture["base_at"]
+        packets = fixture["scenarios"]["resets_gaps_partial_source"]["packets"]
+        expected_all_rates = {
+            0: (None, None),
+            2: (None, None),
+            4: (None, None),
+            20: (None, None),
+            22: (None, None),
+            24: (None, None),
+            26: (0, 0),
+        }
+        for packet in packets:
+            offset = packet["at"] - base
+            assert traffic.ingest(runtime, packet, now=packet["at"]) == packet["at"]
+            live = traffic.query(runtime, now=packet["at"])["current"]
+            assert (live["upload_bps"], live["download_bps"]) == expected_all_rates[offset]
+            if offset == 22:
+                # Missing socks coverage nulls all-source rates while the
+                # fully covered hy2 source and its device remain visible.
+                # The legacy source aggregate 101 maps to 102 here because
+                # the current collector sums per-device rounded rates
+                # (51 + 51 for the two hy2 devices).
+                hy2 = traffic.query(runtime, source="hy2", now=packet["at"])["current"]
+                assert (hy2["upload_bps"], hy2["download_bps"]) == (102, 152)
+                assert traffic.query(runtime, source="socks", now=packet["at"])["current"]["upload_bps"] is None
+                assert live["devices"]["dev_legacy_work_pc"]["upload_bps"] == 51
+                assert live["devices"]["dev_legacy_work_pc"]["download_bps"] == 51
+                assert live["devices"]["dev_legacy_phone_a"]["upload_bps"] is None
+            if offset == 24:
+                assert traffic.query(runtime, source="hy2", now=packet["at"])["current"]["upload_bps"] == 0
+            if offset == 26:
+                assert traffic.query(runtime, source="socks", now=packet["at"])["current"]["upload_bps"] == 0
+
+        history = traffic.query(runtime, "5m", now=base + 26)
+        assert history["total"] == {"upload_bytes": 202, "download_bytes": 303}
+        by_device = {row["device"]: row for row in history["devices"]}
+        assert by_device["dev_legacy_phone_a"]["upload_bytes"] == 101
+        assert by_device["dev_legacy_phone_a"]["download_bytes"] == 202
+        assert by_device["dev_legacy_work_pc"]["upload_bytes"] == 101
+        assert by_device["dev_legacy_work_pc"]["download_bytes"] == 101
+        assert [point["upload_bps"] for point in history["points"][-8:]] == [
+            None, None, None, None, None, None, None, 0,
+        ]
+    finally:
+        h.runtime.close()
+
+
+def test_legacy_fixture_replay_delayed_batch_once_and_future_rejected(tmp_path):
+    h, fixture = _legacy_harness(tmp_path, transport="hy2")
+    try:
+        runtime = h.runtime
+        scenario = fixture["scenarios"]["delayed_replay"]
+        now = scenario["now"]
+        packet = scenario["packet"]
+        assert traffic.ingest(runtime, packet, now=now) == packet["at"]
+        assert traffic.ingest(runtime, packet, now=now) is None
+        with pytest.raises(MetricsError):
+            traffic.ingest(runtime, scenario["future_packet"], now=now)
+
+        report = traffic.query(runtime, "5m", now=scenario["query_at"])
+        assert report["total"] == {"upload_bytes": 8, "download_bytes": 16}
+        assert report["devices"] == [{
+            "device": "dev_legacy_phone_a",
+            "upload_bytes": 8,
+            "download_bytes": 16,
+        }]
+        assert report["stale"] is True
+        assert sum(point["upload_bps"] is not None for point in report["points"]) == 4
+        live = traffic.query(runtime, now=scenario["query_at"])["current"]
+        assert live["upload_bytes"] == 8 and live["download_bytes"] == 16
+        assert live["upload_bps"] is None and live["download_bps"] is None
+    finally:
+        h.runtime.close()
+
+
+def test_legacy_fixture_replay_device_removal_does_not_reassign_bytes(tmp_path):
+    h, fixture = _legacy_harness(tmp_path)
+    try:
+        runtime = h.runtime
+        base = fixture["base_at"]
+        scenario = fixture["scenarios"]["device_removal"]
+        packets = scenario["packets"]
+        traffic.ingest(runtime, packets[0], now=base)
+        traffic.ingest(runtime, packets[1], now=base + 2)
+        before = traffic.query(runtime, now=base + 2)["current"]
+        assert before["devices"]["dev_legacy_work_pc"]["upload_bytes"] == 100
+        assert before["devices"]["dev_legacy_work_pc"]["download_bytes"] == 100
+        assert before["devices"]["dev_legacy_phone_a"]["upload_bytes"] == 200
+        assert before["devices"]["dev_legacy_phone_a"]["download_bytes"] == 300
+
+        removed_at = packets[scenario["revoke_before_packet"]]["at"]
+        with h.db.write() as conn:
+            conn.execute(
+                update(schema.devices)
+                .where(schema.devices.c.id == scenario["revoke_device_id"])
+                .values(status="revoked", revoked_at=removed_at)
+            )
+        assert traffic.ingest(runtime, packets[2], now=base + 4) == base + 4
+        after = traffic.query(runtime, now=base + 4)["current"]
+        assert after["upload_bps"] is None and after["download_bps"] is None
+        assert after["devices"]["dev_legacy_work_pc"]["upload_bytes"] == 100
+        assert after["devices"]["dev_legacy_work_pc"]["download_bytes"] == 100
+        assert after["devices"]["dev_legacy_phone_a"]["upload_bytes"] == 202
+        assert after["devices"]["dev_legacy_phone_a"]["download_bytes"] == 303
+        history = traffic.query(runtime, "5m", "hy2", now=base + 4)
+        assert history["total"] == {"upload_bytes": 201, "download_bytes": 302}
+        socks_history = traffic.query(runtime, "5m", "socks", now=base + 4)
+        assert socks_history["total"] == {"upload_bytes": 101, "download_bytes": 101}
+        assert socks_history["devices"] == [{
+            "device": "dev_legacy_phone_a",
+            "upload_bytes": 101,
+            "download_bytes": 101,
+        }]
+        with pytest.raises(ProblemError, match="not_found"):
+            traffic.query(runtime, "5m", "hy2", "work-pc", now=base + 4)
+    finally:
+        h.runtime.close()
+
+
+class _FalseyFakeMetricsAdapter(FakeEgressMetricsAdapter):
+    def __bool__(self) -> bool:
+        return False
+
+
+def test_falsey_metrics_adapter_is_preserved_and_calls_hold_no_token(tmp_path):
+    endpoint = Endpoint("100.64.0.1", 9100, PIN, "23", 1)
+    seen = []
+
+    async def handler(ep, token, timeout):
+        seen.append((ep, token, timeout))
+        return b"{}"
+
+    adapter = _FalseyFakeMetricsAdapter(handler)
+    assert asyncio.run(adapter.fetch(endpoint, "synthetic-live-token", 1.25)) == b"{}"
+    assert seen == [(endpoint, "synthetic-live-token", 1.25)]
+    assert adapter.calls == [(endpoint, 1.25)]
+    assert "synthetic-live-token" not in repr(adapter.calls)
+    assert not adapter
+
+    h = make_harness(tmp_path)
+    try:
+        runtime = Runtime.open(h.settings, initialize=False, egress_metrics=adapter)
+        try:
+            assert runtime.egress_metrics is adapter
+        finally:
+            runtime.close()
+    finally:
+        h.runtime.close()

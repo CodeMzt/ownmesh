@@ -1,0 +1,513 @@
+{
+  "fixture_version": 1,
+  "description": "Sanitized synthetic legacy traffic scenarios translated field-for-field to the current /traffic wire format. Contains only reserved synthetic names and addresses; no deployment values or private configuration.",
+  "conversion": "Timestamps are shifted to base_at while offsets/counts are preserved; legacy synthetic device names/addresses are replaced with reserved fixtures phone-a/work-pc and 100.64.0.11; legacy tx (upload) maps to current rx and legacy rx (download) maps to current tx; legacy hy2 generation changes map to the current top-level generation.",
+  "legacy_cases": {
+    "combined_rollup": "test_combines_only_distinct_protocols_and_rolls_up",
+    "resets_gaps_partial_source": "test_resets_gaps_partial_source_do_not_make_false_rates",
+    "delayed_replay": "test_delayed_sampling_replays_only_once_and_ignores_future_samples",
+    "device_removal": "test_device_removed_and_history_does_not_leak"
+  },
+  "base_at": 1800000000,
+  "devices": [
+    {
+      "device_id": "dev_legacy_phone_a",
+      "name": "phone-a",
+      "ipv4": "100.64.0.11"
+    },
+    {
+      "device_id": "dev_legacy_work_pc",
+      "name": "work-pc",
+      "ipv4": null
+    }
+  ],
+  "scenarios": {
+    "combined_rollup": {
+      "packets": [
+        {
+          "at": 1800000000,
+          "generation": "legacy-a",
+          "clock": 0.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 200,
+                "rx": 100
+              },
+              "dev_legacy_work_pc": {
+                "tx": 100,
+                "rx": 100
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 100,
+                "rx": 100
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000002,
+          "generation": "legacy-a",
+          "clock": 2.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 360,
+                "rx": 180
+              },
+              "dev_legacy_work_pc": {
+                "tx": 180,
+                "rx": 180
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 180,
+                "rx": 180
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000004,
+          "generation": "legacy-a",
+          "clock": 4.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 400,
+                "rx": 200
+              },
+              "dev_legacy_work_pc": {
+                "tx": 200,
+                "rx": 200
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 200,
+                "rx": 200
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        }
+      ]
+    },
+    "resets_gaps_partial_source": {
+      "packets": [
+        {
+          "at": 1800000000,
+          "generation": "legacy-a",
+          "clock": 0.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 400,
+                "rx": 200
+              },
+              "dev_legacy_work_pc": {
+                "tx": 200,
+                "rx": 200
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 200,
+                "rx": 200
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000002,
+          "generation": "legacy-a",
+          "clock": 2.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 20,
+                "rx": 10
+              },
+              "dev_legacy_work_pc": {
+                "tx": 10,
+                "rx": 10
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 10,
+                "rx": 10
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000004,
+          "generation": "legacy-b",
+          "clock": 4.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 1800,
+                "rx": 900
+              },
+              "dev_legacy_work_pc": {
+                "tx": 900,
+                "rx": 900
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 900,
+                "rx": 900
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000020,
+          "generation": "legacy-b",
+          "clock": 20.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 1998,
+                "rx": 999
+              },
+              "dev_legacy_work_pc": {
+                "tx": 999,
+                "rx": 999
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 999,
+                "rx": 999
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000022,
+          "generation": "legacy-b",
+          "clock": 22.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 2200,
+                "rx": 1100
+              },
+              "dev_legacy_work_pc": {
+                "tx": 1100,
+                "rx": 1100
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000024,
+          "generation": "legacy-b",
+          "clock": 24.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 2200,
+                "rx": 1100
+              },
+              "dev_legacy_work_pc": {
+                "tx": 1100,
+                "rx": 1100
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 1100,
+                "rx": 1100
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000026,
+          "generation": "legacy-b",
+          "clock": 26.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 2200,
+                "rx": 1100
+              },
+              "dev_legacy_work_pc": {
+                "tx": 1100,
+                "rx": 1100
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 1100,
+                "rx": 1100
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        }
+      ]
+    },
+    "delayed_replay": {
+      "transport": "hy2",
+      "now": 1800000109,
+      "query_at": 1800000120,
+      "packet": {
+        "at": 1800000108,
+        "generation": "legacy-delay",
+        "clock": 108.0,
+        "counters": {
+          "hy2": {
+            "dev_legacy_phone_a": {
+              "tx": 216,
+              "rx": 108
+            }
+          },
+          "socks": {}
+        },
+        "cycle": {
+          "start": 1799999940,
+          "end": 1800003600,
+          "quota_bytes": 0
+        },
+        "earlier": [
+          {
+            "at": 1800000100,
+            "generation": "legacy-delay",
+            "clock": 100.0,
+            "counters": {
+              "hy2": {
+                "dev_legacy_phone_a": {
+                  "tx": 200,
+                  "rx": 100
+                }
+              },
+              "socks": {}
+            }
+          },
+          {
+            "at": 1800000102,
+            "generation": "legacy-delay",
+            "clock": 102.0,
+            "counters": {
+              "hy2": {
+                "dev_legacy_phone_a": {
+                  "tx": 204,
+                  "rx": 102
+                }
+              },
+              "socks": {}
+            }
+          },
+          {
+            "at": 1800000104,
+            "generation": "legacy-delay",
+            "clock": 104.0,
+            "counters": {
+              "hy2": {
+                "dev_legacy_phone_a": {
+                  "tx": 208,
+                  "rx": 104
+                }
+              },
+              "socks": {}
+            }
+          },
+          {
+            "at": 1800000106,
+            "generation": "legacy-delay",
+            "clock": 106.0,
+            "counters": {
+              "hy2": {
+                "dev_legacy_phone_a": {
+                  "tx": 212,
+                  "rx": 106
+                }
+              },
+              "socks": {}
+            }
+          }
+        ]
+      },
+      "future_packet": {
+        "at": 1800009999,
+        "generation": "legacy-delay",
+        "clock": 9999.0,
+        "counters": {
+          "hy2": {
+            "dev_legacy_phone_a": {
+              "tx": 19998,
+              "rx": 9999
+            }
+          },
+          "socks": {}
+        },
+        "cycle": {
+          "start": 1799999940,
+          "end": 1800003600,
+          "quota_bytes": 0
+        },
+        "earlier": []
+      }
+    },
+    "device_removal": {
+      "revoke_device_id": "dev_legacy_work_pc",
+      "revoke_before_packet": 2,
+      "packets": [
+        {
+          "at": 1800000000,
+          "generation": "legacy-removal",
+          "clock": 0.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 200,
+                "rx": 100
+              },
+              "dev_legacy_work_pc": {
+                "tx": 100,
+                "rx": 100
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 100,
+                "rx": 100
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000002,
+          "generation": "legacy-removal",
+          "clock": 2.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 400,
+                "rx": 200
+              },
+              "dev_legacy_work_pc": {
+                "tx": 200,
+                "rx": 200
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 200,
+                "rx": 200
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        },
+        {
+          "at": 1800000004,
+          "generation": "legacy-removal",
+          "clock": 4.0,
+          "counters": {
+            "hy2": {
+              "dev_legacy_phone_a": {
+                "tx": 402,
+                "rx": 201
+              },
+              "dev_legacy_work_pc": {
+                "tx": 201,
+                "rx": 201
+              }
+            },
+            "socks": {
+              "100.64.0.11": {
+                "tx": 201,
+                "rx": 201
+              }
+            }
+          },
+          "cycle": {
+            "start": 1799999940,
+            "end": 1800003600,
+            "quota_bytes": 0
+          },
+          "earlier": []
+        }
+      ]
+    }
+  }
+}
