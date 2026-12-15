@@ -252,6 +252,8 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     egress = (images / "egress" / "Dockerfile").read_text(encoding="utf-8")
     assert "10002" in egress and "10003" in egress
     assert "go build" in egress and "/usr/local/libexec/ownmesh/egress-ctl" in egress
+    assert "chown 10003:10002 /var/lib/ownmesh/egress-tls && chmod 0710 /var/lib/ownmesh/egress-tls" in egress
+    assert "ln -s egress-proxy /usr/local/libexec/ownmesh/ownmesh-hy2-auth" in egress
     assert "chown 10003:10003 /var/lib/ownmesh/egress-tls/metrics" in egress
     egress_readme = (images / "egress" / "README.md").read_text(encoding="utf-8")
     for needle in ("app/v2.14.0", "v3.3.3", "SHA-256", "21090", "21091", "/run/ownmesh/egress/proxy/control.sock"):

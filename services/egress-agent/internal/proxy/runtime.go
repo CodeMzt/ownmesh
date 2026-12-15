@@ -5,7 +5,6 @@ import (
 	"errors"
 	"fmt"
 	"os"
-	"path/filepath"
 	"runtime"
 	"sync"
 	"time"
@@ -244,7 +243,7 @@ func removeSocket(path string) {
 // GeneratedFilesExist verifies the rendered artifacts are present on disk
 // (used by health checks/tests).
 func (rt *Runtime) GeneratedFilesExist() error {
-	for _, p := range []string{rt.rendered.HY2ConfigPath, rt.rendered.GOSTConfigPath, rt.rendered.AuthScriptPath, filepath.Join(rt.cfg.Paths.ConfigDir, proxycfg.HY2ConfigName)} {
+	for _, p := range []string{rt.rendered.HY2ConfigPath, rt.rendered.GOSTConfigPath} {
 		if _, err := os.Stat(p); err != nil {
 			return err
 		}

@@ -1,4 +1,4 @@
-"""`meshctl restore --quarantine`: offline restore reconciliation (docs/design/02 搂5.5, 10 搂5.2).
+"""`meshctl restore --quarantine`: offline restore reconciliation (docs/design/02 §5.5, 10 §5.2).
 
 Runs offline against a restored root (control node root or composite `nodes/control`). Rotates
 compromised/restored keys, erases restored issued bundle blobs, revokes sessions/targets/tokens,
@@ -10,9 +10,11 @@ restore quarantined and exit 4 with an explicit plan; it never reports partial w
 from __future__ import annotations
 
 import json
+import re
 import os
 import secrets as pysecrets
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -43,6 +45,7 @@ from .util import (
     isoformat_z,
     json_dumps_pretty,
     now_utc,
+    parse_iso8601,
     random_hex,
     random_token,
     read_json,
@@ -70,6 +73,12 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 
 def _columns(conn: sqlite3.Connection, table: str) -> set[str]:
     return {r[1] for r in conn.execute(f"PRAGMA table_info({table})")}
+
+
+def _db_time(conn: sqlite3.Connection, table: str, column: str, value: datetime) -> int | str:
+    """The application uses epoch seconds except for ISO text fields such as erased_at."""
+    kind = next((r[2].upper() for r in conn.execute(f"PRAGMA table_info({table})") if r[1] == column), "")
+    return int(value.timestamp()) if kind == "INTEGER" else isoformat_z(value)
 
 
 def _marker_path(target_dir: Path) -> Path:
@@ -251,9 +260,8 @@ def _is_root() -> bool:
     return os.name != "nt" and hasattr(os, "geteuid") and os.geteuid() == 0
 
 
-def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kids: dict[str, str | None], now: datetime) -> dict[str, Any]:
+def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], now: datetime) -> dict[str, Any]:
     """One transaction: bump master epoch, erase bundle blobs, revoke sessions/targets/tokens, reset devices."""
-    now_s = isoformat_z(now)
     report: dict[str, Any] = {"ok": False, "actions": {}, "problems": [], "warnings": []}
     conn = sqlite3.connect(str(db_path), timeout=15, isolation_level=None)
     conn.execute("PRAGMA foreign_keys=ON")
@@ -261,6 +269,7 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
         tables = _tables(conn)
         conn.execute("BEGIN IMMEDIATE")
         try:
+            now_s = _db_time(conn, "settings", "updated_at", now)
             # 1. master key epoch
             epoch_old = None
             epoch_new = None
@@ -316,32 +325,42 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
                 if {"kid", "purpose", "public_key", "status"} <= scols:
                     try:
                         conn.execute("SAVEPOINT signing_keys_update")
+                        if set(new_keys) != set(SIGNING_PURPOSES):
+                            raise sqlite3.IntegrityError("rotated signing manifest is incomplete")
                         for purpose, new in new_keys.items():
                             db_purpose = DB_PURPOSE_MAP[purpose]
-                            old_kid = old_kids.get(purpose)
-                            if old_kid:
-                                conn.execute("UPDATE signing_keys SET status='retired', retired_at=? WHERE kid=? AND purpose=?", (now_s, old_kid, db_purpose))
+                            # No overlap during disaster recovery. Include staged
+                            # keys that did not reach the active slot in the backup.
+                            conn.execute(
+                                "UPDATE signing_keys SET status='retired', retired_at=? "
+                                "WHERE kid<>? AND purpose=? AND status IN ('pending','next','active','retiring')",
+                                (_db_time(conn, "signing_keys", "retired_at", now), new["kid"], db_purpose),
+                            )
                             exists = conn.execute("SELECT 1 FROM signing_keys WHERE kid=?", (new["kid"],)).fetchone()
                             if not exists:
                                 fields = ["kid", "purpose", "public_key", "status", "created_at"]
-                                vals: list[Any] = [new["kid"], db_purpose, _pub_raw(new["public_key"]), "active", now_s]
-                                if "not_before" in scols:
-                                    fields.append("not_before")
-                                    vals.append(new.get("not_before") or now_s)
-                                if "not_after" in scols:
-                                    fields.append("not_after")
-                                    vals.append(new.get("not_after") or now_s)
+                                vals: list[Any] = [new["kid"], db_purpose, _pub_raw(new["public_key"]), "active",
+                                                   _db_time(conn, "signing_keys", "created_at", now)]
+                                for field in ("not_before", "not_after"):
+                                    if field in scols:
+                                        fields.append(field)
+                                        vals.append(_db_time(conn, "signing_keys", field, parse_iso8601(new[field])))
                                 conn.execute(f"INSERT INTO signing_keys ({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})", vals)
+                            elif not conn.execute(
+                                "SELECT 1 FROM signing_keys WHERE kid=? AND purpose=? AND public_key=? AND status='active'",
+                                (new["kid"], db_purpose, _pub_raw(new["public_key"])),
+                            ).fetchone():
+                                raise sqlite3.IntegrityError("rotated key conflicts with restored signing metadata")
                         conn.execute("RELEASE SAVEPOINT signing_keys_update")
                         report["actions"]["signing_keys"] = "rotated"
-                    except sqlite3.Error as exc:
+                    except (sqlite3.Error, TypeError, ValueError, KeyError, AttributeError) as exc:
                         conn.execute("ROLLBACK TO SAVEPOINT signing_keys_update")
                         conn.execute("RELEASE SAVEPOINT signing_keys_update")
-                        report["warnings"].append(f"signing_keys table not updated automatically ({exc}); operator must reconcile signing_keys rows")
+                        report["problems"].append(f"signing key reconciliation failed ({type(exc).__name__})")
                 else:
-                    report["warnings"].append("signing_keys table has unexpected columns; rows not updated automatically")
+                    report["problems"].append("signing_keys table has unexpected columns")
             else:
-                report["warnings"].append("signing_keys table absent; no DB key rows updated")
+                report["problems"].append("signing_keys table absent")
 
             # 4. erase restored issued bundle blobs (required table when present)
             if "bootstrap_bundles" in tables:
@@ -358,9 +377,12 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
                         sets.append("membership_key_enc = NULL")
                     if "status" in bcols:
                         sets.append("status = CASE WHEN status='issued' THEN 'superseded' ELSE status END")
-                    before = conn.execute("SELECT COUNT(*) FROM bootstrap_bundles WHERE erased_at IS NULL OR " + ("bundle_ciphertext IS NOT NULL" if "bundle_ciphertext" in bcols else "0=1")).fetchone()[0]
-                    conn.execute(f"UPDATE bootstrap_bundles SET {', '.join(sets)} WHERE erased_at IS NULL" + (" OR bundle_ciphertext IS NOT NULL OR bundle_nonce IS NOT NULL OR membership_key_enc IS NOT NULL" if {"bundle_ciphertext", "bundle_nonce", "membership_key_enc"} & bcols else ""), [now_s])
-                    remaining = conn.execute("SELECT COUNT(*) FROM bootstrap_bundles WHERE erased_at IS NULL" + (" OR bundle_ciphertext IS NOT NULL OR bundle_nonce IS NOT NULL OR membership_key_enc IS NOT NULL" if {"bundle_ciphertext", "bundle_nonce", "membership_key_enc"} & bcols else "")).fetchone()[0]
+                    fields = ("bundle_ciphertext", "bundle_nonce", "membership_key_enc")
+                    predicate = " OR ".join(["erased_at IS NULL"] + [f"{col} IS NOT NULL" for col in fields if col in bcols])
+                    before = conn.execute(f"SELECT COUNT(*) FROM bootstrap_bundles WHERE {predicate}").fetchone()[0]
+                    conn.execute(f"UPDATE bootstrap_bundles SET {', '.join(sets)} WHERE {predicate}",
+                                 [_db_time(conn, "bootstrap_bundles", "erased_at", now)])
+                    remaining = conn.execute(f"SELECT COUNT(*) FROM bootstrap_bundles WHERE {predicate}").fetchone()[0]
                     if remaining != 0:
                         report["problems"].append(f"bootstrap_bundles still has {remaining} unerased rows after reconciliation update")
                     report["actions"]["bootstrap_bundles"] = {"erased_rows": before, "remaining_unerased": remaining}
@@ -377,6 +399,9 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
                 "subscription_tokens",
                 "egress_credentials",
                 "egress_join_tokens",
+                "egress_tls_pins",
+                "traffic_latest",
+                "traffic_collector_state",
                 "host_policies",
                 "target_certificates",
                 "inventory_documents",
@@ -409,7 +434,7 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
                             sets.append(f"{col}=NULL")
                     if "updated_at" in dcols:
                         sets.append("updated_at=?")
-                    params: list[Any] = [now_s] if "updated_at" in dcols else []
+                    params: list[Any] = [_db_time(conn, "devices", "updated_at", now)] if "updated_at" in dcols else []
                     cur = conn.execute(f"UPDATE devices SET {', '.join(sets)} WHERE status IN ('pending','active','disabled')", params)
                     report["actions"]["devices_reset_to_pending"] = cur.rowcount
                 else:
@@ -420,17 +445,33 @@ def _db_reconcile(db_path: Path, *, new_keys: dict[str, dict[str, Any]], old_kid
                 ecols = _columns(conn, "egress_registration")
                 if "phase" in ecols:
                     sets = ["phase='pending'"]
-                    for col in ("node_id", "addresses_json", "metrics_url", "spki_sha256", "pin_set_json", "last_error"):
+                    for col in ("node_id", "metrics_url", "spki_sha256", "metrics_spki_sha256", "last_error",
+                                "certificate_not_after", "transport", "registered_at", "last_health_at"):
                         if col in ecols:
                             sets.append(f"{col}=NULL")
+                    for col, required in ((r[1], r[3]) for r in conn.execute("PRAGMA table_info(egress_registration)")):
+                        if col in ("addresses_json", "pin_set_json"):
+                            sets.append(f"{col}='[]'" if required else f"{col}=NULL")
                     if "metrics_port" in ecols:
                         sets.append("metrics_port=NULL")
                     if "updated_at" in ecols:
                         sets.append("updated_at=?")
-                    params2: list[Any] = [now_s] if "updated_at" in ecols else []
+                    params2: list[Any] = [_db_time(conn, "egress_registration", "updated_at", now)] if "updated_at" in ecols else []
                     cur = conn.execute(f"UPDATE egress_registration SET {', '.join(sets)} WHERE id=1", params2)
                     report["actions"]["egress_registration"] = "pending" if cur.rowcount else "no_row"
 
+            # Keep history, but never replay a pre-restore mutation against a
+            # newly adopted device after the operator has reconciled Headscale.
+            if "outbox_jobs" in tables:
+                cur = conn.execute(
+                    "UPDATE outbox_jobs SET state='cancelled', next_attempt_at=NULL, "
+                    "last_error='restore_quarantine', updated_at=? WHERE state='pending'",
+                    (int(now.timestamp()),),
+                )
+                report["actions"]["cancelled_outbox_jobs"] = cur.rowcount
+            if "maintenance" in tables:
+                conn.execute("UPDATE maintenance SET freeze_id=NULL, expires_at=NULL, created_at=NULL, updated_at=? WHERE id=1",
+                             (int(now.timestamp()),))
             # 9. clear maintenance freeze setting if present
             if "settings" in tables:
                 try:
@@ -471,43 +512,60 @@ def _headscale_reconcile(
     """List Headscale nodes via loopback HTTP API and delete all not explicitly confirmed."""
     report: dict[str, Any] = {"ok": False, "confirmed": [], "deleted": [], "kept_unconfirmed_error": [], "error": None}
     headers = {"Authorization": f"Bearer {api_key}", "Accept": "application/json"}
-    kwargs: dict[str, Any] = {"base_url": base_url.rstrip("/"), "timeout": 10.0, "headers": headers}
+    try:
+        origin = httpx.URL(base_url)
+        if (origin.scheme not in ("http", "https") or origin.host not in ("127.0.0.1", "::1")
+                or origin.userinfo or origin.query or origin.fragment or origin.path != "/"):
+            raise ValueError
+    except (ValueError, httpx.InvalidURL):
+        report["error"] = "Headscale recovery requires a literal loopback management origin"
+        return report
+    kwargs: dict[str, Any] = {"base_url": base_url.rstrip("/"), "timeout": 10.0, "headers": headers, "trust_env": False}
     if transport is not None:
         kwargs["transport"] = transport
     try:
         with httpx.Client(**kwargs) as client:
-            resp = client.get("/api/v1/node")
-            if resp.status_code != 200:
-                report["error"] = f"GET /api/v1/node returned {resp.status_code}"
-                return report
-            body = resp.json()
-            nodes = body.get("nodes", []) if isinstance(body, dict) else []
-            if not isinstance(nodes, list):
-                report["error"] = "Headscale node list has unexpected shape"
-                return report
+            def snapshot() -> dict[str, dict[str, Any]]:
+                resp = client.get("/api/v1/node")
+                if resp.status_code != 200:
+                    raise ValueError
+                body = resp.json()
+                if not isinstance(body, dict) or not isinstance(body.get("nodes"), list):
+                    raise ValueError
+                result: dict[str, dict[str, Any]] = {}
+                for data in body["nodes"]:
+                    if not isinstance(data, dict):
+                        raise ValueError
+                    ident = str(data.get("id"))
+                    if not re.fullmatch(r"[1-9][0-9]{0,19}", ident) or ident in result:
+                        raise ValueError
+                    result[ident] = data
+                return result
+
+            # Validate the entire inventory and operator's keep list before
+            # deleting anything. A malformed response cannot authorize a wipe.
+            nodes = snapshot()
             confirm = {str(c) for c in confirm_nodes}
-            known_ids = set()
-            for node in nodes:
-                if not isinstance(node, dict) or "id" not in node:
-                    report["error"] = "Headscale node entry without id"
-                    return report
-                nid = str(node["id"])
-                known_ids.add(nid)
+            if confirm - nodes.keys():
+                report["error"] = "confirmed node missing from Headscale"
+                return report
+            for nid, node in nodes.items():
                 if nid in confirm:
-                    report["confirmed"].append({"id": nid, "name": node.get("given_name") or node.get("name")})
+                    report["confirmed"].append({"id": nid, "name": node.get("givenName") or node.get("given_name") or node.get("name")})
                     continue
-                del_resp = client.delete(f"/api/v1/node/{nid}")
-                if del_resp.status_code not in (200, 204):
-                    report["kept_unconfirmed_error"].append({"id": nid, "status": del_resp.status_code})
+                response = client.delete(f"/api/v1/node/{nid}")
+                if response.status_code not in (200, 204):
+                    report["kept_unconfirmed_error"].append({"id": nid, "status": response.status_code})
                 else:
                     report["deleted"].append(nid)
-            unknown_confirm = sorted(confirm - known_ids)
-            if unknown_confirm:
-                report["unknown_confirmed_ids"] = unknown_confirm
-            report["ok"] = not report["kept_unconfirmed_error"] and report["error"] is None
+            if not report["kept_unconfirmed_error"]:
+                if set(snapshot()) != confirm:
+                    report["error"] = "Headscale inventory changed or a removed node is still present"
+                else:
+                    report["ok"] = True
             return report
-    except (httpx.HTTPError, ValueError, KeyError) as exc:
-        report["error"] = f"Headscale API unreachable or malformed: {exc}"
+    except (httpx.HTTPError, ValueError, KeyError):
+        report["error"] = "Headscale API unreachable or malformed"
         return report
 
 
@@ -555,7 +613,7 @@ def quarantine_reconcile(
             "Re-run meshctl doctor --security and verify bootstrap lookups return uniform 404",
             "Review outbox_jobs and audit log after control-plane restart; restore reconciliation itself is recorded in restore-plan.json and restore_state.reconciliation_json",
         ],
-        "references": ["docs/design/02 搂5.5", "docs/design/10 搂5.2"],
+        "references": ["docs/design/02 §5.5", "docs/design/10 §5.2"],
     }
 
     def finish_incomplete(reason: str, *, exit_code: int = 4) -> dict[str, Any]:
@@ -572,6 +630,17 @@ def quarantine_reconcile(
     if not db_path.exists():
         plan["steps"].append({"name": "locate_control_db", "status": "blocked", "detail": f"control database not found at {db_path}"})
         return finish_incomplete(f"control database not found at {db_path}; control DB reconciliation is required before quarantine can be lifted", exit_code=4)
+
+    # A marker file alone cannot authorize changes to an arbitrary database.
+    try:
+        with closing(sqlite3.connect(db_path.resolve().as_uri() + "?mode=ro", uri=True)) as verify_db:
+            row = verify_db.execute(
+                "SELECT restore_id,backup_id,quarantined FROM restore_state WHERE id=1"
+            ).fetchone()
+    except sqlite3.Error:
+        row = None
+    if row != (marker.get("restore_id"), marker.get("backup_id"), 1):
+        return finish_incomplete("control database does not match the active restore quarantine")
 
     # ---- admin password ----------------------------------------------------
     if not steps.get("keys_rotated") and (not admin_password or len(admin_password) < 12):
@@ -605,7 +674,6 @@ def quarantine_reconcile(
     # ---- step 2: database reconciliation -----------------------------------
     if not steps.get("db_reconciled"):
         new_keys_for_db: dict[str, dict[str, Any]] = {}
-        old_kids: dict[str, str | None] = {}
         for purpose in SIGNING_PURPOSES:
             entry = _active_signing_entry(control_root, purpose)
             if entry:
@@ -616,16 +684,10 @@ def quarantine_reconcile(
                     "not_before": entry.get("not_before"),
                     "not_after": entry.get("not_after"),
                 }
-        # previous kids recorded in rotate_keys output are in manifest as retired; read them for DB update
-        manifest = load_manifest(control_root / "secrets")
-        for purpose in SIGNING_PURPOSES:
-            retired = [e for e in manifest.get("keys", []) if isinstance(e, dict) and e.get("purpose") == purpose and e.get("status") == "retired"]
-            retired.sort(key=lambda e: e.get("retired_at") or "", reverse=True)
-            old_kids[purpose] = retired[0]["kid"] if retired else None
-        if not new_keys_for_db:
+        if set(new_keys_for_db) != set(SIGNING_PURPOSES):
             plan["steps"].append({"name": "db_reconcile", "status": "failed", "detail": "no active signing keys found after rotation"})
             return finish_incomplete("new signing keys not found in manifest after rotation", exit_code=4)
-        db_report = _db_reconcile(db_path, new_keys=new_keys_for_db, old_kids=old_kids, now=now)
+        db_report = _db_reconcile(db_path, new_keys=new_keys_for_db, now=now)
         plan["steps"].append({
             "name": "db_reconcile",
             "status": "done" if db_report["ok"] else "failed",
@@ -683,21 +745,24 @@ def quarantine_reconcile(
             vals: list[Any] = []
             if "reconciled_at" in cols:
                 sets.append("reconciled_at=?")
-                vals.append(isoformat_z(now))
+                vals.append(_db_time(conn, "restore_state", "reconciled_at", now))
             if "reconciliation_json" in cols:
                 sets.append("reconciliation_json=?")
                 vals.append(json.dumps(reconciliation, sort_keys=True))
             if "manifest_json" in cols:
                 pass
             with conn:
-                cur = conn.execute(f"UPDATE restore_state SET {', '.join(sets)} WHERE id=1", vals)
+                cur = conn.execute(
+                    f"UPDATE restore_state SET {', '.join(sets)} WHERE id=1 AND quarantined=1 AND restore_id=? AND backup_id=?",
+                    [*vals, marker["restore_id"], marker["backup_id"]],
+                )
                 lifted_db = cur.rowcount > 0
             if not lifted_db:
                 plan["steps"].append({"name": "lift_quarantine", "status": "blocked", "detail": "restore_state row id=1 missing; cannot lift quarantine in database"})
                 return finish_incomplete("restore_state row is missing; cannot lift quarantine", exit_code=4)
             plan["steps"].append({"name": "lift_quarantine", "status": "done", "detail": "restore_state.quarantined=0"})
         else:
-            plan["steps"].append({"name": "lift_quarantine", "status": "done", "detail": "restore_state table absent in restored database; quarantine lifted in marker only (control-plane migration must add restore_state)"})
+            return finish_incomplete("restore_state missing. Quarantine remains in effect")
     finally:
         conn.close()
 

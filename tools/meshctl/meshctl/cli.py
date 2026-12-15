@@ -154,6 +154,9 @@ def config_render(
     egress_node_id: Optional[str] = typer.Option(None, "--egress-node-id", help="Headscale node ID of the control node (single host) or egress node (split)."),
     adopted_overlay_ipv4: Optional[str] = typer.Option(None, "--adopted-overlay-ipv4", help="IPv4 assigned to that node by Headscale."),
     adopted_overlay_ipv6: Optional[str] = typer.Option(None, "--adopted-overlay-ipv6", help="IPv6 assigned to that node by Headscale, if present."),
+    egress_ctl_bin: Optional[Path] = typer.Option(None, "--egress-ctl-bin", help="Absolute path to trusted egress-ctl. Required to generate an nft plan."),
+    dns_resolver: list[str] = typer.Option([], "--dns-resolver", help="Controller DNS resolver ip:53 (repeatable, required for split egress)."),
+    control_overlay_ip: list[str] = typer.Option([], "--control-overlay-ip", help="Adopted split control node IP (repeat for dual stack)."),
     json_out: bool = typer.Option(False, "--json", help="Emit machine-readable render report."),
 ) -> None:
     """Render control.toml, Caddy JSON, Headscale/egress/overlay configs, firewall plan, Compose copies, .env and lock."""
@@ -175,6 +178,7 @@ def config_render(
         result = render_all(
             dep, profile=profile, image_lock=lock, http_gid=http_gid, egress_gid=egress_gid, out_dir=Path(out_dir),
             egress_node_id=egress_node_id, adopted_overlay_ipv4=adopted_overlay_ipv4, adopted_overlay_ipv6=adopted_overlay_ipv6,
+            egress_ctl_bin=egress_ctl_bin, dns_resolvers=tuple(dns_resolver), control_ips=tuple(control_overlay_ip),
         )
         if any(i.severity == "error" for i in result.issues):
             for issue in result.issues:
@@ -190,6 +194,7 @@ def config_render(
         "deployment_lock": result.lock_digest,
         "files": [p.relative_to(Path(out_dir)).as_posix() for p in sorted(written)],
         "warnings": [w.to_dict() for w in result.warnings],
+        "egress_firewall": result.firewall,
         "egress_phase": "pending (control.toml keeps metrics_url/spki_sha256 empty until authenticated registration)",
         "secrets": "none generated or embedded",
     }
@@ -198,6 +203,7 @@ def config_render(
     else:
         for w in result.warnings:
             print_err(w.format_text())
+        typer.echo(f"Egress firewall plan {result.firewall['plan']}. Kernel enforcement was not checked.")
         typer.echo(f"rendered {len(written)} files to {Path(out_dir)} (lock {result.lock_digest})")
         for name in summary["files"]:
             typer.echo(f"  {name}")

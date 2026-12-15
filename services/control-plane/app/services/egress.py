@@ -10,6 +10,7 @@ from typing import Any
 
 from cryptography import x509
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from sqlalchemy import select, update
 
 from app.db import schema
@@ -18,7 +19,6 @@ from app.errors import ProblemError
 from app.services.bundles import egress_state
 from app.services.ops import active_freeze
 from app.services.store import append_audit, bump_rev, get_rev, now_s
-
 
 # ---------------------------------------------------------------------------
 # Egress credential authentication (POST /internal/v1/egress/auth)
@@ -102,6 +102,8 @@ def validate_egress_certificate(
     if not (not_before <= now < not_after):
         raise ProblemError("validation_failed", "egress certificate is outside its validity window")
     pub = cert.public_key()
+    if not isinstance(pub, ec.EllipticCurvePublicKey) or not isinstance(pub.curve, ec.SECP256R1):
+        raise ProblemError("validation_failed", "egress metrics requires a P-256 public key")
     try:
         der = pub.public_bytes(
             serialization.Encoding.DER, serialization.PublicFormat.SubjectPublicKeyInfo
@@ -254,32 +256,34 @@ async def register_egress(runtime, body: Any, *, request_id: str = "", now: int 
             )
         )
         metrics_url = f"https://{declared[0]}:{metrics_port}/traffic"
-        pin_set = [spki]
+        previous = conn.execute(select(schema.egress_registration)).one()
+        same_node = previous.phase in ("active", "degraded") and previous.node_id == node_id
+        same_endpoint = same_node and previous.metrics_url == metrics_url and previous.metrics_spki_sha256 == spki
+        if not same_endpoint:
+            # Retain stored history and the replay high water, but never replay
+            # the previous endpoint's live data. Discard it only after commit.
+            conn.execute(schema.traffic_latest.delete())
+            conn.info["ownmesh_revisions"]["traffic_reset"] = 1
+        old = egress_state(conn)
+        tls = schema.egress_tls_pins
+        verified = dict(conn.execute(select(tls.c.spki_sha256, tls.c.status).where(
+            tls.c.status.in_(("active", "staged", "retiring"))
+        )).all())
+        if spki in verified:
+            raise ProblemError("validation_failed", "metrics and HY2 keys must be distinct")
+        pin_set = list(dict.fromkeys(p for p in old["pin_set"] if p in verified)) if same_node else []
+        selected = old["spki_sha256"] if old["spki_sha256"] in pin_set else None
+        if not selected or verified[selected] != "active":
+            selected = None
+            pin_set = []
+        elif len(pin_set) > 2:
+            # A legacy set has no trustworthy ordering of excess candidates.
+            # Keep only the confirmed active key, leaving a slot for ctl to stage.
+            pin_set = [selected]
         conn.execute(
-            update(schema.egress_tls_pins)
-            .where(schema.egress_tls_pins.c.spki_sha256 != spki, schema.egress_tls_pins.c.status.in_(("staged", "active", "retiring")))
+            update(tls).where(tls.c.spki_sha256.not_in(pin_set), tls.c.status != "retired")
             .values(status="retired", retired_at=ts, updated_at=ts)
         )
-        existing_pin = conn.execute(
-            select(schema.egress_tls_pins.c.spki_sha256).where(schema.egress_tls_pins.c.spki_sha256 == spki)
-        ).first()
-        if existing_pin is None:
-            conn.execute(
-                schema.egress_tls_pins.insert().values(
-                    spki_sha256=spki,
-                    status="active",
-                    staged_at=ts,
-                    activated_at=ts,
-                    retired_at=None,
-                    updated_at=ts,
-                )
-            )
-        else:
-            conn.execute(
-                update(schema.egress_tls_pins)
-                .where(schema.egress_tls_pins.c.spki_sha256 == spki)
-                .values(status="active", activated_at=ts, retired_at=None, updated_at=ts)
-            )
         conn.execute(
             update(schema.egress_registration)
             .where(schema.egress_registration.c.id == 1)
@@ -289,11 +293,13 @@ async def register_egress(runtime, body: Any, *, request_id: str = "", now: int 
                 addresses_json=json.dumps(declared),
                 metrics_port=metrics_port,
                 metrics_url=metrics_url,
-                spki_sha256=spki,
+                metrics_spki_sha256=spki,
+                spki_sha256=selected,
                 pin_set_json=json.dumps(pin_set),
                 certificate_not_after=cert_not_after,
                 transport=transport,
                 registered_at=ts,
+                last_health_at=None,
                 updated_at=ts,
                 last_error=None,
             )
@@ -343,6 +349,8 @@ def egress_tls_action(runtime, body: Any, *, request_id: str = "", now: int | No
         reg = conn.execute(select(schema.egress_registration).where(schema.egress_registration.c.id == 1)).first()
         if reg is None or reg._mapping["phase"] not in ("active", "degraded"):
             raise ProblemError("device_state_invalid", "egress must be registered before staging TLS pins")
+        if spki == reg.metrics_spki_sha256:
+            raise ProblemError("validation_failed", "metrics and HY2 keys must be distinct")
         state = egress_state(conn)
         pins = list(state["pin_set"])
         changed = False
@@ -350,6 +358,11 @@ def egress_tls_action(runtime, body: Any, *, request_id: str = "", now: int | No
         new_selected = old_selected
         if action == "stage":
             if spki not in pins:
+                if len(pins) >= 2:
+                    raise ProblemError("device_state_invalid", "retire an existing HY2 pin before staging another")
+                first = not pins
+                if first:
+                    new_selected = spki
                 pins.append(spki)
                 changed = True
                 existing = conn.execute(
@@ -359,9 +372,9 @@ def egress_tls_action(runtime, body: Any, *, request_id: str = "", now: int | No
                     conn.execute(
                         schema.egress_tls_pins.insert().values(
                             spki_sha256=spki,
-                            status="staged",
+                            status="active" if first else "staged",
                             staged_at=ts,
-                            activated_at=None,
+                            activated_at=ts if first else None,
                             retired_at=None,
                             updated_at=ts,
                         )
@@ -370,7 +383,8 @@ def egress_tls_action(runtime, body: Any, *, request_id: str = "", now: int | No
                     conn.execute(
                         update(schema.egress_tls_pins)
                         .where(schema.egress_tls_pins.c.spki_sha256 == spki)
-                        .values(status="staged", staged_at=ts, retired_at=None, updated_at=ts)
+                        .values(status="active" if first else "staged", staged_at=ts,
+                                activated_at=ts if first else None, retired_at=None, updated_at=ts)
                     )
             audit_action = "egress-tls-stage"
         else:

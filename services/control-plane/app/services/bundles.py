@@ -30,11 +30,13 @@ from app.domain.crypto import (
 )
 from app.domain.trust import verify_bootstrap_bundle
 from app.errors import ProblemError
+from app.services import mobile_profile
 from app.services.store import (
     append_audit,
     bump_rev,
     get_setting,
     iso,
+    next_credential_epoch,
     now_s,
     set_setting,
 )
@@ -121,13 +123,16 @@ def egress_state(conn) -> dict[str, Any]:
             pins.append(item)
         elif isinstance(item, dict) and isinstance(item.get("spki_sha256"), str):
             pins.append(item["spki_sha256"])
+    # Never export the separate metrics trust anchor to a proxy profile,
+    # including when loading a stale or manually edited registration.
+    pins = [p for p in pins if p != m["metrics_spki_sha256"]] if m["metrics_spki_sha256"] else []
     return {
         "phase": m["phase"],
         "node_id": m["node_id"],
         "addresses": addresses,
         "metrics_port": m["metrics_port"],
         "metrics_url": m["metrics_url"],
-        "spki_sha256": m["spki_sha256"],
+        "spki_sha256": m["spki_sha256"] if m["spki_sha256"] in pins else None,
         "pin_set": pins,
         "transport": m["transport"],
         "registered_at": m["registered_at"],
@@ -414,6 +419,28 @@ def _audit_lookup_failure(runtime, bootstrap_id: str, reason: str, now: int) -> 
         pass
 
 
+def _unseal_issued(runtime, row, now):
+    plaintext = open_bootstrap_bytes(
+        master_key=runtime.master_key(),
+        instance_id=runtime.instance_id,
+        bootstrap_id=row["bootstrap_id"],
+        device_id=row["device_id"],
+        purpose=row["purpose"],
+        expires_at_iso=iso_utc(int(row["expires_at"])),
+        bundle_sha256=bytes(row["bundle_sha256"]),
+        bundle_bytes=int(row["bundle_bytes"]),
+        ciphertext=bytes(row["bundle_ciphertext"]),
+        nonce=bytes(row["bundle_nonce"]),
+    )
+    parsed = json.loads(plaintext.decode("utf-8"))
+    if not isinstance(parsed, dict):
+        raise ValueError("bundle plaintext is not an object")
+    verify = verify_bootstrap_bundle(parsed, now=now)
+    if not verify["valid"] or verify["fingerprint"] != sha256_hex(b"OwnMesh bootstrap v1\n" + plaintext):
+        raise ValueError("stored bundle failed validation")
+    return plaintext, parsed
+
+
 def get_public_bundle(runtime, bootstrap_id: str, now: int | None = None) -> bytes | None:
     """Return stored canonical signed bytes or None (uniform miss). Never mutates on hit."""
 
@@ -441,27 +468,7 @@ def get_public_bundle(runtime, bootstrap_id: str, now: int | None = None) -> byt
     if m["bundle_ciphertext"] is None or m["bundle_nonce"] is None:
         return None
     try:
-        master = runtime.master_key()
-        plaintext = open_bootstrap_bytes(
-            master_key=master,
-            instance_id=runtime.instance_id,
-            bootstrap_id=m["bootstrap_id"],
-            device_id=m["device_id"],
-            purpose=m["purpose"],
-            expires_at_iso=iso_utc(int(m["expires_at"])),
-            bundle_sha256=bytes(m["bundle_sha256"]),
-            bundle_bytes=int(m["bundle_bytes"]),
-            ciphertext=bytes(m["bundle_ciphertext"]),
-            nonce=bytes(m["bundle_nonce"]),
-        )
-        parsed = json.loads(plaintext.decode("utf-8"))
-        if not isinstance(parsed, dict):
-            raise ValueError("bundle plaintext is not an object")
-        # Confirm the stored plaintext still matches the signed bundle semantics.
-        verify = verify_bootstrap_bundle(parsed, now=ts)
-        if not verify["valid"] or verify["fingerprint"] != sha256_hex(b"OwnMesh bootstrap v1\n" + plaintext):
-            raise ValueError("stored bundle failed validation")
-        return plaintext
+        return _unseal_issued(runtime, m, ts)[0]
     except ProblemError:
         raise
     except Exception:  # noqa: BLE001 - fail closed with uniform 404 + integrity audit
@@ -661,6 +668,17 @@ def render_profile(
     if device["kind"] == "proxy_only":
         text = render_proxy_yaml(runtime, conn, device, egress=egress, rules=rules)
         return text.encode("utf-8"), "application/yaml; charset=utf-8"
+    if mobile_profile.applies(device):
+        credential = None
+        if device["status"] == "active" and runtime.settings.egress.enabled and egress_available(egress):
+            active = _profile_egress_credential(runtime, conn, device)
+            if active:
+                credential = active[1]
+        document = mobile_profile.render(
+            runtime.settings, device, link=link_address(device["id"]), rules=rules, egress=egress,
+            membership_key=membership_key, credential=credential,
+        )
+        return canonical_bytes(document), "application/json"
     if device["status"] == "active" and device.get("ipv4"):
         final = render_final_profile(runtime, conn, device, egress=egress, rules=rules)
         return canonical_bytes(final), "application/json"
@@ -720,14 +738,16 @@ def _consume_bundle(
     bootstrap_id: str,
     request_id: str,
     now: int,
-) -> tuple[dict[str, Any], str | None, str]:
-    """Atomically consume the bundle and activate the token; returns (device, membership_key, purpose)."""
+) -> tuple[bytes, str]:
+    """Consume only when the complete first profile can be returned."""
 
     with runtime.db.write() as conn:
+        if runtime.restore_env or conn.scalar(select(schema.restore_state.c.quarantined)):
+            raise ProblemError("restore_quarantined")
+        if (conn.scalar(select(schema.maintenance.c.expires_at)) or 0) > now:
+            raise ProblemError("maintenance_in_progress", headers={"Retry-After": "5"})
         tok, dev = _load_subscription(conn, token_hash)
         if tok is None or dev is None or not _is_serviceable(tok, dev, now):
-            raise ProblemError("not_found")
-        if tok["activated_at"] is not None:
             raise ProblemError("not_found")
         brow = conn.execute(
             select(schema.bootstrap_bundles).where(schema.bootstrap_bundles.c.bootstrap_id == bootstrap_id)
@@ -737,6 +757,8 @@ def _consume_bundle(
         bm = brow._mapping
         if bm["status"] == "consumed":
             raise ProblemError("bootstrap_consumed")
+        if tok["activated_at"] is not None:
+            raise ProblemError("not_found")
         if bm["status"] != "issued" or bm["erased_at"] is not None:
             raise ProblemError("bootstrap_invalid")
         if int(bm["expires_at"]) <= now:
@@ -752,6 +774,18 @@ def _consume_bundle(
                 )
             except Exception as exc:  # noqa: BLE001
                 raise ProblemError("bootstrap_invalid") from exc
+        if mobile_profile.applies(dev):
+            try:
+                _, issued = _unseal_issued(runtime, bm, now)
+                if (issued["device"]["id"] != dev["id"] or issued.get("membership_key") != membership_key
+                        or hashlib.sha256(issued["token"].encode("ascii")).digest() != token_hash
+                        or (dev["status"] == "pending" and not membership_key)):
+                    raise ValueError
+            except Exception:
+                raise ProblemError("bootstrap_invalid") from None
+            if (issued.get("headscale_url") != runtime.settings.server.headscale_url
+                    or not issued.get("dns_rules") or issued["dns_rules"] != dns_rules(runtime, conn)):
+                raise ProblemError("subscription_template_unavailable")
         result = conn.execute(
             update(schema.bootstrap_bundles)
             .where(
@@ -795,7 +829,7 @@ def _consume_bundle(
                 conn.execute(
                     schema.egress_credentials.insert().values(
                         device_id=dev["id"],
-                        epoch=1,
+                        epoch=next_credential_epoch(conn, dev["id"]),
                         algorithm="hkdf-sha256-v1",
                         status="active",
                         created_at=now,
@@ -804,6 +838,9 @@ def _consume_bundle(
                 )
             bump_rev(conn, "policy_rev", now)
             bump_rev(conn, "subscription_rev", now)
+        # No response or credential is released before this write commits.
+        # A missing resolver, corrupt pin or invalid address rolls back erasure.
+        rendered = render_profile(runtime, conn, dev, membership_key=membership_key)
         append_audit(
             conn,
             actor_type="device",
@@ -815,7 +852,7 @@ def _consume_bundle(
             request_id=request_id,
             now=now,
         )
-    return dev, membership_key, purpose
+    return rendered
 
 
 def handle_subscription(
@@ -826,6 +863,7 @@ def handle_subscription(
     request_id: str,
     now: int | None = None,
     if_none_match: str | None = None,
+    head: bool = False,
 ) -> dict[str, Any]:
     """Implements GET/HEAD /sub/{token}: bootstrap consumption, refresh, 304 and uniform misses."""
 
@@ -863,7 +901,7 @@ def handle_subscription(
             im = issued_row._mapping
             if im["erased_at"] is not None:
                 raise ProblemError("not_found")
-            if header_val is None:
+            if head or header_val is None:
                 raise ProblemError("bootstrap_required")
             if header_val != im["bootstrap_id"]:
                 raise ProblemError("bootstrap_invalid")
@@ -873,23 +911,17 @@ def handle_subscription(
             if int(im["bundle_key_epoch"]) != epoch:
                 raise ProblemError("bootstrap_invalid")
             consume_id = im["bootstrap_id"]
+        elif consumed_hit is not None:
+            raise ProblemError("bootstrap_consumed")
         else:
-            if consumed_hit is not None:
-                raise ProblemError("bootstrap_consumed")
+            body, content_type = render_profile(runtime, conn, dev)
 
-    membership_key: str | None = None
     if consume_id is not None:
         from app.services.ops import active_freeze
 
         if active_freeze(runtime, ts) is not None:
             raise ProblemError("maintenance_in_progress", headers={"Retry-After": "5"})
-        dev, membership_key, _purpose = _consume_bundle(runtime, token_hash, consume_id, request_id, ts)
-
-    with runtime.db.read() as conn:
-        tok, dev = _load_subscription(conn, token_hash)
-        if tok is None or dev is None or not _is_serviceable(tok, dev, ts):
-            raise ProblemError("not_found")
-        body, content_type = render_profile(runtime, conn, dev, membership_key=membership_key)
+        body, content_type = _consume_bundle(runtime, token_hash, consume_id, request_id, ts)
 
     etag = etag_for(body)
     headers = {
@@ -897,6 +929,6 @@ def handle_subscription(
         "Cache-Control": "private, no-cache",
         "Referrer-Policy": "no-referrer",
     }
-    if _etag_matches(if_none_match, etag):
+    if consume_id is None and _etag_matches(if_none_match, etag):
         return {"status": 304, "headers": headers, "body": b"", "content_type": None, "etag": etag}
     return {"status": 200, "headers": headers, "body": body, "content_type": content_type, "etag": etag}

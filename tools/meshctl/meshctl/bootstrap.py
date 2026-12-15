@@ -328,6 +328,9 @@ def bootstrap(
         if any(i.severity == "error" for i in rendered.issues):
             raise MeshctlError("rendered configuration failed validation: " + "; ".join(i.format_text() for i in rendered.issues), code="BOOT005", exit_code=2)
         render_report["performed"] = True
+        render_report["egress_firewall"] = rendered.firewall
+        if rendered.firewall["plan"] == "blocked":
+            rep.warnings.append("No usable firewall plan. Keep egress stopped until the generated policy is installed and verified.")
         render_report["warnings"] = [w.to_dict() for w in rendered.warnings]
         render_report["files"] = sorted(rendered.files)
         if apply:

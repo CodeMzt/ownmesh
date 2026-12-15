@@ -383,6 +383,22 @@ def _register_key(h: Harness, client, csrf: str, admin_public: str, sign, *, ssh
     return r, challenge
 
 
+def test_pairing_rejects_shared_or_ambiguous_ssh_points_atomically(tmp_path):
+    h = make_harness(tmp_path)
+    client, login = h.login_admin_and_get_csrf()
+    csrf = login["csrf"]
+    admin, sign, _ = make_p256()
+    second, sign2, _ = make_p256()
+    ssh, ssh_sign, _ = make_p256()
+    other, other_sign, _ = make_p256()
+    _register_key(h, client, csrf, admin, sign, ssh=(admin, sign), expect=409)
+    _register_key(h, client, csrf, admin, sign, ssh=(ssh, ssh_sign))
+    _register_key(h, client, csrf, ssh, ssh_sign, expect=409)
+    _register_key(h, client, csrf, second, sign2, ssh=(other, other_sign), expect=409)
+    # Previous attempt must not leave behind an admin-only key.
+    _register_key(h, client, csrf, second, sign2)
+
+
 def test_trusted_key_register_login_step_up_and_revoke(tmp_path):
     h = make_harness(tmp_path)
     client, login = h.login_admin_and_get_csrf()

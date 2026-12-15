@@ -9,19 +9,16 @@ model of `docs/design/10` §1.1/§4.5, `docs/design/03` §3/§5, `docs/design/04
 | `egress-ctl` | `10003:10003` + `ownmesh-egress` | auth adapter (`auth.sock`, `gost-auth.sock`), metrics/health HTTPS on the adopted overlay IP (`:9100`), registration, TLS manager + pin-staged renewal, traffic sampler polling the proxy's loopback stats APIs. Holds `egress.service_token`, `egress.metrics_token` and the one-time join token (file paths only). |
 | `egress-proxy` | `10002:10002` + `ownmesh-egress` | Supervises pinned Hysteria 2 (public wildcard UDP) and GOST v3 SOCKS5/relay (adopted overlay IP only). No tokens or control credentials. Forces client authentication through `auth.sock`/`gost-auth.sock`, serves `control.sock` for TLS reload, exposes loopback-only stats APIs consumed by `egress-ctl`. |
 
-**UIDs are assigned by the container/Compose `user:` field.** The code never
-calls `setuid`/`setgid`; configured UIDs are used for peer-credential checks
-and diagnostics only.
+Compose sets both service UIDs. Each binary checks its effective UID and the
+[host verifier](../../deploy/systemd/README.md) at startup. The services
+have no permission to replace firewall rules.
 
-> **Verification status.** Everything in this module is unit/integration tested
-> with real Go code, real Unix sockets and fake upstream children
-> (`go test ./...`). The environment used for development has **no Docker, no
-> Linux kernel firewall, and no Hysteria/GOST binaries**. Therefore the
-> following are **rendered/validated but NOT runtime-verified** and remain M0.5
-> gates: real Hysteria 2.14.0 / GOST 3.3.3 binaries and generated configs,
-> real per-UID nftables/iptables enforcement, real Linux `0750/0660/0440/0400`
-> ownership matrix under Compose, real `SO_PEERCRED` across UIDs, and real
-> overlay/public networking. See [Unverified items / M0.5 checklist](#unverified-items--m05-checklist).
+> **Verification status.** The [Linux report](../../docs/reviews/linux-integration-report-4.md)
+> covers two real overlay clients, Hysteria 2.14.0, GOST 3.3.3 with the
+> [accounting patch](patches/go-gost-x-v0.28.1-udp-metrics.patch), HTTPS
+> collection, firewall rejection tests and attributed byte counts. All
+> packets stayed inside disposable namespaces. See section 7 for the
+> remaining deployment and release checks.
 
 ---
 
@@ -30,7 +27,7 @@ and diagnostics only.
 ```
 services/egress-agent/
 ├── cmd/egress-ctl/          # main: --config, --print-firewall-plan nft|iptables, --version
-├── cmd/egress-proxy/        # main: --config, auth-helper subcommand, --version
+├── cmd/egress-proxy/        # main: --config, ownmesh-hy2-auth link, --version
 ├── internal/
 │   ├── authclient/          # control-plane HTTP client (auth/register/tls), fail-closed
 │   ├── authserver/          # auth.sock HTTP adapter, gost-auth gRPC plugin, HY2 command helper
@@ -75,7 +72,7 @@ GID allocated for `ownmesh-egress` at install.
 | `/run/ownmesh/egress/stats-auth.json` | `0640` `10003:ownmesh-egress` | ctl (generated, secrets inside) | ctl polling + proxy rendering; no control tokens |
 | `/run/ownmesh/egress/proxy` | `0750` `10002:ownmesh-egress` | **bootstrap only** (proxy refuses to start if missing, G4-01) | proxy owns/creates socket + configs |
 | `/run/ownmesh/egress/proxy/control.sock` | `0660` `10002:ownmesh-egress` | proxy (unlink + rebind on every start) | ctl connects; proxy accepts only peer UID `10003` |
-| `/run/ownmesh/egress/proxy/generated/{hysteria.yaml,gost.yaml,hy2-auth.sh}` | dir `0700`, yaml `0400`, sh `0500` | proxy | upstream children + Hysteria command auth; contain only ephemeral stats secrets |
+| `/run/ownmesh/egress/proxy/generated/{hysteria.yaml,gost.yaml}` | dir `0700`, yaml `0400` | proxy | upstream children read their ephemeral stats secrets here |
 | `/var/lib/ownmesh/egress-tls` | `0750` `10003:ownmesh-egress` | ctl | writable only by ctl |
 | `…/egress-tls/hy2/` | dir `0750`, cert `0644`, key `0440` (group `ownmesh-egress`) | ctl | proxy reads cert+key read-only |
 | `…/egress-tls/metrics/` | dir `0700` `10003`, cert `0644`, key `0400` | ctl | ctl only |
@@ -172,8 +169,7 @@ service on `gost-auth.sock`:
   **v0.8.1** (MIT), vendored unmodified under `internal/gostplugin/authproto`
   (upstream requires Go 1.26; generated code only uses gRPC v1.32+ APIs).
 * Proxy config: `authers[].plugin: {type: grpc, addr: unix:///run/ownmesh/egress/gost-auth.sock}`.
-  (gRPC-Go's built-in `unix:` resolver supports this form; verified only with
-  our own gRPC client in tests — real GOST binary validation is M0.5.)
+  The Linux smoke test exercised gRPC-Go's `unix:` resolver with the real GOST process.
 * Server requires peer UID `proxy_uid`, verifies `service == "ownmesh-socks5"`,
   validates credential lengths, calls the same fail-closed authorizer with
   protocol `socks5` and a 2 s deadline (a decision arriving after the deadline
@@ -292,8 +288,12 @@ retired best-effort on the next renewal loop start.
 ```
 
   **Counter direction**: `tx` = server → client (client download / down),
-  `rx` = client → server (client upload / up), matching Hysteria
-  trafficStats naming. HY2 keys are authenticated device ids (the id printed by
+  `rx` = client → server (client upload / up). The HY2 collector swaps
+  upstream counters once at ingestion because Hysteria 2.14.0 records
+  client uploads as `tx` and downloads as `rx` for both
+  [TCP](https://github.com/apernet/hysteria/blob/app/v2.14.0/core/server/copy.go#L46-L61)
+  and [UDP](https://github.com/apernet/hysteria/blob/app/v2.14.0/core/server/server.go#L381-L420).
+  HY2 keys are authenticated device ids (the id printed by
   the command helper); SOCKS keys are overlay client IPs because GOST labels
   metrics by `client` address (control resolves them via inventory).
   `503 {"error":"no_samples_yet"}` before the first complete tick.
@@ -332,27 +332,25 @@ egress-ctl --config deploy/egress-ctl.example.toml --print-firewall-plan iptable
 ```
 
 `--print-firewall-plan` loads and validates the ctl config, derives the plan
-and prints it (rendering only; nothing is installed). Reference outputs from the
-example config are committed under `firewall/` and checked by
-`internal/firewall` tests. Matrix:
+and prints it without installing anything. For split deployment, pass
+`--control-overlay-ip` once for each adopted control-node address and
+`--dns-resolver` for each configured resolver. The plan never opens the
+whole overlay for a split control origin.
 
-* `egress-proxy` (UID 10002, chain `egress_proxy_out` / `OWNMESH-PROXY-OUT`):
-  IPv4 `0.0.0.0/8, 10/8, 100.64.0.0/10, 127/8, 169.254.0.0/16, 172.16/12,
-  192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168/16, 198.18/15,
-  198.51.100.0/24, 203.0.113.0/24, 224/4, 240/4` drop; IPv6 `::/128, ::1/128,
-  ::ffff:0:0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, 2001:db8::/32,
-  fc00::/7, fe80::/10, ff00::/8` drop; TCP and UDP dports `25, 465, 587`
-  drop; then `accept`. **No loopback allow exists in the proxy chain** (auth
-  and stats never use loopback from UID 10002).
-* `egress-ctl` (UID 10003, chain `egress_ctl_out` / `OWNMESH-CTL-OUT`):
-  accepts only configured DNS resolver(s) UDP/TCP 53, `127.0.0.1` TCP dports
-  `21090, 21091`, and either loopback control port `8002`
-  (`127.0.0.1` + `::1`, single-host) **or** TCP 443 inside the adopted overlay
-  prefixes (split, no 8002 rule); final `drop`.
+The [firewall verification guide](firewall/README.md) covers both backends,
+their kernel prerequisites and verification in an isolated namespace.
+Tracked replies are restricted to the actual listeners. Proxy-initiated
+connections must pass host-local, non-public and blocked-port checks.
+Controller-initiated connections are restricted to the exact stats, DNS
+and selected control endpoints. The generated reference plans are compared
+against fresh output in the firewall unit tests.
 
-The generator unit tests assert rule order (all denies before any accept in the
-proxy chain, allowlist-then-drop in the ctl chain) and CIDR/port coverage for
-both backends and both control modes. Kernel execution is not tested here.
+`egress-ctl --config <ctl.toml> --attest-firewall <proxy.toml>` runs once
+on the Linux host for each connection to the protected verifier socket.
+It accepts the same DNS and split control IP flags as plan generation.
+Only a matching native nftables table, namespace, process UID and
+configuration allow the service to proceed. Keep the verifier, generated
+policy and service images at the same revision.
 
 ---
 
@@ -365,22 +363,32 @@ unlinks/rebinds `control.sock` (`0660`, peer UID `ctl_uid`), serves it, starts
 the children and blocks until shutdown (then stops children with signal/kill
 and unlinks the socket).
 
-### 5.1 Upstream rendering (pinned sources, not runtime-verified)
+### 5.1 Upstream rendering and version pins
 
 Hysteria 2.14.0 (`hysteria server -c <hysteria.yaml>`):
 
 * `listen: <hy2_listen>` (public wildcard default `0.0.0.0:443`), `tls: {cert,key,sniGuard: disable}`
   (Hysteria re-reads cert/key on every handshake); `trafficStats: {listen: 127.0.0.1:21090, secret}`;
   `resolver: {type: udp, udp: {addr: <public resolver>, timeout: 4s}}`.
-* `auth: {type: command, command: <generated>/hy2-auth.sh}` — the wrapper runs
-  `<egress-proxy> auth-helper --socket <auth.sock> --protocol hy2 -- "$@"`;
+* `auth: {type: command, command: /usr/local/libexec/ownmesh/ownmesh-hy2-auth}`.
+  Install `ownmesh-hy2-auth -> egress-proxy` beside the executable in the
+  read-only image. The proxy refuses to start if this link is missing or
+  points at another binary. No executable is written under `/run`, so it
+  can remain mounted `noexec`. The helper dispatches by exact `argv[0]`
+  basename before flag parsing. It requires the explicit
+  `OWNMESH_HY2_AUTH_SOCKET` path inherited from Hysteria. The previous
+  `binaries.auth_helper` override is rejected by the strict TOML loader.
   Hysteria calls `command addr auth tx` and allows only exit 0, using stdout as
-  the client id. No loopback TCP is involved.
+  the client id. The [upstream command authenticator](https://github.com/apernet/hysteria/blob/app/v2.14.0/extras/auth/command.go)
+  passes the credential in argv. Keep the container PID namespace isolated.
+  Exclude process command lines from host diagnostics and logs. The child
+  receives only explicit environment settings with update checks disabled
+  and `warn` logging.
 * `acl.rules`: (1) reject every non-public IPv4/IPv6 CIDR (same list as the
   firewall), (2) reject configured blocked ports, (3) unconditional direct.
 * Renderer refuses to emit a config that does not pass `ValidateHY2Config`
   (`auth.type == command`, helper path, TLS paths, trafficStats secret, ACL
-  present). If authentication config is missing/tampered, the proxy does not
+  order and reject expressions). If authentication config is missing/tampered, the proxy does not
   start (fail closed).
 
 GOST 3.3.3 (`gost -C <gost.yaml>`, go-gost/x v0.28.1):
@@ -401,8 +409,51 @@ GOST 3.3.3 (`gost -C <gost.yaml>`, go-gost/x v0.28.1):
   vs. "proxy enforces its own ACL" for GOST and must be covered by M0.5
   firewall evidence (blocked port/private target tests).
 
-UDP relay ports are chosen from `21100-21199` on the overlay IP by GOST's
-`udp.bindRange`; BIND is disabled.
+The [GOST SOCKS5 UDP handler](https://github.com/go-gost/x/blob/v0.28.1/handler/socks/v5/udp.go)
+binds the local IP of the TCP control connection and tries up to 64 ports
+within `udp.bindRange`. Exhaustion of those attempts fails the association.
+The renderer rejects changes to this range or the advertised overlay IP.
+BIND is disabled. The Linux smoke test checked the assigned relay range and counted both directions.
+
+#### GOST UDP accounting patch
+
+[GOST 3.3.3](https://github.com/go-gost/gost/blob/v3.3.3/go.mod) uses
+`github.com/go-gost/x v0.28.1`. Its
+[metrics wrapper](https://github.com/go-gost/x/blob/v0.28.1/metrics/wrapper/conn.go)
+records the packet peer as the client. Wrapping the outbound socket labels
+traffic with the destination IP and reverses UDP input and output. The
+[OwnMesh patch](patches/go-gost-x-v0.28.1-udp-metrics.patch) moves this wrapper
+to the client side, after the SOCKS source-IP filter and before SOCKS decoding.
+Counters include SOCKS datagram framing. The patch preserves authentication,
+the filter, the address and port selection, and the wire protocol. Retain
+[the upstream MIT notice](patches/LICENSE.go-gost-x) in distributions.
+
+For a reproducible local check, start in this directory with a clean
+GOST v3.3.3 checkout at `$GOST` and a separate writable copy of its pinned
+`x` dependency at `$X`. Use absolute paths and Go 1.26.3 or newer. Do not
+edit the shared module cache.
+
+```sh
+set -eu
+patches="$PWD/patches"
+(
+  cd "$X"
+  echo 'c7ab9011af4d77fde7b5a6e23caf8210f107f3ed524171f8150e9f999b90dc84  handler/socks/v5/udp.go' | sha256sum -c -
+  git -c core.autocrlf=false apply "$patches/go-gost-x-v0.28.1-udp-metrics.patch"
+  echo '98b424991940aec5a127a445e6f73e7c431c48ab12f2d6dd1465581c02c2de16  handler/socks/v5/udp.go' | sha256sum -c -
+  cp "$patches/testdata/ownmesh_udp_metrics_test.go" handler/socks/v5/
+  go test ./handler/socks/v5 -run '^TestOwnMeshUDPClientMetrics$' -count=1
+)
+(
+  cd "$GOST"
+  go mod edit -replace=github.com/go-gost/x="$X"
+  go build -trimpath -o ./gost ./cmd/gost
+)
+```
+
+This regression test feeds a rejected source followed by an accepted client
+datagram through the actual filter and verifies both Prometheus counters.
+It does not certify production traffic, firewall policy, or image provenance.
 
 ### 5.2 `control.sock` protocol and reload
 
@@ -448,11 +499,10 @@ Binaries:
 
 ```
 egress-ctl   --config /etc/ownmesh/egress-ctl.toml [--log-level info]
-egress-ctl   --config … --print-firewall-plan nft|iptables [--dns-resolver ip:53 ...]
+egress-ctl   --config … --print-firewall-plan nft|iptables [--dns-resolver ip:53 ...] [--control-overlay-ip IP ...]
 egress-ctl   --version
 egress-proxy --config /etc/ownmesh/egress-proxy.toml [--log-level info]
 egress-proxy --version
-egress-proxy auth-helper --socket /run/ownmesh/egress/auth.sock --protocol hy2 -- <addr> <auth> <tx>
 ```
 
 Signals: `SIGINT`/`SIGTERM` trigger graceful shutdown for both processes.
@@ -480,70 +530,26 @@ renewal success and reload-failure rollback.
 
 ---
 
-## 7. Unverified items / M0.5 checklist
+## 7. Deployment checks still open
 
-Honest list of what this environment could not execute (no Docker/Linux
-firewall/Hysteria/GOST binaries), to be evidenced on Linux in M0.5:
-
-1. **Real Hysteria 2.14.0** with the rendered `hysteria.yaml`: `auth.type:
-   command` helper invocation (`addr auth tx` argument order, stdout id
-   semantics), per-handshake certificate re-read after ctl replacement,
-   `acl.rules` expression evaluation, `resolver` behavior, `trafficStats`
-   `/traffic` JSON with the Authorization secret, `0.0.0.0:443/udp` bind,
-   coexistence with Caddy (Caddy must not own UDP 443).
-2. **Real GOST 3.3.3** with the rendered `gost.yaml`: gRPC plugin over
-   `unix:///…/gost-auth.sock` (gRPC-Go unix resolver inside GOST), the
-   `AuthenticateReply` id returned to logs/observer, SOCKS5 UDP ASSOCIATE on
-   the overlay IP with relay ports `21100-21199` and `publicAddr`/`udp.bindRange.*`
-   flat metadata keys of go-gost/x v0.28.1, `metrics` service Basic auth,
-   `resolvers` usage for domain targets.
-3. **Per-UID firewall**: installing the generated nftables/iptables plans on a
-   Linux host with real UID 10002/10003 processes; verifying proxy can reach
-   only public Internet (loopback/RFC1918/link-local/CGNAT/overlay/metadata/
-   multicast/host-local/SMTP ports all rejected for both TCP and UDP, including
-   DNS-rebinding attempts), and ctl reaches only configured DNS:53, loopback
-   `8002`, `127.0.0.1:21090/21091` and (split) overlay internal TCP 443; cgroup
-   / eBPF alternatives mentioned in design docs are not implemented here.
-   `--print-firewall-plan` rendering only; no kernel test was run.
-   GOST destination ACL relies on these rules (no GOST-native ACL generated).
-4. **Compose / image**: `deploy/compose.egress.example.yaml` is a reference
-   snippet only. Real image digest pinning, `/run/ownmesh/egress` and
-   `proxy/` directory creation/ownership (`0750 10003:ownmesh-egress`,
-   `0750 10002:ownmesh-egress`), TLS volume modes, read-only rootfs, distinct
-   `user:` values, tmpfs `/tmp`, capability drops and the generated config
-   mounts are owned by the deployment workstream.
-5. **Real UIDs and `SO_PEERCRED` across processes**: tests use the platform
-   provider with the same UID (Linux-only test) and injected UID providers
-   elsewhere; cross-UID acceptance/rejection on real Linux processes
-   (10002↔10003) and socket permissions `0750/0660/0440/0400/0640` under real
-   ownership require M0.5.
-6. **Control-plane endpoints**: the real control plane must accept the exact
-   payloads used here (`transport`: `both`/`hy2`/`socks5`; register uses the
-   **metrics** SPKI/cert; initial + rotated **HY2** pins use `/internal/v1/egress/tls`
-   stage/retire; auth `protocol` is `hy2`/`socks5`). Mock servers in tests
-   follow our reading of `docs/design/02` §4.2/§4.4; align with the
-   control-plane agent during integration.
-7. **Control-plane traffic collector**: `/traffic` JSON field names/counter
-   direction (`tx` = server→client/down, `rx` = client→server/up; HY2 keyed by
-   device id, SOCKS keyed by client IP) and the UTC-month `cycle` (with
-   `quota_bytes: 0` = unknown/unlimited) are this module's concrete encoding of
-   `docs/design/03` §5.2 and must be matched by the collector. Prometheus
-   `/metrics` is additive per lead's ruling.
-8. **TLS**: no ACME issuance, no automatic metrics-key rotation (same-key cert
-   renewal only; metrics key rotation requires re-registration with a fresh
-   join token). Renewal drain in production must wait ≥ the subscription
-   refresh interval or operator confirmation.
-9. **Split deployment**: `ca_file`/`server_name` for `https://internal.<domain>`
-   are implemented and unit-tested with a custom CA, but not against real
-   Caddy/overlay.
-10. **pprof** is off by default and only bound to loopback when configured; no
-    runtime pprof exposure was tested.
-11. **Firewall presence self-check**: `docs/design/10` §4.5 says egress services
-    must fail startup if the per-UID firewall rules are missing. Neither process
-    can portably inspect the host netfilter ruleset, so this module only renders
-    the plan; `meshctl`/`doctor` and M0.5 must verify that the rules are
-    installed and enforce startup ordering. This is a known gap.
-12. **Crash windows**: renewal state is crash-recoverable for abandoned staged
+1. **Kernel policy and hosting.** The isolated Linux run exercised per-UID
+   nftables, the startup verifier and the two upstream processes. Recheck
+   boot ordering, socket activation, packet counters and blocked targets
+   on an actual deployment, including split DNS, IPv6, DNS rebinding,
+   public ACME and the target's other firewall hooks. GOST relies on
+   the UID policy. There is no cgroup or eBPF enforcement path.
+2. **TLS.** Automatic same-key metrics certificate renewal is separate
+   from metrics-key replacement. A replacement requires registration
+   with a fresh join token. Test a full HY2 pin rotation, including the
+   subscription refresh interval or operator-confirmed drain, on the
+   target system. Exercise interruption and rollback with active clients.
+3. **Split hosts.** The custom-CA tests cover `ca_file` and `server_name`
+   for an internal control origin. A split deployment also requires
+   overlay-only ingress and real control and egress machines.
+4. **Release evidence.** Verify signed image digests, SBOMs, provenance,
+   24-hour stability and resource limits. Profiling remains off by default
+   and is restricted to loopback when enabled.
+5. **Crash windows**: renewal state is crash-recoverable for abandoned staged
     pins and for a crash after pair installation (previous pin queued for
     retirement on restart), but the two-file cert/key replacement is not a
     single atomic transaction across both files (key is written first, then

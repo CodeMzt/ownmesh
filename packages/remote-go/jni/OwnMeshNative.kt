@@ -1,16 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 //
 // Reference Kotlin facade for the OwnMesh remote engine JNI shim
-// (jni/ownmesh_jni.c + include/ownmesh.h). Source-only interface documentation:
-// it has NOT been compiled or run against Android in this repository snapshot
-// (no Android SDK/NDK available). It shows the required file-descriptor
+// (jni/ownmesh_jni.c + include/ownmesh.h). File-descriptor
 // ownership pattern: detachFd() -> pass raw fd to the engine (which duplicates
 // it internally) -> close the detached original in a finally block on ALL
 // paths. The engine never closes the caller's fd.
 package dev.ownmesh.remote
 
 import android.os.ParcelFileDescriptor
-import android.system.Os
 import java.io.Closeable
 
 /** JNI entry points exported by libmeshremote.so (package dev.ownmesh.remote). */
@@ -19,13 +16,13 @@ object NativeEngine {
         System.loadLibrary("meshremote")
     }
 
+    @JvmStatic external fun nativeVerifyEd25519(key: ByteArray, message: ByteArray, signature: ByteArray): Int
     @JvmStatic external fun nativeVersion(): String
     @JvmStatic external fun nativeOpen(requestJson: String, fd: Int, resultHolder: Array<String?>): Long
     @JvmStatic external fun nativeCall(handle: Long, requestJson: String, fd: Int): String
     @JvmStatic external fun nativeClose(handle: Long): String
     @JvmStatic external fun nativeCallPfd(handle: Long, requestJson: String, pfd: ParcelFileDescriptor): String
     @JvmStatic external fun nativeSetCallback(handle: Long, listener: FrameListener?): String
-    @JvmStatic external fun nativeReleaseCallback(ctxPtr: Long)
 }
 
 /** Listener invoked on engine threads; hand heavy work off to your dispatcher. */
@@ -66,7 +63,7 @@ class OwnMeshSession private constructor(val handle: Long) : Closeable {
             parse(NativeEngine.nativeCall(handle, requestJson, fd))
         } finally {
             // Caller always closes its own fd; engine failures/cancellations never close it.
-            Os.close(fd)
+            ParcelFileDescriptor.adoptFd(fd).close()
         }
     }
 

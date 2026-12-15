@@ -9,6 +9,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/netip"
 	"net/url"
@@ -66,7 +67,34 @@ var (
 
 // LoadTOMLStrict decodes path into v and rejects unknown keys.
 func LoadTOMLStrict(path string, v any) error {
-	md, err := toml.DecodeFile(path, v)
+	_, err := loadHashedTOML(path, v)
+	return err
+}
+
+// Hash exactly the bytes decoded, never a second read of a potentially
+// replaced configuration path. These files contain paths, never secrets.
+func loadHashedTOML(path string, v any) (string, error) {
+	f, err := os.Open(path)
+	if err != nil {
+		return "", err
+	}
+	defer f.Close()
+	const maxConfig = 1024 * 1024
+	body, err := io.ReadAll(io.LimitReader(f, maxConfig+1))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > maxConfig {
+		return "", errors.New("config: TOML exceeds 1 MiB")
+	}
+	if err = decodeTOML(path, body, v); err != nil {
+		return "", err
+	}
+	return fmt.Sprintf("%x", sha256.Sum256(body)), nil
+}
+
+func decodeTOML(path string, body []byte, v any) error {
+	md, err := toml.Decode(string(body), v)
 	if err != nil {
 		return fmt.Errorf("config: parse %s: %w", path, err)
 	}
@@ -616,15 +644,22 @@ func DefaultCtlConfig() *CtlConfig {
 
 // LoadCtlConfig loads, fills defaults and validates an egress-ctl TOML file.
 func LoadCtlConfig(path string) (*CtlConfig, error) {
+	cfg, _, err := LoadCtlWithDigest(path)
+	return cfg, err
+}
+
+// LoadCtlWithDigest validates a file and returns its exact wire digest.
+func LoadCtlWithDigest(path string) (*CtlConfig, string, error) {
 	cfg := DefaultCtlConfig()
-	if err := LoadTOMLStrict(path, cfg); err != nil {
-		return nil, err
+	digest, err := loadHashedTOML(path, cfg)
+	if err != nil {
+		return nil, "", err
 	}
 	cfg.ApplyDerived()
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return cfg, nil
+	return cfg, digest, nil
 }
 
 // ApplyDerived fills path fields derived from runtime_dir and defaults that

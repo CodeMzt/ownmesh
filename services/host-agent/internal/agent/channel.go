@@ -40,7 +40,7 @@ func parseStringPayload(payload []byte) (string, bool) {
 		return "", false
 	}
 	n := binary.BigEndian.Uint32(payload[:4])
-	if int(n) > len(payload)-4 {
+	if uint64(n) != uint64(len(payload)-4) {
 		return "", false
 	}
 	return string(payload[4 : 4+int(n)]), true
@@ -64,7 +64,7 @@ func (a *Agent) handleSessionChannel(ch ssh.Channel, reqs <-chan *ssh.Request, s
 			switch name {
 			case KindSFTP, KindTransfer, KindRFB:
 			default:
-				a.audit.Log(audit.Event{Event: "channel_denied", Code: "subsystem_denied", Principal: principal, Session: sessID, Reason: name})
+				a.audit.Log(audit.Event{Event: "channel_denied", Code: "subsystem_denied", Principal: principal, Session: sessID, Reason: "unknown_subsystem"})
 				_ = req.Reply(false, nil)
 				continue
 			}
@@ -84,7 +84,7 @@ func (a *Agent) handleSessionChannel(ch ssh.Channel, reqs <-chan *ssh.Request, s
 			cmd, ok := parseStringPayload(req.Payload)
 			allowed := cmd == KindFileOp || cmd == KindClipboard || cmd == KindRotate
 			if !ok || !allowed {
-				a.audit.Log(audit.Event{Event: "exec_denied", Code: "exec_denied", Principal: principal, Session: sessID, Reason: truncateReason(cmd)})
+				a.audit.Log(audit.Event{Event: "exec_denied", Code: "exec_denied", Principal: principal, Session: sessID, Reason: "unknown_exec"})
 				_ = req.Reply(false, nil)
 				return
 			}
@@ -111,7 +111,7 @@ func (a *Agent) handleSessionChannel(ch ssh.Channel, reqs <-chan *ssh.Request, s
 			continue
 
 		default:
-			a.audit.Log(audit.Event{Event: "channel_denied", Code: "request_denied", Principal: principal, Session: sessID, Reason: truncateReason(req.Type)})
+			a.audit.Log(audit.Event{Event: "channel_denied", Code: "request_denied", Principal: principal, Session: sessID, Reason: "unknown_request"})
 			_ = req.Reply(false, nil)
 			continue
 		}
@@ -158,6 +158,11 @@ func (a *Agent) runSubsystem(ch ssh.Channel, sessID, principal, pub, name string
 	case KindTransfer:
 		caller := transfer.Caller{Principal: principal, Device: a.cfg.TargetID}
 		auth := func() *transfer.ProtoError {
+			select {
+			case <-h.Done():
+				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "channel revoked"}
+			default:
+			}
 			if _, g, ok := a.currentGrant(pub, principal); !ok || !capabilityAllowed(KindTransfer, g) {
 				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "files=write grant or verified lease unavailable"}
 			}
@@ -266,11 +271,4 @@ func (a *Agent) runExec(ch ssh.Channel, sessID, principal, pub, cmd string) {
 	_, _ = ch.SendRequest("exit-status", false, statusPayload)
 	_ = ch.CloseWrite()
 	a.audit.Log(audit.Event{Event: "exec_finished", Code: code, Principal: principal, Session: sessID, Channel: h.ID, Detail: cmd})
-}
-
-func truncateReason(s string) string {
-	if len(s) > 128 {
-		return s[:128]
-	}
-	return s
 }

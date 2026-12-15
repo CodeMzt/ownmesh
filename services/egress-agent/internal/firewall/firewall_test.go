@@ -86,25 +86,32 @@ func TestRenderNFTProxyChainStrictOrder(t *testing.T) {
 	if len(proxy) < 5 {
 		t.Fatalf("proxy chain too short: %v", proxy)
 	}
-	// Rule order: every drop must precede the single final accept.
-	acceptAt := -1
-	for i, l := range proxy {
-		if l == "accept" {
-			if acceptAt != -1 {
-				t.Fatalf("multiple accept rules in proxy chain: %v", proxy)
-			}
-			acceptAt = i
+	// Exempt only reverse-direction traffic from an actual listener.
+	expected := []string{
+		"udp sport 443",
+		"ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 tcp sport 21080",
+		"ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 udp sport 21100-21199",
+		"ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport 21090",
+		"ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport 21091",
+	}
+	for i, match := range expected {
+		if proxy[i] != "ct state established ct direction reply "+match+" accept" {
+			t.Fatalf("unexpected reply rule %q", proxy[i])
 		}
-		if strings.HasSuffix(l, "drop") && acceptAt != -1 {
-			t.Fatalf("drop rule after accept in proxy chain: %v", proxy)
+	}
+	proxy = proxy[len(expected):]
+	if len(proxy) != 8 || proxy[0] != `oifname "lo" counter drop` || proxy[1] != "fib daddr type != unicast counter drop" {
+		t.Fatalf("host-local or route guard missing: %v", proxy)
+	}
+	if proxy[6] != "meta l4proto { tcp, udp } accept" || proxy[7] != "counter drop" {
+		t.Fatalf("expected TCP/UDP only after drops: %v", proxy)
+	}
+	for _, rule := range proxy[:6] {
+		if !strings.HasSuffix(rule, " counter drop") {
+			t.Fatalf("unexpected permit before deny list: %q", rule)
 		}
 	}
-	if acceptAt != len(proxy)-1 {
-		t.Fatalf("proxy chain must end with a single public accept: %v", proxy)
-	}
-	if !strings.HasPrefix(proxy[0], "ip daddr {") || !strings.HasSuffix(proxy[0], " drop") {
-		t.Fatalf("first proxy rule must deny non-public IPv4 destinations: %q", proxy[0])
-	}
+	proxy = proxy[2:6]
 	v4 := parseCidrSet(t, proxy[0], "ip daddr ")
 	for _, need := range []string{"127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "100.64.0.0/10", "224.0.0.0/4", "0.0.0.0/8", "198.18.0.0/15"} {
 		if !contains(v4, need) {
@@ -120,17 +127,10 @@ func TestRenderNFTProxyChainStrictOrder(t *testing.T) {
 			t.Errorf("proxy IPv6 deny set missing %s", need)
 		}
 	}
-	if !strings.Contains(proxy[2], "tcp dport { 25, 465, 587 } drop") || !strings.Contains(proxy[3], "udp dport { 25, 465, 587 } drop") {
+	if !strings.Contains(proxy[2], "tcp dport { 25, 465, 587 } counter drop") || !strings.Contains(proxy[3], "udp dport { 25, 465, 587 } counter drop") {
 		t.Fatalf("blocked port drops missing/misordered: %q %q", proxy[2], proxy[3])
 	}
-	// No loopback accept exists in the proxy chain.
-	for _, l := range proxy {
-		if strings.HasPrefix(l, "accept") || strings.Contains(l, "accept") && strings.Contains(l, "127.0.0.1") {
-			if l != "accept" {
-				t.Fatalf("unexpected accept with destination in proxy chain: %q", l)
-			}
-		}
-	}
+
 }
 
 func TestRenderNFTCtlChainSingleHost(t *testing.T) {
@@ -143,7 +143,7 @@ func TestRenderNFTCtlChainSingleHost(t *testing.T) {
 		t.Fatal(err)
 	}
 	ctl := parseNftChains(t, out)["egress_ctl_out"]
-	if len(ctl) == 0 || ctl[len(ctl)-1] != "drop" {
+	if len(ctl) == 0 || ctl[len(ctl)-1] != "counter drop" {
 		t.Fatalf("ctl chain must end with drop: %v", ctl)
 	}
 	for _, l := range ctl[:len(ctl)-1] {
@@ -166,19 +166,22 @@ func TestRenderNFTCtlChainSingleHost(t *testing.T) {
 			t.Errorf("ctl chain missing %q:\n%s", w, body)
 		}
 	}
-	for _, forbidden := range []string{"0.0.0.0/0", "100.64.0.0/10", "dport 443 accept", "tcp dport 25 ", "udp dport 123 "} {
+	for _, forbidden := range []string{"0.0.0.0/0", "100.64.0.0/10 tcp dport", "dport 443 accept", "tcp dport 25 ", "udp dport 123 "} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("ctl single-host chain must not contain %q:\n%s", forbidden, body)
 		}
 	}
-	// Exactly one drop and three accept groups: DNS(4) + stats(1) + control(2) = 7 accepts.
-	if strings.Count(body, " accept") != 7 {
-		t.Errorf("expected 7 accepts in single-host ctl chain, got %d:\n%s", strings.Count(body, " accept"), body)
+	if ctl[0] != "ct state established ct direction reply ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 tcp sport 9100 accept" {
+		t.Fatalf("metrics replies not restricted: %q", ctl[0])
+	}
+	// DNS(4) + stats(1) + control(2) + tracked metrics replies(1).
+	if strings.Count(body, " accept") != 8 {
+		t.Errorf("expected 8 accepts in single-host ctl chain, got %d:\n%s", strings.Count(body, " accept"), body)
 	}
 }
 
 func TestRenderNFTCtlChainSplit(t *testing.T) {
-	plan, err := BuildPlan(testCtl("split"), []string{"1.1.1.1:53"})
+	plan, err := BuildPlan(testCtl("split"), []string{"1.1.1.1:53"}, "100.64.0.3", "fd7a:115c:a1e0::3")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -191,133 +194,143 @@ func TestRenderNFTCtlChainSplit(t *testing.T) {
 	for _, w := range []string{
 		"ip daddr 1.1.1.1 udp dport 53 accept",
 		"ip daddr 127.0.0.1 tcp dport { 21090, 21091 } accept",
-		"ip daddr { 100.64.0.0/10 } tcp dport 443 accept",
-		"ip6 daddr { fd7a:115c:a1e0::/48 } tcp dport 443 accept",
+		"ip daddr 100.64.0.3 tcp dport 443 accept",
+		"ip6 daddr fd7a:115c:a1e0::3 tcp dport 443 accept",
 	} {
 		if !strings.Contains(body, w) {
 			t.Errorf("split ctl chain missing %q:\n%s", w, body)
 		}
 	}
-	for _, forbidden := range []string{"8002", "127.0.0.1 tcp dport 8002", "::1"} {
+	for _, forbidden := range []string{"8002", "127.0.0.1 tcp dport 8002", "::1", "/10 tcp dport 443", "/48 tcp dport 443"} {
 		if strings.Contains(body, forbidden) {
 			t.Errorf("split ctl chain must not contain single-host loopback control rule %q:\n%s", forbidden, body)
 		}
 	}
-	if ctl[len(ctl)-1] != "drop" {
+	if ctl[len(ctl)-1] != "counter drop" {
 		t.Fatal("split ctl chain must end with drop")
 	}
-}
-
-func parseIptablesLines(script, chain string) []string {
-	var out []string
-	for _, raw := range strings.Split(script, "\n") {
-		line := strings.TrimSpace(raw)
-		if strings.Contains(line, "-A "+chain+" ") {
-			out = append(out, line)
-		}
-	}
-	return out
 }
 
 func TestRenderIPTablesOrderAndScope(t *testing.T) {
 	for _, mode := range []string{"single-host", "split"} {
 		t.Run(mode, func(t *testing.T) {
-			plan, err := BuildPlan(testCtl(mode), []string{"1.1.1.1:53"})
+			var peers []string
+			if mode == "split" {
+				peers = []string{"100.64.0.3", "fd7a:115c:a1e0::3"}
+			}
+			plan, err := BuildPlan(testCtl(mode), []string{"1.1.1.1:53"}, peers...)
 			if err != nil {
 				t.Fatal(err)
 			}
-			out, err := RenderIPTables(plan)
+			script, err := RenderIPTables(plan)
 			if err != nil {
 				t.Fatal(err)
 			}
-			proxyV4 := parseIptablesLines(out, "OWNMESH-PROXY-OUT")
-			// 4 rules for v4 chain + 4 for v6 share the chain name; take the first 4 (iptables) then 4 (ip6tables).
-			var v4 []string
-			for _, l := range proxyV4 {
-				if strings.HasPrefix(l, "iptables ") {
-					v4 = append(v4, l)
+			if strings.Contains(script, "-d {") || strings.Contains(script, "-j ACCEPT") {
+				t.Fatal("iptables must use one address per rule and preserve host policy")
+			}
+			for _, tool := range []string{"iptables", "ip6tables"} {
+				for _, hook := range []string{
+					"10002 -j OWNMESH-PROXY-OUT", "10003 -j OWNMESH-CTL-OUT",
+				} {
+					if !strings.Contains(script, tool+" -w -I OUTPUT 1 -m owner --uid-owner "+hook) {
+						t.Fatalf("missing %s hook: %s", tool, hook)
+					}
+				}
+				prefix := tool + " -w -A OWNMESH-PROXY-OUT "
+				deny := StrictProxyV4()
+				if tool == "ip6tables" {
+					deny = StrictProxyV6()
+				}
+				allow := strings.Index(script, prefix+"-p tcp -j RETURN")
+				for _, cidr := range deny {
+					pos := strings.Index(script, prefix+"-d "+cidr+" -j DROP")
+					if pos < 0 || pos >= allow {
+						t.Errorf("missing or late denial %s %s", tool, cidr)
+					}
+				}
+				for _, match := range []string{
+					"-o lo -j DROP", "-m addrtype ! --dst-type UNICAST -j DROP",
+					"-p tcp -m multiport --dports 25,465,587 -j DROP",
+					"-p udp -m multiport --dports 25,465,587 -j DROP",
+					"-m conntrack --ctstate ESTABLISHED --ctdir REPLY -p udp --sport 443 -j RETURN",
+				} {
+					if !strings.Contains(script, prefix+match) {
+						t.Errorf("missing %s rule %q", tool, match)
+					}
+				}
+				if !strings.Contains(script, tool+" -w -A OWNMESH-CTL-OUT -j DROP") {
+					t.Fatalf("missing ctl deny in %s", tool)
 				}
 			}
-			if len(v4) != 4 {
-				t.Fatalf("expected 4 iptables proxy rules, got %d: %v", len(v4), v4)
-			}
-			for i, l := range v4 {
-				if !strings.Contains(l, "-m owner --uid-owner 10002") {
-					t.Errorf("proxy rule missing owner match: %q", l)
-				}
-				if i < 3 && !strings.HasSuffix(l, "-j DROP") {
-					t.Errorf("proxy rule %d must be DROP before accept: %q", i, l)
-				}
-			}
-			if !strings.HasSuffix(v4[3], "-j ACCEPT") || strings.Contains(v4[3], "-d ") {
-				t.Errorf("proxy final rule must be an unconditional (public-only-by-elimination) ACCEPT: %q", v4[3])
-			}
-			if !strings.Contains(v4[0], "-d { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8") {
-				t.Errorf("proxy v4 deny set not sorted/complete: %q", v4[0])
-			}
-			if !strings.Contains(v4[1], "-p tcp -m multiport --dports 25,465,587 -j DROP") ||
-				!strings.Contains(v4[2], "-p udp -m multiport --dports 25,465,587 -j DROP") {
-				t.Errorf("blocked port rules wrong: %q %q", v4[1], v4[2])
-			}
-			// ip6tables proxy rules: first rule denies IPv6 non-public before any accept.
-			var v6 []string
-			for _, l := range parseIptablesLines(out, "OWNMESH-PROXY-OUT") {
-				if strings.HasPrefix(l, "ip6tables ") {
-					v6 = append(v6, l)
-				}
-			}
-			if len(v6) != 4 || !strings.Contains(v6[0], "-d { ::/128, ::1/128") || !strings.HasSuffix(v6[3], "-j ACCEPT") {
-				t.Fatalf("ip6tables proxy rules wrong: %v", v6)
-			}
-
-			ctl := parseIptablesLines(out, "OWNMESH-CTL-OUT")
-			var ctl4 []string
-			for _, l := range ctl {
-				if strings.HasPrefix(l, "iptables ") {
-					ctl4 = append(ctl4, l)
-				}
-			}
-			if len(ctl4) == 0 || !strings.HasSuffix(ctl4[len(ctl4)-1], "-j DROP") {
-				t.Fatalf("ctl v4 chain must end with DROP: %v", ctl4)
-			}
-			for _, l := range ctl4[:len(ctl4)-1] {
-				if !strings.Contains(l, "-m owner --uid-owner 10003") || !strings.HasSuffix(l, "-j ACCEPT") {
-					t.Errorf("ctl rule must be owner-scoped ACCEPT or final DROP: %q", l)
-				}
-			}
-			body := strings.Join(ctl, "\n")
-			if !strings.Contains(body, "-d 1.1.1.1 -p udp --dport 53 -j ACCEPT") || !strings.Contains(body, "-d 1.1.1.1 -p tcp --dport 53 -j ACCEPT") {
-				t.Errorf("ctl DNS allow rules missing:\n%s", body)
-			}
-			if !strings.Contains(body, "-d 127.0.0.1 -p tcp -m multiport --dports 21090,21091 -j ACCEPT") {
-				t.Errorf("ctl stats loopback allow rule missing:\n%s", body)
-			}
-			if mode == "single-host" {
-				if !strings.Contains(body, "-d 127.0.0.1 -p tcp --dport 8002 -j ACCEPT") || !strings.Contains(body, "ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner 10003 -d ::1 -p tcp --dport 8002 -j ACCEPT") {
-					t.Errorf("single-host loopback control allow missing:\n%s", body)
-				}
-				if strings.Contains(body, "--dport 443 -j ACCEPT") {
-					t.Errorf("single-host ctl chain must not allow overlay 443:\n%s", body)
-				}
-			} else {
-				if strings.Contains(body, "--dport 8002") {
-					t.Errorf("split ctl chain must not allow loopback 8002:\n%s", body)
-				}
-				if !strings.Contains(body, "-d 100.64.0.0/10 -p tcp --dport 443 -j ACCEPT") || !strings.Contains(body, "-d fd7a:115c:a1e0::/48 -p tcp --dport 443 -j ACCEPT") {
-					t.Errorf("split overlay control 443 allow missing:\n%s", body)
-				}
-			}
-			// Hooks present for both UIDs.
-			for _, want := range []string{
-				"iptables -w -I OUTPUT 1 -m owner --uid-owner 10002 -j OWNMESH-PROXY-OUT",
-				"iptables -w -I OUTPUT 1 -m owner --uid-owner 10003 -j OWNMESH-CTL-OUT",
-				"ip6tables -w -I OUTPUT 1 -m owner --uid-owner 10002 -j OWNMESH-PROXY-OUT",
+			for _, rule := range []string{
+				"-d 127.0.0.1 -p tcp -m multiport --dports 21090,21091 -j RETURN",
+				"--ctdir REPLY -s 100.64.0.5 -d 100.64.0.0/10 -p udp --sport 21100:21199 -j RETURN",
+				"--ctdir REPLY -s 127.0.0.1 -d 127.0.0.1 -p tcp --sport 21090 -j RETURN",
 			} {
-				if !strings.Contains(out, want) {
-					t.Errorf("hook line missing: %q", want)
+				if !strings.Contains(script, rule) {
+					t.Fatalf("missing rule %q", rule)
+				}
+			}
+			if strings.Contains(script, "--dport 8002") != (mode == "single-host") || strings.Contains(script, "--dport 443") != (mode == "split") {
+				t.Fatal("control origin mismatch")
+			}
+			for _, ip := range peers {
+				if !strings.Contains(script, "-d "+ip+" -p tcp --dport 443 -j RETURN") {
+					t.Errorf("missing split IP %q", ip)
 				}
 			}
 		})
+	}
+}
+
+func TestRejectBroadControlOrWrongProfile(t *testing.T) {
+	c := testCtl("split")
+	c.Egress.OverlayPrefixes = []string{"100.64.0.0/16", "fd7a:115c:a1e0::/48"}
+	dns := []string{"100.100.100.100:53"}
+	for _, peers := range [][]string{
+		nil, {"100.64.0.5"}, {"100.65.0.2"}, {"127.0.0.1"}, {"::ffff:100.64.0.3"},
+		{"100.64.0.3", "100.64.0.4"}, {"100.64.0.0/16"}, {"fd7a:115c:a1e0::3%eth0"},
+	} {
+		if _, err := BuildPlan(c, dns, peers...); err == nil {
+			t.Errorf("accepted unsafe peers %v", peers)
+		}
+	}
+	if _, err := BuildPlan(testCtl("single-host"), nil, "100.64.0.3"); err == nil {
+		t.Fatal("single-host must reject a split IP")
+	}
+}
+
+func TestCustomListenersAndNoDNS(t *testing.T) {
+	c := testCtl("single-host")
+	c.Egress.OverlayIPv6 = "fd7a:115c:a1e0::5"
+	c.Egress.MetricsBind = c.Egress.OverlayIPv6
+	c.Egress.MetricsPort = 19100
+	c.Egress.HY2PublicPort = 1443
+	c.Egress.RelayPortMin, c.Egress.RelayPortMax = 32100, 32100
+	p, err := BuildPlan(c, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := RenderNFT(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"ct direction reply udp sport 1443 accept",
+		"ip daddr 100.64.0.0/10 udp sport 32100 accept",
+		"ip6 saddr fd7a:115c:a1e0::5 ip6 daddr fd7a:115c:a1e0::/48 tcp sport 19100 accept",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("missing reply restriction %q", want)
+		}
+	}
+	if strings.Contains(out, "dport 53 accept") {
+		t.Fatal("unspecified DNS allow")
+	}
+	p.StatsLoopbackPorts = nil
+	if _, err := RenderNFT(p); err == nil {
+		t.Fatal("missing stats ports should return validation error")
 	}
 }
 

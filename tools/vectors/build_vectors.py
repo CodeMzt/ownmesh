@@ -33,6 +33,7 @@ from typing import Any
 
 from cryptography.exceptions import InvalidSignature
 from cryptography.hazmat.primitives import serialization
+from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -858,9 +859,12 @@ def build_target_certificate_vectors() -> dict[str, Any]:
 
 
 def build_host_policy_vectors() -> dict[str, Any]:
-    grants_public_key = b64u(
-        hashlib.sha256(b"ownmesh-test-only-ssh-key:dev_phone_a").digest()
-    )
+    # Deterministic test-only scalar. Only its SEC1 public point is serialized.
+    scalar = int.from_bytes(hashlib.sha256(b"ownmesh-test-only-ssh-key:dev_phone_a").digest(), "big")
+    ssh_key = ec.derive_private_key(scalar, ec.SECP256R1()).public_key()
+    grants_public_key = b64u(ssh_key.public_bytes(
+        serialization.Encoding.X962, serialization.PublicFormat.UncompressedPoint
+    ))
 
     def hp_payload(
         policy_revision: int,

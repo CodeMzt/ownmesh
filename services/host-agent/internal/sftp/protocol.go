@@ -156,5 +156,8 @@ func encodeStatus(id uint32, code uint32, msg string) []byte {
 	w.u32(id)
 	w.u32(code)
 	w.str(msg)
+	// SSH_FXP_STATUS in v3 carries a language tag after the message.
+	// Omitting this field makes strict clients lose the stream even on EOF.
+	w.str("")
 	return w.buf
 }

@@ -235,6 +235,7 @@ def _egress_proxy_service(*, single_host: bool) -> dict[str, Any]:
             "${MESH_STATE_ROOT}/config/egress:/etc/ownmesh/egress:ro",
             "${MESH_STATE_ROOT}/egress-tls/hy2:/var/lib/ownmesh/egress-tls/hy2:ro",
             "/run/ownmesh/egress:/run/ownmesh/egress",
+            "/run/ownmesh/firewall:/run/ownmesh/firewall:ro",
         ],
         "tmpfs": ["/tmp"],
         "cap_drop": ["ALL"],
@@ -267,6 +268,7 @@ def _egress_ctl_service(*, single_host: bool) -> dict[str, Any]:
             "egress-state:/var/lib/ownmesh/egress-state",
             "egress-tls:/var/lib/ownmesh/egress-tls",
             "/run/ownmesh/egress:/run/ownmesh/egress",
+            "/run/ownmesh/firewall:/run/ownmesh/firewall:ro",
             "${MESH_STATE_ROOT}/config/egress:/etc/ownmesh/egress:ro",
             *EGRESS_CTL_SECRET_MOUNTS,
         ],
@@ -406,6 +408,12 @@ def check_compose_project(project: dict[str, Any], *, expected_services: set[str
                 problems.append("headscale: user must be 20002:20002")
             if "control-data" in " ".join(str(v) for v in svc.get("volumes", [])):
                 problems.append("headscale: must not mount control-data")
+        if name in ("egress-ctl", "egress-proxy"):
+            mounts = [str(v) for v in svc.get("volumes", []) if "/run/ownmesh/firewall" in str(v)]
+            if mounts != ["/run/ownmesh/firewall:/run/ownmesh/firewall:ro"]:
+                problems.append(f"{name}: read-only host firewall verifier mount required")
+            if "NET_ADMIN" in (svc.get("cap_add") or []):
+                problems.append(f"{name}: firewall administration is restricted to the host")
         if name == "egress-proxy":
             if svc.get("user") != "10002:10002":
                 problems.append("egress-proxy: user must be 10002:10002")

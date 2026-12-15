@@ -46,12 +46,14 @@ deployment.toml --(meshctl config validate --strict: schema + semantic rules, no
 | Fixed container listener matrix | `control.server.socket_path = /run/ownmesh/control/app.sock`, `egress_auth_bind = 127.0.0.1:8002`, `ops_bind = 127.0.0.1:8003`. No Caddy-facing TCP listener; ops never routed by Caddy. |
 | `overlay.ipv4_cidr`, `overlay.ipv6_cidr`, `overlay.magic_dns_suffix` | `control.mesh.cidrs` (IPv4 first, optional IPv6), identical Headscale allocation prefixes, MagicDNS base suffix, profile DNS suffix. Infrastructure addresses are adopted from Headscale, never rendered from config. |
 | `features.egress` | `control.egress.enabled`. A clean database with egress enabled starts in `egress.phase=pending`; `metrics_url`/`spki_sha256` stay empty until authenticated registration activates egress. |
-| `ports.egress_metrics` | `control.egress.metrics_url = https://<adopted-egress-address>:<port>/metrics` only after activation. |
+| `ports.egress_metrics` | `control.egress.metrics_url = https://<adopted-egress-address>:<port>/traffic` only after activation. |
 | `traffic.sample_seconds` | `control.traffic.collector_interval_s` (and egress sampling cadence). |
 | `traffic.collector_stale_after` | `control.egress.stale_after_s`. |
 | `traffic.retention.{raw,minute,hour}` | `control.traffic.retention_{raw,minute,hour}_s` (defaults 900, 90000, 2678400). |
 | `traffic.quota_bytes`, `quota_cycle_day`, `quota_interface`, `instance.timezone` | Egress agent configuration and profile quota metadata; control stores/displays only the returned cycle snapshot. |
 | `control.audit_retention_days` | `control.retention.audit_days`. |
+| `instance.egress_host`, `ports.hy2_udp`, `ports.socks_tcp` | `control.egress.hy2_host`, `hy2_port` and `socks_port`. The first is public HY2 DNS/SNI. SOCKS always uses the adopted overlay address. |
+| `profiles.resolver_ip` | `control.subscription.resolver_ip` and the Headscale global resolver. Mobile issuance requires a public unicast IPv4 resolver. An empty value keeps Headscale's previous default and disables mobile issuance. |
 | `profiles.template_dir`, `profiles.refresh_interval` | `control.subscription.templates_dir`, `control.subscription.refresh_interval_s` (900–86400 s); refresh interval is embedded in rendered profiles. |
 | `features.clash_subscription` | Subscription template selection. TOTP has no toggle: required whenever `admin.totp` exists. |
 | `instance.*`, `tls.*`, `ports.*`, `egress.*`, `paths.*` | Caddy, Headscale, `egress-proxy`, `egress-ctl`, and secret mount rendering. Caddy uses `admin off`, explicit `protocols h1 h2` on every server, no HTTP/3/QUIC, and never binds UDP 443. |

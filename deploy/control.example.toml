@@ -53,6 +53,9 @@ retries = 1
 circuit_open_s = 15
 
 [egress]
+hy2_host = "egress.example.test"
+hy2_port = 443
+socks_port = 21080
 enabled = true
 # Clean start with egress pending: metrics_url and spki_sha256 stay empty until authenticated registration.
 metrics_url = ""
@@ -74,6 +77,7 @@ heartbeat_s = 15
 stream_queue = 4
 
 [subscription]
+resolver_ip = "1.1.1.1"
 templates_dir = "/etc/ownmesh/profiles"
 cache_entries = 256
 cache_ttl_s = 86400

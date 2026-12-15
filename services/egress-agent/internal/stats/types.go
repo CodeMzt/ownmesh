@@ -3,7 +3,7 @@
 // for Hysteria trafficStats and GOST metrics, and the optional auxiliary
 // proxy-stats.sock push protocol.
 //
-// Counter direction convention (matches Hysteria trafficStats naming):
+// OwnMesh counter direction convention, independent of upstream naming:
 //
 //	tx = bytes sent by the egress server to the client  (client download / down)
 //	rx = bytes received by the egress server from the client (client upload / up)

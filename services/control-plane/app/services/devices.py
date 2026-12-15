@@ -637,7 +637,7 @@ def reconcile_device(runtime, conn, device: dict[str, Any], now: int, request_id
     conn.execute(update(schema.devices).where(schema.devices.c.id == device["id"]).values(**values))
     if activated:
         if active_egress_credential(conn, device["id"]) is None:
-            activate_egress_credential(conn, device["id"], 1, now)
+            activate_egress_credential(conn, device["id"], next_credential_epoch(conn, device["id"]), now)
         append_audit(
             conn,
             actor_type="system",

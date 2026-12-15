@@ -72,6 +72,22 @@ char *mesh_version(void);
 void mesh_free(char *ptr);
 
 /*
+ * Stateless bootstrap verification. Both input buffers are borrowed and need
+ * no NUL terminator. bundle_len is 1..8192. fingerprint_len is exactly 64
+ * lowercase hexadecimal bytes from the confirmed locator or an independent
+ * channel, never computed from the untrusted response by the caller. now_ms
+ * is an explicit Unix clock in milliseconds. Returns a heap JSON envelope
+ * (free with mesh_free); success exposes only result.signer_kid.
+ *
+ * This check does not authorize replacing local trust, advance inventory
+ * watermarks, or apply a VPN profile. The caller must also bind the locator
+ * origin and bootstrap ID and obtain explicit user confirmation.
+ */
+char *mesh_verify_bundle(const uint8_t *bundle, size_t bundle_len,
+                         const char *fingerprint, size_t fingerprint_len,
+                         int64_t now_ms);
+
+/*
  * Opens a session.
  * request_json: {"v":1,"op":"open","params":{...}} (max 64 KiB).
  * fd: borrowed caller fd or -1. When >= 0 the engine duplicates, validates

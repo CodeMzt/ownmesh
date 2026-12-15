@@ -5,9 +5,8 @@ HarmonyOS and Android remote clients, and the reference pieces reused by the
 separate `services/host-agent` (per 03 §8, 04, 09, 12, ADR-0006, G3-02/G3-03/G3-05).
 All files are `SPDX-License-Identifier: GPL-3.0-or-later`.
 
-This package is **not** a VPN client, UI, host agent, or Android/HarmonyOS
-native library. It is the pure-Go engine plus a C ABI header/cgo shim, a JNI
-facade source, and real tests.
+This package contains the Go engine and C ABI. Android builds compile the JNI facade
+into the same shared object. VPN, platform UI and host-agent code live separately.
 
 ## Layout
 
@@ -25,7 +24,7 @@ facade source, and real tests.
 | `internal/vectors` | Locates `<repo>/contracts/protocol/vectors` (vectors are consumed in place, never copied) |
 | `include/ownmesh.h` | C ABI v1 header (`mesh_version`, `mesh_open`, `mesh_call`, `mesh_set_callback`, `mesh_poll_frame`, `mesh_copy_frame`, `mesh_close`, `mesh_free`, `mesh_engine_destroy`) |
 | `cabi/` | cgo `c-shared` export (`main_cgo.go`), non-cgo stub, `build-linux.sh` |
-| `jni/` | Source-only JNI C shim, reference Kotlin facade, fd-ownership contract |
+| `jni/` | JNI C shim, reference Kotlin facade, fd-ownership contract |
 
 ## Implemented behaviour
 
@@ -191,13 +190,23 @@ Other verification:
 - `go vet ./...`: pass. `gofmt -l .`: clean.
 - `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 go build ./...`: pass.
 - `go test -race ./...`: **not run here** — `-race` requires cgo, and this machine has no C compiler (`gcc`/`clang` absent).
-- `go build -buildmode=c-shared ./cabi`: **not run here** — fails with `cgo: C compiler "gcc" not found`. `cabi/main_cgo.go`, `include/ownmesh.h`, `cabi/build-linux.sh` are therefore uncompiled on this machine; run `cabi/build-linux.sh` on Linux/CI with clang/gcc and NDK clang for Android.
-- `jni/ownmesh_jni.c` / `jni/OwnMeshNative.kt`: **not compiled or executed** (no Android SDK/NDK/ART). Host-level fd ownership semantics they rely on are tested in Go.
+- Android NDK r28, Go 1.24.5, `-buildmode=c-shared` produced arm64-v8a and x86_64
+  `libmeshremote.so` with the C ABI and the Android-only `cabi/jni_android.c` bridge.
+  See [the Android build and ART checks](../../apps/android/README.md#native-builds-and-verification).
+- Android builds also export `nativeVerifyEd25519` via the same bridge. It accepts
+  a 32-byte public key, 1 byte to 1 MiB of canonical input and a 64-byte signature,
+  returning 1 for a valid signature, 0 for rejection and -1 for an internal failure.
+  This primitive opens no session and retains no buffers. The Android trust layer
+  verifies signer eligibility, freshness, identity bindings and inventory sequencing.
+- JNI stores listener references in a bounded registry keyed by the complete session
+  handle. A callback retains a local reference before releasing the registry lock.
+  Clear, replacement and close release global references automatically. ART tests
+  cover reentrant close, invalid handles, non-BMP text and descriptor ownership.
 
 ## Not implemented / out of scope here
 
 - Real mobile VPN integration: sing-box/`libbox`/`singbox_harmony`, Android `VpnService`, HarmonyOS VPN extension, profile fetch/validation, subscription refresh — separate native/app work.
-- Platform keystore implementations (HUKS, Android Keystore, OS vault) and JNI callback bridge runtime: only interfaces and reference facade exist.
+- Platform SSH signer adapters for HUKS, Android Keystore and desktop vaults.
 - A host agent: `services/host-agent` is a separate service; this module provides shared trust/path/journal/transfer-client logic and the client side of `ownmesh-transfer`. Integration tests against the real host agent are not present.
 - SFTP browse/read client, fixed `file-op` mutation RPCs, desktop password-rotation helper exec, clipboard-stdio helper protocol, and host-side RFB policy guard: host-agent/platform responsibilities; only path policy, ticket verification, and client-side RFB/clipboard gating are implemented here.
 - RFB Tight filters 3/4 have no defined wire decoding in the Tight spec and fail closed (`unsupported_tight_filter`); Tight JPEG/PNG are rejected by policy.

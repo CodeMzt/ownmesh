@@ -1,0 +1,6571 @@
+{
+  "components": {
+    "responses": {
+      "Problem": {
+        "content": {
+          "application/problem+json": {
+            "schema": {
+              "$ref": "#/components/schemas/Problem"
+            }
+          }
+        },
+        "description": "OwnMesh problem details",
+        "headers": {
+          "Cache-Control": {
+            "schema": {
+              "const": "no-store",
+              "type": "string"
+            }
+          },
+          "Retry-After": {
+            "schema": {
+              "type": "string"
+            }
+          }
+        }
+      }
+    },
+    "schemas": {
+      "Access": {
+        "additionalProperties": false,
+        "properties": {
+          "policy_revision": {
+            "minimum": 0,
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceRef"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceRef"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources",
+          "targets",
+          "rules",
+          "policy_revision"
+        ],
+        "title": "Access",
+        "type": "object"
+      },
+      "Activity": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "title": "Action",
+            "type": "string"
+          },
+          "actor_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Actor Id"
+          },
+          "actor_type": {
+            "title": "Actor Type",
+            "type": "string"
+          },
+          "at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "At",
+            "type": "string"
+          },
+          "result": {
+            "title": "Result",
+            "type": "string"
+          },
+          "seq": {
+            "title": "Seq",
+            "type": "integer"
+          },
+          "target": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Target"
+          }
+        },
+        "required": [
+          "seq",
+          "at",
+          "actor_type",
+          "actor_id",
+          "action",
+          "target",
+          "result"
+        ],
+        "title": "Activity",
+        "type": "object"
+      },
+      "Anonymous": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "const": false,
+            "title": "Authenticated",
+            "type": "boolean"
+          },
+          "fresh": {
+            "const": false,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "fresh_until": {
+            "title": "Fresh Until",
+            "type": "null"
+          },
+          "https": {
+            "title": "Https",
+            "type": "boolean"
+          },
+          "totp_required": {
+            "title": "Totp Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "authenticated",
+          "totp_required",
+          "https",
+          "fresh",
+          "fresh_until"
+        ],
+        "title": "Anonymous",
+        "type": "object"
+      },
+      "Authenticated": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "const": true,
+            "title": "Authenticated",
+            "type": "boolean"
+          },
+          "csrf": {
+            "title": "Csrf",
+            "type": "string"
+          },
+          "device": {
+            "$ref": "#/components/schemas/SessionDevice"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "fresh_until": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fresh Until"
+          },
+          "https": {
+            "title": "Https",
+            "type": "boolean"
+          },
+          "session": {
+            "$ref": "#/components/schemas/SessionRef"
+          },
+          "totp_required": {
+            "title": "Totp Required",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "authenticated",
+          "csrf",
+          "device",
+          "totp_required",
+          "https",
+          "fresh",
+          "fresh_until",
+          "session"
+        ],
+        "title": "Authenticated",
+        "type": "object"
+      },
+      "AuthorizePassword": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "pattern": "^[0-9a-f]{32,64}$",
+            "title": "Challenge",
+            "type": "string"
+          },
+          "proof": {
+            "$ref": "#/components/schemas/Proof"
+          },
+          "target": {
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "challenge",
+          "proof"
+        ],
+        "title": "AuthorizePassword",
+        "type": "object"
+      },
+      "Authorized": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "ticket": {
+            "$ref": "#/components/schemas/SignedTicket"
+          }
+        },
+        "required": [
+          "ticket",
+          "expires_at"
+        ],
+        "title": "Authorized",
+        "type": "object"
+      },
+      "BootstrapAuthorityKey": {
+        "additionalProperties": false,
+        "properties": {
+          "kid": {
+            "$ref": "#/components/schemas/BootstrapKid"
+          },
+          "not_after": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "not_before": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "public_key": {
+            "$ref": "#/components/schemas/BootstrapPublicKey"
+          },
+          "purpose": {
+            "const": "target-authority"
+          },
+          "status": {
+            "enum": [
+              "active",
+              "next",
+              "retiring",
+              "verify_only",
+              "retired"
+            ]
+          }
+        },
+        "required": [
+          "kid",
+          "purpose",
+          "public_key",
+          "not_before",
+          "not_after",
+          "status"
+        ],
+        "type": "object"
+      },
+      "BootstrapBase64url43": {
+        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "type": "string"
+      },
+      "BootstrapBase64urlSig": {
+        "pattern": "^[A-Za-z0-9_-]{86}$",
+        "type": "string"
+      },
+      "BootstrapBundle": {
+        "additionalProperties": false,
+        "allOf": [
+          {
+            "if": {
+              "properties": {
+                "device": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "client",
+                        "target",
+                        "infrastructure"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              },
+              "required": [
+                "device"
+              ]
+            },
+            "then": {
+              "required": [
+                "headscale_url"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "device": {
+                  "properties": {
+                    "kind": {
+                      "const": "proxy_only"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                }
+              },
+              "required": [
+                "device"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "headscale_url"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "purpose": {
+                  "const": "reauth"
+                }
+              },
+              "required": [
+                "purpose"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "membership_key"
+                ]
+              }
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "device": {
+                  "properties": {
+                    "kind": {
+                      "enum": [
+                        "client",
+                        "target",
+                        "infrastructure"
+                      ]
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "purpose": {
+                  "const": "enroll"
+                }
+              },
+              "required": [
+                "purpose",
+                "device"
+              ]
+            },
+            "then": {
+              "required": [
+                "membership_key"
+              ]
+            }
+          },
+          {
+            "if": {
+              "properties": {
+                "device": {
+                  "properties": {
+                    "kind": {
+                      "const": "proxy_only"
+                    }
+                  },
+                  "required": [
+                    "kind"
+                  ]
+                },
+                "purpose": {
+                  "const": "enroll"
+                }
+              },
+              "required": [
+                "purpose",
+                "device"
+              ]
+            },
+            "then": {
+              "not": {
+                "required": [
+                  "membership_key"
+                ]
+              }
+            }
+          }
+        ],
+        "description": "Signed bootstrap bundle carried by locator fetch, manual paste/file import, or GET /api/v1/bootstrap/{bootstrap_id}. Owned by 02 §7.2 and 04 §4.1. Complete signed bundle JSON is <= 8192 bytes. Signing input is canonical JSON of the bundle excluding `signature` (Ed25519, no prefix). The full fingerprint is SHA-256(UTF8('OwnMesh bootstrap v1\\n') || canonical JSON of the complete signed bundle including `signature`). Semantic constraints that JSON Schema cannot express (distinct origins, subscription_url/token binding, expires > issued_at with lifetime <= 900 s, required active/retiring signer, canonical base64url, 8 KiB cap) are enforced by clients, meshctl, and tools/check_contracts.py.",
+        "properties": {
+          "authority_keys": {
+            "description": "Non-empty array of status-bearing target-authority key objects. Duplicate kids are rejected semantically; the bundle signature must verify under an included active or retiring key.",
+            "items": {
+              "$ref": "#/components/schemas/BootstrapAuthorityKey"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "bootstrap_id": {
+            "description": "128-bit capability encoded as exactly 32 lowercase hex characters; also the X-OwnMesh-Bootstrap header value and locator b parameter.",
+            "pattern": "^[0-9a-f]{32}$",
+            "type": "string"
+          },
+          "control_ca": {
+            "description": "Unpadded base64url DER of the deployment internal CA. Required only when tls.provider=internal-ca.",
+            "maxLength": 4096,
+            "minLength": 16,
+            "pattern": "^[A-Za-z0-9_-]+$",
+            "type": "string"
+          },
+          "device": {
+            "$ref": "#/components/schemas/BootstrapDevice"
+          },
+          "dns_rules": {
+            "description": "Optional before address adoption. When present, maps only overlay-only management names in the deployment domain to adopted control-node addresses.",
+            "items": {
+              "$ref": "#/components/schemas/BootstrapDnsRule"
+            },
+            "maxItems": 32,
+            "minItems": 1,
+            "type": "array"
+          },
+          "expires": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp",
+            "description": "At most 15 minutes after issued_at (900 s)."
+          },
+          "headscale_url": {
+            "$ref": "#/components/schemas/BootstrapCanonicalOrigin",
+            "description": "Required for overlay kinds (client, target, infrastructure); absent for proxy_only. Public Headscale node-control/Noise/DERP origin."
+          },
+          "host_policy_keys": {
+            "description": "Canonical host-policy key objects without a signer-status field. Required for managed hosts (kind=target or an active targets row); emitted for completeness on other bundles.",
+            "items": {
+              "$ref": "#/components/schemas/BootstrapHostPolicyKey"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "instance_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+            "type": "string"
+          },
+          "internal_origin": {
+            "$ref": "#/components/schemas/BootstrapCanonicalOrigin",
+            "description": "Overlay-only origin for host policy and split egress auth."
+          },
+          "issued_at": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "membership_key": {
+            "description": "One-time Headscale preauth key. Required for overlay enroll bundles; absent for purpose=reauth and for proxy_only.",
+            "maxLength": 256,
+            "minLength": 8,
+            "pattern": "^[!-~]{8,256}$",
+            "type": "string"
+          },
+          "metadata": {
+            "additionalProperties": false,
+            "description": "Optional display/capability guidance only. Must never set anchors, origins, tokens, or DNS rules; unknown metadata types reject the bundle.",
+            "properties": {
+              "features": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "maxProperties": 64,
+                "type": "object"
+              },
+              "gates": {
+                "additionalProperties": {
+                  "type": "boolean"
+                },
+                "maxProperties": 64,
+                "type": "object"
+              },
+              "min_client_version": {
+                "pattern": "^[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.-]+)?$",
+                "type": "string"
+              }
+            },
+            "type": "object"
+          },
+          "origin": {
+            "$ref": "#/components/schemas/BootstrapCanonicalOrigin",
+            "description": "Overlay-only admin origin, e.g. https://admin.example.test."
+          },
+          "password_ticket_keys": {
+            "description": "Canonical password-ticket key objects without a signer-status field. Required for managed hosts; emitted for completeness on other bundles.",
+            "items": {
+              "$ref": "#/components/schemas/BootstrapPasswordTicketKey"
+            },
+            "maxItems": 16,
+            "minItems": 1,
+            "type": "array"
+          },
+          "portal_origin": {
+            "$ref": "#/components/schemas/BootstrapCanonicalOrigin",
+            "description": "Public portal origin; must equal the origin of subscription_url."
+          },
+          "purpose": {
+            "enum": [
+              "enroll",
+              "reauth"
+            ]
+          },
+          "signature": {
+            "$ref": "#/components/schemas/BootstrapBase64urlSig",
+            "description": "Ed25519 signature by an included authority key whose included status is active or retiring, over canonical JSON of the bundle excluding `signature` (no prefix)."
+          },
+          "subscription_url": {
+            "description": "Canonical URL on portal_origin ending exactly in /sub/{43-char token}; the token equals `token`.",
+            "oneOf": [
+              {
+                "maxLength": 512,
+                "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?/sub/[A-Za-z0-9_-]{43}$",
+                "type": "string"
+              },
+              {
+                "maxLength": 512,
+                "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?/sub/[A-Za-z0-9_-]{43}$",
+                "type": "string"
+              }
+            ]
+          },
+          "token": {
+            "$ref": "#/components/schemas/BootstrapBase64url43"
+          },
+          "v": {
+            "const": 1
+          }
+        },
+        "required": [
+          "v",
+          "purpose",
+          "instance_id",
+          "origin",
+          "portal_origin",
+          "internal_origin",
+          "subscription_url",
+          "token",
+          "device",
+          "authority_keys",
+          "host_policy_keys",
+          "password_ticket_keys",
+          "bootstrap_id",
+          "issued_at",
+          "expires",
+          "signature"
+        ],
+        "title": "OwnMesh bootstrap bundle v1 (signed)",
+        "type": "object"
+      },
+      "BootstrapCanonicalOrigin": {
+        "oneOf": [
+          {
+            "pattern": "^https://[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*(:[1-9][0-9]{0,4})?$",
+            "type": "string"
+          },
+          {
+            "pattern": "^http://(127\\.0\\.0\\.1|localhost|\\[::1\\])(:[1-9][0-9]{0,4})?$",
+            "type": "string"
+          }
+        ]
+      },
+      "BootstrapDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+            "type": "string"
+          },
+          "kind": {
+            "enum": [
+              "client",
+              "target",
+              "infrastructure",
+              "proxy_only"
+            ]
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "type": "object"
+      },
+      "BootstrapDnsRule": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "oneOf": [
+              {
+                "pattern": "^((25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])\\.){3}(25[0-5]|2[0-4][0-9]|1[0-9]{2}|[1-9]?[0-9])$",
+                "type": "string"
+              },
+              {
+                "maxLength": 39,
+                "minLength": 2,
+                "pattern": "^[0-9a-f:]+$",
+                "type": "string"
+              }
+            ]
+          },
+          "name": {
+            "maxLength": 253,
+            "pattern": "^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)*$",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "address"
+        ],
+        "type": "object"
+      },
+      "BootstrapHostPolicyKey": {
+        "additionalProperties": false,
+        "properties": {
+          "kid": {
+            "$ref": "#/components/schemas/BootstrapKid"
+          },
+          "not_after": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "not_before": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "public_key": {
+            "$ref": "#/components/schemas/BootstrapPublicKey"
+          },
+          "purpose": {
+            "const": "host-policy"
+          }
+        },
+        "required": [
+          "kid",
+          "purpose",
+          "public_key",
+          "not_before",
+          "not_after"
+        ],
+        "type": "object"
+      },
+      "BootstrapKid": {
+        "pattern": "^[a-z0-9_-]{1,32}$",
+        "type": "string"
+      },
+      "BootstrapPasswordTicketKey": {
+        "additionalProperties": false,
+        "properties": {
+          "kid": {
+            "$ref": "#/components/schemas/BootstrapKid"
+          },
+          "not_after": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "not_before": {
+            "$ref": "#/components/schemas/BootstrapUtcTimestamp"
+          },
+          "public_key": {
+            "$ref": "#/components/schemas/BootstrapPublicKey"
+          },
+          "purpose": {
+            "const": "password-ticket"
+          }
+        },
+        "required": [
+          "kid",
+          "purpose",
+          "public_key",
+          "not_before",
+          "not_after"
+        ],
+        "type": "object"
+      },
+      "BootstrapPublicKey": {
+        "pattern": "^[A-Za-z0-9_-]{43}$",
+        "type": "string"
+      },
+      "BootstrapUtcTimestamp": {
+        "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+        "type": "string"
+      },
+      "Caller": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "features": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Features",
+            "type": "array"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "device_id",
+          "name",
+          "kind",
+          "platform",
+          "features"
+        ],
+        "title": "Caller",
+        "type": "object"
+      },
+      "Capabilities": {
+        "additionalProperties": false,
+        "properties": {
+          "caller": {
+            "$ref": "#/components/schemas/Caller"
+          },
+          "effective": {
+            "additionalProperties": {
+              "$ref": "#/components/schemas/Grant"
+            },
+            "title": "Effective",
+            "type": "object"
+          },
+          "limits": {
+            "$ref": "#/components/schemas/Limits"
+          },
+          "protocol_versions": {
+            "$ref": "#/components/schemas/Versions"
+          },
+          "rules": {
+            "items": {
+              "$ref": "#/components/schemas/Rule"
+            },
+            "title": "Rules",
+            "type": "array"
+          },
+          "sources": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceRef"
+            },
+            "title": "Sources",
+            "type": "array"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceRef"
+            },
+            "title": "Targets",
+            "type": "array"
+          }
+        },
+        "required": [
+          "sources",
+          "targets",
+          "rules",
+          "caller",
+          "effective",
+          "limits",
+          "protocol_versions"
+        ],
+        "title": "Capabilities",
+        "type": "object"
+      },
+      "Certificate": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "certificate_id": {
+            "title": "Certificate Id",
+            "type": "string"
+          },
+          "document": {
+            "$ref": "#/components/schemas/CertificateDocument"
+          },
+          "kid": {
+            "pattern": "^[a-z0-9_-]{1,32}$",
+            "title": "Kid",
+            "type": "string"
+          },
+          "not_after": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Not After",
+            "type": "string"
+          },
+          "not_before": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Not Before",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "title": "Signature",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport",
+          "ssh_host_fingerprint",
+          "target_id",
+          "addresses",
+          "not_before",
+          "not_after",
+          "revision",
+          "certificate_id",
+          "kid",
+          "signature",
+          "document"
+        ],
+        "title": "Certificate",
+        "type": "object"
+      },
+      "CertificateDocument": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "certificate_id": {
+            "title": "Certificate Id",
+            "type": "string"
+          },
+          "not_after": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Not After",
+            "type": "string"
+          },
+          "not_before": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Not Before",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "transport",
+          "ssh_host_fingerprint",
+          "target_id",
+          "addresses",
+          "not_before",
+          "not_after",
+          "revision",
+          "certificate_id",
+          "v"
+        ],
+        "title": "CertificateDocument",
+        "type": "object"
+      },
+      "Challenge": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "message": {
+            "title": "Message",
+            "type": "string"
+          },
+          "nonce": {
+            "title": "Nonce",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce",
+          "message",
+          "expires_at"
+        ],
+        "title": "Challenge",
+        "type": "object"
+      },
+      "ChangedDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "device"
+        ],
+        "title": "ChangedDevice",
+        "type": "object"
+      },
+      "Counts": {
+        "additionalProperties": false,
+        "properties": {
+          "active": {
+            "minimum": 0,
+            "title": "Active",
+            "type": "integer"
+          },
+          "disabled": {
+            "minimum": 0,
+            "title": "Disabled",
+            "type": "integer"
+          },
+          "pending": {
+            "minimum": 0,
+            "title": "Pending",
+            "type": "integer"
+          },
+          "revoked": {
+            "minimum": 0,
+            "title": "Revoked",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "pending",
+          "active",
+          "disabled",
+          "revoked"
+        ],
+        "title": "Counts",
+        "type": "object"
+      },
+      "CreateDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "display": {
+            "$ref": "#/components/schemas/Display"
+          },
+          "kind": {
+            "enum": [
+              "client",
+              "target",
+              "infrastructure",
+              "proxy_only"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "maxLength": 32,
+            "title": "Platform",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind"
+        ],
+        "title": "CreateDevice",
+        "type": "object"
+      },
+      "CreatePinnedDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "display": {
+            "$ref": "#/components/schemas/Display"
+          },
+          "kind": {
+            "enum": [
+              "client",
+              "target"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+            "title": "Name",
+            "type": "string"
+          },
+          "platform": {
+            "maxLength": 32,
+            "title": "Platform",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "name",
+          "kind",
+          "transport",
+          "ssh_host_fingerprint"
+        ],
+        "title": "CreatePinnedDevice",
+        "type": "object"
+      },
+      "Credentials": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Code",
+            "writeOnly": true
+          },
+          "password": {
+            "title": "Password",
+            "type": "string",
+            "writeOnly": true
+          }
+        },
+        "required": [
+          "password"
+        ],
+        "title": "Credentials",
+        "type": "object"
+      },
+      "Current": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "At",
+            "type": "string"
+          },
+          "cycle": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Cycle"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "devices": {
+            "anyOf": [
+              {
+                "additionalProperties": {
+                  "$ref": "#/components/schemas/DeviceRates"
+                },
+                "type": "object"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Devices"
+          },
+          "download_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bps"
+          },
+          "download_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "source": {
+            "enum": [
+              "all",
+              "hy2",
+              "socks"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "unattributed_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Unattributed Bytes"
+          },
+          "upload_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bps"
+          },
+          "upload_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bytes"
+          }
+        },
+        "required": [
+          "upload_bps",
+          "download_bps",
+          "upload_bytes",
+          "download_bytes",
+          "source",
+          "at",
+          "stale",
+          "device"
+        ],
+        "title": "Current",
+        "type": "object"
+      },
+      "Cycle": {
+        "additionalProperties": false,
+        "properties": {
+          "end": {
+            "minimum": 0,
+            "title": "End",
+            "type": "integer"
+          },
+          "quota_bytes": {
+            "minimum": 0,
+            "title": "Quota Bytes",
+            "type": "integer"
+          },
+          "start": {
+            "minimum": 0,
+            "title": "Start",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "start",
+          "end",
+          "quota_bytes"
+        ],
+        "title": "Cycle",
+        "type": "object"
+      },
+      "DesktopChallenge": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "pattern": "^[0-9a-f]{32,64}$",
+            "title": "Challenge",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "desktop-password",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "target": {
+            "minLength": 1,
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target",
+          "challenge",
+          "purpose"
+        ],
+        "title": "DesktopChallenge",
+        "type": "object"
+      },
+      "Device": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Grant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Conflict"
+          },
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "can_change_egress": {
+            "title": "Can Change Egress",
+            "type": "boolean"
+          },
+          "created_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Created At",
+            "type": "string"
+          },
+          "disabled_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled At"
+          },
+          "egress": {
+            "title": "Egress",
+            "type": "null"
+          },
+          "egress_pref": {
+            "enum": [
+              "hy2",
+              "mesh-socks"
+            ],
+            "title": "Egress Pref",
+            "type": "string"
+          },
+          "egress_usage": {
+            "title": "Egress Usage",
+            "type": "null"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "ipv4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv4"
+          },
+          "ipv6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6"
+          },
+          "kind": {
+            "enum": [
+              "client",
+              "target",
+              "infrastructure",
+              "proxy_only"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_seen": {
+            "title": "Last Seen",
+            "type": "null"
+          },
+          "manageable": {
+            "title": "Manageable",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/Presentation"
+          },
+          "purge_after": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purge After"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "source_eligible": {
+            "title": "Source Eligible",
+            "type": "boolean"
+          },
+          "ssh_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ssh Fingerprint"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "active",
+              "disabled",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_eligible": {
+            "title": "Target Eligible",
+            "type": "boolean"
+          },
+          "target_identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transport"
+          },
+          "updated_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "platform",
+          "status",
+          "enabled",
+          "presentation",
+          "addresses",
+          "ipv4",
+          "ipv6",
+          "address_conflict",
+          "egress_pref",
+          "online",
+          "last_seen",
+          "egress",
+          "egress_usage",
+          "manageable",
+          "source_eligible",
+          "target_eligible",
+          "can_change_egress",
+          "access",
+          "created_at",
+          "updated_at",
+          "disabled_at",
+          "revoked_at",
+          "purge_after"
+        ],
+        "title": "Device",
+        "type": "object"
+      },
+      "DeviceRates": {
+        "additionalProperties": false,
+        "properties": {
+          "download_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bps"
+          },
+          "download_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "source": {
+            "enum": [
+              "all",
+              "hy2",
+              "socks"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "upload_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bps"
+          },
+          "upload_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bytes"
+          }
+        },
+        "required": [
+          "upload_bps",
+          "download_bps",
+          "upload_bytes",
+          "download_bytes",
+          "source"
+        ],
+        "title": "DeviceRates",
+        "type": "object"
+      },
+      "DeviceRef": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind"
+        ],
+        "title": "DeviceRef",
+        "type": "object"
+      },
+      "DeviceRevision": {
+        "additionalProperties": false,
+        "properties": {
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "stale"
+        ],
+        "title": "DeviceRevision",
+        "type": "object"
+      },
+      "DeviceUsage": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "download_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "upload_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bytes"
+          }
+        },
+        "required": [
+          "upload_bytes",
+          "download_bytes",
+          "device"
+        ],
+        "title": "DeviceUsage",
+        "type": "object"
+      },
+      "Devices": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "items": {},
+            "maxItems": 0,
+            "title": "Activity",
+            "type": "array"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/Device"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/DeviceRevision"
+          }
+        },
+        "required": [
+          "devices",
+          "inventory",
+          "activity"
+        ],
+        "title": "Devices",
+        "type": "object"
+      },
+      "Display": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Model",
+            "type": "string"
+          },
+          "order": {
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "title": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "title": "Display",
+        "type": "object"
+      },
+      "Egress": {
+        "additionalProperties": false,
+        "properties": {
+          "metrics_url": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Metrics Url"
+          },
+          "phase": {
+            "enum": [
+              "pending",
+              "active",
+              "degraded"
+            ],
+            "title": "Phase",
+            "type": "string"
+          },
+          "registered_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Registered At"
+          },
+          "selected_pin": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Selected Pin"
+          }
+        },
+        "required": [
+          "phase",
+          "registered_at",
+          "metrics_url",
+          "selected_pin"
+        ],
+        "title": "Egress",
+        "type": "object"
+      },
+      "EnrollTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "enroll-target",
+            "title": "Action",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport",
+          "ssh_host_fingerprint",
+          "action"
+        ],
+        "title": "EnrollTarget",
+        "type": "object"
+      },
+      "EnrolledPin": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport",
+          "ssh_host_fingerprint",
+          "device_id"
+        ],
+        "title": "EnrolledPin",
+        "type": "object"
+      },
+      "EnrolledTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate": {
+            "$ref": "#/components/schemas/Certificate"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "target": {
+            "$ref": "#/components/schemas/EnrolledPin"
+          }
+        },
+        "required": [
+          "ok",
+          "certificate",
+          "target"
+        ],
+        "title": "EnrolledTarget",
+        "type": "object"
+      },
+      "Grant": {
+        "additionalProperties": false,
+        "properties": {
+          "clipboard": {
+            "title": "Clipboard",
+            "type": "boolean"
+          },
+          "files": {
+            "enum": [
+              "deny",
+              "read",
+              "write"
+            ],
+            "title": "Files",
+            "type": "string"
+          },
+          "remote": {
+            "enum": [
+              "deny",
+              "view",
+              "control"
+            ],
+            "title": "Remote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote",
+          "files",
+          "clipboard"
+        ],
+        "title": "Grant",
+        "type": "object"
+      },
+      "GrantInput": {
+        "additionalProperties": false,
+        "description": "Clipboard defaults to control mode and cannot be enabled for other modes.",
+        "properties": {
+          "clipboard": {
+            "title": "Clipboard",
+            "type": "boolean"
+          },
+          "files": {
+            "enum": [
+              "deny",
+              "read",
+              "write"
+            ],
+            "title": "Files",
+            "type": "string"
+          },
+          "remote": {
+            "enum": [
+              "deny",
+              "view",
+              "control"
+            ],
+            "title": "Remote",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote",
+          "files"
+        ],
+        "title": "GrantInput",
+        "type": "object"
+      },
+      "History": {
+        "additionalProperties": false,
+        "properties": {
+          "device": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Device"
+          },
+          "devices": {
+            "items": {
+              "$ref": "#/components/schemas/DeviceUsage"
+            },
+            "title": "Devices",
+            "type": "array"
+          },
+          "generated_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "interval": {
+            "enum": [
+              2,
+              60,
+              3600
+            ],
+            "title": "Interval",
+            "type": "integer"
+          },
+          "points": {
+            "items": {
+              "$ref": "#/components/schemas/Point"
+            },
+            "title": "Points",
+            "type": "array"
+          },
+          "range": {
+            "enum": [
+              "5m",
+              "24h",
+              "7d",
+              "30d"
+            ],
+            "title": "Range",
+            "type": "string"
+          },
+          "source": {
+            "enum": [
+              "all",
+              "hy2",
+              "socks"
+            ],
+            "title": "Source",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "total": {
+            "$ref": "#/components/schemas/Totals"
+          }
+        },
+        "required": [
+          "range",
+          "source",
+          "device",
+          "generated_at",
+          "stale",
+          "interval",
+          "total",
+          "devices",
+          "points"
+        ],
+        "title": "History",
+        "type": "object"
+      },
+      "Invalidate": {
+        "additionalProperties": false,
+        "properties": {
+          "resources": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Resources",
+            "type": "array"
+          },
+          "rev": {
+            "additionalProperties": {
+              "type": "integer"
+            },
+            "title": "Rev",
+            "type": "object"
+          }
+        },
+        "required": [
+          "resources",
+          "rev"
+        ],
+        "title": "Invalidate",
+        "type": "object"
+      },
+      "Inventory": {
+        "additionalProperties": false,
+        "properties": {
+          "counts": {
+            "$ref": "#/components/schemas/Counts"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "revision",
+          "stale",
+          "counts"
+        ],
+        "title": "Inventory",
+        "type": "object"
+      },
+      "InventoryPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "authority_keys": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapAuthorityKey"
+            },
+            "title": "Authority Keys",
+            "type": "array"
+          },
+          "expires": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires",
+            "type": "string"
+          },
+          "host_policy_keys": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapHostPolicyKey"
+            },
+            "title": "Host Policy Keys",
+            "type": "array"
+          },
+          "issued_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "password_ticket_keys": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapPasswordTicketKey"
+            },
+            "title": "Password Ticket Keys",
+            "type": "array"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          },
+          "revoked_targets": {
+            "items": {
+              "$ref": "#/components/schemas/RevokedTarget"
+            },
+            "title": "Revoked Targets",
+            "type": "array"
+          },
+          "sequence": {
+            "minimum": 0,
+            "title": "Sequence",
+            "type": "integer"
+          },
+          "subject_device_id": {
+            "title": "Subject Device Id",
+            "type": "string"
+          },
+          "targets": {
+            "items": {
+              "$ref": "#/components/schemas/InventoryTarget"
+            },
+            "title": "Targets",
+            "type": "array"
+          },
+          "v": {
+            "const": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "host_policy_keys",
+          "password_ticket_keys",
+          "v",
+          "revision",
+          "sequence",
+          "issued_at",
+          "expires",
+          "subject_device_id",
+          "targets",
+          "revoked_targets",
+          "authority_keys"
+        ],
+        "title": "InventoryPayload",
+        "type": "object"
+      },
+      "InventoryTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "certificate": {
+            "$ref": "#/components/schemas/SignedCertificate"
+          },
+          "grant": {
+            "$ref": "#/components/schemas/Grant"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "transport",
+          "ssh_host_fingerprint",
+          "target_id",
+          "addresses",
+          "name",
+          "grant",
+          "certificate"
+        ],
+        "title": "InventoryTarget",
+        "type": "object"
+      },
+      "IssueBundle": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "enroll",
+              "rotate-token"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "IssueBundle",
+        "type": "object"
+      },
+      "IssueCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "issue-certificate",
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "IssueCertificate",
+        "type": "object"
+      },
+      "IssuedBundle": {
+        "additionalProperties": false,
+        "properties": {
+          "bootstrap_id": {
+            "pattern": "^[0-9a-f]{32}$",
+            "title": "Bootstrap Id",
+            "type": "string"
+          },
+          "bundle": {
+            "$ref": "#/components/schemas/BootstrapBundle",
+            "title": "Bundle"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "expires_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fingerprint": {
+            "pattern": "^[0-9a-f]{64}$",
+            "title": "Fingerprint",
+            "type": "string"
+          },
+          "fingerprint_display": {
+            "title": "Fingerprint Display",
+            "type": "string"
+          },
+          "locator": {
+            "maxLength": 512,
+            "pattern": "^ownmesh://join/v1\\?",
+            "title": "Locator",
+            "type": "string"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "device",
+          "bundle",
+          "locator",
+          "fingerprint",
+          "fingerprint_display",
+          "bootstrap_id",
+          "expires_at"
+        ],
+        "title": "IssuedBundle",
+        "type": "object"
+      },
+      "IssuedCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "certificate": {
+            "$ref": "#/components/schemas/Certificate"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "certificate"
+        ],
+        "title": "IssuedCertificate",
+        "type": "object"
+      },
+      "Limits": {
+        "additionalProperties": false,
+        "properties": {
+          "max_sessions": {
+            "minimum": 0,
+            "title": "Max Sessions",
+            "type": "integer"
+          },
+          "max_targets": {
+            "minimum": 0,
+            "title": "Max Targets",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "max_targets",
+          "max_sessions"
+        ],
+        "title": "Limits",
+        "type": "object"
+      },
+      "Live": {
+        "additionalProperties": false,
+        "properties": {
+          "current": {
+            "$ref": "#/components/schemas/Current"
+          },
+          "generated_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Generated At",
+            "type": "string"
+          },
+          "range": {
+            "const": "live",
+            "title": "Range",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "range",
+          "generated_at",
+          "stale",
+          "current"
+        ],
+        "title": "Live",
+        "type": "object"
+      },
+      "LoggedIn": {
+        "additionalProperties": false,
+        "properties": {
+          "authenticated": {
+            "const": true,
+            "title": "Authenticated",
+            "type": "boolean"
+          },
+          "csrf": {
+            "title": "Csrf",
+            "type": "string"
+          },
+          "device": {
+            "$ref": "#/components/schemas/DeviceRef"
+          },
+          "expires_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "fresh_until": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fresh Until"
+          }
+        },
+        "required": [
+          "authenticated",
+          "csrf",
+          "device",
+          "expires_at",
+          "fresh",
+          "fresh_until"
+        ],
+        "title": "LoggedIn",
+        "type": "object"
+      },
+      "LoginChallenge": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "const": "login",
+            "title": "Purpose",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "title": "LoginChallenge",
+        "type": "object"
+      },
+      "NamedGrant": {
+        "additionalProperties": false,
+        "properties": {
+          "clipboard": {
+            "title": "Clipboard",
+            "type": "boolean"
+          },
+          "files": {
+            "enum": [
+              "deny",
+              "read",
+              "write"
+            ],
+            "title": "Files",
+            "type": "string"
+          },
+          "remote": {
+            "enum": [
+              "deny",
+              "view",
+              "control"
+            ],
+            "title": "Remote",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote",
+          "files",
+          "source",
+          "target"
+        ],
+        "title": "NamedGrant",
+        "type": "object"
+      },
+      "Observed": {
+        "additionalProperties": false,
+        "properties": {
+          "address_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Conflict"
+          },
+          "ipv4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv4"
+          },
+          "ipv6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "active",
+              "disabled",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "status",
+          "ipv4",
+          "ipv6",
+          "address_conflict"
+        ],
+        "title": "Observed",
+        "type": "object"
+      },
+      "Overview": {
+        "additionalProperties": false,
+        "properties": {
+          "activity": {
+            "items": {
+              "$ref": "#/components/schemas/Activity"
+            },
+            "title": "Activity",
+            "type": "array"
+          },
+          "collected_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Collected At",
+            "type": "string"
+          },
+          "egress": {
+            "$ref": "#/components/schemas/Egress"
+          },
+          "inventory": {
+            "$ref": "#/components/schemas/Inventory"
+          },
+          "services": {
+            "items": {
+              "$ref": "#/components/schemas/Service"
+            },
+            "title": "Services",
+            "type": "array"
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/TrafficSummary"
+          }
+        },
+        "required": [
+          "collected_at",
+          "services",
+          "egress",
+          "traffic",
+          "inventory",
+          "activity"
+        ],
+        "title": "Overview",
+        "type": "object"
+      },
+      "PairLogin": {
+        "additionalProperties": false,
+        "properties": {
+          "nonce": {
+            "title": "Nonce",
+            "type": "string"
+          },
+          "public": {
+            "title": "Public",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "login",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "signature": {
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "purpose",
+          "nonce",
+          "public",
+          "signature"
+        ],
+        "title": "PairLogin",
+        "type": "object"
+      },
+      "PairRegister": {
+        "additionalProperties": false,
+        "properties": {
+          "label": {
+            "anyOf": [
+              {
+                "maxLength": 64,
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Label"
+          },
+          "nonce": {
+            "title": "Nonce",
+            "type": "string"
+          },
+          "public": {
+            "title": "Public",
+            "type": "string"
+          },
+          "purpose": {
+            "const": "register",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "signature": {
+            "title": "Signature",
+            "type": "string"
+          },
+          "sshPublic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sshpublic"
+          }
+        },
+        "required": [
+          "purpose",
+          "nonce",
+          "public",
+          "signature"
+        ],
+        "title": "PairRegister",
+        "type": "object"
+      },
+      "Paired": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "const": "admin_login",
+            "title": "Kind",
+            "type": "string"
+          },
+          "ssh_key_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ssh Key Id"
+          }
+        },
+        "required": [
+          "id",
+          "kind",
+          "ssh_key_id"
+        ],
+        "title": "Paired",
+        "type": "object"
+      },
+      "PatchDevice": {
+        "additionalProperties": false,
+        "minProperties": 1,
+        "properties": {
+          "display_model": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Display Model",
+            "type": "string"
+          },
+          "display_order": {
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Display Order",
+            "type": "integer"
+          },
+          "display_title": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Display Title",
+            "type": "string"
+          },
+          "egress_pref": {
+            "enum": [
+              "hy2",
+              "mesh-socks"
+            ],
+            "title": "Egress Pref",
+            "type": "string"
+          }
+        },
+        "title": "PatchDevice",
+        "type": "object"
+      },
+      "Point": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "At",
+            "type": "string"
+          },
+          "download_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bps"
+          },
+          "upload_bps": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bps"
+          }
+        },
+        "required": [
+          "upload_bps",
+          "download_bps",
+          "at"
+        ],
+        "title": "Point",
+        "type": "object"
+      },
+      "Presentation": {
+        "additionalProperties": false,
+        "properties": {
+          "model": {
+            "title": "Model",
+            "type": "string"
+          },
+          "order": {
+            "maximum": 100000,
+            "minimum": 0,
+            "title": "Order",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "title",
+          "model",
+          "order"
+        ],
+        "title": "Presentation",
+        "type": "object"
+      },
+      "Problem": {
+        "oneOf": [
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "challenge_invalid",
+                  "invalid_request"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 400
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "invalid_credentials",
+                  "service_auth_failed",
+                  "session_expired",
+                  "session_invalid",
+                  "unauthenticated"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 401
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "action_not_allowed",
+                  "bootstrap_invalid",
+                  "bootstrap_required",
+                  "csrf_failed",
+                  "forbidden",
+                  "join_token_invalid",
+                  "origin_mismatch",
+                  "permission_denied",
+                  "source_not_enrolled",
+                  "untrusted_proxy"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 403
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "fresh_login_required",
+                  "step_up_failed"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 403
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "not_found"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 404
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "method_not_allowed"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 405
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "bootstrap_consumed",
+                  "challenge_used",
+                  "conflict",
+                  "device_state_invalid",
+                  "duplicate_key",
+                  "headscale_conflict",
+                  "idempotency_conflict",
+                  "key_limit_reached",
+                  "name_taken"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 409
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "idempotency_in_progress"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 409
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "precondition_failed"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 412
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "payload_too_large"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 413
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "unsupported_media_type"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 415
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "validation_failed"
+                ]
+              },
+              "retryable": {
+                "const": false
+              },
+              "status": {
+                "const": 422
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "rate_limited",
+                  "stream_limit_reached"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 429
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "internal_error"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 500
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "database_busy",
+                  "database_full",
+                  "egress_unavailable",
+                  "headscale_unavailable",
+                  "maintenance_in_progress",
+                  "not_ready",
+                  "restore_quarantined",
+                  "signing_unavailable",
+                  "subscription_template_unavailable",
+                  "traffic_unavailable",
+                  "unavailable",
+                  "verifier_upgrade_failed"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 503
+              }
+            }
+          },
+          {
+            "properties": {
+              "code": {
+                "enum": [
+                  "egress_timeout",
+                  "headscale_timeout"
+                ]
+              },
+              "retryable": {
+                "const": true
+              },
+              "status": {
+                "const": 504
+              }
+            }
+          }
+        ],
+        "properties": {
+          "code": {
+            "title": "Code",
+            "type": "string"
+          },
+          "detail": {
+            "title": "Detail",
+            "type": "string"
+          },
+          "error": {
+            "title": "Error",
+            "type": "string"
+          },
+          "errors": {
+            "anyOf": [
+              {
+                "items": {
+                  "additionalProperties": true,
+                  "type": "object"
+                },
+                "type": "array"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Errors"
+          },
+          "instance": {
+            "title": "Instance",
+            "type": "string"
+          },
+          "recovery": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Recovery"
+          },
+          "request_id": {
+            "title": "Request Id",
+            "type": "string"
+          },
+          "retry_after_s": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Retry After S"
+          },
+          "retryable": {
+            "title": "Retryable",
+            "type": "boolean"
+          },
+          "status": {
+            "title": "Status",
+            "type": "integer"
+          },
+          "title": {
+            "title": "Title",
+            "type": "string"
+          },
+          "type": {
+            "pattern": "^urn:ownmesh:problem:[a-z0-9_]+$",
+            "title": "Type",
+            "type": "string"
+          }
+        },
+        "required": [
+          "type",
+          "title",
+          "status",
+          "detail",
+          "instance",
+          "code",
+          "request_id",
+          "retryable",
+          "error"
+        ],
+        "title": "Problem",
+        "type": "object"
+      },
+      "Proof": {
+        "additionalProperties": false,
+        "properties": {
+          "nonce": {
+            "title": "Nonce",
+            "type": "string"
+          },
+          "public": {
+            "title": "Public",
+            "type": "string"
+          },
+          "signature": {
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "nonce",
+          "public",
+          "signature"
+        ],
+        "title": "Proof",
+        "type": "object"
+      },
+      "ProofLogin": {
+        "additionalProperties": false,
+        "properties": {
+          "proof": {
+            "$ref": "#/components/schemas/Proof"
+          }
+        },
+        "required": [
+          "proof"
+        ],
+        "title": "ProofLogin",
+        "type": "object"
+      },
+      "Recheck": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "recheck",
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "Recheck",
+        "type": "object"
+      },
+      "Rechecked": {
+        "additionalProperties": false,
+        "properties": {
+          "changed": {
+            "title": "Changed",
+            "type": "boolean"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "observed": {
+            "$ref": "#/components/schemas/Observed"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "device",
+          "changed",
+          "observed"
+        ],
+        "title": "Rechecked",
+        "type": "object"
+      },
+      "RegisterChallenge": {
+        "additionalProperties": false,
+        "properties": {
+          "purpose": {
+            "const": "register",
+            "title": "Purpose",
+            "type": "string"
+          },
+          "sshPublic": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Sshpublic"
+          }
+        },
+        "required": [
+          "purpose"
+        ],
+        "title": "RegisterChallenge",
+        "type": "object"
+      },
+      "Rename": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "rename",
+            "title": "Action",
+            "type": "string"
+          },
+          "display_title": {
+            "maxLength": 48,
+            "minLength": 1,
+            "title": "Display Title",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "display_title"
+        ],
+        "title": "Rename",
+        "type": "object"
+      },
+      "RestoreStatus": {
+        "additionalProperties": false,
+        "properties": {
+          "backup_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Backup Id"
+          },
+          "inventory_rev": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Inventory Rev"
+          },
+          "quarantined": {
+            "title": "Quarantined",
+            "type": "boolean"
+          },
+          "reconciled_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Reconciled At"
+          },
+          "restore_id": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Restore Id"
+          },
+          "restored_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Restored At"
+          },
+          "schema_version": {
+            "title": "Schema Version",
+            "type": "string"
+          }
+        },
+        "required": [
+          "quarantined",
+          "schema_version",
+          "inventory_rev"
+        ],
+        "title": "RestoreStatus",
+        "type": "object"
+      },
+      "Revoke": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "revoke",
+            "title": "Action",
+            "type": "string"
+          },
+          "confirmation": {
+            "description": "The immutable device name.",
+            "title": "Confirmation",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "confirmation"
+        ],
+        "title": "Revoke",
+        "type": "object"
+      },
+      "Revoked": {
+        "additionalProperties": false,
+        "properties": {
+          "cleanup_pending": {
+            "const": true,
+            "title": "Cleanup Pending",
+            "type": "boolean"
+          },
+          "device": {
+            "$ref": "#/components/schemas/RevokedDevice"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "ok",
+          "device",
+          "cleanup_pending"
+        ],
+        "title": "Revoked",
+        "type": "object"
+      },
+      "RevokedDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "access": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/Grant"
+              },
+              {
+                "type": "null"
+              }
+            ]
+          },
+          "address_conflict": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address Conflict"
+          },
+          "addresses": {
+            "items": {
+              "type": "string"
+            },
+            "title": "Addresses",
+            "type": "array"
+          },
+          "can_change_egress": {
+            "title": "Can Change Egress",
+            "type": "boolean"
+          },
+          "cleanup_pending": {
+            "const": true,
+            "title": "Cleanup Pending",
+            "type": "boolean"
+          },
+          "created_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Created At",
+            "type": "string"
+          },
+          "disabled_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Disabled At"
+          },
+          "egress": {
+            "title": "Egress",
+            "type": "null"
+          },
+          "egress_pref": {
+            "enum": [
+              "hy2",
+              "mesh-socks"
+            ],
+            "title": "Egress Pref",
+            "type": "string"
+          },
+          "egress_usage": {
+            "title": "Egress Usage",
+            "type": "null"
+          },
+          "enabled": {
+            "title": "Enabled",
+            "type": "boolean"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "ipv4": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv4"
+          },
+          "ipv6": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Ipv6"
+          },
+          "kind": {
+            "enum": [
+              "client",
+              "target",
+              "infrastructure",
+              "proxy_only"
+            ],
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_seen": {
+            "title": "Last Seen",
+            "type": "null"
+          },
+          "manageable": {
+            "title": "Manageable",
+            "type": "boolean"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "online": {
+            "title": "Online",
+            "type": "boolean"
+          },
+          "platform": {
+            "title": "Platform",
+            "type": "string"
+          },
+          "presentation": {
+            "$ref": "#/components/schemas/Presentation"
+          },
+          "purge_after": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Purge After"
+          },
+          "revoked_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Revoked At"
+          },
+          "source_eligible": {
+            "title": "Source Eligible",
+            "type": "boolean"
+          },
+          "ssh_fingerprint": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Ssh Fingerprint"
+          },
+          "status": {
+            "enum": [
+              "pending",
+              "active",
+              "disabled",
+              "revoked"
+            ],
+            "title": "Status",
+            "type": "string"
+          },
+          "target_eligible": {
+            "title": "Target Eligible",
+            "type": "boolean"
+          },
+          "target_identity": {
+            "anyOf": [
+              {
+                "$ref": "#/components/schemas/TargetIdentity"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null
+          },
+          "transport": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Transport"
+          },
+          "updated_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Updated At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "platform",
+          "status",
+          "enabled",
+          "presentation",
+          "addresses",
+          "ipv4",
+          "ipv6",
+          "address_conflict",
+          "egress_pref",
+          "online",
+          "last_seen",
+          "egress",
+          "egress_usage",
+          "manageable",
+          "source_eligible",
+          "target_eligible",
+          "can_change_egress",
+          "access",
+          "created_at",
+          "updated_at",
+          "disabled_at",
+          "revoked_at",
+          "purge_after",
+          "cleanup_pending"
+        ],
+        "title": "RevokedDevice",
+        "type": "object"
+      },
+      "RevokedTarget": {
+        "additionalProperties": false,
+        "properties": {
+          "revoked_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Revoked At",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "target_id",
+          "revoked_at"
+        ],
+        "title": "RevokedTarget",
+        "type": "object"
+      },
+      "RotateCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "rotate-credential",
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "RotateCredential",
+        "type": "object"
+      },
+      "RotateHostKey": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "rotate-host-key",
+            "title": "Action",
+            "type": "string"
+          },
+          "ssh_host_fingerprint": {
+            "pattern": "^SHA256:[A-Za-z0-9+/]{43}=$",
+            "title": "Ssh Host Fingerprint",
+            "type": "string"
+          },
+          "transport": {
+            "enum": [
+              "exchange",
+              "linux-ssh"
+            ],
+            "title": "Transport",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "ssh_host_fingerprint"
+        ],
+        "title": "RotateHostKey",
+        "type": "object"
+      },
+      "RotatedCredential": {
+        "additionalProperties": false,
+        "properties": {
+          "credential_epoch": {
+            "minimum": 0,
+            "title": "Credential Epoch",
+            "type": "integer"
+          },
+          "device": {
+            "$ref": "#/components/schemas/Device"
+          },
+          "ok": {
+            "const": true,
+            "title": "Ok",
+            "type": "boolean"
+          },
+          "subscription_rev": {
+            "minimum": 0,
+            "title": "Subscription Rev",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "ok",
+          "device",
+          "credential_epoch",
+          "subscription_rev"
+        ],
+        "title": "RotatedCredential",
+        "type": "object"
+      },
+      "Rule": {
+        "additionalProperties": false,
+        "properties": {
+          "clipboard": {
+            "title": "Clipboard",
+            "type": "boolean"
+          },
+          "files": {
+            "enum": [
+              "deny",
+              "read",
+              "write"
+            ],
+            "title": "Files",
+            "type": "string"
+          },
+          "remote": {
+            "enum": [
+              "deny",
+              "view",
+              "control"
+            ],
+            "title": "Remote",
+            "type": "string"
+          },
+          "source": {
+            "title": "Source",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "target": {
+            "title": "Target",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "remote",
+          "files",
+          "clipboard",
+          "source",
+          "target",
+          "source_id",
+          "target_id"
+        ],
+        "title": "Rule",
+        "type": "object"
+      },
+      "SavedRule": {
+        "additionalProperties": false,
+        "properties": {
+          "inventory_revision": {
+            "minimum": 0,
+            "title": "Inventory Revision",
+            "type": "integer"
+          },
+          "policy_revision": {
+            "minimum": 0,
+            "title": "Policy Revision",
+            "type": "integer"
+          },
+          "rule": {
+            "$ref": "#/components/schemas/Rule"
+          }
+        },
+        "required": [
+          "rule",
+          "policy_revision",
+          "inventory_revision"
+        ],
+        "title": "SavedRule",
+        "type": "object"
+      },
+      "Service": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "status"
+        ],
+        "title": "Service",
+        "type": "object"
+      },
+      "SessionDevice": {
+        "additionalProperties": false,
+        "properties": {
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "name": {
+            "title": "Name",
+            "type": "string"
+          },
+          "status": {
+            "title": "Status",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "name",
+          "kind",
+          "status"
+        ],
+        "title": "SessionDevice",
+        "type": "object"
+      },
+      "SessionRef": {
+        "additionalProperties": false,
+        "properties": {
+          "expires_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires At",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "expires_at"
+        ],
+        "title": "SessionRef",
+        "type": "object"
+      },
+      "SessionRow": {
+        "additionalProperties": false,
+        "properties": {
+          "address": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Address"
+          },
+          "created_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Created At",
+            "type": "string"
+          },
+          "current": {
+            "title": "Current",
+            "type": "boolean"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "fresh": {
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "fresh_until": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Fresh Until"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "last_used_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Last Used At",
+            "type": "string"
+          }
+        },
+        "required": [
+          "id",
+          "address",
+          "device",
+          "device_id",
+          "kind",
+          "created_at",
+          "last_used_at",
+          "fresh",
+          "fresh_until",
+          "current"
+        ],
+        "title": "SessionRow",
+        "type": "object"
+      },
+      "Sessions": {
+        "additionalProperties": false,
+        "properties": {
+          "https": {
+            "title": "Https",
+            "type": "boolean"
+          },
+          "sessions": {
+            "items": {
+              "$ref": "#/components/schemas/SessionRow"
+            },
+            "title": "Sessions",
+            "type": "array"
+          },
+          "totp_enabled": {
+            "title": "Totp Enabled",
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "sessions",
+          "totp_enabled",
+          "https"
+        ],
+        "title": "Sessions",
+        "type": "object"
+      },
+      "SetEgress": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "const": "set-egress",
+            "title": "Action",
+            "type": "string"
+          },
+          "egress_pref": {
+            "enum": [
+              "hy2",
+              "mesh-socks"
+            ],
+            "title": "Egress Pref",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action",
+          "egress_pref"
+        ],
+        "title": "SetEgress",
+        "type": "object"
+      },
+      "SetState": {
+        "additionalProperties": false,
+        "properties": {
+          "action": {
+            "enum": [
+              "disable",
+              "enable",
+              "reset-enrollment"
+            ],
+            "title": "Action",
+            "type": "string"
+          }
+        },
+        "required": [
+          "action"
+        ],
+        "title": "SetState",
+        "type": "object"
+      },
+      "Signature": {
+        "additionalProperties": false,
+        "properties": {
+          "kid": {
+            "pattern": "^[a-z0-9_-]{1,32}$",
+            "title": "Kid",
+            "type": "string"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kid",
+          "signature"
+        ],
+        "title": "Signature",
+        "type": "object"
+      },
+      "SignedCertificate": {
+        "additionalProperties": false,
+        "properties": {
+          "document": {
+            "$ref": "#/components/schemas/CertificateDocument"
+          },
+          "kid": {
+            "pattern": "^[a-z0-9_-]{1,32}$",
+            "title": "Kid",
+            "type": "string"
+          },
+          "signature": {
+            "pattern": "^[A-Za-z0-9_-]{86}$",
+            "title": "Signature",
+            "type": "string"
+          }
+        },
+        "required": [
+          "kid",
+          "signature",
+          "document"
+        ],
+        "title": "SignedCertificate",
+        "type": "object"
+      },
+      "SignedInventory": {
+        "additionalProperties": false,
+        "properties": {
+          "payload": {
+            "$ref": "#/components/schemas/InventoryPayload"
+          },
+          "signatures": {
+            "items": {
+              "$ref": "#/components/schemas/Signature"
+            },
+            "minItems": 1,
+            "title": "Signatures",
+            "type": "array"
+          }
+        },
+        "required": [
+          "signatures",
+          "payload"
+        ],
+        "title": "SignedInventory",
+        "type": "object"
+      },
+      "SignedTicket": {
+        "additionalProperties": false,
+        "properties": {
+          "payload": {
+            "$ref": "#/components/schemas/TicketPayload"
+          },
+          "signatures": {
+            "items": {
+              "$ref": "#/components/schemas/Signature"
+            },
+            "minItems": 1,
+            "title": "Signatures",
+            "type": "array"
+          }
+        },
+        "required": [
+          "signatures",
+          "payload"
+        ],
+        "title": "SignedTicket",
+        "type": "object"
+      },
+      "StepUp": {
+        "additionalProperties": false,
+        "properties": {
+          "fresh": {
+            "const": true,
+            "title": "Fresh",
+            "type": "boolean"
+          },
+          "fresh_until": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Fresh Until",
+            "type": "string"
+          }
+        },
+        "required": [
+          "fresh",
+          "fresh_until"
+        ],
+        "title": "StepUp",
+        "type": "object"
+      },
+      "StreamError": {
+        "additionalProperties": false,
+        "properties": {
+          "code": {
+            "enum": [
+              "session_invalid",
+              "stream_overflow",
+              "unavailable"
+            ],
+            "title": "Code",
+            "type": "string"
+          }
+        },
+        "required": [
+          "code"
+        ],
+        "title": "StreamError",
+        "type": "object"
+      },
+      "TargetIdentity": {
+        "additionalProperties": false,
+        "properties": {
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "revision": {
+            "minimum": 0,
+            "title": "Revision",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "device_id",
+          "revision"
+        ],
+        "title": "TargetIdentity",
+        "type": "object"
+      },
+      "TicketPayload": {
+        "additionalProperties": false,
+        "properties": {
+          "challenge": {
+            "pattern": "^[0-9a-f]{32,64}$",
+            "title": "Challenge",
+            "type": "string"
+          },
+          "expires": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Expires",
+            "type": "string"
+          },
+          "issued_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Issued At",
+            "type": "string"
+          },
+          "source_id": {
+            "title": "Source Id",
+            "type": "string"
+          },
+          "target_id": {
+            "title": "Target Id",
+            "type": "string"
+          },
+          "v": {
+            "const": 1,
+            "title": "V",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "v",
+          "source_id",
+          "target_id",
+          "challenge",
+          "expires",
+          "issued_at"
+        ],
+        "title": "TicketPayload",
+        "type": "object"
+      },
+      "Totals": {
+        "additionalProperties": false,
+        "properties": {
+          "download_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "upload_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bytes"
+          }
+        },
+        "required": [
+          "upload_bytes",
+          "download_bytes"
+        ],
+        "title": "Totals",
+        "type": "object"
+      },
+      "TrafficSummary": {
+        "additionalProperties": false,
+        "properties": {
+          "at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "At"
+          },
+          "available": {
+            "title": "Available",
+            "type": "boolean"
+          },
+          "download_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Download Bytes"
+          },
+          "range": {
+            "const": "5m",
+            "title": "Range",
+            "type": "string"
+          },
+          "source": {
+            "const": "all",
+            "title": "Source",
+            "type": "string"
+          },
+          "stale": {
+            "title": "Stale",
+            "type": "boolean"
+          },
+          "upload_bytes": {
+            "anyOf": [
+              {
+                "minimum": 0,
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Upload Bytes"
+          }
+        },
+        "required": [
+          "upload_bytes",
+          "download_bytes",
+          "available",
+          "source",
+          "range",
+          "stale",
+          "at"
+        ],
+        "title": "TrafficSummary",
+        "type": "object"
+      },
+      "TrustedKey": {
+        "additionalProperties": false,
+        "properties": {
+          "created_at": {
+            "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+            "title": "Created At",
+            "type": "string"
+          },
+          "device": {
+            "title": "Device",
+            "type": "string"
+          },
+          "device_id": {
+            "title": "Device Id",
+            "type": "string"
+          },
+          "id": {
+            "title": "Id",
+            "type": "string"
+          },
+          "kind": {
+            "title": "Kind",
+            "type": "string"
+          },
+          "label": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Label"
+          },
+          "last_used_at": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Last Used At"
+          }
+        },
+        "required": [
+          "id",
+          "device",
+          "device_id",
+          "kind",
+          "label",
+          "created_at",
+          "last_used_at"
+        ],
+        "title": "TrustedKey",
+        "type": "object"
+      },
+      "TrustedKeys": {
+        "additionalProperties": false,
+        "properties": {
+          "keys": {
+            "items": {
+              "$ref": "#/components/schemas/TrustedKey"
+            },
+            "title": "Keys",
+            "type": "array"
+          },
+          "limit": {
+            "minimum": 0,
+            "title": "Limit",
+            "type": "integer"
+          }
+        },
+        "required": [
+          "keys",
+          "limit"
+        ],
+        "title": "TrustedKeys",
+        "type": "object"
+      },
+      "Versions": {
+        "additionalProperties": false,
+        "properties": {
+          "ownmesh_rfb": {
+            "title": "Ownmesh Rfb",
+            "type": "string"
+          },
+          "ownmesh_transfer": {
+            "title": "Ownmesh Transfer",
+            "type": "string"
+          }
+        },
+        "required": [
+          "ownmesh_transfer",
+          "ownmesh_rfb"
+        ],
+        "title": "Versions",
+        "type": "object"
+      },
+      "Wire": {
+        "additionalProperties": false,
+        "properties": {},
+        "title": "Wire",
+        "type": "object"
+      }
+    },
+    "securitySchemes": {
+      "CSRF": {
+        "in": "header",
+        "name": "X-CSRF-Token",
+        "type": "apiKey"
+      },
+      "Session": {
+        "in": "cookie",
+        "name": "mesh_admin_session",
+        "type": "apiKey"
+      }
+    }
+  },
+  "info": {
+    "title": "OwnMesh control plane (admin)",
+    "version": "1.0.0"
+  },
+  "openapi": "3.1.0",
+  "paths": {
+    "/api/v1/access": {
+      "get": {
+        "operationId": "get_api_v1_access",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Access"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Get Access",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "post": {
+        "operationId": "post_api_v1_access",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/NamedGrant"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedRule"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Post Access Legacy",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/access/rules/{source}/{target}": {
+      "delete": {
+        "operationId": "delete_api_v1_access_rules_source_target",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "title": "Target",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Access Rule",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "put": {
+        "operationId": "put_api_v1_access_rules_source_target",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "source",
+            "required": true,
+            "schema": {
+              "title": "Source",
+              "type": "string"
+            }
+          },
+          {
+            "in": "path",
+            "name": "target",
+            "required": true,
+            "schema": {
+              "title": "Target",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/GrantInput"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SavedRule"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Put Access Rule",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/capabilities": {
+      "get": {
+        "operationId": "get_api_v1_capabilities",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Capabilities"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Capabilities",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/desktop-password/authorize": {
+      "post": {
+        "operationId": "post_api_v1_desktop_password_authorize",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/AuthorizePassword"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Authorized"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Desktop Password Authorize",
+        "x-ownmesh-auth": "write",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/devices": {
+      "get": {
+        "operationId": "get_api_v1_devices",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Devices"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "List Devices",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "post": {
+        "operationId": "post_api_v1_devices",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/CreateDevice"
+                  },
+                  {
+                    "$ref": "#/components/schemas/CreatePinnedDevice"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              },
+              "Location": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": " Create Device",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/devices/{device}": {
+      "delete": {
+        "operationId": "delete_api_v1_devices_device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "202": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RevokedDevice"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Device",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "get": {
+        "operationId": "get_api_v1_devices_device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Get Device",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "patch": {
+        "operationId": "patch_api_v1_devices_device",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/PatchDevice"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Device"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Patch Device",
+        "x-ownmesh-auth": "write",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/devices/{device}/actions": {
+      "post": {
+        "operationId": "post_api_v1_devices_device_actions",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/IssueBundle"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetState"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Rename"
+                  },
+                  {
+                    "$ref": "#/components/schemas/SetEgress"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Recheck"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RotateCredential"
+                  },
+                  {
+                    "$ref": "#/components/schemas/Revoke"
+                  },
+                  {
+                    "$ref": "#/components/schemas/EnrollTarget"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RotateHostKey"
+                  },
+                  {
+                    "$ref": "#/components/schemas/IssueCertificate"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/IssuedBundle"
+                    },
+                    {
+                      "$ref": "#/components/schemas/ChangedDevice"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Rechecked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/RotatedCredential"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Revoked"
+                    },
+                    {
+                      "$ref": "#/components/schemas/EnrolledTarget"
+                    },
+                    {
+                      "$ref": "#/components/schemas/IssuedCertificate"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Device Action",
+        "x-ownmesh-actions": {
+          "disable": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/SetState"
+            },
+            "response": {
+              "$ref": "#/components/schemas/ChangedDevice"
+            }
+          },
+          "enable": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/SetState"
+            },
+            "response": {
+              "$ref": "#/components/schemas/ChangedDevice"
+            }
+          },
+          "enroll": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/IssueBundle"
+            },
+            "response": {
+              "$ref": "#/components/schemas/IssuedBundle"
+            }
+          },
+          "enroll-target": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/EnrollTarget"
+            },
+            "response": {
+              "$ref": "#/components/schemas/EnrolledTarget"
+            }
+          },
+          "issue-certificate": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/IssueCertificate"
+            },
+            "response": {
+              "$ref": "#/components/schemas/IssuedCertificate"
+            }
+          },
+          "recheck": {
+            "auth": "write",
+            "request": {
+              "$ref": "#/components/schemas/Recheck"
+            },
+            "response": {
+              "$ref": "#/components/schemas/Rechecked"
+            }
+          },
+          "rename": {
+            "auth": "write",
+            "request": {
+              "$ref": "#/components/schemas/Rename"
+            },
+            "response": {
+              "$ref": "#/components/schemas/ChangedDevice"
+            }
+          },
+          "reset-enrollment": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/SetState"
+            },
+            "response": {
+              "$ref": "#/components/schemas/ChangedDevice"
+            }
+          },
+          "revoke": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/Revoke"
+            },
+            "response": {
+              "$ref": "#/components/schemas/Revoked"
+            }
+          },
+          "rotate-credential": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/RotateCredential"
+            },
+            "response": {
+              "$ref": "#/components/schemas/RotatedCredential"
+            }
+          },
+          "rotate-host-key": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/RotateHostKey"
+            },
+            "response": {
+              "$ref": "#/components/schemas/IssuedCertificate"
+            }
+          },
+          "rotate-token": {
+            "auth": "fresh",
+            "request": {
+              "$ref": "#/components/schemas/IssueBundle"
+            },
+            "response": {
+              "$ref": "#/components/schemas/IssuedBundle"
+            }
+          },
+          "set-egress": {
+            "auth": "write",
+            "request": {
+              "$ref": "#/components/schemas/SetEgress"
+            },
+            "response": {
+              "$ref": "#/components/schemas/ChangedDevice"
+            }
+          }
+        },
+        "x-ownmesh-auth": "action-dependent",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/inventory": {
+      "get": {
+        "operationId": "get_api_v1_inventory",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SignedInventory"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Get Inventory",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/overview": {
+      "get": {
+        "operationId": "get_api_v1_overview",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Overview"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Overview",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/pairing": {
+      "get": {
+        "operationId": "get_api_v1_pairing",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedKeys"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "List Trusted Devices",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "post": {
+        "operationId": "post_api_v1_pairing",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/PairLogin"
+                  },
+                  {
+                    "$ref": "#/components/schemas/PairRegister"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggedIn"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "201": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Paired"
+                }
+              }
+            },
+            "description": "Trusted key registered",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {},
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Pairing",
+        "x-ownmesh-auth": "purpose-dependent",
+        "x-ownmesh-coverage": "modeled",
+        "x-ownmesh-purpose-auth": {
+          "login": "login",
+          "register": "fresh"
+        }
+      }
+    },
+    "/api/v1/pairing/challenge": {
+      "post": {
+        "operationId": "post_api_v1_pairing_challenge",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/LoginChallenge"
+                  },
+                  {
+                    "$ref": "#/components/schemas/RegisterChallenge"
+                  },
+                  {
+                    "$ref": "#/components/schemas/DesktopChallenge"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Challenge"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {},
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Pairing Challenge",
+        "x-ownmesh-auth": "purpose-dependent",
+        "x-ownmesh-coverage": "modeled",
+        "x-ownmesh-purpose-auth": {
+          "desktop-password": "write",
+          "login": "login",
+          "register": "fresh"
+        }
+      }
+    },
+    "/api/v1/pairing/{key_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_pairing_key_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "title": "Key Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Trusted Device",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/restore/status": {
+      "get": {
+        "operationId": "get_api_v1_restore_status",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/RestoreStatus"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Restore Status",
+        "x-ownmesh-auth": "public",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/session": {
+      "delete": {
+        "operationId": "delete_api_v1_session",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Session",
+        "x-ownmesh-auth": "write",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "get": {
+        "operationId": "get_api_v1_session",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Anonymous"
+                    },
+                    {
+                      "$ref": "#/components/schemas/Authenticated"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Get Session",
+        "x-ownmesh-auth": "public",
+        "x-ownmesh-coverage": "modeled"
+      },
+      "post": {
+        "operationId": "post_api_v1_session",
+        "parameters": [],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "oneOf": [
+                  {
+                    "$ref": "#/components/schemas/Credentials"
+                  },
+                  {
+                    "$ref": "#/components/schemas/ProofLogin"
+                  }
+                ]
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/LoggedIn"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "summary": "Post Session",
+        "x-ownmesh-auth": "login",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/session/step-up": {
+      "post": {
+        "operationId": "post_api_v1_session_step_up",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/Credentials"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/StepUp"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Post Step Up",
+        "x-ownmesh-auth": "write",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/sessions": {
+      "get": {
+        "operationId": "get_api_v1_sessions",
+        "parameters": [],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/Sessions"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "List Sessions",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/sessions/{session_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_sessions_session_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "session_id",
+            "required": true,
+            "schema": {
+              "title": "Session Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "Set-Cookie": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Session By Id",
+        "x-ownmesh-auth": "write",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/traffic": {
+      "get": {
+        "operationId": "get_api_v1_traffic",
+        "parameters": [
+          {
+            "in": "query",
+            "name": "range",
+            "required": false,
+            "schema": {
+              "default": "live",
+              "enum": [
+                "live",
+                "5m",
+                "24h",
+                "7d",
+                "30d"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "source",
+            "required": false,
+            "schema": {
+              "default": "all",
+              "enum": [
+                "all",
+                "hy2",
+                "socks"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "device",
+            "required": false,
+            "schema": {
+              "maxLength": 128,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "oneOf": [
+                    {
+                      "$ref": "#/components/schemas/Live"
+                    },
+                    {
+                      "$ref": "#/components/schemas/History"
+                    }
+                  ]
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Get Traffic",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/traffic/stream": {
+      "get": {
+        "operationId": "get_api_v1_traffic_stream",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "Last-Event-ID",
+            "required": false,
+            "schema": {
+              "pattern": "^[0-9]{1,16}$",
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "text/event-stream": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              },
+              "X-Accel-Buffering": {
+                "schema": {
+                  "const": "no",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "429": {
+            "$ref": "#/components/responses/Problem"
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Traffic Stream",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled",
+        "x-ownmesh-sse": {
+          "error": {
+            "$ref": "#/components/schemas/StreamError"
+          },
+          "invalidate": {
+            "$ref": "#/components/schemas/Invalidate"
+          },
+          "reset": {
+            "$ref": "#/components/schemas/Wire"
+          },
+          "traffic": {
+            "$ref": "#/components/schemas/Live"
+          }
+        }
+      }
+    },
+    "/api/v1/trusted-devices": {
+      "get": {
+        "operationId": "get_api_v1_trusted_devices",
+        "parameters": [
+          {
+            "in": "header",
+            "name": "If-None-Match",
+            "required": false,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/TrustedKeys"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "304": {
+            "description": "Not modified",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "private, no-cache",
+                  "type": "string"
+                }
+              },
+              "ETag": {
+                "schema": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "List Trusted Devices",
+        "x-ownmesh-auth": "session",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/trusted-devices/{key_id}": {
+      "delete": {
+        "operationId": "delete_api_v1_trusted_devices_key_id",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "key_id",
+            "required": true,
+            "schema": {
+              "title": "Key Id",
+              "type": "string"
+            }
+          },
+          {
+            "in": "header",
+            "name": "Origin",
+            "required": true,
+            "schema": {
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "204": {
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "CSRF": [],
+            "Session": []
+          }
+        ],
+        "summary": "Delete Trusted Device",
+        "x-ownmesh-auth": "fresh",
+        "x-ownmesh-coverage": "modeled"
+      }
+    }
+  },
+  "x-ownmesh-surface": {
+    "listener": "uds",
+    "vhost": "admin"
+  }
+}

@@ -14,7 +14,7 @@ ctl_gid = 10003
 proxy_uid = 10002
 proxy_gid = 10002
 # GID allocated at install for the `ownmesh-egress` group (hy2 key sharing).
-egress_gid = 10002
+egress_gid = 21002
 
 [paths]
 runtime_dir = "/run/ownmesh/egress"

@@ -7,15 +7,16 @@ import tomllib
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from app.config import (
     ConfigError,
     Settings,
     load_config,
     make_test_config,
-    test_config_dict as build_test_config_dict,
     write_test_config,
 )
+from app.config import test_config_dict as build_test_config_dict
 
 
 def _write(path: Path, data: dict) -> Path:
@@ -129,7 +130,7 @@ def test_origins_must_be_four_distinct_canonical_origins(tmp_path):
     # http on non-loopback requires development.insecure_http and loopback only
     raw = build_test_config_dict(tmp_path)
     raw["server"]["portal_origin"] = "http://mesh.example.test"
-    with pytest.raises(Exception):
+    with pytest.raises(ValidationError):
         Settings.model_validate(raw)
     raw = build_test_config_dict(tmp_path)
     raw["server"]["portal_origin"] = "http://127.0.0.1:8787"
@@ -231,7 +232,7 @@ def test_development_flags_require_insecure_http(tmp_path):
             raw["db"]["auto_migrate"] = True
         else:
             raw["development"][flag] = True
-        with pytest.raises(Exception):
+        with pytest.raises(ValidationError):
             Settings.model_validate(raw)
 
 
@@ -246,6 +247,34 @@ def test_egress_and_headscale_url_validation(tmp_path):
         make_test_config(tmp_path, {"egress": {"metrics_url": "http://egress:9100/traffic"}})
     with pytest.raises(ConfigError):
         make_test_config(tmp_path, {"egress": {"metrics_url": "https://egress:9100/other"}})
-    ok = make_test_config(tmp_path, {"egress": {"metrics_url": "https://100.64.0.5:9100/metrics"}})
-    assert ok.egress.metrics_url.endswith("/metrics")
+    for bad in (
+        "https://100.64.0.5:9100/metrics", "https://100.64.0.5:9100/traffic?",
+        "https://@100.64.0.5/traffic", "https://100.64.0.5:/traffic", "https://test/traffic#",
+    ):
+        with pytest.raises(ConfigError):
+            make_test_config(tmp_path, {"egress": {"metrics_url": bad}})
+    ok = make_test_config(tmp_path, {"egress": {"metrics_url": "https://100.64.0.5:9100/traffic"}})
+    assert ok.egress.metrics_url.endswith("/traffic")
+    assert make_test_config(tmp_path).egress.metrics_url == ""
+
+
+def test_mobile_resolver_and_transport_config(tmp_path):
+    for bad in (
+        "10.0.0.1", "127.0.0.1", "169.254.169.254", "100.64.1.1", "192.0.2.1", "224.0.0.1",
+        "255.255.255.255", "::1", "2001:4860:4860::8888", "192.0.0.9", "localhost", "8.8.8.8:53",
+    ):
+        with pytest.raises(ConfigError):
+            make_test_config(tmp_path, {"subscription": {"resolver_ip": bad}})
+    for bad in (
+        {"hy2_host": "https://example.test"}, {"hy2_host": "example.test:443"}, {"hy2_host": "127.0.0.1"},
+        {"hy2_host": "admin.example.test"}, {"hy2_host": "internal.example.test"}, {"hy2_host": "foo..bar"},
+        {"hy2_host": "example.test."}, {"hy2_port": 0}, {"socks_port": 65536}, {"socks_port": True},
+    ):
+        with pytest.raises(ConfigError):
+            make_test_config(tmp_path, {"egress": bad})
+    ok = make_test_config(tmp_path, {
+        "egress": {"hy2_host": "egress.example.test"}, "subscription": {"resolver_ip": "1.1.1.1"},
+    })
+    assert ok.subscription.resolver_ip == "1.1.1.1"
+    assert ok.egress.hy2_port == 443 and ok.egress.socks_port == 21080
 

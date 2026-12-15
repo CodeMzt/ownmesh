@@ -59,7 +59,7 @@ func setupRuntime(t *testing.T, reloadMode string, exitNow bool) *runtimeHarness
 		t.Fatal(err)
 	}
 	logger := logx.New(os.Stderr, "test-proxy", logx.LevelError)
-	rt, err := NewRuntime(cfg, sa, "/opt/ownmesh/egress-proxy", logger)
+	rt, err := NewRuntime(cfg, sa, "/opt/ownmesh/ownmesh-hy2-auth", logger)
 	if err != nil {
 		t.Fatalf("NewRuntime: %v", err)
 	}
@@ -212,7 +212,7 @@ func TestRuntimeCleanRebindAfterRestart(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	rt2, err := NewRuntime(h.cfg, sa, "/opt/ownmesh/egress-proxy", logger)
+	rt2, err := NewRuntime(h.cfg, sa, "/opt/ownmesh/ownmesh-hy2-auth", logger)
 	if err != nil {
 		t.Fatalf("second NewRuntime: %v", err)
 	}
@@ -372,7 +372,7 @@ func TestRuntimeNewFailsWhenProxyDirMissing(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if _, err := NewRuntime(cfg, sa, "/opt/ownmesh/egress-proxy", nil); err == nil || !strings.Contains(err.Error(), "proxy directory") {
+	if _, err := NewRuntime(cfg, sa, "/opt/ownmesh/ownmesh-hy2-auth", nil); err == nil || !strings.Contains(err.Error(), "proxy directory") {
 		t.Fatalf("missing provider-created proxy dir must fail with clear error, got %v", err)
 	}
 }

@@ -47,26 +47,25 @@ type ProxyPaths struct {
 // ProxyBinaries points at the pinned upstream executables. They are validated
 // for existence at startup, not at config parse time.
 type ProxyBinaries struct {
-	HY2        string `toml:"hy2"`
-	GOST       string `toml:"gost"`
-	AuthHelper string `toml:"auth_helper"` // optional; defaults to the egress-proxy executable
+	HY2  string `toml:"hy2"`
+	GOST string `toml:"gost"`
 }
 
 // ProxyListeners configures the listeners owned by egress-proxy.
 type ProxyListeners struct {
-	OverlayIP     string `toml:"overlay_ip"`
-	HY2Listen     string `toml:"hy2_listen"` // public wildcard, default 0.0.0.0:443
-	SOCKSPort     int    `toml:"socks_port"`
-	RelayPortMin  int    `toml:"relay_port_min"`
-	RelayPortMax  int    `toml:"relay_port_max"`
-	BlockedPorts  []int  `toml:"blocked_ports"`
+	OverlayIP    string `toml:"overlay_ip"`
+	HY2Listen    string `toml:"hy2_listen"` // public wildcard, default 0.0.0.0:443
+	SOCKSPort    int    `toml:"socks_port"`
+	RelayPortMin int    `toml:"relay_port_min"`
+	RelayPortMax int    `toml:"relay_port_max"`
+	BlockedPorts []int  `toml:"blocked_ports"`
 }
 
 // ProxyStats configures the loopback-only stats APIs polled by egress-ctl.
 type ProxyStats struct {
-	HY2StatsBind    string `toml:"hy2_stats_bind"`  // 127.0.0.1:21090
-	GOSTStatsBind   string `toml:"gost_stats_bind"` // 127.0.0.1:21091
-	StatsAuthWaitS  int    `toml:"stats_auth_wait_s"`
+	HY2StatsBind   string `toml:"hy2_stats_bind"`  // 127.0.0.1:21090
+	GOSTStatsBind  string `toml:"gost_stats_bind"` // 127.0.0.1:21091
+	StatsAuthWaitS int    `toml:"stats_auth_wait_s"`
 }
 
 // ReloadConfig controls how the proxy handles a TLS reload command.
@@ -84,9 +83,9 @@ func DefaultProxyConfig() *ProxyConfig {
 	return &ProxyConfig{
 		Identity: ProxyIdentity{ProxyUID: DefaultProxyUID, ProxyGID: DefaultProxyGID, CtlUID: DefaultCtlUID},
 		Paths: ProxyPaths{
-			RuntimeDir:    DefaultRuntimeDir,
-			HY2CertFile:   DefaultTLSDir + "/hy2/cert.pem",
-			HY2KeyFile:    DefaultTLSDir + "/hy2/key.pem",
+			RuntimeDir:  DefaultRuntimeDir,
+			HY2CertFile: DefaultTLSDir + "/hy2/cert.pem",
+			HY2KeyFile:  DefaultTLSDir + "/hy2/key.pem",
 		},
 		Listeners: ProxyListeners{
 			HY2Listen:    "0.0.0.0:443",
@@ -107,15 +106,22 @@ func DefaultProxyConfig() *ProxyConfig {
 
 // LoadProxyConfig loads, fills defaults and validates an egress-proxy TOML file.
 func LoadProxyConfig(path string) (*ProxyConfig, error) {
+	cfg, _, err := LoadProxyWithDigest(path)
+	return cfg, err
+}
+
+// LoadProxyWithDigest validates a file and returns its exact wire digest.
+func LoadProxyWithDigest(path string) (*ProxyConfig, string, error) {
 	cfg := DefaultProxyConfig()
-	if err := LoadTOMLStrict(path, cfg); err != nil {
-		return nil, err
+	digest, err := loadHashedTOML(path, cfg)
+	if err != nil {
+		return nil, "", err
 	}
 	cfg.ApplyDerived()
 	if err := cfg.Validate(); err != nil {
-		return nil, err
+		return nil, "", err
 	}
-	return cfg, nil
+	return cfg, digest, nil
 }
 
 // ApplyDerived fills path fields derived from runtime_dir/proxy_dir.
@@ -223,11 +229,6 @@ func (p *ProxyConfig) Validate() error {
 		if b == "" {
 			add("%s is required", name)
 		} else if err := absPath(name, b); err != nil {
-			add("%v", err)
-		}
-	}
-	if p.Binaries.AuthHelper != "" {
-		if err := absPath("binaries.auth_helper", p.Binaries.AuthHelper); err != nil {
 			add("%v", err)
 		}
 	}

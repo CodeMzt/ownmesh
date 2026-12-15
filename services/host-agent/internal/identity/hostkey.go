@@ -113,6 +113,13 @@ func (k *HostKey) FingerprintOpenSSH() string {
 	return "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:])
 }
 
+// FingerprintPolicy uses the padded standard base64 required by OwnMesh
+// target registration and signed certificates. OpenSSH displays it unpadded.
+func (k *HostKey) FingerprintPolicy() string {
+	sum := sha256.Sum256(k.PublicKey().Marshal())
+	return "SHA256:" + base64.StdEncoding.EncodeToString(sum[:])
+}
+
 // AuthorizedKey returns the OpenSSH authorized_keys line for the public key
 // (useful for out-of-band fingerprint verification / enrollment).
 func (k *HostKey) AuthorizedKey() string {

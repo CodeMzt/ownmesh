@@ -61,6 +61,8 @@ minute = "25h"
 hour = "31d"
 
 [profiles]
+# Explicit public IPv4 DNS resolver for mobile enrollment. Empty disables mobile issuance.
+resolver_ip = "1.1.1.1"
 template_dir = "/etc/ownmesh/profiles"
 # Client and managed-node subscription refresh; 15m-24h.
 refresh_interval = "1h"

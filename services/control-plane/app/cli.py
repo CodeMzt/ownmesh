@@ -237,6 +237,8 @@ def _cmd_serve(args) -> int:
                 uds=settings.server.socket_path,
                 log_level=settings.logging.level,
                 lifespan="on",
+                access_log=False,  # Portal URLs contain bearer tokens.
+                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
             ),
             uvicorn.Config(
                 egress_app,
@@ -244,6 +246,8 @@ def _cmd_serve(args) -> int:
                 port=egress_port,
                 log_level=settings.logging.level,
                 lifespan="on",
+                access_log=False,  # Portal URLs contain bearer tokens.
+                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
             ),
             uvicorn.Config(
                 ops_app,
@@ -251,17 +255,20 @@ def _cmd_serve(args) -> int:
                 port=ops_port,
                 log_level=settings.logging.level,
                 lifespan="on",
+                access_log=False,  # Portal URLs contain bearer tokens.
+                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
             ),
         ]
         class Listener(uvicorn.Server):
             def handle_exit(self, sig, frame):
+                runtime.hub.shutdown()
                 for listener in servers:
                     listener.should_exit = True
 
         servers = [Listener(c) for c in configs]
 
         async def _run_all() -> None:
-            # The UDS app owns the shared runtime's Headscale worker.
+            # Only the UDS lifespan owns the shared runtime workers.
             for c in configs[1:]:
                 c.lifespan = "off"
             with _control_socket(settings.server.socket_path) as sock:
@@ -273,14 +280,24 @@ def _cmd_serve(args) -> int:
             runtime.close()
         return 0
 
-    app = create_app(runtime, args.listener)
-    if args.listener == "uds":
-        with _control_socket(settings.server.socket_path) as sock:
-            uvicorn.Server(uvicorn.Config(app, log_level=settings.logging.level)).run(sockets=[sock])
-    else:
-        bind = settings.server.ops_bind if args.listener == "ops" else settings.server.egress_auth_bind
-        host, port_s = bind.rsplit(":", 1)
-        uvicorn.run(app, host=host.strip("[]"), port=int(port_s), log_level=settings.logging.level)
+    try:
+        app = create_app(runtime, args.listener)
+        if args.listener == "uds":
+            with _control_socket(settings.server.socket_path) as sock:
+                class UDSListener(uvicorn.Server):
+                    def handle_exit(self, sig, frame):
+                        runtime.hub.shutdown()
+                        super().handle_exit(sig, frame)
+
+                UDSListener(uvicorn.Config(
+                    app, log_level=settings.logging.level, access_log=False, timeout_graceful_shutdown=settings.server.shutdown_grace_s
+                )).run(sockets=[sock])
+        else:
+            bind = settings.server.ops_bind if args.listener == "ops" else settings.server.egress_auth_bind
+            host, port_s = bind.rsplit(":", 1)
+            uvicorn.run(app, host=host.strip("[]"), port=int(port_s), log_level=settings.logging.level, access_log=False)
+    finally:
+        runtime.close()
     return 0
 
 

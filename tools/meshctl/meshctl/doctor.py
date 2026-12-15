@@ -10,6 +10,7 @@ import sys
 from pathlib import Path
 from typing import Any
 
+from . import firewall_check
 from .config import load_deployment, validate_deployment_data
 from .keys import scan_keys
 from .util import IS_WINDOWS, isoformat_z, now_utc, parse_iso8601, posix_mode, read_json
@@ -76,6 +77,15 @@ def run_doctor(
     auth = Path(auth_secrets_dir) if auth_secrets_dir else (root / "volumes" / "auth-secrets" if root else None)
     run_root = Path(runtime_root) if runtime_root else Path("/run/ownmesh")
     backup_dir = Path(backup_key_dir) if backup_key_dir else Path("/etc/ownmesh")
+
+    if root is not None:
+        state, detail = firewall_check.verify(root, run_root, profile)
+        checks.append(_check(
+            "NET003", state, str(run_root / "firewall/check.sock"), detail,
+            "keep egress stopped, check the host verifier and nftables policy" if state == "fail" else "",
+        ))
+    elif profile == "egress":
+        checks.append(_check("NET003", "fail", "egress", "state root required to verify egress firewall policy"))
 
     # ---- secrets ----
     if secrets and secrets.exists():

@@ -5,13 +5,17 @@
 # tokens, NO join token and no other control credential. Its only writable
 # location is /run/ownmesh/egress/proxy (0750 10002:ownmesh-egress), where it
 # creates control.sock (0660) and the generated/ directory holding rendered
-# upstream configs (0400) and the HY2 auth helper wrapper (0500).
+# upstream configs (0400). The static command helper stays in the image.
+
+# Public-Internet DNS resolver used by HY2/GOST for domain-name targets
+# (host loopback resolvers and private resolvers are forbidden).
+egress_resolver = "1.1.1.1:53"
 
 [identity]
 proxy_uid = 10002
 proxy_gid = 10002
 ctl_uid = 10003
-egress_gid = 10002
+egress_gid = 21002
 
 [paths]
 runtime_dir = "/run/ownmesh/egress"
@@ -31,7 +35,7 @@ hy2_key_file = "/var/lib/ownmesh/egress-tls/hy2/key.pem"
 # Pinned upstream binaries from the egress image (Hysteria 2.14.0, GOST 3.3.3).
 hy2 = "/usr/local/bin/hysteria"
 gost = "/usr/local/bin/gost"
-# auth_helper = "/usr/local/bin/egress-proxy"  # defaults to the running executable
+# HY2 command authentication uses the installed ownmesh-hy2-auth link.
 
 [listeners]
 # Actual Headscale-adopted overlay IPv4 address of this egress node. SOCKS5 and
@@ -50,10 +54,6 @@ blocked_ports = [25, 465, 587]
 hy2_stats_bind = "127.0.0.1:21090"
 gost_stats_bind = "127.0.0.1:21091"
 stats_auth_wait_s = 30
-
-# Public-Internet DNS resolver used by HY2/GOST for domain-name targets
-# (host loopback resolvers and private resolvers are forbidden).
-egress_resolver = "1.1.1.1:53"
 
 [reload]
 # hot     - Hysteria re-reads cert/key on every handshake; reload validates + records

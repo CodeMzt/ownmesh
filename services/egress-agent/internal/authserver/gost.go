@@ -48,10 +48,10 @@ func (g *GOSTPluginServer) Authenticate(ctx context.Context, req *authproto.Auth
 	}
 	if g.ExpectedService != "" && req.Service != g.ExpectedService {
 		record(OutcomeRejected)
-		logger.Warn("gost auth rejected: unexpected service", "service", req.Service)
+		logger.Warn("gost auth rejected: unexpected service")
 		return reply, nil
 	}
-	if req.Username == "" || len(req.Username) > MaxUsernameLen || req.Password == "" || len(req.Password) > MaxPasswordLen {
+	if !validUsername(req.Username) || !validSecret(req.Password, MaxPasswordLen) {
 		record(OutcomeRejected)
 		return reply, nil
 	}
@@ -73,10 +73,10 @@ func (g *GOSTPluginServer) Authenticate(ctx context.Context, req *authproto.Auth
 	}
 	if err != nil {
 		record(OutcomeError)
-		logger.Warn("gost auth denied: control check failed", "error", err.Error())
+		logger.Warn("gost auth denied: control check failed")
 		return reply, nil
 	}
-	if !d.Allowed {
+	if !d.Allowed || !validUsername(d.DeviceID) {
 		record(OutcomeDenied)
 		logger.Info("gost auth denied", "protocol", "socks")
 		return reply, nil

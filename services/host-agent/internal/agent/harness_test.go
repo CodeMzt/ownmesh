@@ -193,6 +193,11 @@ var noncePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 func newHarness(t *testing.T, opts *vncOpts) *harness {
 	t.Helper()
+	return newHarnessWithBackend(t, opts, "")
+}
+
+func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness {
+	t.Helper()
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	rootDir := filepath.Join(dir, "root")
@@ -228,7 +233,10 @@ func newHarness(t *testing.T, opts *vncOpts) *harness {
 		clipboard: &memClipboard{}, rotator: &fakeRotator{},
 		devA: newEdDevice("dev_phone_a", "phone-a"), devB: newEdDevice("dev_phone_b", "phone-b"),
 		devC: newP256Device("dev_tablet_c", "tablet-c"), devEvil: newEdDevice("dev_evil", "evil"),
-		vnc: startFakeVNC(t, v),
+	}
+	if backend == "" {
+		h.vnc = startFakeVNC(t, v)
+		backend = "tcp://" + h.vnc.addr
 	}
 	h.grants = []grant{
 		{ID: h.devA.ID, Name: h.devA.Name, Pub: h.devA.Pub, Remote: "control", Files: "write", Clipboard: true},
@@ -246,7 +254,7 @@ func newHarness(t *testing.T, opts *vncOpts) *harness {
 	cfg := &config.Config{
 		Listen: "127.0.0.1:0", HostKeyPath: filepath.Join(dir, "host_key"), StateDir: stateDir,
 		PolicyKeysFile: filepath.Join(stateDir, "policy-keys.json"), InternalOrigin: h.policySrv.URL,
-		TargetID: "dev_work_pc", TargetName: "work-pc", VNCBackend: "tcp://" + h.vnc.addr,
+		TargetID: "dev_work_pc", TargetName: "work-pc", VNCBackend: backend,
 		FilesRoot: rootDir, FilesAccount: "alice",
 		InitialPins: config.InitialPins{
 			HostPolicyKeys:     []config.KeyObject{{Kid: h.hpKey.kid, Purpose: policy.PurposeHostPolicy, PublicKey: h.hpKey.pub, NotBefore: h.hpKey.obj.NotBefore, NotAfter: h.hpKey.obj.NotAfter}},

@@ -85,13 +85,20 @@ def active_freeze(runtime, now: int | None = None) -> dict[str, Any] | None:
             "expires_at": int(row["expires_at"]),
             "expires_at_iso": iso(int(row["expires_at"])),
         }
-    # Expired: clear it durably with audit and resume publication.
-    with runtime.db.write() as conn:
+    # A renewal may have committed while we waited for the writer. Only
+    # the row inside this transaction determines the final publication gate.
+    active = None
+    with runtime.db.write(on_commit=lambda: setattr(runtime.hub, "suspended", active is not None)) as conn:
         current = _freeze_row(conn)
-        if current and current.get("freeze_id") == row["freeze_id"] and int(current["expires_at"]) <= ts:
+        if _is_active(current, ts):
+            active = {
+                "freeze_id": current["freeze_id"],
+                "expires_at": int(current["expires_at"]),
+                "expires_at_iso": iso(int(current["expires_at"])),
+            }
+        elif current and current.get("freeze_id"):
             _clear_freeze_tx(conn, current, reason="expired", action="maintenance-freeze-expired", now=ts)
-    runtime.hub.suspended = False
-    return None
+    return active
 
 
 def high_water(conn) -> dict[str, Any]:
@@ -124,7 +131,7 @@ def freeze(runtime, freeze_id: str, ttl_s: int | None, *, request_id: str = "", 
     ttl = 600 if ttl_s is None else int(ttl_s)
     if not 60 <= ttl <= 600:
         raise ProblemError("validation_failed", "ttl_s must be between 60 and 600")
-    with runtime.db.write() as conn:
+    with runtime.db.write(on_commit=lambda: setattr(runtime.hub, "suspended", True)) as conn:
         row = _freeze_row(conn)
         if _is_active(row, ts):
             if row["freeze_id"] != freeze_id:
@@ -162,7 +169,6 @@ def freeze(runtime, freeze_id: str, ttl_s: int | None, *, request_id: str = "", 
             now=ts,
         )
         hw = high_water(conn)
-    runtime.hub.suspended = True
     return {
         "freeze_id": freeze_id,
         "expires_at": iso(new_expiry),
@@ -176,7 +182,7 @@ def thaw(runtime, freeze_id: str, *, request_id: str = "", now: int | None = Non
     ts = now_s() if now is None else now
     if not isinstance(freeze_id, str) or not FREEZE_HEX_RE.fullmatch(freeze_id):
         raise ProblemError("invalid_request", "freeze_id must be 32 lowercase hex")
-    with runtime.db.write() as conn:
+    with runtime.db.write(on_commit=lambda: setattr(runtime.hub, "suspended", False)) as conn:
         row = _freeze_row(conn)
         was_frozen = False
         if _is_active(row, ts):
@@ -188,7 +194,6 @@ def thaw(runtime, freeze_id: str, *, request_id: str = "", now: int | None = Non
             # Already expired: clearing is idempotent.
             _clear_freeze_tx(conn, row, reason="expired", action="maintenance-freeze-expired", now=ts, request_id=request_id)
         # Unknown/already-cleared freeze_id: idempotent success.
-    runtime.hub.suspended = False
     return {"thawed": True, "was_frozen": was_frozen, "freeze_id": freeze_id}
 
 

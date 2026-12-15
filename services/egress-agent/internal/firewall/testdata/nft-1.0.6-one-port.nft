@@ -1,0 +1,31 @@
+table inet ownmesh_egress {
+	chain egress_proxy_out {
+		ct state 0x2 ct direction 1 udp sport 443 accept
+		ct state 0x2 ct direction 1 ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 tcp sport 21080 accept
+		ct state 0x2 ct direction 1 ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 udp sport 21100-21199 accept
+		ct state 0x2 ct direction 1 ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport 21090 accept
+		ct state 0x2 ct direction 1 ip saddr 127.0.0.1 ip daddr 127.0.0.1 tcp sport 21091 accept
+		oifname "lo" counter drop
+		fib daddr type != 1 counter drop
+		ip daddr { 0.0.0.0/8, 10.0.0.0/8, 100.64.0.0/10, 127.0.0.0/8, 169.254.0.0/16, 172.16.0.0/12, 192.0.0.0/24, 192.0.2.0/24, 192.88.99.0/24, 192.168.0.0/16, 198.18.0.0/15, 198.51.100.0/24, 203.0.113.0/24, 224.0.0.0/3 } counter drop
+		ip6 daddr { ::/127, ::ffff:0.0.0.0/96, 64:ff9b::/96, 64:ff9b:1::/48, 100::/64, 2001:db8::/32, fc00::/7, fe80::/10, ff00::/8 } counter drop
+		tcp dport 25 counter drop
+		udp dport 25 counter drop
+		meta l4proto { 6, 17 } accept
+		counter drop
+	}
+
+	chain egress_ctl_out {
+		ct state 0x2 ct direction 1 ip saddr 100.64.0.5 ip daddr 100.64.0.0/10 tcp sport 9100 accept
+		ip daddr 127.0.0.1 tcp dport { 21090, 21091 } accept
+		ip daddr 127.0.0.1 tcp dport 8002 accept
+		ip6 daddr ::1 tcp dport 8002 accept
+		counter drop
+	}
+
+	chain output {
+		type filter hook output priority 0; policy accept;
+		meta skuid 10002 jump egress_proxy_out
+		meta skuid 10003 jump egress_ctl_out
+	}
+}

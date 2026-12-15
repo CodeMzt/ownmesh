@@ -2,10 +2,7 @@
  * SPDX-License-Identifier: GPL-3.0-or-later
  *
  * OwnMesh remote engine — thin Android JNI facade over the C ABI
- * (include/ownmesh.h). Source-only in this repository snapshot: it has NOT
- * been compiled or run against an Android NDK / ART in this environment (no
- * Android SDK/NDK available). The fd-ownership semantics it implements are
- * covered on the host by pure-Go tests in internal/transport.
+ * (include/ownmesh.h). Compiled by cabi/jni_android.c.
  *
  * File-descriptor ownership:
  *   - Kotlin obtains a ParcelFileDescriptor from ContentResolver.openFileDescriptor.
@@ -35,7 +32,9 @@
 #include <string.h>
 #include <unistd.h>
 
-#include "ownmesh.h"
+#include <pthread.h>
+
+#include "../include/ownmesh.h"
 
 static JavaVM *g_vm = NULL;
 
@@ -45,33 +44,99 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
 	return JNI_VERSION_1_6;
 }
 
+/* Registry entries are keyed by the complete, generation-checked Go handle.
+ * A callback snapshots a local JNI reference under the mutex. Replacing or
+ * closing the session can release its global reference even during a callback.
+ * Never retain a caller-supplied pointer or call Java under this lock. */
+typedef struct {
+	uint64_t id;
+	jobject listener;
+	jmethodID on_event;
+} callback_slot;
+
+static callback_slot slots[MESH_MAX_SESSIONS];
+static pthread_mutex_t slots_mu = PTHREAD_MUTEX_INITIALIZER;
+
+static callback_slot *lookup_slot(uint64_t id) {
+	for (size_t i = 0; i < MESH_MAX_SESSIONS; ++i) {
+		if (slots[i].id == id) return &slots[i];
+	}
+	return NULL;
+}
+
+static void clear_slot(JNIEnv *env, callback_slot *slot) {
+	if (slot->listener != NULL) (*env)->DeleteGlobalRef(env, slot->listener);
+	*slot = (callback_slot){0};
+}
+
+JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
+	(void)reserved;
+	JNIEnv *env = NULL;
+	if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return;
+	pthread_mutex_lock(&slots_mu);
+	for (size_t i = 0; i < MESH_MAX_SESSIONS; ++i) clear_slot(env, &slots[i]);
+	pthread_mutex_unlock(&slots_mu);
+}
+
+static void throw_illegal_state(JNIEnv *env, const char *msg) {
+	if ((*env)->ExceptionCheck(env)) return;
+	jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
+	if (cls != NULL) (*env)->ThrowNew(env, cls, msg);
+}
+
+/* Java modified UTF-8 cannot represent supplementary characters as standard
+ * UTF-8. Reject embedded NUL and unpaired surrogates before converting. */
 static char *copy_jstring(JNIEnv *env, jstring s) {
-	if (s == NULL) {
-		return NULL;
+	if (s == NULL) return NULL;
+	jsize n = (*env)->GetStringLength(env, s);
+	if (n > (jsize)MESH_MAX_REQUEST_JSON) return NULL;
+	const jchar *chars = (*env)->GetStringChars(env, s, NULL);
+	if (chars == NULL) return NULL;
+	int valid = 1;
+	for (jsize i = 0; i < n; ++i) {
+		jchar u = chars[i];
+		if (u == 0 || (u >= 0xdc00 && u <= 0xdfff)) { valid = 0; break; }
+		if (u >= 0xd800 && u <= 0xdbff) {
+			if (++i >= n || chars[i] < 0xdc00 || chars[i] > 0xdfff) { valid = 0; break; }
+		}
 	}
-	jsize len = (*env)->GetStringUTFLength(env, s);
-	const char *utf = (*env)->GetStringUTFChars(env, s, NULL);
-	if (utf == NULL) {
-		return NULL;
-	}
-	char *out = (char *)malloc((size_t)len + 1);
-	if (out != NULL) {
-		memcpy(out, utf, (size_t)len);
-		out[len] = '\0';
-	}
-	(*env)->ReleaseStringUTFChars(env, s, utf);
+	(*env)->ReleaseStringChars(env, s, chars);
+	if (!valid) return NULL;
+	jclass cls = (*env)->GetObjectClass(env, s);
+	if (cls == NULL) return NULL;
+	jmethodID method = (*env)->GetMethodID(env, cls, "getBytes", "(Ljava/lang/String;)[B");
+	if (method == NULL) return NULL;
+	jstring utf8 = (*env)->NewStringUTF(env, "UTF-8");
+	if (utf8 == NULL) return NULL;
+	jbyteArray bytes = (*env)->CallObjectMethod(env, s, method, utf8);
+	if ((*env)->ExceptionCheck(env) || bytes == NULL) return NULL;
+	jsize len = (*env)->GetArrayLength(env, bytes);
+	if (len > (jsize)MESH_MAX_REQUEST_JSON) return NULL;
+	char *out = malloc((size_t)len + 1);
+	if (out == NULL) return NULL;
+	(*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte *)out);
+	if ((*env)->ExceptionCheck(env)) { free(out); return NULL; }
+	out[len] = '\0';
 	return out;
 }
 
 static jstring new_jstring(JNIEnv *env, const char *s) {
-	return (*env)->NewStringUTF(env, s != NULL ? s : "");
-}
-
-static void throw_illegal_state(JNIEnv *env, const char *msg) {
-	jclass cls = (*env)->FindClass(env, "java/lang/IllegalStateException");
-	if (cls != NULL) {
-		(*env)->ThrowNew(env, cls, msg);
-	}
+	if (s == NULL) return NULL;
+	size_t n = strlen(s);
+	size_t i = 0;
+	while (i < n && (unsigned char)s[i] < 0x80) ++i;
+	if (i == n) return (*env)->NewStringUTF(env, s);
+	jclass cls = (*env)->FindClass(env, "java/lang/String");
+	if (cls == NULL) return NULL;
+	jmethodID init = (*env)->GetMethodID(env, cls, "<init>", "([BLjava/lang/String;)V");
+	if (init == NULL) return NULL;
+	jbyteArray bytes = (*env)->NewByteArray(env, (jsize)n);
+	if (bytes == NULL) return NULL;
+	(*env)->SetByteArrayRegion(env, bytes, 0, (jsize)n, (const jbyte *)s);
+	if ((*env)->ExceptionCheck(env)) return NULL;
+	jstring utf8 = (*env)->NewStringUTF(env, "UTF-8");
+	if (utf8 == NULL) return NULL;
+	return (*env)->NewObject(env, cls, init, bytes, utf8);
 }
 
 /* Detaches the fd from an android.os.ParcelFileDescriptor (caller becomes fd owner). */
@@ -105,7 +170,7 @@ Java_dev_ownmesh_remote_NativeEngine_nativeVersion(JNIEnv *env, jclass cls) {
 	return out;
 }
 
-/* fd < 0 means no fd. Result JSON string must be released by Kotlin (plain String). */
+/* fd < 0 means no fd. */
 JNIEXPORT jstring JNICALL
 Java_dev_ownmesh_remote_NativeEngine_nativeCall(JNIEnv *env, jclass cls,
                                                 jlong handle, jstring request,
@@ -126,7 +191,11 @@ Java_dev_ownmesh_remote_NativeEngine_nativeCall(JNIEnv *env, jclass cls,
 JNIEXPORT jstring JNICALL
 Java_dev_ownmesh_remote_NativeEngine_nativeClose(JNIEnv *env, jclass cls, jlong handle) {
 	(void)cls;
+	pthread_mutex_lock(&slots_mu);
+	callback_slot *slot = lookup_slot((uint64_t)handle);
 	char *res = mesh_close((uint64_t)handle);
+	if (slot != NULL) clear_slot(env, slot);
+	pthread_mutex_unlock(&slots_mu);
 	jstring out = new_jstring(env, res);
 	mesh_free(res);
 	return out;
@@ -146,8 +215,27 @@ Java_dev_ownmesh_remote_NativeEngine_nativeOpen(JNIEnv *env, jclass cls,
 		throw_illegal_state(env, "invalid request string");
 		return 0;
 	}
+	if (result_holder != NULL && (*env)->GetArrayLength(env, result_holder) < 1) {
+		free(req);
+		throw_illegal_state(env, "empty result holder");
+		return 0;
+	}
 	char *result = NULL;
+	pthread_mutex_lock(&slots_mu);
 	uint64_t handle = mesh_open(req, (int)fd, &result);
+	if (handle != 0) {
+		callback_slot *slot = lookup_slot(0);
+		if (slot == NULL) {
+			mesh_free(mesh_close(handle));
+			mesh_free(result);
+			pthread_mutex_unlock(&slots_mu);
+			free(req);
+			throw_illegal_state(env, "session registry full");
+			return 0;
+		}
+		slot->id = handle;
+	}
+	pthread_mutex_unlock(&slots_mu);
 	free(req);
 	if (result_holder != NULL && result != NULL) {
 		jstring jr = new_jstring(env, result);
@@ -157,6 +245,14 @@ Java_dev_ownmesh_remote_NativeEngine_nativeOpen(JNIEnv *env, jclass cls,
 		}
 	}
 	mesh_free(result);
+	if ((*env)->ExceptionCheck(env) && handle != 0) {
+		pthread_mutex_lock(&slots_mu);
+		callback_slot *slot = lookup_slot(handle);
+		mesh_free(mesh_close(handle));
+		if (slot != NULL) clear_slot(env, slot);
+		pthread_mutex_unlock(&slots_mu);
+		return 0;
+	}
 	return (jlong)handle;
 }
 
@@ -171,126 +267,91 @@ Java_dev_ownmesh_remote_NativeEngine_nativeCallPfd(JNIEnv *env, jclass cls,
                                                    jlong handle, jstring request,
                                                    jobject pfd) {
 	(void)cls;
+	int fd = detach_pfd(env, pfd);
+	if (fd < 0) {
+		if ((*env)->ExceptionCheck(env)) return NULL;
+		return new_jstring(env, "{\"code\":\"fd_unavailable\",\"message\":\"detachFd failed\",\"ok\":false,\"v\":1}");
+	}
 	char *req = copy_jstring(env, request);
-	if (req == NULL) {
+	char *res = req == NULL ? NULL : mesh_call((uint64_t)handle, req, fd);
+	close(fd);
+	free(req);
+	if (res == NULL) {
 		throw_illegal_state(env, "invalid request string");
 		return NULL;
 	}
-	int fd = detach_pfd(env, pfd);
-	char *res = NULL;
-	if (fd < 0) {
-		res = (char *)malloc(96);
-		if (res != NULL) {
-			strcpy(res, "{\"code\":\"fd_unavailable\",\"message\":\"detachFd failed\",\"ok\":false,\"v\":1}");
-		}
-	} else {
-		res = mesh_call((uint64_t)handle, req, fd);
-	}
-	/*
-	 * finally-equivalent: the engine has already duplicated the fd for the call
-	 * duration (and has returned), so closing the detached original now is safe
-	 * on success, failure and exception paths. The engine never closes it.
-	 */
-	if (fd >= 0) {
-		close(fd);
-	}
-	free(req);
-	jstring out = new_jstring(env, res != NULL ? res : "{\"code\":\"internal_error\",\"message\":\"fd call failed\",\"ok\":false,\"v\":1}");
-	if (res != NULL) {
-		/* res came from mesh_call (mesh_free) unless it is the literal above. */
-		if (fd >= 0) {
-			mesh_free(res);
-		} else {
-			free(res);
-		}
-	}
+	jstring out = new_jstring(env, res);
+	mesh_free(res);
 	return out;
 }
 
 /* ---- callbacks ---- */
 
-typedef struct {
-	JavaVM *vm;
-	jobject listener;   /* global ref */
-	jmethodID on_event; /* void onEvent(long sessionId, String eventJson) */
-} jni_callback_ctx;
-
-static void jni_event_cb(uint64_t session_id, const char *event_json, void *userdata) {
-	jni_callback_ctx *ctx = (jni_callback_ctx *)userdata;
-	if (ctx == NULL || ctx->vm == NULL || ctx->listener == NULL) {
-		return;
-	}
+static void jni_event_cb(uint64_t id, const char *event_json, void *userdata) {
+	(void)userdata;
+	JavaVM *vm = g_vm;
 	JNIEnv *env = NULL;
 	int attached = 0;
-	jint state = (*ctx->vm)->GetEnv(ctx->vm, (void **)&env, JNI_VERSION_1_6);
+	jint state = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
 	if (state == JNI_EDETACHED) {
-		if ((*ctx->vm)->AttachCurrentThread(ctx->vm, &env, NULL) != JNI_OK) {
-			return;
-		}
+#ifdef __ANDROID__
+		if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
+#else
+		if ((*vm)->AttachCurrentThread(vm, (void **)&env, NULL) != JNI_OK) return;
+#endif
 		attached = 1;
 	} else if (state != JNI_OK || env == NULL) {
 		return;
 	}
-	jstring jmsg = (*env)->NewStringUTF(env, event_json != NULL ? event_json : "{}");
-	if (jmsg != NULL) {
-		(*env)->CallVoidMethod(env, ctx->listener, ctx->on_event, (jlong)session_id, jmsg);
-		(*env)->DeleteLocalRef(env, jmsg);
-		if ((*env)->ExceptionCheck(env)) {
-			(*env)->ExceptionClear(env);
+	if ((*env)->PushLocalFrame(env, 8) == JNI_OK) {
+		pthread_mutex_lock(&slots_mu);
+		callback_slot *slot = lookup_slot(id);
+		jobject listener = NULL;
+		jmethodID method = NULL;
+		if (slot != NULL && slot->listener != NULL) {
+			listener = (*env)->NewLocalRef(env, slot->listener);
+			method = slot->on_event;
 		}
+		pthread_mutex_unlock(&slots_mu);
+		if (listener != NULL) {
+			jstring msg = new_jstring(env, event_json);
+			if (msg != NULL) (*env)->CallVoidMethod(env, listener, method, (jlong)id, msg);
+		}
+		if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+		(*env)->PopLocalFrame(env, NULL);
+	} else {
+		(*env)->ExceptionClear(env);
 	}
-	if (attached) {
-		(*ctx->vm)->DetachCurrentThread(ctx->vm);
-	}
+	if (attached) (*vm)->DetachCurrentThread(vm);
 }
 
 JNIEXPORT jstring JNICALL
 Java_dev_ownmesh_remote_NativeEngine_nativeSetCallback(JNIEnv *env, jclass cls,
                                                        jlong handle, jobject listener) {
 	(void)cls;
-	if (g_vm == NULL) {
-		throw_illegal_state(env, "JNI_OnLoad was not called");
-		return NULL;
-	}
-	jni_callback_ctx *ctx = (jni_callback_ctx *)calloc(1, sizeof(jni_callback_ctx));
-	if (ctx == NULL) {
-		throw_illegal_state(env, "out of memory");
-		return NULL;
-	}
-	ctx->vm = g_vm;
+	jobject ref = NULL;
+	jmethodID method = NULL;
 	if (listener != NULL) {
-		ctx->listener = (*env)->NewGlobalRef(env, listener);
 		jclass lcls = (*env)->GetObjectClass(env, listener);
-		ctx->on_event = (*env)->GetMethodID(env, lcls, "onEvent", "(JLjava/lang/String;)V");
-		if (ctx->on_event == NULL) {
-			(*env)->ExceptionClear(env);
-			(*env)->DeleteGlobalRef(env, ctx->listener);
-			free(ctx);
-			throw_illegal_state(env, "listener must implement onEvent(long, String)");
-			return NULL;
-		}
+		if (lcls == NULL) return NULL;
+		method = (*env)->GetMethodID(env, lcls, "onEvent", "(JLjava/lang/String;)V");
+		if (method == NULL) return NULL;
+		ref = (*env)->NewGlobalRef(env, listener);
+		if (ref == NULL) return NULL;
 	}
-	/* mesh_set_callback stores the C function pointer and userdata; the engine
-	 * invokes callbacks outside engine locks until close/destroy. */
-	char *res = mesh_set_callback((uint64_t)handle, listener != NULL ? jni_event_cb : NULL, ctx);
-	/* Note: for a cleared/closed session the context is released immediately;
-	 * for a live session it is released by nativeClearCallback/close paths. */
+	pthread_mutex_lock(&slots_mu);
+	callback_slot *slot = handle == 0 ? NULL : lookup_slot((uint64_t)handle);
+	if (slot == NULL) {
+		pthread_mutex_unlock(&slots_mu);
+		if (ref != NULL) (*env)->DeleteGlobalRef(env, ref);
+		return new_jstring(env, "{\"code\":\"invalid_handle\",\"message\":\"unknown session\",\"ok\":false,\"v\":1}");
+	}
+	char *res = mesh_set_callback((uint64_t)handle, ref == NULL ? NULL : jni_event_cb, NULL);
+	if (slot->listener != NULL) (*env)->DeleteGlobalRef(env, slot->listener);
+	slot->listener = ref;
+	slot->on_event = method;
+	pthread_mutex_unlock(&slots_mu);
 	jstring out = new_jstring(env, res);
 	mesh_free(res);
 	return out;
-}
-
-JNIEXPORT void JNICALL
-Java_dev_ownmesh_remote_NativeEngine_nativeReleaseCallback(JNIEnv *env, jclass cls,
-                                                           jlong callback_ctx_ptr) {
-	(void)cls;
-	jni_callback_ctx *ctx = (jni_callback_ctx *)(uintptr_t)callback_ctx_ptr;
-	if (ctx == NULL) {
-		return;
-	}
-	if (ctx->listener != NULL) {
-		(*env)->DeleteGlobalRef(env, ctx->listener);
-		ctx->listener = NULL;
-	}
-	free(ctx);
 }

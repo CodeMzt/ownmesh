@@ -24,6 +24,7 @@ import shutil
 import sqlite3
 import subprocess
 import tarfile
+import tempfile
 import time
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -67,7 +68,10 @@ from .util import (
 
 ARCHIVE_MAGIC = b"OMBK1\0"
 BACKUP_FORMAT_VERSION = 1
-CURRENT_SCHEMA_VERSION = 1
+# Alembic revisions are opaque identifiers. Only map revisions actually
+# shipped by the control plane. Legacy numeric v1 manifests remain readable.
+CONTROL_REVISIONS = {1: "0001_initial", 2: "0002_traffic"}
+CURRENT_SCHEMA_VERSION = max(CONTROL_REVISIONS)
 DEFAULT_OPS_URL = "http://127.0.0.1:8003"
 BACKUP_LOCK_NAME = ".backup.lock"
 ENCRYPTION_KEY_NAME = "backup-encryption.key"
@@ -112,7 +116,7 @@ class MaintenanceClient:
         self._transport = transport
 
     def _client(self) -> httpx.Client:
-        kwargs: dict[str, Any] = {"base_url": self.base_url, "timeout": self.timeout}
+        kwargs: dict[str, Any] = {"base_url": self.base_url, "timeout": self.timeout, "trust_env": False}
         if self._transport is not None:
             kwargs["transport"] = self._transport
         return httpx.Client(**kwargs)
@@ -239,6 +243,22 @@ def sqlite_snapshot(src: Path, dst: Path) -> dict[str, Any]:
     return {"integrity": integrity, "size": dst.stat().st_size, "sha256": sha256_hex(dst.read_bytes())}
 
 
+def _schema_number(version: Any) -> int:
+    """Accept only exact shipped revision IDs and legacy integer manifests."""
+    if type(version) is int and (version == 0 or version in CONTROL_REVISIONS):
+        return version
+    for number, revision in CONTROL_REVISIONS.items():
+        if version == revision:
+            return number
+    raise MeshctlError("unsupported or newer control schema_version", code="BAK074")
+
+
+def _check_revision(version: Any, meta: dict[str, Any]) -> None:
+    actual = meta.get("alembic_version")
+    if actual is None or _schema_number(version) != _schema_number(actual):
+        raise MeshctlError("control database revision differs from the backup schema_version", code="BAK074")
+
+
 def db_metadata(db_path: Path) -> dict[str, Any]:
     """Best-effort metadata from a control database (tolerates absent/partial schemas)."""
     meta: dict[str, Any] = {"settings": {}, "schema_version": None, "high_water": {"subjects": {}, "targets": {}}}
@@ -250,13 +270,11 @@ def db_metadata(db_path: Path) -> dict[str, Any]:
         tables = {r[0] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='table'")}
         if "alembic_version" in tables:
             try:
-                row = conn.execute("SELECT version_num FROM alembic_version LIMIT 1").fetchone()
-                if row:
-                    meta["alembic_version"] = str(row[0])
-                    try:
-                        meta["schema_version"] = int(str(row[0]).split("_")[0])
-                    except ValueError:
-                        meta["schema_version"] = None
+                rows = conn.execute("SELECT version_num FROM alembic_version LIMIT 2").fetchall()
+                if len(rows) != 1:
+                    raise MeshctlError("expected one control database revision", code="BAK074")
+                meta["alembic_version"] = str(rows[0][0])
+                meta["schema_version"] = _schema_number(meta["alembic_version"])
             except sqlite3.Error:
                 pass
         if "settings" in tables:
@@ -455,6 +473,12 @@ def verify_manifest_signature(
     return False, f"signature verification failed for kid {kid}", kid
 
 
+def _sibling_name(value: Any) -> bool:
+    return (isinstance(value, str) and value not in ("", ".", "..")
+            and not any(ch in value for ch in ("/", "\\", ":", "\0"))
+            and ".." not in value)
+
+
 def _required_manifest_fields(manifest: Any) -> list[str]:
     problems: list[str] = []
     if not isinstance(manifest, dict):
@@ -468,8 +492,10 @@ def _required_manifest_fields(manifest: Any) -> list[str]:
     if not _is_hex32(str(manifest.get("backup_id", ""))):
         problems.append("backup_id is not 32 lowercase hex")
     artifacts = manifest.get("artifacts", [])
-    if not isinstance(artifacts, list) or not artifacts:
-        problems.append("artifacts must be a non-empty list")
+    if manifest.get("kind") != "node" or manifest.get("node") not in ("single-host", "control", "egress"):
+        problems.append("invalid backup node")
+    if not isinstance(artifacts, list) or len(artifacts) != 1:
+        problems.append("a node manifest must contain exactly one archive")
     else:
         for i, art in enumerate(artifacts):
             if not isinstance(art, dict):
@@ -482,8 +508,7 @@ def _required_manifest_fields(manifest: Any) -> list[str]:
                 problems.append(f"artifacts[{i}].size is not a non-negative integer")
             if not _is_hex64(str(art.get("sha256", ""))):
                 problems.append(f"artifacts[{i}].sha256 is not 64 lowercase hex")
-            name = str(art.get("name", ""))
-            if "/" in name or "\\" in name or ".." in name or not name:
+            if not _sibling_name(art.get("name")):
                 problems.append(f"artifacts[{i}].name must be a plain file name")
     return problems
 
@@ -500,9 +525,9 @@ def verify_manifest_file(
 ) -> dict[str, Any]:
     """Verify manifest signature + ciphertext hash/size (no decryption). Supports composites."""
     manifest_path = Path(manifest_path)
-    manifest_path = manifest_path if manifest_path.is_absolute() else manifest_path.resolve()
+    manifest_path = manifest_path.absolute()
     result: dict[str, Any] = {"ok": False, "manifest": manifest_path.as_posix(), "errors": [], "warnings": [], "artifacts": [], "nodes": {}}
-    if not manifest_path.exists():
+    if not manifest_path.is_file() or manifest_path.is_symlink():
         result["errors"].append(f"manifest not found: {manifest_path}")
         return result
     try:
@@ -511,7 +536,7 @@ def verify_manifest_file(
         result["errors"].append(f"cannot parse manifest JSON: {exc}")
         return result
     sig_path = manifest_path.with_name(manifest_path.name + ".sig")
-    if not sig_path.exists():
+    if not sig_path.is_file() or sig_path.is_symlink():
         result["errors"].append(f"detached signature not found: {sig_path}")
         return result
     try:
@@ -519,15 +544,20 @@ def verify_manifest_file(
     except (OSError, json.JSONDecodeError) as exc:
         result["errors"].append(f"cannot parse signature: {exc}")
         return result
-    kid = ""
+    if not isinstance(manifest, dict):
+        result["errors"].append("manifest is not a JSON object")
+        return result
     if manifest.get("kind") == "composite":
         ok, msg, kid = verify_manifest_signature(manifest, sig_doc, public_key_b64u=public_key_b64u, public_key_file=public_key_file, signing_key_file=signing_key_file, backup_key_dir=backup_key_dir)
         result["signature"] = {"ok": ok, "message": msg, "kid": kid}
         if not ok:
             result["errors"].append(msg)
+            return result
         nodes = manifest.get("nodes")
-        if not isinstance(nodes, dict) or not nodes:
-            result["errors"].append("composite manifest missing nodes")
+        if (_seen or not isinstance(nodes, dict) or set(nodes) != {"control", "egress"}
+                or manifest.get("format_version") != BACKUP_FORMAT_VERSION
+                or not _is_hex32(manifest.get("backup_id"))):
+            result["errors"].append("expected one control and one egress node in a single composite")
             return result
         seen = _seen or set()
         node_manifests: dict[str, Path] = {}
@@ -536,7 +566,7 @@ def verify_manifest_file(
                 result["errors"].append(f"composite node {node} missing manifest reference")
                 continue
             node_manifest_rel = str(entry["manifest"])
-            if "/" in node_manifest_rel or "\\" in node_manifest_rel or ".." in node_manifest_rel:
+            if not _sibling_name(entry["manifest"]):
                 result["errors"].append(f"composite node {node} manifest must be a sibling file")
                 continue
             node_manifest = manifest_path.parent / node_manifest_rel
@@ -548,12 +578,18 @@ def verify_manifest_file(
             result["nodes"][node] = sub
             if not sub["ok"]:
                 result["errors"].append(f"node {node}: verification failed")
+                continue
+            elif sub.get("node") != node:
+                result["errors"].append(f"node {node}: role mismatch")
             elif sub.get("backup_id") != manifest.get("backup_id"):
                 result["errors"].append(f"node {node}: backup_id mismatch ({sub.get('backup_id')} != {manifest.get('backup_id')})")
-            if entry.get("manifest_sha256") and sha256_hex(node_manifest.read_bytes()) != entry.get("manifest_sha256"):
+            if sha256_hex(node_manifest.read_bytes()) != entry.get("manifest_sha256"):
                 result["errors"].append(f"node {node}: manifest sha256 mismatch")
-        if "egress" in nodes and "control" not in nodes:
-            result["errors"].append("split composite backup requires a control node artifact")
+            artifact = sub["artifacts"][0]
+            if (entry.get("artifact"), entry.get("artifact_size"), entry.get("artifact_sha256")) != (
+                artifact["name"], artifact["size"], artifact["sha256"]
+            ):
+                result["errors"].append(f"node {node}: artifact metadata mismatch")
         result["ok"] = not result["errors"]
         result["backup_id"] = manifest.get("backup_id")
         return result
@@ -564,6 +600,8 @@ def verify_manifest_file(
     result["signature"] = {"ok": ok, "message": msg, "kid": kid}
     if not ok:
         result["errors"].append(msg)
+    if result["errors"]:
+        return result
     result["backup_id"] = manifest.get("backup_id")
     result["node"] = manifest.get("node")
     a_dir = Path(artifact_dir) if artifact_dir else manifest_path.parent
@@ -573,17 +611,17 @@ def verify_manifest_file(
         name = str(art.get("name", ""))
         path = a_dir / name
         entry: dict[str, Any] = {"name": name, "expected_size": art.get("size"), "expected_sha256": art.get("sha256"), "path": path.as_posix()}
-        if not path.is_file():
+        if not path.is_file() or path.is_symlink():
             entry["ok"] = False
             entry["error"] = "artifact file missing"
             result["errors"].append(f"artifact missing: {path}")
         else:
-            data = path.read_bytes()
-            entry["size"] = len(data)
-            entry["sha256"] = sha256_hex(data)
-            if len(data) != art.get("size"):
+            with path.open("rb") as blob:
+                entry["size"] = os.fstat(blob.fileno()).st_size
+                entry["sha256"] = hashlib.file_digest(blob, "sha256").hexdigest()
+            if entry["size"] != art.get("size"):
                 entry["ok"] = False
-                entry["error"] = f"size mismatch ({len(data)} != {art.get('size')})"
+                entry["error"] = f"size mismatch ({entry['size']} != {art.get('size')})"
                 result["errors"].append(f"artifact {name}: size mismatch")
             elif entry["sha256"] != art.get("sha256"):
                 entry["ok"] = False
@@ -837,7 +875,8 @@ def backup_create(
                 logical_inputs.append({"name": "control.db", "size": snap["size"], "sha256": snap["sha256"], "kind": "sqlite"})
                 meta = db_metadata(dst)
                 if schema_version is None:
-                    schema_version = meta.get("schema_version")
+                    schema_version = meta.get("alembic_version")
+                _check_revision(schema_version, meta)
                 if inventory_rev is None and "inventory_rev" in meta["settings"]:
                     inventory_rev = meta["settings"].get("inventory_rev")
                 if not freeze_resp:
@@ -1070,7 +1109,7 @@ def backup_combine(
             raise MeshctlError(f"cannot combine: manifest {path.name} has node={node!r}; only control+egress composites are supported", code="BAK062")
         if node in nodes:
             raise MeshctlError(f"cannot combine: duplicate node {node}", code="BAK062")
-        if not path.as_posix().startswith(out_dir.resolve().as_posix() + os.sep) and path.parent.resolve() != out_dir.resolve():
+        if path.parent != out_dir.resolve():
             raise MeshctlError("cannot combine: node manifests must live in the composite output directory (composite references sibling files)", code="BAK063")
         nodes[node] = {
             "manifest": path.name,
@@ -1108,12 +1147,16 @@ def backup_combine(
 def _safe_extract_tar(tar_path: Path, dest: Path) -> list[str]:
     dest = Path(dest)
     extracted: list[str] = []
+    seen: set[str] = set()
     with tarfile.open(tar_path, "r:gz") as tar:
         for member in tar.getmembers():
             name = member.name.replace("\\", "/")
             parts = Path(name).parts
-            if not name or name.startswith("/") or ".." in parts or (parts and ":" in parts[0]):
+            logical = os.path.normcase(os.path.normpath(name))
+            if (not parts or name.startswith("/") or ".." in parts or ":" in name or "\\" in member.name
+                    or logical in seen or any(part.endswith((" ", ".")) for part in parts)):
                 raise MeshctlError(f"unsafe tar member path: {member.name!r}", code="BAK071")
+            seen.add(logical)
             if not (member.isfile() or member.isdir()):
                 raise MeshctlError(f"unsafe tar member type: {member.name!r}", code="BAK071")
             target = (dest / name).resolve()
@@ -1127,9 +1170,27 @@ def _safe_extract_tar(tar_path: Path, dest: Path) -> list[str]:
 
 
 def _read_manifest_for_restore(manifest_path: Path) -> tuple[dict[str, Any], dict[str, Any]]:
-    manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
-    sig = json.loads(Path(str(manifest_path) + ".sig").read_text(encoding="utf-8"))
+    try:
+        manifest = json.loads(Path(manifest_path).read_text(encoding="utf-8"))
+        sig = json.loads(Path(str(manifest_path) + ".sig").read_text(encoding="utf-8"))
+    except (ValueError, OSError) as exc:
+        raise MeshctlError("cannot read backup metadata", code="BAK073") from exc
+    if not isinstance(manifest, dict) or not isinstance(sig, dict):
+        raise MeshctlError("expected JSON objects for the manifest and signature", code="BAK073")
     return manifest, sig
+
+
+def _check_destination(path: Path, root: Path) -> None:
+    """A pre-existing drill directory cannot redirect a restored file."""
+    current = path
+    while True:
+        if current.is_symlink() or current.is_junction():
+            raise MeshctlError("restore destination contains a link or junction", code="BAK076")
+        if current == root:
+            return
+        if current == current.parent:
+            raise MeshctlError("restore destination escapes its root", code="BAK076")
+        current = current.parent
 
 
 def restore_high_water_check(restored_db: Path, manifest: dict[str, Any], *, node_label: str) -> dict[str, Any]:
@@ -1138,7 +1199,7 @@ def restore_high_water_check(restored_db: Path, manifest: dict[str, Any], *, nod
     problems: list[str] = []
     min_rev = manifest.get("inventory_rev") or 0
     db_rev = meta["settings"].get("inventory_rev")
-    if db_rev is not None and int(db_rev) < int(min_rev):
+    if (db_rev is None and min_rev) or (db_rev is not None and int(db_rev) < int(min_rev)):
         problems.append(f"settings.inventory_rev {db_rev} is below manifest inventory_rev {min_rev}")
     manifest_hw = manifest.get("high_water") or {}
     for subject, seq in (manifest_hw.get("subjects") or {}).items():
@@ -1146,10 +1207,9 @@ def restore_high_water_check(restored_db: Path, manifest: dict[str, Any], *, nod
         if int(actual) < int(seq):
             problems.append(f"subject_inventory_state[{subject}].last_sequence {actual} is below manifest high-water {seq}")
     for target_id, rev in (manifest_hw.get("targets") or {}).items():
-        if str(target_id) in meta["high_water"]["targets"]:
-            actual = meta["high_water"]["targets"][str(target_id)]
-            if int(actual) < int(rev):
-                problems.append(f"targets[{target_id}].certificate_revision {actual} is below manifest high-water {rev}")
+        actual = meta["high_water"]["targets"].get(str(target_id))
+        if actual is None or int(actual) < int(rev):
+            problems.append(f"targets[{target_id}].certificate_revision {actual} is below manifest high-water {rev}")
     return {"ok": not problems, "problems": problems, "db": meta, "node": node_label}
 
 
@@ -1162,30 +1222,37 @@ def _restore_state_table_present(db_path: Path) -> bool:
         conn.close()
 
 
-def write_db_quarantine(db_path: Path, *, backup_id: str, restore_id: str, manifest: dict[str, Any], inventory_rev: int, schema_version: int, now: datetime) -> bool:
+def write_db_quarantine(db_path: Path, *, backup_id: str, restore_id: str, manifest: dict[str, Any], inventory_rev: int, schema_version: int | str, now: datetime) -> bool:
     """Set restore_state.quarantined=1 when the restored DB has the contract table. Returns True if written."""
     if not _restore_state_table_present(db_path):
         return False
     conn = sqlite3.connect(str(db_path))
     try:
         with conn:
-            cols = {r[1] for r in conn.execute("PRAGMA table_info(restore_state)")}
+            cols = {r[1]: r[2].upper() for r in conn.execute("PRAGMA table_info(restore_state)")}
+            number = _schema_number(schema_version)
+            version = CONTROL_REVISIONS[number] if cols.get("schema_version") == "TEXT" else number
+            restored_at = int(now.timestamp()) if cols.get("restored_at") == "INTEGER" else isoformat_z(now)
             row = conn.execute("SELECT COUNT(*) FROM restore_state WHERE id=1").fetchone()[0]
             manifest_json = canonical_json(manifest)
             if row:
                 sets = ["backup_id=?", "manifest_json=?", "schema_version=?", "inventory_rev=?", "quarantined=1", "restored_at=?", "reconciled_at=NULL"]
-                vals: list[Any] = [backup_id, manifest_json, schema_version, inventory_rev, isoformat_z(now)]
+                vals: list[Any] = [backup_id, manifest_json, version, inventory_rev, restored_at]
+                if "reconciliation_json" in cols:
+                    sets.append("reconciliation_json=NULL")
                 if "restore_id" in cols:
                     sets.append("restore_id=?")
                     vals.append(restore_id)
                 conn.execute(f"UPDATE restore_state SET {', '.join(sets)} WHERE id=1", vals)
             else:
                 fields = ["id", "backup_id", "manifest_json", "schema_version", "inventory_rev", "quarantined", "restored_at"]
-                vals = [1, backup_id, manifest_json, schema_version, inventory_rev, 1, isoformat_z(now)]
+                vals = [1, backup_id, manifest_json, version, inventory_rev, 1, restored_at]
                 if "restore_id" in cols:
                     fields.append("restore_id")
                     vals.append(restore_id)
                 conn.execute(f"INSERT INTO restore_state ({', '.join(fields)}) VALUES ({', '.join('?' for _ in fields)})", vals)
+        if conn.execute("PRAGMA wal_checkpoint(TRUNCATE)").fetchone()[0]:
+            raise MeshctlError("could not checkpoint the quarantined database", code="BAK079")
         return True
     finally:
         conn.close()
@@ -1208,6 +1275,7 @@ def backup_restore(
     """Verify, decrypt, extract, integrity/high-water check, mark restored root quarantined."""
     now = now or now_utc()
     target_dir = Path(target_dir)
+    _check_destination(target_dir, target_dir)
     if manifest_path is None:
         if file is None:
             raise MeshctlError("backup restore requires --file <archive> or --manifest <manifest>", code="BAK002", exit_code=2)
@@ -1225,7 +1293,7 @@ def backup_restore(
             manifest_path = candidate
     manifest_path = Path(manifest_path)
     sig_path = manifest_path.with_name(manifest_path.name + ".sig")
-    if not manifest_path.exists() or not sig_path.exists():
+    if not manifest_path.is_file() or not sig_path.is_file() or manifest_path.is_symlink() or sig_path.is_symlink():
         raise MeshctlError(f"manifest/signature not found: {manifest_path}", code="BAK070")
     manifest, sig_doc = _read_manifest_for_restore(manifest_path)
     # Signature must verify BEFORE touching any key or ciphertext.
@@ -1242,24 +1310,24 @@ def backup_restore(
     problems = _required_manifest_fields(manifest)
     if problems:
         raise MeshctlError(f"refusing restore: invalid manifest: {problems}", code="BAK073")
-    if manifest.get("schema_version", 0) is not None and int(manifest.get("schema_version") or 0) > CURRENT_SCHEMA_VERSION:
-        raise MeshctlError(f"refusing restore: backup schema_version {manifest.get('schema_version')} is newer than this meshctl supports ({CURRENT_SCHEMA_VERSION})", code="BAK074")
+    _schema_number(manifest["schema_version"])
+    if node is not None and manifest.get("node") != node:
+        raise MeshctlError("requested node differs from the signed manifest", code="BAK073")
     verified = verify_manifest_file(manifest_path, public_key_b64u=public_key_b64u, public_key_file=public_key_file, signing_key_file=signing_key_file, backup_key_dir=backup_key_dir)
     if not verified["ok"]:
         raise MeshctlError(f"refusing restore: artifact verification failed: {verified['errors']}", code="BAK075")
     key = read_encryption_key(Path(key_file))
     if not target_dir.exists():
-        target_dir.mkdir(parents=True, exist_ok=True)
+        target_dir.mkdir(parents=True, exist_ok=True, mode=0o700)
     elif any(target_dir.iterdir()) and not allow_existing:
         raise MeshctlError(f"restore target {target_dir} is not empty; pass --allow-existing for a drill directory", code="BAK076")
     node_name = str(manifest.get("node", "single-host"))
     artifact_path = Path(verified["artifacts"][0]["path"])
     blob = artifact_path.read_bytes()
+    if sha256_hex(blob) != manifest["artifacts"][0]["sha256"]:
+        raise MeshctlError("archive changed after verification", code="BAK075")
     plaintext = decrypt_blob(key, blob, backup_id=str(manifest["backup_id"]), node=node_name)
-    staging = target_dir / f".restore-staging-{os.getpid()}"
-    if staging.exists():
-        shutil.rmtree(staging)
-    staging.mkdir(mode=0o700)
+    staging = Path(tempfile.mkdtemp(prefix=".restore-staging-", dir=target_dir))
     try:
         tar_path = staging / "payload.tar.gz"
         tar_path.write_bytes(plaintext)
@@ -1282,23 +1350,38 @@ def backup_restore(
         hw = restore_high_water_check(root / "control-data" / "control.db", manifest, node_label=node_name) if (root / "control-data" / "control.db").exists() else {"ok": True, "problems": [], "note": "no control db in archive"}
         if not hw["ok"]:
             raise MeshctlError(f"refusing restore: high-water rollback detected: {hw['problems']}", code="BAK080")
-        # Move files into target (keep metadata.json as metadata.json)
+        # Assert the signed revision and enter quarantine inside private staging.
+        # No copy of the restored database is exposed until both checks succeed.
+        restore_id = random_hex(16)
+        db_quarantined = False
+        cdb = root / "control-data" / "control.db"
+        if cdb.exists():
+            _check_revision(manifest["schema_version"], hw["db"])
+            db_quarantined = write_db_quarantine(
+                cdb, backup_id=str(manifest["backup_id"]), restore_id=restore_id,
+                manifest=manifest, inventory_rev=int(manifest.get("inventory_rev") or 0),
+                schema_version=manifest["schema_version"], now=now,
+            )
+            if not db_quarantined:
+                raise MeshctlError("restored control database lacks restore_state", code="BAK079")
+        # Inspect every destination before publishing any restored file.
         existing_paths: list[str] = []
-        for path in sorted(root.rglob("*")):
-            if not path.is_file():
-                continue
+        files = sorted(p for p in root.rglob("*") if p.is_file())
+        for path in files:
+            rel = path.relative_to(root)
+            dest = target_dir / rel
+            _check_destination(dest, target_dir)
+            if dest.exists() and (not allow_existing or not dest.is_file()):
+                raise MeshctlError(f"restore target file exists: {dest}", code="BAK076")
+        for db in ("control-data/control.db", "headscale/state.sqlite"):
+            if any(os.path.lexists(target_dir / (db + suffix)) for suffix in ("-wal", "-shm", "-journal")):
+                raise MeshctlError("restore destination contains live or stale SQLite sidecars", code="BAK076")
+        for path in files:
             rel = path.relative_to(root)
             dest = target_dir / rel
             dest.parent.mkdir(parents=True, exist_ok=True)
-            if dest.exists() and not allow_existing:
-                raise MeshctlError(f"restore target file exists: {dest}", code="BAK076")
-            shutil.copy2(path, dest)
+            os.replace(path, dest)
             existing_paths.append(rel.as_posix())
-        restore_id = random_hex(16)
-        db_quarantined = False
-        cdb = target_dir / "control-data" / "control.db"
-        if cdb.exists():
-            db_quarantined = write_db_quarantine(cdb, backup_id=str(manifest["backup_id"]), restore_id=restore_id, manifest=manifest, inventory_rev=int(manifest.get("inventory_rev") or 0), schema_version=int(manifest.get("schema_version") or 0), now=now)
         marker = {
             "schema": 1,
             "kind": "restore-quarantine",
@@ -1339,10 +1422,12 @@ def _restore_composite(manifest_path: Path, manifest: dict[str, Any], verified: 
     if target_dir.exists() and any(target_dir.iterdir()) and not allow_existing:
         raise MeshctlError(f"restore target {target_dir} is not empty; pass --allow-existing for a drill directory", code="BAK076")
     results: dict[str, Any] = {}
+    for node in ("control", "egress"):
+        _check_destination(target_dir / "nodes" / node, target_dir)
     for node, entry in manifest["nodes"].items():
         node_manifest = manifest_path.parent / entry["manifest"]
         sub_target = target_dir / "nodes" / node
-        res = backup_restore(manifest_path=node_manifest, key_file=key_file, target_dir=sub_target, allow_existing=allow_existing, now=now, **verify_kwargs)
+        res = backup_restore(manifest_path=node_manifest, key_file=key_file, target_dir=sub_target, node=node, allow_existing=allow_existing, now=now, **verify_kwargs)
         results[node] = res
     composite_marker = {
         "schema": 1,

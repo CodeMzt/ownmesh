@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import os
 import re
 import shutil
 import subprocess
+import tempfile
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -34,7 +36,6 @@ from .services import (
     egress_ctl_config,
     egress_proxy_config,
     firewall_matrix,
-    render_firewall_nft,
     render_headscale_yaml,
     render_overlay_join_template,
 )
@@ -139,6 +140,58 @@ class RenderResult:
     issues: list[Issue] = field(default_factory=list)
     env: dict[str, str] = field(default_factory=dict)
     lock_digest: str = ""
+    firewall: dict[str, str] = field(default_factory=dict)
+
+
+# Deliberately invalid nft input. Empty files and comment-only placeholders
+# pass nft -c, which could be mistaken for a successfully checked policy.
+BLOCKED_NFT = "# No firewall policy generated. Do not start egress.\nOWNMESH_EGRESS_FIREWALL_NOT_READY\n"
+
+
+def _egress_firewall(
+    result: RenderResult, ctl_toml: str, *, enabled: bool, adopted: bool,
+    binary: Path | None, dns_resolvers: tuple[str, ...], control_ips: tuple[str, ...],
+) -> str:
+    result.firewall = {"plan": "blocked" if enabled else "disabled", "kernel": "not_checked"}
+    if not enabled or result.issues:
+        return BLOCKED_NFT
+    if not adopted or binary is None:
+        result.warnings.append(warning(
+            "EGR114", "egress/firewall.nft", "no usable firewall plan. Keep egress stopped",
+            "supply the adopted identity and --egress-ctl-bin with an absolute path to a trusted egress-ctl",
+        ))
+        return BLOCKED_NFT
+
+    # Never auto-execute a program found via the deployment file or PATH.
+    if not binary.is_absolute() or not binary.is_file() or binary.suffix.lower() in (".cmd", ".bat"):
+        result.issues.append(error("EGR115", "egress-ctl-bin", "invalid executable", "supply an absolute path to the egress-ctl binary"))
+        return BLOCKED_NFT
+    try:
+        with tempfile.TemporaryDirectory(prefix="ownmesh-firewall-") as tmp:
+            ctl_file = Path(tmp) / "egress-ctl.toml"
+            ctl_file.write_bytes(ctl_toml.encode("utf-8"))
+            args = [str(binary), "--config", str(ctl_file), "--print-firewall-plan", "nft"]
+            for resolver in dns_resolvers:
+                args.extend(["--dns-resolver", resolver])
+            for address in control_ips:
+                args.extend(["--control-overlay-ip", address])
+            proc = subprocess.run(
+                args, cwd=tmp, env={k: os.environ[k] for k in ("SYSTEMROOT", "TEMP", "TMP") if k in os.environ},
+                stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                check=True, timeout=10,
+            )
+            nft = proc.stdout.decode("utf-8")
+    except (OSError, UnicodeError, subprocess.SubprocessError):
+        result.issues.append(error(
+            "EGR115", "egress/firewall.nft", "egress-ctl could not generate an nft plan",
+            "check the agent build and address inputs. Split deployment requires --control-overlay-ip and --dns-resolver",
+        ))
+        return BLOCKED_NFT
+    if not nft.startswith("#!/usr/sbin/nft -f\n# OwnMesh egress per-UID OUTPUT policy,") or "table inet ownmesh_egress {" not in nft:
+        result.issues.append(error("EGR115", "egress/firewall.nft", "unsupported generator output", "use egress-ctl from the same build"))
+        return BLOCKED_NFT
+    result.firewall.update(plan="rendered", sha256=sha256_hex(proc.stdout))
+    return nft
 
 
 def _existing_egress_identity(out_dir: Path | None, profile: str, digest: str) -> tuple[str | None, str | None, str | None]:
@@ -174,6 +227,9 @@ def render_all(
     egress_node_id: str | None = None,
     adopted_overlay_ipv4: str | None = None,
     adopted_overlay_ipv6: str | None = None,
+    egress_ctl_bin: Path | None = None,
+    dns_resolvers: tuple[str, ...] = (),
+    control_ips: tuple[str, ...] = (),
     out_dir: Path | None = None,
 ) -> RenderResult:
     result = RenderResult()
@@ -263,8 +319,15 @@ def render_all(
         dep, profile=profile, egress_gid=egress_gid, node_id=egress_node_id or "",
         overlay_ipv4=adopted_overlay_ipv4 or "", overlay_ipv6=adopted_overlay_ipv6,
     )
-    matrix = firewall_matrix(dep)
+    matrix = firewall_matrix(dep, profile=profile, dns_resolvers=dns_resolvers, control_ips=control_ips)
     result.issues.extend(check_egress_plan(proxy_cfg, ctl_cfg, matrix))
+    ctl_toml = toml_dumps(ctl_cfg, header_comment="egress-ctl runtime config — non-secret; UID 10003. Token values live only in read-only secret files.")
+    nft = _egress_firewall(
+        result, ctl_toml, enabled=profile != "control" and bool(dep.get("features", {}).get("egress")),
+        adopted=egress_node_id != NODE_ID_PLACEHOLDER, binary=egress_ctl_bin, dns_resolvers=dns_resolvers,
+        control_ips=control_ips,
+    )
+    matrix["firewall"] = result.firewall
     allowlist = headscale_allowlist_document()
 
     files: dict[str, str] = {
@@ -273,9 +336,9 @@ def render_all(
         "headscale/config.yaml": render_headscale_yaml(dep),
         "headscale/allowlist.json": json_dumps_pretty(allowlist),
         "egress/egress-proxy.toml": toml_dumps(proxy_cfg, header_comment="egress-proxy runtime config — non-secret; UID 10002, no control/service/metrics tokens. Re-render with the adopted Headscale identity before starting."),
-        "egress/egress-ctl.toml": toml_dumps(ctl_cfg, header_comment="egress-ctl runtime config — non-secret; UID 10003. Token values live only in read-only secret files."),
+        "egress/egress-ctl.toml": ctl_toml,
         "egress/firewall-matrix.json": json_dumps_pretty(matrix),
-        "egress/firewall.nft": render_firewall_nft(dep),
+        "egress/firewall.nft": nft,
         "overlay/join.template.json": json_dumps_pretty(render_overlay_join_template(dep)),
         ".env": env_text,
     }
@@ -314,6 +377,7 @@ def render_all(
         "images": refs,
         "gids": {"http": int(http_gid), "egress": int(egress_gid)},
         "control_schema": 1,
+        "egress_firewall": result.firewall,
         "files": {name: sha256_hex(text.encode("utf-8")) for name, text in sorted(files.items())},
         "warnings": [i.to_dict() for i in result.warnings],
     }
@@ -338,6 +402,7 @@ def write_render(result: RenderResult, out_dir: Path) -> list[Path]:
         "errors": [i.to_dict() for i in result.issues],
         "warnings": [i.to_dict() for i in result.warnings],
         "control_egress_pending": True,
+        "egress_firewall": result.firewall,
     }
     report_path = out_dir / "render-report.json"
     report_path.write_bytes(json_dumps_pretty(report).encode("utf-8"))
@@ -385,8 +450,6 @@ def strict_validate_with_render(
     issues.extend(result.warnings)
     if run_compose and not any(i.severity == "error" for i in issues):
         if out_dir is None:
-            import tempfile
-
             with tempfile.TemporaryDirectory(prefix="ownmesh-validate-") as tmp:
                 write_render(result, Path(tmp))
                 issue = _docker_compose_config(Path(tmp))

@@ -328,14 +328,20 @@ func validateGrant(g Grant, peers map[string]Peer, index int) error {
 		return errf("invalid_grants", "grants[%d].public_key: %v", index, err)
 	}
 	switch g.Remote {
-	case "view", "control":
+	case "deny", "view", "control":
 	default:
 		return errf("invalid_grants", "grants[%d].remote %q is invalid", index, g.Remote)
 	}
 	switch g.Files {
-	case "none", "read", "write":
+	case "deny", "read", "write":
 	default:
 		return errf("invalid_grants", "grants[%d].files %q is invalid", index, g.Files)
+	}
+	if g.Clipboard && g.Remote != "control" {
+		return errf("invalid_grants", "grants[%d] clipboard requires control", index)
+	}
+	if g.Files == "deny" && g.Remote == "deny" {
+		return errf("invalid_grants", "grants[%d] has no permitted channel", index)
 	}
 	return nil
 }

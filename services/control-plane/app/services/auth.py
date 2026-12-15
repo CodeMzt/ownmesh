@@ -319,6 +319,35 @@ def resolve_session(runtime, token: str | None, now: int | None = None) -> dict[
     return {"session": session, "device": device, "csrf": csrf, "token": token}
 
 
+def bound_session(runtime, token, address, now, request_id=""):
+    """Check the source adopted by Headscale even when the cookie is otherwise valid."""
+    ctx = resolve_session(runtime, token, now)
+    if not ctx:
+        return None
+    device = ctx["device"]
+    if address and address in (device["ipv4"], device["ipv6"]):
+        ctx["source_ip"] = address
+        return ctx
+    source = resolve_source_device(runtime, address)
+    if not source:
+        raise ProblemError("source_not_enrolled")
+    # An enrolled device presented another device's cookie. Never issue a new
+    # session from it or expose the bound device's identity to the caller.
+    sid = ctx["session"]["id"]
+    with runtime.db.write() as conn:
+        if (conn.scalar(select(schema.maintenance.c.expires_at)) or 0) > now:
+            raise ProblemError("maintenance_in_progress", retry_after_s=5)
+        changed = conn.execute(update(schema.sessions).where(
+            schema.sessions.c.id == sid, schema.sessions.c.revoked_at.is_(None)
+        ).values(revoked_at=now)).rowcount
+        if changed:
+            append_audit(
+                conn, actor_type="device", actor_id=source["id"], action="session-source-mismatch",
+                target=sid, result="failed", detail={}, request_id=request_id, source_addr=address, now=now,
+            )
+    raise ProblemError("session_invalid")
+
+
 def session_is_fresh(session: dict[str, Any], now: int) -> bool:
     fresh_until = session.get("fresh_until")
     return fresh_until is not None and int(fresh_until) > now
@@ -738,11 +767,13 @@ def register_trusted_key(
     ).encode("ascii")
     if not verify_p256_signature(point, message, sig):
         raise ProblemError("challenge_invalid", "proof did not verify")
+    if ssh_point == point:
+        raise ProblemError("duplicate_key", "SSH and admin keys must be distinct")
     with runtime.db.write() as conn:
         existing = conn.execute(
             select(schema.device_keys.c.id).where(
-                schema.device_keys.c.device_id == device["id"],
-                schema.device_keys.c.kind == "admin_login",
+                (schema.device_keys.c.device_id == device["id"])
+                | (schema.device_keys.c.kind == "ssh_access"),
                 schema.device_keys.c.public_point == point,
                 schema.device_keys.c.revoked_at.is_(None),
             )
@@ -775,9 +806,9 @@ def register_trusted_key(
         if ssh_point is not None:
             existing_ssh = conn.execute(
                 select(schema.device_keys.c.id).where(
-                    schema.device_keys.c.device_id == device["id"],
-                    schema.device_keys.c.kind == "ssh_access",
-                    schema.device_keys.c.public_point == ssh_point,
+                    ((schema.device_keys.c.device_id == device["id"])
+                     & (schema.device_keys.c.kind == "ssh_access"))
+                    | (schema.device_keys.c.public_point == ssh_point),
                     schema.device_keys.c.revoked_at.is_(None),
                 )
             ).first()
@@ -796,6 +827,7 @@ def register_trusted_key(
                     revoked_at=None,
                 )
             )
+            bump_rev(conn, "policy_rev", now)
         append_audit(
             conn,
             actor_type="device",
@@ -816,6 +848,8 @@ def revoke_trusted_key(runtime, conn, key_id: str, now: int, request_id: str = "
         return False
     if row._mapping["revoked_at"] is None:
         conn.execute(update(schema.device_keys).where(schema.device_keys.c.id == key_id).values(revoked_at=now))
+        if row._mapping["kind"] == "ssh_access":
+            bump_rev(conn, "policy_rev", now)
     conn.execute(
         update(schema.sessions)
         .where(schema.sessions.c.key_id == key_id, schema.sessions.c.revoked_at.is_(None))

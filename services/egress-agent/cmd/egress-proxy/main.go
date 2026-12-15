@@ -20,18 +20,27 @@ import (
 
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/authserver"
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/config"
+	"github.com/ownmesh/ownmesh/services/egress-agent/internal/firewall"
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/logx"
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/proxy"
+	"github.com/ownmesh/ownmesh/services/egress-agent/internal/proxycfg"
 )
 
 func main() {
+	// The kernel follows the symlink, but argv[0] keeps the invoked name.
+	// Dispatch before parsing flags so no credential can appear in usage errors.
+	if filepath.Base(os.Args[0]) == proxycfg.HY2AuthHelperName {
+		socket := os.Getenv(proxycfg.HY2AuthSocketEnv)
+		if !filepath.IsAbs(socket) || filepath.Clean(socket) != socket || strings.ContainsAny(socket, "\r\n") {
+			fmt.Fprintln(os.Stderr, "hy2 auth helper: invalid or missing socket path")
+			os.Exit(2)
+		}
+		os.Exit(authserver.RunHY2Helper(context.Background(), socket, os.Args[1:], os.Stdout, os.Stderr))
+	}
 	os.Exit(run(os.Args[1:], os.Stdout, os.Stderr))
 }
 
 func run(args []string, stdout, stderr io.Writer) int {
-	if len(args) > 0 && args[0] == "auth-helper" {
-		return runAuthHelper(args[1:], stdout, stderr)
-	}
 	fs := flag.NewFlagSet("egress-proxy", flag.ContinueOnError)
 	fs.SetOutput(stderr)
 	configPath := fs.String("config", "", "path to egress-proxy.toml")
@@ -48,8 +57,12 @@ func run(args []string, stdout, stderr io.Writer) int {
 		fmt.Fprintln(stderr, "egress-proxy: --config is required")
 		return 2
 	}
-	cfg, err := config.LoadProxyConfig(*configPath)
+	cfg, digest, err := config.LoadProxyWithDigest(*configPath)
 	if err != nil {
+		fmt.Fprintln(stderr, "egress-proxy:", err)
+		return 1
+	}
+	if err := firewall.Require(cfg.Identity.ProxyUID, digest, cfg); err != nil {
 		fmt.Fprintln(stderr, "egress-proxy:", err)
 		return 1
 	}
@@ -57,22 +70,21 @@ func run(args []string, stdout, stderr io.Writer) int {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
+	exe, err := os.Executable()
+	if err != nil {
+		logger.Error("egress-proxy startup failed: cannot resolve own executable")
+		return 1
+	}
+	helperBin, err := installedHelper(exe)
+	if err != nil {
+		logger.Error("egress-proxy startup failed: invalid HY2 auth helper", "error", err.Error())
+		return 1
+	}
+
 	statsAuth, err := waitForStatsAuth(ctx, cfg, logger)
 	if err != nil {
 		logger.Error("egress-proxy startup failed: stats-auth descriptor unavailable", "error", err.Error(), "path", cfg.Paths.StatsAuthFile)
 		return 1
-	}
-	helperBin := cfg.Binaries.AuthHelper
-	if helperBin == "" {
-		exe, exErr := os.Executable()
-		if exErr != nil {
-			logger.Error("egress-proxy startup failed: cannot resolve own executable for HY2 auth helper", "error", exErr.Error())
-			return 1
-		}
-		if resolved, rErr := filepath.EvalSymlinks(exe); rErr == nil {
-			exe = resolved
-		}
-		helperBin = exe
 	}
 	rt, err := proxy.NewRuntime(cfg, statsAuth, helperBin, logger)
 	if err != nil {
@@ -118,22 +130,26 @@ func waitForStatsAuth(ctx context.Context, cfg *config.ProxyConfig, logger *logx
 	}
 }
 
-// runAuthHelper implements `egress-proxy auth-helper --socket <path> --protocol hy2 -- <addr> <auth> <tx>`.
-// It is invoked by Hysteria 2 command authentication; exit code 0 + stdout id
-// allows the client, any other outcome rejects it.
-func runAuthHelper(args []string, stdout, stderr io.Writer) int {
-	fs := flag.NewFlagSet("auth-helper", flag.ContinueOnError)
-	fs.SetOutput(stderr)
-	socket := fs.String("socket", "/run/ownmesh/egress/auth.sock", "path to egress-ctl auth.sock")
-	protocol := fs.String("protocol", "hy2", "auth protocol (hy2)")
-	if err := fs.Parse(args); err != nil {
-		return 2
+// installedHelper requires the image's own adjacent alias. Never resolve the
+// returned path itself, since Hysteria must execute it with the alias name.
+func installedHelper(exe string) (string, error) {
+	resolved, err := filepath.EvalSymlinks(exe)
+	if err != nil {
+		return "", err
 	}
-	if *protocol != "hy2" {
-		fmt.Fprintln(stderr, "hy2 auth helper: unsupported protocol (only hy2 is supported via command auth)")
-		return 2
+	self, err := os.Stat(resolved)
+	if err != nil {
+		return "", err
 	}
-	return authserver.RunHY2Helper(context.Background(), *socket, fs.Args(), stdout, stderr)
+	alias := filepath.Join(filepath.Dir(resolved), proxycfg.HY2AuthHelperName)
+	helper, err := os.Stat(alias)
+	if err != nil {
+		return "", err
+	}
+	if !self.Mode().IsRegular() || !os.SameFile(self, helper) {
+		return "", errors.New("ownmesh-hy2-auth must link to egress-proxy")
+	}
+	return alias, nil
 }
 
 func envOr(key, def string) string {

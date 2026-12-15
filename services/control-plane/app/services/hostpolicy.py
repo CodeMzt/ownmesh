@@ -6,7 +6,7 @@ import hashlib
 import secrets
 from typing import Any
 
-from sqlalchemy import select
+from sqlalchemy import func, select
 
 from app.db import schema
 from app.domain.canonical import canonical_json
@@ -67,12 +67,22 @@ def resolve_target_by_source(runtime, source_ip: str | None, now: int) -> tuple[
 
 
 def _grants_and_peers(runtime, conn, target_id: str) -> tuple[list[dict[str, Any]], list[dict[str, Any]]]:
+    # A policy binds one SSH key per source. Reject ambiguous legacy ownership
+    # (including an SSH point also registered as an admin key) before signing.
+    keys = schema.device_keys.c
+    active = select(
+        keys.device_id, keys.public_point, keys.kind,
+        func.count().over(partition_by=keys.public_point).label("owners"),
+        func.count().over(partition_by=(keys.device_id, keys.kind)).label("key_count"),
+    ).where(keys.revoked_at.is_(None)).subquery()
     rows = conn.execute(
-        select(schema.access_rules, schema.devices)
+        select(schema.access_rules, schema.devices, active.c.public_point)
         .join(schema.devices, schema.devices.c.id == schema.access_rules.c.source_id)
+        .join(active, active.c.device_id == schema.access_rules.c.source_id)
         .where(
             schema.access_rules.c.target_id == target_id,
-            schema.access_rules.c.remote != "deny",
+            (schema.access_rules.c.remote != "deny") | (schema.access_rules.c.files != "deny"),
+            active.c.kind == "ssh_access", active.c.owners == 1, active.c.key_count == 1,
             schema.devices.c.status == "active",
             schema.devices.c.kind.in_(("client", "target")),
         )
@@ -83,20 +93,12 @@ def _grants_and_peers(runtime, conn, target_id: str) -> tuple[list[dict[str, Any
     for row in rows:
         m = row._mapping
         source_id = m["source_id"]
-        key_row = conn.execute(
-            select(schema.device_keys.c.public_point)
-            .where(
-                schema.device_keys.c.device_id == source_id,
-                schema.device_keys.c.kind == "ssh_access",
-                schema.device_keys.c.revoked_at.is_(None),
-            )
-            .order_by(schema.device_keys.c.created_at, schema.device_keys.c.id)
-            .limit(1)
-        ).first()
-        if key_row is None:
-            # Only registered ssh_access keys are granted.
+        public_key = b64url_encode(bytes(m["public_point"]))
+        try:
+            decode_p256_point(public_key, field="sshPublic")
+        except ProblemError:
+            # A damaged or partially migrated point must never grant access.
             continue
-        public_key = b64url_encode(hashlib.sha256(bytes(key_row[0])).digest())
         grants.append(
             {
                 "source_id": source_id,

@@ -130,6 +130,30 @@ key             : 32 bytes from <backup_key_dir>/backup-encryption.key (43-char 
   backups. Replacing this with age (public recipient on the host, private identity offline) is
   the intended production step before M2; `verify` already needs no key and no decryption.
 
+### Restoring the current control schema
+
+The helper accepts the exact Alembic revision strings `0001_initial` and
+`0002_traffic` and legacy numeric manifests for those revisions. It checks
+the revision in the restored SQLite file, both high-water maps and the
+inventory revision. A control database is marked quarantined in private
+staging before publication. Use a fresh directory. Restore never merges
+an existing SQLite journal or follows a link in the destination tree.
+
+Keep the restored service offline until the database and marker agree.
+The control service reads integer restore timestamps, and signing key
+validity is stored as epoch seconds. Before credentials are rotated, match
+the restore ID and backup ID against the database. An interrupted Headscale
+check leaves quarantine active. Re-run the same reconciliation to resume.
+Use a separate loopback Headscale management origin containing only the
+restored nodes. Validate the keep list carefully. Reconciliation deletes
+every unconfirmed node and requires a second inventory read before release.
+Recreate containers after atomically replacing file bind mounts.
+
+The [real recovery drill](../../docs/reviews/restore-drill.md) documents the
+service UID setup and remaining operational limits. To exercise the
+control-plane migration in pytest set `OWNMESH_CONTROL_PYTHON` to the matching
+control-plane Python executable.
+
 ## Rendering an egress node
 
 The first render creates templates with unresolved identity fields. The Go agents
@@ -143,6 +167,7 @@ assigned. The ID and IPv4 must always be supplied together.
 
 ```sh
 meshctl config render --config deployment.toml --out-dir "$STATE_ROOT/config" \
+  --egress-ctl-bin /usr/local/libexec/ownmesh/egress-ctl \
   --egress-node-id "$HEADSCALE_NODE_ID" \
   --adopted-overlay-ipv4 "$NODE_IPV4" --adopted-overlay-ipv6 "$NODE_IPV6"
 ```
@@ -166,13 +191,48 @@ on PATH to check both strict Go loaders against freshly rendered files. This
 test covers both profiles and the refusal of unbound templates. It uses no
 network listeners or deployment credentials.
 
+### Firewall generation and deployment gate
+
+The **only** nftables generator is the Go `egress-ctl` binary from the same
+build. Pass its trusted absolute path via `--egress-ctl-bin` on each render.
+For split egress, also pass `--control-overlay-ip` for each adopted address
+of the remote control node and `--dns-resolver` for each resolver endpoint,
+including port 53. These options accept repeated arguments. For a single
+host, omit DNS unless the controller actually needs it.
+
+Check `egress_firewall` in the CLI JSON, `render-report.json` or
+`deployment.lock.json`. The same status is in `egress/firewall-matrix.json`
+under `firewall`. The matrix describes intended endpoints only.
+
+| Plan | Meaning |
+| --- | --- |
+| `disabled` | The profile has no enabled egress node. |
+| `blocked` | The identity or generator is missing. Keep both egress services stopped. |
+| `rendered` | The generator produced a plan. Its SHA-256 is recorded. Kernel validation and enforcement remain outstanding. |
+
+Pure Python bootstrap and render remain available before adoption. A
+disabled or blocked render overwrites any previous `egress/firewall.nft`
+with deliberately invalid input so a stale or empty plan cannot pass
+`nft -c`. The CLI exits with an error if an explicitly requested generator
+fails after adoption. Discard previous outputs after a failed render.
+
+**A successful render never authorizes startup.** Kernel status remains
+`not_checked`. Before starting either service, install the reviewed plan
+in the target network namespace and verify live enforcement as described
+in the [firewall guide](../../services/egress-agent/firewall/README.md).
+Install the [host socket verifier](../../deploy/systemd/README.md) and check
+`NET003` in `meshctl doctor`. It checks the verifier's peer UID, namespaces and
+both file hashes. The two Go processes also verify their effective settings.
+A skipped check provides no proof for an active node.
+
 ### Egress listeners and firewall plan
 
 - `egress-proxy` (UID 10002) also binds loopback-only stats APIs: HY2 trafficStats
   `127.0.0.1:21090/tcp` and GOST API/metrics `127.0.0.1:21091/tcp`, authenticated with
   independent credentials. The controller creates `/run/ownmesh/egress/stats-auth.json`
   (`0640`, `10003:ownmesh-egress`). The proxy reads this runtime file via its
-  supplementary group. It has no outbound loopback rule.
+  supplementary group. It can reply to established stats connections on loopback.
+  New connections from the proxy to loopback are denied.
 - `egress-ctl` (UID 10003) narrow outbound allowlist: loopback `127.0.0.1:8002`/`[::1]:8002`
   (single-host egress-auth), overlay `internal.<domain>` TCP 443 (split registration/TLS),
   configured DNS resolver 53, and local stats ports `127.0.0.1:21090`, `127.0.0.1:21091`; all
@@ -198,17 +258,13 @@ backups, CLI flows; quarantine reconciliation against a synthetic control DB and
 Headscale API including failure/resume idempotency and composite propagation; host-agent pins
 and doctor.
 
-**Not verified here (requires a Linux host with Docker, real images and pinned binaries):**
-building any `deploy/images/*` Dockerfile; `docker compose config --quiet` (the validator skips
-it with warning `CFG090` when `docker` is absent); starting containers, real listener/socket
-ownership (`ss`/`ps`), Caddy `caddy validate` and ACME DNS-01 (the rendered Caddy JSON uses
-`{env.*}` placeholders for `rfc2136` provider fields and the pinned module's exact field names
-are unverified); real Headscale 0.27.0 + Tailscale/sing-box join and DERP; real Hysteria 2 /
-GOST egress binaries (stubbed image, exit 70); applying `firewall.nft`; real host-agent and
-clients; backup restore drills on a real control-plane schema/control-plane process; audit-log
-append during quarantine (the plan file records actions, no audit rows are fabricated).
+The [Linux integration report](../../docs/reviews/linux-integration-report-4.md)
+covers Caddy, Headscale, Tailscale, real Hysteria and patched GOST, and the
+isolated nftables gate. The local Docker checks skip with `CFG090` if Docker
+is absent. Production ACME, systemd activation, split routing and clean-host
+recovery remain independent checks.
 
-**Deliberately not implemented / requires the control-plane workstream:**
+**Remaining work**
 `meshctl device|target` admin API commands with Fresh session auth; `egress join` orchestration;
 control-plane `signing_keys` announcements and multi-signing after `keys rotate` (plans only);
 `instance-master` epoch/erase DB transaction (plan + SQL only); `egress-tls` staged-pin rotation
@@ -218,20 +274,15 @@ support bundle`; applying egress-UID firewall rules; `deploy/alerts/ownmesh.rule
 ## Relationship to Compose / M0.5
 
 `deploy/compose/compose.{single-host,split-control,split-egress}.yml` and `deploy/env.example`
-are generated from `meshctl.compose_render` (a test asserts byte equality). On a real host the
-intended flow is `meshctl config render --out-dir <state_root>/config`, `meshctl bootstrap
---apply`, `host-prep.sh` / `ownmesh-runtime.conf`, then `docker compose --env-file
-<state_root>/config/.env -f <state_root>/config/compose/compose.single-host.yml up -d`
-(single-host egress is the `egress` Compose profile). The Compose files are valid YAML and pass
-invariant checks, but the real M0.5 gate (clean-host pinned Headscale + single-host/split
-Compose, D-01/D-04/D-11/D-12/D-35/D-36/D-38/D-39 with real binaries and UIDs) still has to be
-run on a Docker-capable Linux host; this repository state does not claim that gate is passed.
+are generated from `meshctl.compose_render`. A test asserts byte equality.
+Review the [deployment sequence](../../deploy/README.md) and configure the
+firewall socket before enabling egress. The isolated tests use a private
+Docker network and their own CA. A deployment still requires a clean-host
+run of the generated host-network templates and signed image locks.
 
 ## Contract notes
 
-- Schemas are loaded at runtime from `contracts/config/{deployment,control}.schema.json`; no
-  contract file was modified. `deploy/deployment.example.toml` and `deploy/control.example.toml`
-  are untouched.
+- Schemas are loaded at runtime from `contracts/config/{deployment,control}.schema.json`.
 - Defaults in `control.toml` follow `deploy/control.example.toml` and
   `contracts/config/README.md`; fields not mapped keep documented defaults.
 - Image references in `.env` come from `deploy/images.lock.example.toml`, whose digests are
@@ -243,6 +294,4 @@ run on a Docker-capable Linux host; this repository state does not claim that ga
 - Split profiles (`--profile control|egress`) require `control.egress_auth_url =
   https://<internal_host>/internal/v1/egress/auth`; the single-host loopback URL is rejected for
   split profiles (`CFG034`).
-- `tools/check_contracts.py` passes; `tools/check_repo.py` flags unrelated files under
-  `services/host-agent/.cache/` (Go module cache from another workstream) but none of the
-  files added here.
+- For local checks run `tools/check_contracts.py` and `tools/check_repo.py` from the repository root.

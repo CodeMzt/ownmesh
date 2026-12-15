@@ -32,7 +32,7 @@ from meshctl.backup import (
 )
 from meshctl.cli import app
 from meshctl.keys import ed25519_sign_b64u, load_ed25519_private, public_from_seed, read_ed25519_seed
-from meshctl.util import b64u_encode, canonical_bytes, json_dumps_pretty
+from meshctl.util import MeshctlError, b64u_encode, canonical_bytes, json_dumps_pretty
 
 runner = CliRunner()
 
@@ -530,6 +530,48 @@ def test_restore_rejects_wrong_key_bad_signature_newer_schema_and_high_water_rol
     assert "below manifest" in exc.value.message
     manifest_path.write_text(manifest_orig, encoding="utf-8")
     sig_path.write_text(sig_orig, encoding="utf-8")
+
+
+@pytest.mark.parametrize("revision", ["0002_wrong", "0003_newer", 2, -1, False, None])
+def test_restore_rejects_unknown_or_mismatched_schema_before_publishing(state_env, tmp_path, revision):
+    report = quick_backup(state_env, tmp_path, with_db=True, skip_headscale=True)
+    document = report["manifest_doc"]
+    document["schema_version"] = revision
+    path = Path(report["manifest"])
+    path.write_text(json_dumps_pretty(document), encoding="utf8")
+    Path(report["signature"]).write_text(json_dumps_pretty(sign_manifest(document, signing_key(state_env))), encoding="utf8")
+    destination = tmp_path / "rejected"
+    with pytest.raises(MeshctlError) as exc:
+        backup_restore(manifest_path=path, key_file=enc_key(state_env), target_dir=destination, public_key_file=pub_file(state_env))
+    assert exc.value.code == "BAK074"
+    assert not destination.exists() or not list(destination.iterdir())
+
+
+def test_existing_drill_rejects_sqlite_sidecars_before_publishing(state_env, tmp_path):
+    report = quick_backup(state_env, tmp_path, with_db=True, skip_headscale=True)
+    target = tmp_path / "drill"
+    existing = target / "control-data/control.db-wal"
+    existing.parent.mkdir(parents=True)
+    existing.write_bytes(b"previous drill")
+    with pytest.raises(MeshctlError) as exc:
+        backup_restore(manifest_path=Path(report["manifest"]), key_file=enc_key(state_env), target_dir=target,
+                       public_key_file=pub_file(state_env), allow_existing=True)
+    assert exc.value.code == "BAK076"
+    assert existing.read_bytes() == b"previous drill"
+    assert not (target / "secrets").exists() and not existing.with_suffix(".db").exists()
+
+
+def test_missing_target_is_not_a_valid_high_water_mark(state_env, tmp_path):
+    report = quick_backup(state_env, tmp_path, with_db=True, skip_headscale=True)
+    document = report["manifest_doc"]
+    document["high_water"]["targets"]["absent-target"] = 1
+    path = Path(report["manifest"])
+    path.write_text(json_dumps_pretty(document), encoding="utf8")
+    Path(report["signature"]).write_text(json_dumps_pretty(sign_manifest(document, signing_key(state_env))), encoding="utf8")
+    with pytest.raises(MeshctlError) as exc:
+        backup_restore(manifest_path=path, key_file=enc_key(state_env), target_dir=tmp_path / "rejected",
+                       public_key_file=pub_file(state_env))
+    assert exc.value.code == "BAK080"
 
 
 def test_safe_extract_rejects_traversal_links_and_devices(tmp_path):

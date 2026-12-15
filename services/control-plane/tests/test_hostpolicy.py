@@ -107,6 +107,51 @@ def _setup(h: Harness, *, grant: bool = True):
 # ---------------------------------------------------------------------------
 
 
+def test_files_only_remote_only_and_withdrawal(tmp_path):
+    h = make_harness(tmp_path)
+    ctx = _setup(h, grant=False)
+    client, headers = ctx["client"], h.admin_headers(ctx["csrf"])
+    for remote, files in (("deny", "read"), ("deny", "write"), ("deny", "deny"), ("view", "deny")):
+        r = client.put(
+            "/api/v1/access/rules/phone-a/work-pc",
+            json={"remote": remote, "files": files}, headers=headers,
+        )
+        assert r.status_code == 200
+        payload = _policy(h)[0].json()["payload"]
+        if remote == files == "deny":
+            assert payload["grants"] == payload["peers"] == []
+            continue
+        grant, = payload["grants"]
+        assert grant["public_key"] == ctx["ssh_pub"]
+        assert (grant["remote"], grant["files"], grant["clipboard"]) == (remote, files, False)
+    keys = client.get("/api/v1/trusted-devices", headers=headers).json()["keys"]
+    ssh = next(k for k in keys if k["kind"] == "ssh_access")
+    assert client.delete(f"/api/v1/trusted-devices/{ssh['id']}", headers=headers).is_success
+    revoked = _policy(h)[0].json()["payload"]
+    assert revoked["grants"] == revoked["peers"] == []
+    assert revoked["policy_revision"] > payload["policy_revision"]
+
+
+def test_ambiguous_or_invalid_historical_points_cannot_grant_access(tmp_path):
+    h = make_harness(tmp_path)
+    ctx = _setup(h)
+    with h.db.write() as conn:
+        ssh = conn.execute(select(schema.device_keys).where(schema.device_keys.c.kind == "ssh_access")).one()
+        conn.execute(schema.device_keys.insert().values(
+            id="key_shadow", device_id=ctx["target"]["id"], public_point=ssh.public_point,
+            kind="ssh_access", created_at=ssh.created_at,
+        ))
+    assert _policy(h)[0].json()["payload"]["grants"] == []
+    with h.db.write() as conn:
+        conn.execute(update(schema.device_keys).where(schema.device_keys.c.id == "key_shadow").values(revoked_at=1))
+    assert len(_policy(h)[0].json()["payload"]["grants"]) == 1
+    with h.db.write() as conn:
+        conn.execute(update(schema.device_keys).where(schema.device_keys.c.id == ssh.id).values(
+            public_point=b"\x04" + bytes(64),
+        ))
+    assert _policy(h)[0].json()["payload"]["grants"] == []
+
+
 def test_host_policy_auth_content_signature_nonce_and_ttl(tmp_path):
     h = make_harness(tmp_path)
     ctx = _setup(h)
@@ -157,7 +202,7 @@ def test_host_policy_auth_content_signature_nonce_and_ttl(tmp_path):
     from app.domain.crypto import b64url_decode
 
     point = b64url_decode(ssh_pub, expected_len=65)
-    assert grant["public_key"] == b64url_encode(hashlib.sha256(point).digest())
+    assert grant["public_key"] == ssh_pub and point[0] == 4
     # Key announcement arrays have no signer-status field.
     assert payload["host_policy_keys"] == [
         {"kid": "hp_a1", "purpose": "host-policy", "public_key": payload["host_policy_keys"][0]["public_key"],

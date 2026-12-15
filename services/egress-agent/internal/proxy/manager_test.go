@@ -107,6 +107,18 @@ func TestManagerStartStatusStop(t *testing.T) {
 	_ = m2.Stop(context.Background())
 }
 
+func TestManagerDoesNotInheritEnvironment(t *testing.T) {
+	t.Setenv("OWNMESH_TEST_PARENT", "present")
+	marker := filepath.Join(t.TempDir(), "marker.log")
+	m := newTestManager(t, []proxycfg.ChildSpec{fakeChildSpec(t, "gost", marker)})
+	if err := m.Start(); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(waitForFileContains(t, marker, "start gost", 5*time.Second), "inherited") {
+		t.Fatal("child inherited ambient environment")
+	}
+}
+
 func TestManagerRestartsUnexpectedExit(t *testing.T) {
 	marker := filepath.Join(t.TempDir(), "marker.log")
 	spec := fakeChildSpec(t, "hy2", marker, "EGRESS_FAKE_EXIT_NOW=1")

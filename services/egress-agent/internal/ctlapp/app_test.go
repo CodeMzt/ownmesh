@@ -737,7 +737,7 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 	if pkt.Generation == "" || pkt.At <= 0 || pkt.Clock < 0 {
 		t.Fatalf("traffic packet missing envelope fields: %+v", pkt)
 	}
-	if pkt.Counters.HY2[goodDevice].Tx != 1000 || pkt.Counters.HY2[goodDevice].Rx != 250 {
+	if pkt.Counters.HY2[goodDevice].Up() != 1000 || pkt.Counters.HY2[goodDevice].Down() != 250 {
 		t.Fatalf("HY2 counters wrong: %+v", pkt.Counters.HY2)
 	}
 	if pkt.Counters.Socks["100.64.0.9"].Tx != 777 || pkt.Counters.Socks["100.64.0.9"].Rx != 33 {
@@ -775,7 +775,8 @@ func TestEndToEndRegistrationAuthStatsMetrics(t *testing.T) {
 		`ownmesh_egress_auth_requests_total{protocol="socks",outcome="bad_request"} 1`,
 		`ownmesh_egress_tls_spki_info{pair="hy2",spki_sha256="` + st.TLS.HY2Pin + `"} 1`,
 		`ownmesh_egress_tls_spki_info{pair="metrics",spki_sha256="` + st.TLS.MetricsPin + `"} 1`,
-		`ownmesh_egress_proxy_tx_bytes{protocol="hy2"} 1000`,
+		`ownmesh_egress_proxy_tx_bytes{protocol="hy2"} 250`,
+		`ownmesh_egress_proxy_rx_bytes{protocol="hy2"} 1000`,
 		`ownmesh_egress_proxy_tx_bytes{protocol="socks"} 777`,
 		`ownmesh_egress_proxy_stats_aux_pushes_total{protocol="hy2"} 1`,
 		`ownmesh_egress_uptime_seconds`,

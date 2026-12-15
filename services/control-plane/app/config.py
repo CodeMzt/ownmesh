@@ -199,12 +199,22 @@ class HeadscaleSettings(_Model):
 
 class EgressSettings(_Model):
     enabled: bool = False
+    hy2_host: str = ""
+    hy2_port: int = Field(default=443, ge=1, le=65535, strict=True)
+    socks_port: int = Field(default=21080, ge=1, le=65535, strict=True)
     metrics_url: str = ""
     spki_sha256: str = ""
     timeout_s: float = Field(default=1.5, ge=0.2, le=5)
     stale_after_s: int = Field(default=8, ge=3, le=3600)
     kick_timeout_s: float = Field(default=2, ge=0.2, le=10)
     max_backfill: int = Field(default=8, ge=0, le=16)
+
+    @field_validator("hy2_host")
+    @classmethod
+    def _hostname(cls, v: str) -> str:
+        if v and not valid_profile_host(v):
+            raise ValueError("egress.hy2_host must be a lowercase DNS name without a scheme, port or path")
+        return v
 
 
 class TrafficSettings(_Model):
@@ -220,11 +230,19 @@ class TrafficSettings(_Model):
 
 
 class SubscriptionSettings(_Model):
+    resolver_ip: str = ""
     templates_dir: str = "/usr/share/ownmesh/templates"
     cache_entries: int = Field(default=256, ge=16, le=4096)
     cache_ttl_s: int = Field(default=86400, ge=60, le=604800)
     warm_on_start: bool = True
     refresh_interval_s: int = Field(default=3600, ge=900, le=86400)
+
+    @field_validator("resolver_ip")
+    @classmethod
+    def _resolver(cls, v: str) -> str:
+        if v and not valid_profile_resolver(v):
+            raise ValueError("subscription.resolver_ip must be a public unicast IPv4 address")
+        return v
 
     @field_validator("templates_dir")
     @classmethod
@@ -309,6 +327,8 @@ class Settings(_Model):
             hosts.append(host)
         if len(set(origins.values())) != 4 or len(set(hosts)) != 4:
             raise ValueError("server.public_origin, portal_origin, internal_origin, and headscale_url must be four distinct origins/hosts")
+        if self.egress.hy2_host in (hosts[0], hosts[2]):
+            raise ValueError("egress.hy2_host cannot be an overlay-only management host")
         _parse_loopback_bind(self.server.egress_auth_bind, label="server.egress_auth_bind")
         _parse_loopback_bind(self.server.ops_bind, label="server.ops_bind")
         if self.server.egress_auth_bind == self.server.ops_bind:
@@ -363,6 +383,25 @@ class Settings(_Model):
         return self
 
 
+def valid_profile_host(value: str) -> bool:
+    return bool(
+        isinstance(value, str) and "." in value and len(value) <= 253 and _HOST_RE.fullmatch(value)
+        and all(len(part) <= 63 for part in value.split(".")) and not value.rsplit(".", 1)[-1].isdigit()
+    )
+
+
+def valid_profile_resolver(value: str) -> bool:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return (
+        str(address) == value and address.is_global and not address.is_multicast and not address.is_reserved
+        and address not in ipaddress.IPv4Network("192.0.0.0/24")
+        and address not in ipaddress.IPv4Network("192.88.99.0/24")
+    )
+
+
 def _parse_b64url_32(value: str, label: str) -> None:
     import base64
     import binascii
@@ -404,11 +443,12 @@ def _parse_headscale_base(value: str) -> None:
 
 def _parse_metrics_url(value: str) -> None:
     parts = urlsplit(value)
-    if parts.scheme != "https" or parts.path != "/metrics" or parts.query or parts.fragment:
-        raise ValueError("egress.metrics_url must be https://<host>[:port]/metrics")
+    if (not value.startswith("https://") or parts.path != "/traffic" or any(c in value for c in "?#\\")
+            or any(c.isspace() for c in value) or parts.netloc.endswith(":")):
+        raise ValueError("egress.metrics_url must be https://<host>[:port]/traffic")
     if not parts.hostname:
         raise ValueError("egress.metrics_url has no host")
-    if parts.username or parts.password:
+    if parts.username is not None or parts.password is not None:
         raise ValueError("egress.metrics_url must not contain userinfo")
     try:
         port = parts.port

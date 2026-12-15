@@ -73,6 +73,8 @@ def get_rev(conn: Connection, name: str) -> int:
 def bump_rev(conn: Connection, name: str, now: int | None = None) -> int:
     value = get_rev(conn, name) + 1
     set_setting(conn, name, value, now)
+    if (changes := conn.info.get("ownmesh_revisions")) is not None:
+        changes[name] = value
     return value
 
 

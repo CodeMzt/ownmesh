@@ -16,6 +16,8 @@ import re
 from datetime import UTC, datetime
 from typing import Any
 
+from cryptography.hazmat.primitives.asymmetric import ec, ed25519
+
 from app.domain.canonical import CanonicalJSONError, canonical_bytes
 from app.domain.crypto import (
     AUTHORITY_STATUSES,
@@ -378,6 +380,43 @@ def _verify_pinned_envelope(
     }
 
 
+def _check_host_grants(peers: list[Any], grants: list[Any]) -> None:
+    names: dict[str, str] = {}
+    for entry in peers:
+        peer = _require_object(entry)
+        source, name = peer.get("id"), peer.get("name")
+        if (not isinstance(source, str) or not UID_RE.fullmatch(source) or source in names
+                or not isinstance(name, str) or not DEVICE_NAME_RE.fullmatch(name)):
+            raise TrustError("invalid_payload", "invalid or duplicate peer")
+        names[source] = name
+    sources, public_keys = set(), set()
+    for entry in grants:
+        grant = _require_object(entry)
+        if set(grant) != {"source_id", "name", "public_key", "remote", "files", "clipboard"}:
+            raise TrustError("invalid_payload", "invalid host grant fields")
+        source, public = grant["source_id"], grant["public_key"]
+        if (not isinstance(source, str) or source not in names or names[source] != grant["name"]
+                or source in sources or not isinstance(public, str) or public in public_keys):
+            raise TrustError("invalid_payload", "ambiguous host grant")
+        sources.add(source)
+        public_keys.add(public)
+        try:
+            raw = b64url_decode(public, label="public_key")
+            if len(raw) == 65 and raw[0] == 4:
+                ec.EllipticCurvePublicKey.from_encoded_point(ec.SECP256R1(), raw)
+            elif len(raw) == 32:
+                # Legacy Ed25519 only. A P-256 signer never matches this form.
+                ed25519.Ed25519PublicKey.from_public_bytes(raw)
+            else:
+                raise ValueError
+        except (EncodingError, ValueError) as exc:
+            raise TrustError("invalid_payload", "invalid grant public_key") from exc
+        remote, files, clip = grant["remote"], grant["files"], grant["clipboard"]
+        if (remote not in ("deny", "view", "control") or files not in ("deny", "read", "write")
+                or remote == files == "deny" or not isinstance(clip, bool) or (clip and remote != "control")):
+            raise TrustError("invalid_payload", "invalid host grant capabilities")
+
+
 def verify_host_policy(
     envelope: Any,
     pins: dict[str, Any],
@@ -415,6 +454,7 @@ def verify_host_policy(
             raise TrustError("invalid_payload", "peers must be an array", field="peers")
         if not isinstance(payload["grants"], list):
             raise TrustError("invalid_payload", "grants must be an array", field="grants")
+        _check_host_grants(payload["peers"], payload["grants"])
         _check_key_list(payload["host_policy_keys"], purpose="host-policy", with_status=False, field="host_policy_keys")
         _check_key_list(
             payload["password_ticket_keys"], purpose="password-ticket", with_status=False, field="password_ticket_keys"

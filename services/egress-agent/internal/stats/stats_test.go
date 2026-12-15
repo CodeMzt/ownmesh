@@ -18,7 +18,7 @@ func TestParseHY2Traffic(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got["dev-1"] != (ByteCounters{Tx: 100, Rx: 40}) || got["dev-3"] != (ByteCounters{Tx: 1000, Rx: 2}) {
+	if got["dev-1"] != (ByteCounters{Tx: 40, Rx: 100}) || got["dev-3"] != (ByteCounters{Tx: 2, Rx: 1000}) {
 		t.Fatalf("unexpected counters: %+v", got)
 	}
 	if _, err := ParseHY2Traffic([]byte(`{"dev-1":{"tx":-5,"rx":1}}`)); err == nil {
@@ -26,6 +26,14 @@ func TestParseHY2Traffic(t *testing.T) {
 	}
 	if _, err := ParseHY2Traffic([]byte(`not json`)); err == nil {
 		t.Fatal("malformed JSON must fail")
+	}
+}
+
+func TestInvalidHY2CountersDoNotResetBaseline(t *testing.T) {
+	for _, data := range []string{"null", "{} {}", `{"a":{"tx":1}}`, `{"a":{"tx":1.25,"rx":1}}`, `{"a":{"tx":1,"rx":18446744073709551616}}`} {
+		if _, err := ParseHY2Traffic([]byte(data)); err == nil {
+			t.Errorf("accepted invalid sample %s", data)
+		}
 	}
 }
 
@@ -41,7 +49,7 @@ func TestHY2PollerAuthHeaderAndBody(t *testing.T) {
 	defer srv.Close()
 	p := NewHY2Poller(srv.URL+"/traffic", secret, time.Second)
 	ctr, err := p.Poll(context.Background())
-	if err != nil || ctr["dev-a"].Tx != 11 || ctr["dev-a"].Rx != 22 {
+	if err != nil || ctr["dev-a"].Up() != 11 || ctr["dev-a"].Down() != 22 {
 		t.Fatalf("poll failed: %+v err=%v", ctr, err)
 	}
 	bad := NewHY2Poller(srv.URL+"/traffic", "wrong-secret", time.Second)
@@ -58,6 +66,7 @@ gost_service_transfer_input_bytes_total{client="100.64.0.9:41000",service="ownme
 gost_service_transfer_output_bytes_total{client="100.64.0.9:41001",service="ownmesh-socks5"} 25
 gost_service_transfer_input_bytes_total{client="[fd7a:115c:a1e0::9]:5555",service="ownmesh-socks5"} 7
 gost_service_requests_total{client="100.64.0.9:41000",service="ownmesh-socks5"} 3
+gost_service_transfer_input_bytes_total{client="100.64.0.9",service="unrelated"} 12345
 gost_service_transfer_output_bytes_total{service="no-client"} 99
 gost_services{service="ownmesh-socks5"} 1
 `

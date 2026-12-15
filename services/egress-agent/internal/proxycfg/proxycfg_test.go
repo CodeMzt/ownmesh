@@ -1,6 +1,7 @@
 package proxycfg
 
 import (
+	"net"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -13,6 +14,8 @@ import (
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/config"
 	"github.com/ownmesh/ownmesh/services/egress-agent/internal/tlsmgr"
 )
+
+const testHelper = "/opt/ownmesh/ownmesh-hy2-auth"
 
 func setupProxy(t *testing.T) (*config.ProxyConfig, *config.StatsAuth) {
 	t.Helper()
@@ -51,9 +54,23 @@ func setupProxy(t *testing.T) (*config.ProxyConfig, *config.StatsAuth) {
 	return cfg, sa
 }
 
+func TestMappedIPv6DoesNotDenyAllIPv4(t *testing.T) {
+	// Reproduce the pinned Hysteria matcher, including its net.IP behavior.
+	_, prefix, err := net.ParseCIDR("::ffff:0:0/96")
+	if err != nil || !prefix.Contains(net.ParseIP("192.31.196.23")) {
+		t.Fatal("re-evaluate pinned Hysteria mapped CIDR semantics")
+	}
+	expr := HY2ACLMatch([]int{25})[0]
+	if strings.Contains(expr, "::ffff:0:0/96") ||
+		!strings.Contains(expr, `dst.host contains ":" && cidr("0.0.0.0/0")`) ||
+		!strings.Contains(expr, `dst.ipv6 contains "."`) {
+		t.Fatal("mapped-address rule must discriminate between native IPv4 and IPv6 literals")
+	}
+}
+
 func TestRenderHY2ForcedAuthAndACL(t *testing.T) {
 	cfg, sa := setupProxy(t)
-	r, err := Render(cfg, sa, "/opt/ownmesh/egress-proxy")
+	r, err := Render(cfg, sa, testHelper)
 	if err != nil {
 		t.Fatalf("Render: %v", err)
 	}
@@ -62,8 +79,8 @@ func TestRenderHY2ForcedAuthAndACL(t *testing.T) {
 		t.Fatalf("HY2 YAML invalid: %v", err)
 	}
 	auth, _ := doc["auth"].(map[string]any)
-	if auth["type"] != "command" || auth["command"] != r.AuthScriptPath {
-		t.Fatalf("HY2 auth must be forced to command helper %q, got %v", r.AuthScriptPath, auth)
+	if auth["type"] != "command" || auth["command"] != testHelper {
+		t.Fatalf("HY2 auth must be forced to command helper %q, got %v", testHelper, auth)
 	}
 	if doc["listen"] != "0.0.0.0:443" {
 		t.Fatalf("HY2 listen = %v", doc["listen"])
@@ -74,7 +91,7 @@ func TestRenderHY2ForcedAuthAndACL(t *testing.T) {
 	}
 	ts, _ := doc["trafficStats"].(map[string]any)
 	if ts["listen"] != "127.0.0.1:21090" || ts["secret"] != sa.HY2.Secret {
-		t.Fatalf("HY2 trafficStats wrong: %v", ts)
+		t.Fatal("HY2 trafficStats mismatch")
 	}
 	// Must not contain control-plane tokens or credentials.
 	if strings.Contains(string(r.HY2YAML), "service_token") || strings.Contains(string(r.HY2YAML), "metrics_token") {
@@ -116,18 +133,11 @@ func TestRenderHY2ForcedAuthAndACL(t *testing.T) {
 		t.Fatalf("HY2 resolver addr = %v (must use public resolver, not loopback stub)", udp["addr"])
 	}
 
-	// Generated helper script runs egress-proxy auth-helper against auth.sock.
-	script := string(r.AuthScript)
-	for _, want := range []string{"#!/bin/sh", "'/opt/ownmesh/egress-proxy' auth-helper", "--socket '" + cfg.Paths.AuthSocket + "'", "--protocol hy2", `"$@"`} {
-		if !strings.Contains(script, want) {
-			t.Errorf("auth helper script missing %q:\n%s", want, script)
-		}
-	}
 }
 
 func TestRenderGOSTForcedAuthAndOverlayOnlyBinds(t *testing.T) {
 	cfg, sa := setupProxy(t)
-	r, err := Render(cfg, sa, "/opt/ownmesh/egress-proxy")
+	r, err := Render(cfg, sa, testHelper)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -136,7 +146,7 @@ func TestRenderGOSTForcedAuthAndOverlayOnlyBinds(t *testing.T) {
 		t.Fatalf("GOST YAML invalid: %v", err)
 	}
 	if strings.Contains(string(r.GOSTYAML), "0.0.0.0") {
-		t.Fatalf("GOST config must never bind a wildcard address:\n%s", r.GOSTYAML)
+		t.Fatal("GOST config must never bind a wildcard address")
 	}
 	services, _ := doc["services"].([]any)
 	if len(services) != 1 {
@@ -172,11 +182,11 @@ func TestRenderGOSTForcedAuthAndOverlayOnlyBinds(t *testing.T) {
 	}
 	met, _ := doc["metrics"].(map[string]any)
 	if met["addr"] != "127.0.0.1:21091" || met["path"] != "/metrics" {
-		t.Fatalf("GOST metrics service wrong: %v", met)
+		t.Fatal("GOST metrics service mismatch")
 	}
 	mauth, _ := met["auth"].(map[string]any)
 	if mauth["username"] != "ownmesh" || mauth["password"] != sa.GOST.Password {
-		t.Fatalf("GOST metrics auth wrong: %v", mauth)
+		t.Fatal("GOST metrics auth mismatch")
 	}
 	resolvers, _ := doc["resolvers"].([]any)
 	res0, _ := resolvers[0].(map[string]any)
@@ -189,7 +199,7 @@ func TestRenderGOSTForcedAuthAndOverlayOnlyBinds(t *testing.T) {
 
 func TestValidationFailsClosedOnTamperedConfigs(t *testing.T) {
 	cfg, sa := setupProxy(t)
-	r, err := Render(cfg, sa, "/opt/ownmesh/egress-proxy")
+	r, err := Render(cfg, sa, testHelper)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -198,13 +208,14 @@ func TestValidationFailsClosedOnTamperedConfigs(t *testing.T) {
 		name string
 		yaml string
 	}{
+		{"weakened ACL", strings.Replace(hy2, "outbound: reject", "outbound: direct", 1)},
 		{"password auth instead of command", strings.Replace(hy2, "type: command", "type: password", 1)},
-		{"helper path changed", strings.Replace(hy2, r.AuthScriptPath, "/bin/true", 1)},
+		{"helper path changed", strings.Replace(hy2, testHelper, "/bin/true", 1)},
 		{"password auth block", strings.Replace(hy2, "auth:\n    command:", "auth:\n    type: password\n    password: x\n    unused:", 1)},
 		{"missing trafficStats secret", strings.Replace(hy2, "secret: "+sa.HY2.Secret, `secret: ""`, 1)},
 	}
 	for _, tc := range tamperedHY2 {
-		if err := ValidateHY2Config([]byte(tc.yaml), r.AuthScriptPath, cfg); err == nil {
+		if err := ValidateHY2Config([]byte(tc.yaml), testHelper, cfg); err == nil {
 			t.Errorf("HY2 tamper %q must fail validation", tc.name)
 		}
 	}
@@ -213,6 +224,10 @@ func TestValidationFailsClosedOnTamperedConfigs(t *testing.T) {
 		name string
 		yaml string
 	}{
+		{"empty metrics password", strings.Replace(gost, sa.GOST.Password, "", 1)},
+		{"UDP range missing", strings.Replace(gost, "udp.bindRange.max:", "ignored:", 1)},
+		{"UDP public address mismatch", strings.Replace(gost, "publicAddr: 100.64.0.5", "publicAddr: 0.0.0.0", 1)},
+		{"skipauth injection", strings.Replace(gost, "udp: true", "skipauth: true", 1)},
 		{"remove auther reference", strings.Replace(gost, "auther: ownmesh-auther", "auther: \"\"", 1)},
 		{"plugin type http", strings.Replace(gost, "type: grpc", "type: http", 1)},
 		{"plugin wrong socket", strings.Replace(gost, "unix://"+cfg.Paths.GOSTAuthSocket, "http://127.0.0.1:1234", 1)},
@@ -232,40 +247,31 @@ func TestValidationFailsClosedOnTamperedConfigs(t *testing.T) {
 
 func TestRenderRejectsBadInputs(t *testing.T) {
 	cfg, sa := setupProxy(t)
-	if _, err := Render(cfg, nil, "/opt/egress-proxy"); err == nil {
+	if _, err := Render(cfg, nil, testHelper); err == nil {
 		t.Fatal("nil stats auth must fail")
 	}
 	bad := *sa
 	bad.HY2.Listen = "127.0.0.1:31090"
-	if _, err := Render(cfg, &bad, "/opt/egress-proxy"); err == nil {
+	if _, err := Render(cfg, &bad, testHelper); err == nil {
 		t.Fatal("stats auth listen mismatch must fail")
 	}
-	if _, err := Render(cfg, sa, ""); err == nil {
-		t.Fatal("empty helper bin must fail")
-	}
-	if _, err := Render(cfg, sa, "relative/egress-proxy"); err == nil {
-		t.Fatal("relative helper bin must fail")
-	}
-	// Helper path containing a single quote is shell-quoted safely.
-	r, err := Render(cfg, sa, "/opt/it's/egress-proxy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if !strings.Contains(string(r.AuthScript), `'/opt/it'\''s/egress-proxy'`) {
-		t.Errorf("shell quoting wrong: %s", r.AuthScript)
+	for _, name := range []string{"", "relative/ownmesh-hy2-auth", "/opt/egress-proxy", "/opt/../ownmesh-hy2-auth"} {
+		if _, err := Render(cfg, sa, name); err == nil {
+			t.Errorf("invalid helper path accepted: %q", name)
+		}
 	}
 }
 
 func TestWriteArtifactsAndChildSpecs(t *testing.T) {
 	cfg, sa := setupProxy(t)
-	r, err := Render(cfg, sa, "/opt/ownmesh/egress-proxy")
+	r, err := Render(cfg, sa, testHelper)
 	if err != nil {
 		t.Fatal(err)
 	}
 	if err := WriteArtifacts(cfg, r); err != nil {
 		t.Fatal(err)
 	}
-	for _, p := range []string{r.HY2ConfigPath, r.GOSTConfigPath, r.AuthScriptPath} {
+	for _, p := range []string{r.HY2ConfigPath, r.GOSTConfigPath} {
 		if _, err := os.Stat(p); err != nil {
 			t.Fatalf("artifact missing %s: %v", p, err)
 		}
@@ -284,19 +290,15 @@ func TestWriteArtifactsAndChildSpecs(t *testing.T) {
 		check(cfg.Paths.ConfigDir, 0o700)
 		check(r.HY2ConfigPath, 0o400)
 		check(r.GOSTConfigPath, 0o400)
-		check(r.AuthScriptPath, 0o500)
 	}
 	// Configs contain the ephemeral stats secrets (0400/0600 proxy-only files).
 	hy2, _ := os.ReadFile(r.HY2ConfigPath)
 	if !strings.Contains(string(hy2), sa.HY2.Secret) {
 		t.Error("HY2 config missing trafficStats secret")
 	}
-	// Artifact directory must contain no leftover temp files.
-	entries, _ := os.ReadDir(cfg.Paths.ConfigDir)
-	for _, e := range entries {
-		if strings.Contains(e.Name(), ".tmp-") {
-			t.Errorf("temp file left behind: %s", e.Name())
-		}
+	// No shell script or other executable may be created in the writable runtime.
+	if entries, err := os.ReadDir(cfg.Paths.ConfigDir); err != nil || len(entries) != 2 {
+		t.Fatal("expected exactly two generated configuration files")
 	}
 	specs := ChildSpecs(cfg, r)
 	if len(specs) != 2 {
@@ -307,6 +309,9 @@ func TestWriteArtifactsAndChildSpecs(t *testing.T) {
 	}
 	if specs[1].Name != "gost" || specs[1].Path != cfg.Binaries.GOST || strings.Join(specs[1].Args, " ") != "-C "+r.GOSTConfigPath {
 		t.Fatalf("gost child spec wrong: %+v", specs[1])
+	}
+	if strings.Join(specs[0].Env, " ") != "HYSTERIA_DISABLE_UPDATE_CHECK=true HYSTERIA_LOG_LEVEL=warn OWNMESH_HY2_AUTH_SOCKET="+cfg.Paths.AuthSocket || len(specs[1].Env) != 0 {
+		t.Fatal("only Hysteria receives the helper socket and explicit runtime settings")
 	}
 	if specs[0].Dir != cfg.Paths.ProxyDir || specs[1].Dir != cfg.Paths.ProxyDir {
 		t.Fatalf("child working dirs must be proxy_dir: %+v", specs)
@@ -331,14 +336,5 @@ func TestCheckHY2KeyReadable(t *testing.T) {
 	}
 	if _, err := CheckHY2KeyReadable(cfg); err == nil || !strings.Contains(err.Error(), "hy2") {
 		t.Fatalf("missing key error should mention hy2: %v", err)
-	}
-}
-
-func TestShellQuote(t *testing.T) {
-	if got := ShellQuote("abc"); got != "'abc'" {
-		t.Fatalf("ShellQuote = %q", got)
-	}
-	if got := ShellQuote("a'b"); got != `'a'\''b'` {
-		t.Fatalf("ShellQuote quote = %q", got)
 	}
 }

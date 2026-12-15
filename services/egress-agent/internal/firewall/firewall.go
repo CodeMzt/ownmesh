@@ -5,18 +5,17 @@
 //   - egress-proxy (UID 10002): outbound public Internet only. All loopback,
 //     RFC1918 private, link-local, CGNAT/overlay, multicast, metadata, host-
 //     local and reserved destinations and the blocked SMTP ports are denied
-//     BEFORE any accept. There is no loopback exception: the proxy reaches
+//     for original flows. Only tracked replies from listeners are exempt: the proxy reaches
 //     egress-ctl only over Unix sockets, and stats/auth callbacks flow in the
 //     other direction (egress-ctl polls 127.0.0.1 stats ports).
 //   - egress-ctl (UID 10003): outbound allowlist only: configured DNS resolver
 //     port 53 (UDP/TCP), provider-local proxy stats APIs on 127.0.0.1
 //     (default 21090/tcp and 21091/tcp), single-host control loopback
-//     127.0.0.1/[::1]:8002 OR split overlay control TCP 443 inside the adopted
-//     overlay prefixes. Everything else is dropped.
+//     127.0.0.1/[::1]:8002 OR split control TCP 443 on the explicitly
+//     supplied adopted addresses. Everything else is dropped.
 //
-// The generator only renders rules; installation and kernel enforcement are
-// verified later on a real Linux host in M0.5 (no kernel/firewall execution was
-// possible in the development environment).
+// A separate host-side check of the installed nftables table is required
+// before either egress process can start. Generation never installs rules.
 package firewall
 
 import (
@@ -42,14 +41,17 @@ type Plan struct {
 	ControlMode string
 	// LoopbackControlPort is the single-host egress-auth control port (8002).
 	LoopbackControlPort int
-	// OverlayPrefixes are the CIDRs allowed for split overlay control TCP 443.
+	// Prefixes validate addresses but never authorize a whole prefix for split control.
 	OverlayPrefixes []netip.Prefix
+	ControlIPs      []netip.Addr
+	OverlayIPv6     string
+	MetricsBind     string
 	// DNSResolvers are unicast ip:port endpoints (port 53) reachable by ctl.
 	DNSResolvers []string
 	// StatsLoopbackPorts are 127.0.0.1 TCP ports of the proxy stats APIs.
 	StatsLoopbackPorts []int
 
-	// Informational context rendered into comments.
+	// Adopted IP and exact listener ports used to scope conntrack replies.
 	OverlayIPv4   string
 	MetricsPort   int
 	HY2PublicPort int
@@ -60,7 +62,7 @@ type Plan struct {
 
 // BuildPlan derives a Plan from egress-ctl configuration plus optional DNS
 // resolver overrides.
-func BuildPlan(c *config.CtlConfig, dnsResolvers []string) (*Plan, error) {
+func BuildPlan(c *config.CtlConfig, dnsResolvers []string, controlIPs ...string) (*Plan, error) {
 	if c == nil {
 		return nil, errors.New("firewall: nil ctl config")
 	}
@@ -72,6 +74,8 @@ func BuildPlan(c *config.CtlConfig, dnsResolvers []string) (*Plan, error) {
 		LoopbackControlPort: 8002,
 		DNSResolvers:        append([]string(nil), dnsResolvers...),
 		OverlayIPv4:         c.Egress.OverlayIPv4,
+		OverlayIPv6:         c.Egress.OverlayIPv6,
+		MetricsBind:         c.Egress.MetricsBind,
 		MetricsPort:         c.Egress.MetricsPort,
 		HY2PublicPort:       c.Egress.HY2PublicPort,
 		SOCKSPort:           c.Egress.SOCKSPort,
@@ -83,6 +87,16 @@ func BuildPlan(c *config.CtlConfig, dnsResolvers []string) (*Plan, error) {
 		return nil, fmt.Errorf("firewall: overlay prefixes: %w", err)
 	}
 	p.OverlayPrefixes = prefixes
+	if p.MetricsBind == "" {
+		p.MetricsBind = p.OverlayIPv4
+	}
+	for _, raw := range controlIPs {
+		ip, err := netip.ParseAddr(raw)
+		if err != nil {
+			return nil, fmt.Errorf("firewall: invalid control address: %w", err)
+		}
+		p.ControlIPs = append(p.ControlIPs, ip)
+	}
 	// Single-host loopback control port comes from control.base_url.
 	if u, perr := url.Parse(c.Control.BaseURL); perr == nil && u.Scheme == "http" {
 		if port, aerr := strconv.Atoi(u.Port()); aerr == nil {
@@ -100,13 +114,6 @@ func BuildPlan(c *config.CtlConfig, dnsResolvers []string) (*Plan, error) {
 			return nil, fmt.Errorf("firewall: stats url %q: invalid port", raw)
 		}
 		p.StatsLoopbackPorts = append(p.StatsLoopbackPorts, port)
-	}
-	if len(p.DNSResolvers) == 0 {
-		// Default: allow only the control-plane base URL host for split
-		// deployments; operators pass --dns-resolver explicitly otherwise.
-		if u, uerr := url.Parse(c.Control.BaseURL); uerr == nil && u.Scheme == "https" {
-			return nil, errors.New("firewall: split deployments require at least one --dns-resolver ip:53 for egress-ctl")
-		}
 	}
 	if err := p.Validate(); err != nil {
 		return nil, err
@@ -132,14 +139,42 @@ func (p *Plan) Validate() error {
 			add("blocked port %d out of range", port)
 		}
 	}
+	for _, port := range []int{p.MetricsPort, p.HY2PublicPort, p.SOCKSPort, p.RelayPortMin, p.RelayPortMax} {
+		if port < 1 || port > 65535 {
+			add("invalid listener port %d", port)
+		}
+	}
+	if p.RelayPortMax < p.RelayPortMin || (p.RelayPortMin <= p.HY2PublicPort && p.HY2PublicPort <= p.RelayPortMax) {
+		add("invalid or conflicting UDP relay range")
+	}
+	for _, raw := range []string{p.OverlayIPv4, p.MetricsBind} {
+		ip, err := config.ValidateAdoptedOverlayIP(raw, p.OverlayPrefixes)
+		if err != nil || ip.String() != raw {
+			add("invalid adopted address %q", raw)
+		}
+	}
+	if ip, _ := netip.ParseAddr(p.OverlayIPv4); !ip.Is4() {
+		add("invalid overlay IPv4 address")
+	}
+	if p.MetricsBind != p.OverlayIPv4 && p.MetricsBind != p.OverlayIPv6 {
+		add("metrics must bind an adopted overlay address")
+	}
 	switch p.ControlMode {
 	case "single-host":
-		if p.LoopbackControlPort < 1 || p.LoopbackControlPort > 65535 {
-			add("single-host control port out of range")
+		if p.LoopbackControlPort != 8002 || len(p.ControlIPs) != 0 {
+			add("single-host requires loopback control port 8002 and no --control-overlay-ip")
 		}
 	case "split":
-		if len(p.OverlayPrefixes) == 0 {
-			add("split mode requires overlay prefixes")
+		if len(p.DNSResolvers) == 0 || len(p.ControlIPs) == 0 {
+			add("split mode requires --dns-resolver ip:53 and --control-overlay-ip")
+		}
+		seen := map[bool]bool{}
+		for _, ip := range p.ControlIPs {
+			if !ip.IsValid() || ip.Is4In6() || ip.Zone() != "" || !config.InPrefixes(ip, p.OverlayPrefixes) ||
+				ip.String() == p.OverlayIPv4 || ip.String() == p.OverlayIPv6 || seen[ip.Is4()] {
+				add("supply only the remote control node's adopted address per family")
+			}
+			seen[ip.Is4()] = true
 		}
 	default:
 		add("unknown control mode %q", p.ControlMode)
@@ -152,7 +187,7 @@ func (p *Plan) Validate() error {
 			add("stats loopback port %d out of range", port)
 		}
 	}
-	if p.StatsLoopbackPorts[0] == p.StatsLoopbackPorts[1] && len(p.StatsLoopbackPorts) == 2 {
+	if len(p.StatsLoopbackPorts) == 2 && p.StatsLoopbackPorts[0] == p.StatsLoopbackPorts[1] {
 		add("stats loopback ports must differ")
 	}
 	for _, raw := range p.DNSResolvers {
@@ -162,7 +197,7 @@ func (p *Plan) Validate() error {
 			continue
 		}
 		ip := net.ParseIP(host)
-		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() {
+		if ip == nil || ip.IsUnspecified() || ip.IsMulticast() || ip.Equal(net.IPv4bcast) {
 			add("DNS resolver %q must be a unicast IP literal", raw)
 		}
 		if port != "53" {
@@ -228,176 +263,217 @@ func splitResolvers(resolvers []string) (v4, v6 []string) {
 	return v4, v6
 }
 
-func splitPrefixes(prefixes []netip.Prefix) (v4, v6 []string) {
-	for _, p := range prefixes {
-		if p.Addr().Is4() {
-			v4 = append(v4, p.String())
-		} else {
-			v6 = append(v6, p.String())
-		}
-	}
-	sort.Strings(v4)
-	sort.Strings(v6)
-	return v4, v6
+// replyRule describes a reverse-direction flow from one configured listener.
+// Never use a blanket established/related exception for either service UID.
+type replyRule struct {
+	src, proto  string
+	first, last int
 }
 
-func setLiteral(items []string) string { return "{ " + strings.Join(items, ", ") + " }" }
+func (p *Plan) proxyReplies() []replyRule {
+	rules := []replyRule{
+		{"", "udp", p.HY2PublicPort, p.HY2PublicPort},
+		{p.OverlayIPv4, "tcp", p.SOCKSPort, p.SOCKSPort},
+		{p.OverlayIPv4, "udp", p.RelayPortMin, p.RelayPortMax},
+	}
+	for _, port := range p.StatsLoopbackPorts {
+		rules = append(rules, replyRule{"127.0.0.1", "tcp", port, port})
+	}
+	return rules
+}
 
-// RenderNFT renders a complete nftables script for the plan.
+func (p *Plan) ctlReplies() []replyRule {
+	return []replyRule{{p.MetricsBind, "tcp", p.MetricsPort, p.MetricsPort}}
+}
+
+// Limit management and relay replies to configured overlay networks. The
+// public UDP listener has no peer prefix restriction. Stats use loopback only.
+func (p *Plan) peers(r replyRule) []string {
+	switch r.src {
+	case "":
+		return []string{""}
+	case "127.0.0.1":
+		return []string{"127.0.0.1"}
+	}
+	var peers []string
+	for _, prefix := range p.OverlayPrefixes {
+		if prefix.Addr().Is4() == (family(r.src) == "ip") {
+			peers = append(peers, prefix.String())
+		}
+	}
+	return peers
+}
+
+func (r replyRule) ports(sep string) string {
+	if r.first == r.last {
+		return strconv.Itoa(r.first)
+	}
+	return fmt.Sprintf("%d%s%d", r.first, sep, r.last)
+}
+
+func family(ip string) string {
+	if strings.Contains(ip, ":") {
+		return "ip6"
+	}
+	return "ip"
+}
+
+func setLiteral(items []string) string {
+	// nft lists a one-element anonymous set as a scalar.
+	if len(items) == 1 {
+		return items[0]
+	}
+	return "{ " + strings.Join(items, ", ") + " }"
+}
+
+// RenderNFT emits one atomic inet transaction. Only the OwnMesh table is replaced.
 func RenderNFT(p *Plan) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-
+	replies := func(rules []replyRule) {
+		for _, rule := range rules {
+			for _, peer := range p.peers(rule) {
+				match := ""
+				if rule.src != "" {
+					match = fmt.Sprintf("%s saddr %s %s daddr %s ", family(rule.src), rule.src, family(peer), peer)
+				}
+				line("        ct state established ct direction reply %s%s sport %s accept", match, rule.proto, rule.ports("-"))
+			}
+		}
+	}
 	line("#!/usr/sbin/nft -f")
-	line("# OwnMesh egress per-UID output firewall plan (nftables, inet family).")
-	line("# Generated by `egress-ctl --print-firewall-plan nft`; do not edit by hand.")
-	line("# Identity matrix: egress-proxy UID %d, egress-ctl UID %d.", p.ProxyUID, p.CtlUID)
-	line("# Deployment context: control mode %s, overlay IPv4 %s, metrics :%d/tcp, HY2 :%d/udp, SOCKS :%d/tcp, relay :%d-%d/udp.",
-		p.ControlMode, p.OverlayIPv4, p.MetricsPort, p.HY2PublicPort, p.SOCKSPort, p.RelayPortMin, p.RelayPortMax)
-	line("# NOTE: rules are rendered only here; real kernel enforcement is verified in M0.5 on Linux.")
-	line("")
-	line("# Idempotent reload: delete a previous table of the same name if present.")
-	line("table inet ownmesh_egress")
+	line("# OwnMesh egress per-UID OUTPUT policy, generated by egress-ctl for %s.", p.ControlMode)
+	line("add table inet ownmesh_egress")
 	line("delete table inet ownmesh_egress")
-	line("")
 	line("table inet ownmesh_egress {")
-	line("    chain output {")
-	line("        type filter hook output priority 0; policy accept;")
-	line("        meta skuid %d jump egress_proxy_out", p.ProxyUID)
-	if p.ControlMode == "split" {
-		line("        meta skuid %d jump egress_ctl_out", p.CtlUID)
-	} else {
-		line("        meta skuid %d jump egress_ctl_out", p.CtlUID)
-	}
-	line("    }")
-	line("")
-	line("    # egress-proxy (UID %d): deny non-public destinations and blocked ports, then allow public Internet only.", p.ProxyUID)
 	line("    chain egress_proxy_out {")
-	line("        # 1) deny loopback, RFC1918, link-local, CGNAT/overlay, metadata, multicast, reserved IPv4")
-	line("        ip daddr %s drop", setLiteral(StrictProxyV4()))
-	line("        # 2) deny IPv6 loopback, IPv4-mapped, NAT64, ULA/overlay, link-local, multicast, documentation")
-	line("        ip6 daddr %s drop", setLiteral(StrictProxyV6()))
-	line("        # 3) deny blocked SMTP ports on TCP and UDP for any address family")
-	line("        tcp dport %s drop", setLiteral(dedupSortedPorts(p.BlockedPorts)))
-	line("        udp dport %s drop", setLiteral(dedupSortedPorts(p.BlockedPorts)))
-	line("        # 4) remaining destinations are public Internet: allow")
-	line("        accept")
+	replies(p.proxyReplies())
+	line("        oifname \"lo\" counter drop")
+	line("        fib daddr type != unicast counter drop")
+	line("        ip daddr %s counter drop", setLiteral(StrictProxyV4()))
+	line("        ip6 daddr %s counter drop", setLiteral(StrictProxyV6()))
+	for _, proto := range []string{"tcp", "udp"} {
+		line("        %s dport %s counter drop", proto, setLiteral(dedupSortedPorts(p.BlockedPorts)))
+	}
+	line("        meta l4proto { tcp, udp } accept")
+	line("        counter drop")
 	line("    }")
-	line("")
-	line("    # egress-ctl (UID %d): narrow outbound allowlist, default drop.", p.CtlUID)
 	line("    chain egress_ctl_out {")
-	resV4, resV6 := splitResolvers(p.DNSResolvers)
-	line("        # 1) configured DNS resolver(s), UDP/TCP 53 only")
-	for _, ip := range resV4 {
-		line("        ip daddr %s udp dport 53 accept", ip)
-		line("        ip daddr %s tcp dport 53 accept", ip)
+	replies(p.ctlReplies())
+	v4, v6 := splitResolvers(p.DNSResolvers)
+	for _, ip := range append(v4, v6...) {
+		for _, proto := range []string{"udp", "tcp"} {
+			line("        %s daddr %s %s dport 53 accept", family(ip), ip, proto)
+		}
 	}
-	for _, ip := range resV6 {
-		line("        ip6 daddr %s udp dport 53 accept", ip)
-		line("        ip6 daddr %s tcp dport 53 accept", ip)
-	}
-	line("        # 2) provider-local proxy stats APIs (HY2 trafficStats, GOST metrics) on 127.0.0.1")
 	line("        ip daddr 127.0.0.1 tcp dport %s accept", setLiteral(dedupSortedPorts(p.StatsLoopbackPorts)))
 	if p.ControlMode == "single-host" {
-		line("        # 3) single-host control-plane egress-service listener on loopback")
 		line("        ip daddr 127.0.0.1 tcp dport %d accept", p.LoopbackControlPort)
 		line("        ip6 daddr ::1 tcp dport %d accept", p.LoopbackControlPort)
 	} else {
-		prefV4, prefV6 := splitPrefixes(p.OverlayPrefixes)
-		line("        # 3) split overlay control origin (internal.<domain>) TCP 443 inside the adopted overlay prefixes")
-		if len(prefV4) > 0 {
-			line("        ip daddr %s tcp dport 443 accept", setLiteral(prefV4))
-		}
-		if len(prefV6) > 0 {
-			line("        ip6 daddr %s tcp dport 443 accept", setLiteral(prefV6))
+		for _, ip := range p.ControlIPs {
+			line("        %s daddr %s tcp dport 443 accept", family(ip.String()), ip)
 		}
 	}
-	line("        # 4) default deny for every other destination (other loopback ports, private, public, metadata)")
-	line("        drop")
+	line("        counter drop")
+	line("    }")
+	line("    chain output {")
+	line("        type filter hook output priority 0; policy accept;")
+	line("        meta skuid %d jump egress_proxy_out", p.ProxyUID)
+	line("        meta skuid %d jump egress_ctl_out", p.CtlUID)
 	line("    }")
 	line("}")
 	return b.String(), nil
 }
 
-// RenderIPTables renders an iptables/ip6tables shell script for the plan.
+// RenderIPTables generates the legacy alternative. Apply only with both
+// egress processes stopped, since the two address families are not atomic.
 func RenderIPTables(p *Plan) (string, error) {
 	if err := p.Validate(); err != nil {
 		return "", err
 	}
 	var b strings.Builder
 	line := func(format string, args ...any) { fmt.Fprintf(&b, format+"\n", args...) }
-
 	line("#!/bin/sh")
-	line("# OwnMesh egress per-UID output firewall plan (iptables + ip6tables).")
-	line("# Generated by `egress-ctl --print-firewall-plan iptables`; do not edit by hand.")
-	line("# Identity matrix: egress-proxy UID %d, egress-ctl UID %d.", p.ProxyUID, p.CtlUID)
-	line("# NOTE: rules are rendered only here; real kernel enforcement is verified in M0.5 on Linux.")
+	line("# OwnMesh %s fallback. Keep both services stopped during installation.", p.ControlMode)
 	line("set -eu")
-	line("")
-	line("iptables -w -N OWNMESH-PROXY-OUT 2>/dev/null || true")
-	line("iptables -w -F OWNMESH-PROXY-OUT")
-	line("iptables -w -N OWNMESH-CTL-OUT 2>/dev/null || true")
-	line("iptables -w -F OWNMESH-CTL-OUT")
-	line("ip6tables -w -N OWNMESH-PROXY-OUT 2>/dev/null || true")
-	line("ip6tables -w -F OWNMESH-PROXY-OUT")
-	line("ip6tables -w -N OWNMESH-CTL-OUT 2>/dev/null || true")
-	line("ip6tables -w -F OWNMESH-CTL-OUT")
-	line("")
-	line("# --- egress-proxy IPv4 (UID %d): deny non-public, deny blocked ports, allow public ---", p.ProxyUID)
-	line("iptables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -d %s -j DROP", p.ProxyUID, setLiteral(StrictProxyV4()))
-	line("iptables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -p tcp -m multiport --dports %s -j DROP", p.ProxyUID, strings.Join(dedupSortedPorts(p.BlockedPorts), ","))
-	line("iptables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -p udp -m multiport --dports %s -j DROP", p.ProxyUID, strings.Join(dedupSortedPorts(p.BlockedPorts), ","))
-	line("iptables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -j ACCEPT", p.ProxyUID)
-	line("")
-	line("# --- egress-proxy IPv6 (UID %d) ---", p.ProxyUID)
-	line("ip6tables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -d %s -j DROP", p.ProxyUID, setLiteral(StrictProxyV6()))
-	line("ip6tables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -p tcp -m multiport --dports %s -j DROP", p.ProxyUID, strings.Join(dedupSortedPorts(p.BlockedPorts), ","))
-	line("ip6tables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -p udp -m multiport --dports %s -j DROP", p.ProxyUID, strings.Join(dedupSortedPorts(p.BlockedPorts), ","))
-	line("ip6tables -w -A OWNMESH-PROXY-OUT -m owner --uid-owner %d -j ACCEPT", p.ProxyUID)
-	line("")
-	line("# --- egress-ctl IPv4 (UID %d): allowlist then default drop ---", p.CtlUID)
-	resV4, resV6 := splitResolvers(p.DNSResolvers)
-	for _, ip := range resV4 {
-		line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p udp --dport 53 -j ACCEPT", p.CtlUID, ip)
-		line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p tcp --dport 53 -j ACCEPT", p.CtlUID, ip)
-	}
-	line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d 127.0.0.1 -p tcp -m multiport --dports %s -j ACCEPT", p.CtlUID, strings.Join(dedupSortedPorts(p.StatsLoopbackPorts), ","))
-	if p.ControlMode == "single-host" {
-		line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d 127.0.0.1 -p tcp --dport %d -j ACCEPT", p.CtlUID, p.LoopbackControlPort)
-	} else {
-		prefV4, _ := splitPrefixes(p.OverlayPrefixes)
-		for _, cidr := range prefV4 {
-			line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p tcp --dport 443 -j ACCEPT", p.CtlUID, cidr)
+	res4, res6 := splitResolvers(p.DNSResolvers)
+	for _, v := range []struct {
+		tool, family      string
+		denied, resolvers []string
+	}{
+		{"iptables", "ip", StrictProxyV4(), res4},
+		{"ip6tables", "ip6", StrictProxyV6(), res6},
+	} {
+		for _, spec := range []struct {
+			chain   string
+			uid     int
+			replies []replyRule
+		}{
+			{"OWNMESH-PROXY-OUT", p.ProxyUID, p.proxyReplies()},
+			{"OWNMESH-CTL-OUT", p.CtlUID, p.ctlReplies()},
+		} {
+			line("%s -w -N %s 2>/dev/null || %s -w -F %s", v.tool, spec.chain, v.tool, spec.chain)
+			rule := func(format string, args ...any) {
+				line("%s -w -A %s %s", v.tool, spec.chain, fmt.Sprintf(format, args...))
+			}
+			for _, r := range spec.replies {
+				if r.src != "" && family(r.src) != v.family {
+					continue
+				}
+				for _, peer := range p.peers(r) {
+					match := ""
+					if r.src != "" {
+						match = fmt.Sprintf("-s %s -d %s ", r.src, peer)
+					}
+					rule("-m conntrack --ctstate ESTABLISHED --ctdir REPLY %s-p %s --sport %s -j RETURN", match, r.proto, r.ports(":"))
+				}
+			}
+			if spec.uid == p.ProxyUID {
+				rule("-o lo -j DROP")
+				rule("-m addrtype ! --dst-type UNICAST -j DROP")
+				for _, cidr := range v.denied {
+					rule("-d %s -j DROP", cidr)
+				}
+				ports := dedupSortedPorts(p.BlockedPorts)
+				for _, proto := range []string{"tcp", "udp"} {
+					// xt_multiport accepts at most 15 individual ports per rule.
+					for i := 0; i < len(ports); i += 15 {
+						rule("-p %s -m multiport --dports %s -j DROP", proto, strings.Join(ports[i:min(i+15, len(ports))], ","))
+					}
+					rule("-p %s -j RETURN", proto)
+				}
+			} else {
+				for _, ip := range v.resolvers {
+					for _, proto := range []string{"udp", "tcp"} {
+						rule("-d %s -p %s --dport 53 -j RETURN", ip, proto)
+					}
+				}
+				if v.family == "ip" {
+					rule("-d 127.0.0.1 -p tcp -m multiport --dports %s -j RETURN", strings.Join(dedupSortedPorts(p.StatsLoopbackPorts), ","))
+				}
+				if p.ControlMode == "single-host" {
+					loopback := "127.0.0.1"
+					if v.family == "ip6" {
+						loopback = "::1"
+					}
+					rule("-d %s -p tcp --dport %d -j RETURN", loopback, p.LoopbackControlPort)
+				} else {
+					for _, ip := range p.ControlIPs {
+						if family(ip.String()) == v.family {
+							rule("-d %s -p tcp --dport 443 -j RETURN", ip)
+						}
+					}
+				}
+			}
+			rule("-j DROP")
+			hook := fmt.Sprintf("-m owner --uid-owner %d -j %s", spec.uid, spec.chain)
+			line("%s -w -D OUTPUT %s 2>/dev/null || true", v.tool, hook)
+			line("%s -w -I OUTPUT 1 %s", v.tool, hook)
 		}
 	}
-	line("iptables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -j DROP", p.CtlUID)
-	line("")
-	line("# --- egress-ctl IPv6 (UID %d) ---", p.CtlUID)
-	for _, ip := range resV6 {
-		line("ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p udp --dport 53 -j ACCEPT", p.CtlUID, ip)
-		line("ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p tcp --dport 53 -j ACCEPT", p.CtlUID, ip)
-	}
-	if p.ControlMode == "single-host" {
-		line("ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d ::1 -p tcp --dport %d -j ACCEPT", p.CtlUID, p.LoopbackControlPort)
-	} else {
-		_, prefV6 := splitPrefixes(p.OverlayPrefixes)
-		for _, cidr := range prefV6 {
-			line("ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -d %s -p tcp --dport 443 -j ACCEPT", p.CtlUID, cidr)
-		}
-	}
-	line("ip6tables -w -A OWNMESH-CTL-OUT -m owner --uid-owner %d -j DROP", p.CtlUID)
-	line("")
-	line("# --- hook the per-UID chains into OUTPUT (remove first so re-runs do not duplicate) ---")
-	line("iptables -w -D OUTPUT -m owner --uid-owner %d -j OWNMESH-PROXY-OUT 2>/dev/null || true", p.ProxyUID)
-	line("iptables -w -D OUTPUT -m owner --uid-owner %d -j OWNMESH-CTL-OUT 2>/dev/null || true", p.CtlUID)
-	line("ip6tables -w -D OUTPUT -m owner --uid-owner %d -j OWNMESH-PROXY-OUT 2>/dev/null || true", p.ProxyUID)
-	line("ip6tables -w -D OUTPUT -m owner --uid-owner %d -j OWNMESH-CTL-OUT 2>/dev/null || true", p.CtlUID)
-	line("iptables -w -I OUTPUT 1 -m owner --uid-owner %d -j OWNMESH-PROXY-OUT", p.ProxyUID)
-	line("iptables -w -I OUTPUT 1 -m owner --uid-owner %d -j OWNMESH-CTL-OUT", p.CtlUID)
-	line("ip6tables -w -I OUTPUT 1 -m owner --uid-owner %d -j OWNMESH-PROXY-OUT", p.ProxyUID)
-	line("ip6tables -w -I OUTPUT 1 -m owner --uid-owner %d -j OWNMESH-CTL-OUT", p.CtlUID)
 	return b.String(), nil
 }

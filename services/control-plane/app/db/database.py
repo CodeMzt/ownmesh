@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import logging
 import threading
+from collections.abc import Callable
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Iterator
@@ -83,6 +85,7 @@ class Database:
             ),
         )
         self._write_lock = threading.RLock()
+        self.on_revisions: Callable[[dict[str, int]], None] | None = None
         # journal_mode=WAL is persistent; set it once when the database file is opened.
         with self._write_engine.connect() as conn:
             conn.exec_driver_sql("COMMIT") if conn.in_transaction() else None
@@ -110,7 +113,7 @@ class Database:
 
     # -- transactions ----------------------------------------------------------
     @contextmanager
-    def write(self) -> Iterator[Connection]:
+    def write(self, *, on_commit: Callable[[], None] | None = None) -> Iterator[Connection]:
         """Single-writer transaction: ``BEGIN IMMEDIATE`` under synchronous=FULL.
 
         Commits before returning; any exception rolls back and re-raises.
@@ -119,6 +122,8 @@ class Database:
         with self._write_lock:
             with self._write_engine.connect() as conn:
                 conn.exec_driver_sql("BEGIN IMMEDIATE")
+                changes: dict[str, int] = {}
+                conn.info["ownmesh_revisions"] = changes
                 try:
                     yield conn
                 except BaseException:
@@ -129,6 +134,18 @@ class Database:
                     raise
                 else:
                     conn.exec_driver_sql("COMMIT")
+                finally:
+                    # The connection is pooled. A rollback must never leak to another writer.
+                    conn.info.pop("ownmesh_revisions", None)
+            # Synchronous maintenance state must be visible before the next writer.
+            if on_commit is not None:
+                on_commit()
+            if changes and self.on_revisions:
+                try:
+                    self.on_revisions(changes)
+                except Exception:
+                    # A notification failure cannot roll back an already durable mutation.
+                    logging.getLogger(__name__).error("Post-commit notification failed")
 
     @contextmanager
     def read(self) -> Iterator[Connection]:

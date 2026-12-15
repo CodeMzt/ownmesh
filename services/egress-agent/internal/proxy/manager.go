@@ -136,9 +136,9 @@ func (m *Manager) startChild(ch *child) error {
 	if ch.spec.Dir != "" {
 		cmd.Dir = ch.spec.Dir
 	}
-	env := os.Environ()
-	env = append(env, ch.spec.Env...)
-	cmd.Env = env
+	// Pinned binaries and helpers use absolute paths. Pass only the approved
+	// settings, never ambient credentials, proxies, or upstream debug flags.
+	cmd.Env = append([]string{}, ch.spec.Env...)
 	cmd.Stdout = m.Stdout
 	cmd.Stderr = m.Stderr
 	ch.stop = false

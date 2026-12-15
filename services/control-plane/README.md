@@ -24,14 +24,16 @@ app/
   db/
     schema.py          SQLAlchemy Core tables/CHECKs/partial unique indexes + audit triggers (02 §5.3)
     database.py        PRAGMAs, single-writer BEGIN IMMEDIATE transactions, read-only snapshot connections
-    migrate.py         programmatic Alembic runner (head `0001_initial`)
-    migrations/        env.py, script.py.mako, versions/0001_initial.py
+    migrate.py         programmatic Alembic runner (head `0002_traffic`)
+    migrations/        env.py, script.py.mako, versioned upgrades
   services/
     store.py           settings/revisions, audit hash chain, outbox, egress credential helpers
     secrets.py         immutable roots under secrets.dir + writable auth-secrets state_dir
     keys.py            signing keys (public DB / private 0400 files), document signing, key rotation
     devices.py         device CRUD, actions, Headscale address adoption, certificates
     headscale_jobs.py  durable node deletion and preauth cleanup worker
+    traffic*.py        pinned metrics pull, replay-safe rollups, live and history queries
+    reaper.py          bounded retention passes and expired bundle erasure
     bundles.py         bundle signing/sealing, G3-01 sealed store, lookup, /sub profiles, master-key rotation
     inventory.py       per-subject signed inventory documents/cache/ETag/304
     hostpolicy.py      host-policy leases, drain/quarantine empty policies, desktop-password tickets
@@ -153,7 +155,62 @@ freeze or restore quarantine pauses cleanup. An in-flight Headscale mutation can
 
 `tests/test_headscale.py` exercises the HTTP contract with an in-process mock transport,
 including join-to-final profiles, malformed responses, deadlines and cleanup after a lost
-response. A release still requires independent real-client join and revocation evidence.
+response. See the [isolated Linux integration report](../../docs/reviews/linux-integration-report-4.md)
+for the two-client join, data plane and cleanup checks. Production bootstrapping,
+split deployment and public DNS validation remain separate gates.
+
+## Egress traffic collection
+
+Upgrade existing databases to `0002_traffic` before serving. The collector uses the
+authenticated registration's literal mesh IPv4 address, metrics port and dedicated
+`metrics_spki_sha256`. On an older database the migration can recover this pin from a
+matching registration audit record. If it cannot, repeat authenticated registration.
+HY2 subscription pin staging grants no access to the metrics bearer. A changed metrics
+key requires a new registration. The old traffic history survives registration.
+
+The `register` request binds the metrics certificate. The subsequent `tls` stage request
+identifies the HY2 key. Until a separate proxy pin is staged, profiles omit egress.
+Re-registering the same node retains confirmed proxy pins. A different node starts
+with an empty set. During migration only staged proxy pins traceable to the last
+successful registration survive. If that registration cannot be established the
+endpoint returns to `pending`. Downgrading drops traffic rollups and replay baselines.
+Back up the database first. A metrics-only endpoint also returns to `pending` on
+downgrade so a legacy server cannot publish the metrics key as a proxy pin.
+
+The collector checks P-256 SPKI, IP SAN and validity on the connected TLS socket before
+sending `egress.metrics_token`. The self-signed endpoint uses the enrolled key as its
+trust anchor. Requests use HTTP/1.1 with a one-MiB response limit, no redirects or
+ambient proxies. Disabled, pending, frozen and quarantined instances skip polling.
+A failed pull leaves the latest sample intact and sets the dependency to `degraded`.
+A new healthy sample returns it to `active`. The sample clock and counter baselines
+survive restart. Replay of an already accepted timestamp never adds bytes.
+
+Use `GET /api/v1/traffic` with `range=live|5m|24h|7d|30d`, `source=all|hy2|socks` and
+optional `device=<id or name>`. Rates are client bytes per second. The Go wire fields
+`rx` and `tx` correspond to upload and download respectively. Missing, reset and
+insufficiently covered intervals give null rates. Totals include observed deltas even
+for partial buckets. Unknown clients contribute to global totals only. The default
+2-second, 1-minute and 1-hour tiers retain 15 minutes, 25 hours and 31 days. The
+current Go cycle reports a time window and quota limit. vnStat usage is unavailable.
+
+Each bucket tracks its own members. A reset or disappearing counter leaves a
+zero-sample marker for the affected interval. It contributes no observed bytes
+and does not make a later bucket wait for a departed device. If one device's
+delta would exceed SQLite's signed integer capacity in any tier, the collector
+records `counter_overflow`, skips that device/source interval across all tiers
+and advances its baseline. Other devices continue normally. Queries that exceed
+SQLite's integer arithmetic use exact integer aggregation in Python.
+
+## Retention
+
+The UDS lifespan runs independent batches of up to 500 records per table or traffic
+tier. The reaper checks freeze expiry and pauses during maintenance and restore
+quarantine. Expired bootstrap material is erased atomically. Terminal metadata stays
+for 30 days. Credential cleanup preserves the highest epoch for each device, including
+when every credential is revoked. Subsequent enrollment advances that epoch.
+The reaper also retains inventory sequence high waters, unfinished outbox jobs,
+advertised pins and audit history. Verified audit archive export and pruning remain
+unimplemented, so audit storage needs independent capacity monitoring.
 
 ## Implemented contracts (with evidence)
 
@@ -178,14 +235,14 @@ response. A release still requires independent real-client join and revocation e
   `egress_auth_bind`/`ops_bind` (8002/8003 distinct), IPv4 inside `100.64.0.0/10` with
   `/16`–`/24`, optional IPv6 inside `fd7a:115c:a1e0::/48` with `/48`–`/64`, TTL/rate/retention
   bounds, and `test_config_dict`/`make_test_config`/`write_test_config` helpers.
-- **Database**: Alembic head `0001_initial` creates all core tables (`devices`, `targets`,
+- **Database**: Alembic head `0002_traffic` includes all core tables (`devices`, `targets`,
   `access_rules`, `device_keys`, `pairing_challenges`, `sessions`, `subscription_tokens`,
   `bootstrap_bundles` with G3-01 sealed columns and CHECKs, `egress_credentials`,
   `egress_registration`, `egress_join_tokens`, `egress_tls_pins`, `maintenance`,
   `signing_keys`, `host_policies`, `inventory_documents`, `subject_inventory_state`,
   `target_certificates`, `password_tickets`, `audit_log`, `audit_archives`,
   `rate_limit_counters`, `idempotency_keys`, `outbox_jobs`, `restore_state`, `settings`,
-  `traffic_latest`), audit hash-chain/append-only triggers, seed revision counters, the
+  `traffic_latest`, `traffic_samples`, `traffic_collector_state`), audit hash-chain/append-only triggers, seed revision counters, the
   singleton pending egress row and maintenance row. PRAGMAs: WAL, `synchronous=FULL`,
   `foreign_keys=ON`, `busy_timeout`, `query_only=ON` readers; single-writer `BEGIN IMMEDIATE`
   transactions with rollback.
@@ -212,7 +269,7 @@ response. A release still requires independent real-client join and revocation e
   the same uniform `404 not_found` with audit on integrity failure. Consumption on first
   `GET /sub/{token}` with `X-OwnMesh-Bootstrap` atomically marks consumed, erases the blob
   and membership key, activates the token and (for `proxy_only`) promotes the device and
-  creates epoch-1 credential; replays return `409 bootstrap_consumed`. Refresh works by
+  creates a credential at the next epoch; replays return `409 bootstrap_consumed`. Refresh works by
   token alone, with strong ETag/304, `private, no-cache`, `Referrer-Policy: no-referrer`.
   Two-phase overlay profiles: `phase:"join"` (`control_url = headscale_url`, one-time
   `auth_key`, persistent `state_directory`, route-less link-only TUN address in
@@ -270,37 +327,41 @@ response. A release still requires independent real-client join and revocation e
   registration/TLS and ops mutation routes, denies all egress auth (200 `{ok:false}`), serves
   short empty-grant host policies, and makes `/readyz` `503 not_ready` `mode:"quarantined"`.
 
-## Deliberate M0.5 limitations / not implemented
+## Traffic stream, mobile delivery and API checks
 
-- **Headscale scope**: first admin provisioning and automatic node reconciliation remain
-  external or manual. Only Headscale outbox jobs are dispatched. Egress kicks, host and
-  certificate revocation notifications remain queued. Run one control-plane process.
-- **No egress collector or traffic ingestion**: `/usage/{token}` returns `503
-  traffic_unavailable` unless a `traffic_latest` row is populated out of band; egress health
-  probing and `active ↔ degraded` transitions are not implemented (`degraded` is accepted in
-  stored state/profiles). The control plane does not poll the egress `/traffic` endpoint
-  (the egress side's `/traffic` payload, Bearer `egress.metrics_token`, TLS SPKI pinning and
-  `/metrics` Prometheus contract are noted for a future collector; register accepts the 7-key
-  body including `transport` with default `both`).
-- **No SSE stream endpoint**: `Runtime.hub` records `invalidate` events in-process and unit
-  tests assert publication rules, but `/api/v1/traffic/stream` (SSE, heartbeats, revalidation)
-  is not served.
-- **No general reaper**: expiry erasure (`erase_expired_bundles`), session/challenge
-  pruning and overdue revocation purges exist as helpers but no scheduler runs them; expiry
-  and startup freeze cleanup are triggered on the request path/startup.
-- **Idempotency-Key**: accepted by write endpoints but not persisted/replayed; the
-  `idempotency_keys` table exists.
-- **Join refresh after bundle consumption**: G3-01 requires erasing the sealed membership
-  key at consumption, so the one-time `auth_key` is present only in the consumption response;
-  later refresh responses of a still-pending join profile omit `auth_key`.
-- **Host-policy grant `public_key`** is `base64url(SHA-256(ssh_access P-256 point))`
-  (43 chars, matching the vector grant shape); it is an opaque key identifier, not the raw point.
-- **Minimal restore reconciliation**: `ops.clear_quarantine` / `restore clear-quarantine
-  --confirm` clears quarantine, revokes sessions/device keys/subscription tokens/egress
-  credentials, supersedes+erases issued bundles and advances `master_key_epoch`; it does not
-  rotate the admin password, signing keys or delete/re-enroll targets (left to a full
-  `meshctl restore --quarantine` host-side flow; there is no `tools/` implementation here).
-- **Not performed**: real Caddy/UDS socket ownership setup, Compose/deployment files, real
-  end-to-end egress/client/host-agent integration, WebVNC/RFB, transfer, traffic history,
-  OpenAPI artifact export, fuzzing. POSIX `0400`/`0700` modes are applied best-effort on
-  Windows (atomic write handles read-only destinations there).
+The admin endpoint `GET /api/v1/traffic/stream` serves SSE over the same
+device-bound session as the dashboard. It checks the session at every tick,
+limits each session to one stream, caps the process at 12 streams and
+sends a heartbeat after 15 seconds of inactivity. Each subscriber has a
+bounded queue. The process keeps up to 32 recent events within a two-MiB
+budget. Reconnect with `Last-Event-ID` and refresh state after invalidation.
+Invalidations become visible only after the database transaction commits.
+Maintenance and quarantine suspend publication. Run one process.
+
+Mobile profiles keep the same logical state directory through enrollment,
+polling and adoption. The TUN uses `gvisor` for host-sized prefixes. Final
+profiles also provide the explicit DNS resolver required by sing-box
+1.14.3. Test with `tools/check_mobile_profiles.py` and a verified binary.
+A pending poll cannot replay the erased membership key. The join response
+at bundle consumption is its only delivery.
+
+Host policy grants carry the full uncompressed 65-byte P-256 SEC1 point in
+base64url. A hash alone cannot verify the presented SSH public key.
+Regenerate and check the OpenAPI documents with `tools/export_openapi.py`
+from the repository root using the control-plane Python environment. The
+Web package checks its client against those documents and real HTTP replies.
+
+## Remaining M0.5 limits
+
+- First-admin provisioning and node reconciliation need operator action.
+  The dispatcher handles Headscale jobs. Egress kicks and host and
+  certificate revocation notifications remain queued.
+- Write endpoints accept `Idempotency-Key`. Durable replay remains open.
+- `restore clear-quarantine --confirm` revokes local sessions, device keys,
+  subscription tokens and egress credentials, erases issued bundles and
+  advances the master-key epoch. An operator must also reconcile the
+  independent Headscale and client state and rotate administrative and
+  signing credentials. Read the [meshctl recovery notes](../../tools/meshctl/README.md)
+  before restoring a deployment.
+- Linux permissions govern production deployment. Windows development
+  tests cannot establish POSIX file ownership and mode guarantees.

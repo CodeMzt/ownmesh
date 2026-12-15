@@ -14,7 +14,8 @@ from meshctl.backup import backup_create, backup_restore
 from meshctl.bootstrap import verify_admin_password
 from meshctl.cli import app
 from meshctl.keys import load_manifest
-from meshctl.quarantine import quarantine_reconcile
+from meshctl.quarantine import _headscale_reconcile, quarantine_reconcile
+import httpx
 from meshctl.util import b64u_decode, isoformat_z, now_utc
 
 runner = CliRunner()
@@ -45,6 +46,47 @@ def db_rows(db_path: Path, sql: str, params=()):
         conn.close()
 
 
+@pytest.mark.parametrize("body,confirmed", [
+    ({}, []), ([], []), ({"nodes": [{"id": "1"}, {}]}, []),
+    ({"nodes": [{"id": 5}, {"id": "5"}]}, []), ({"nodes": [{"id": "1"}]}, ["2"]),
+])
+def test_headscale_invalid_snapshot_never_starts_deletion(body, confirmed):
+    seen = []
+
+    def handler(request):
+        seen.append(request.method)
+        return httpx.Response(200, json=body)
+
+    result = _headscale_reconcile(base_url="http://127.0.0.1:8080", api_key="fixture",
+                                  confirm_nodes=confirmed, transport=httpx.MockTransport(handler))
+    assert not result["ok"] and seen == ["GET"]
+
+
+def test_headscale_deletion_requires_read_back():
+    seen = []
+
+    def handler(request):
+        seen.append(request.method)
+        return httpx.Response(200, json={"nodes": [{"id": 1}]})
+
+    result = _headscale_reconcile(base_url="http://127.0.0.1:8080", api_key="fixture",
+                                  confirm_nodes=[], transport=httpx.MockTransport(handler))
+    assert not result["ok"] and seen == ["GET", "DELETE", "GET"]
+
+
+def test_wrong_restore_marker_cannot_rotate_credentials(state_env, tmp_path):
+    target = prepare_restored(state_env, tmp_path)["target"]
+    marker = target / ".ownmesh-restore.json"
+    body = json.loads(marker.read_text(encoding="utf8"))
+    body["restore_id"] = "not-the-database-restore"
+    marker.write_text(json.dumps(body), encoding="utf8")
+    before = (target / "secrets/master.key").read_bytes()
+    result = quarantine_reconcile(target_dir=target, admin_password=NEW_PASSWORD)
+    assert result["status"] == "incomplete"
+    assert (target / "secrets/master.key").read_bytes() == before
+    assert not (target / "quarantine/retired-secrets").exists()
+
+
 def test_quarantine_full_reconciliation(state_env, tmp_path):
     ctx = prepare_restored(state_env, tmp_path)
     target = ctx["target"]
@@ -73,7 +115,7 @@ def test_quarantine_full_reconciliation(state_env, tmp_path):
 
     with FakeHeadscaleServer(nodes=[{"id": 1, "given_name": "old-node"}, {"id": 2, "given_name": "keep-me"}, {"id": 3, "given_name": "stale-node"}], expected_key=ctx["headscale_key"]) as hs:
         res = quarantine_reconcile(target_dir=target, admin_password=NEW_PASSWORD, headscale_url=hs.url, confirm_nodes=["2"], with_totp=False)
-        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/1"), ("DELETE", "/api/v1/node/3")]
+        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/1"), ("DELETE", "/api/v1/node/3"), ("GET", "/api/v1/node")]
         assert [n["id"] for n in hs.nodes] == [2]
     assert res["status"] == "reconciled" and res["quarantined"] is False
     assert res["db_quarantine_lifted"] is True
@@ -224,7 +266,7 @@ def test_headscale_unreachable_keeps_quarantine_then_resume_completes_once(state
     with FakeHeadscaleServer(nodes=[{"id": 5, "given_name": "only"}], expected_key=ctx["headscale_key"]) as hs:
         res2 = quarantine_reconcile(target_dir=target, admin_password="ignored-password-123", headscale_url=hs.url)
         assert res2["status"] == "reconciled" and res2["quarantined"] is False
-        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/5")]
+        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/5"), ("GET", "/api/v1/node")]
     keys_after_second = {e["kid"] for e in load_manifest(target / "secrets")["keys"] if e["status"] == "active"}
     assert keys_after_second == keys_after_first
     assert (target / "secrets" / "master.key").read_text(encoding="ascii").strip() == master_after_first
@@ -268,7 +310,7 @@ def test_quarantine_cli_end_to_end_and_failure_exit_code(state_env, tmp_path):
         assert res.exit_code == 0, res.output
         payload = json.loads(res.stdout)
         assert payload["status"] == "reconciled" and payload["quarantined"] is False
-        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/1")]
+        assert hs.requests == [("GET", "/api/v1/node"), ("DELETE", "/api/v1/node/1"), ("GET", "/api/v1/node")]
     # missing marker -> exit 2
     res = runner.invoke(app, ["restore", "--quarantine", "--target-dir", str(tmp_path / "missing"), "--admin-password", NEW_PASSWORD])
     assert res.exit_code == 2 and "RES001" in res.output

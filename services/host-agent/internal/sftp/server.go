@@ -123,7 +123,7 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		}
 		rel, err := pathsafe.ValidateRel(path, false)
 		if err != nil {
-			s.deny("path_invalid", "realpath: "+path)
+			s.deny("path_invalid", "realpath")
 			return encodeStatus(id, statusPermissionDenied, "invalid path"), false
 		}
 		if _, serr := s.Root.StatDir(rel); serr != nil {
@@ -138,7 +138,7 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		}
 		info, perr := s.lstatRequestPath(path)
 		if perr != nil {
-			s.deny("path_denied", fmt.Sprintf("stat %q: %v", path, perr))
+			s.deny("path_denied", "stat")
 			return encodeStatus(id, statusFromErr(perr), "denied"), false
 		}
 		return encodeAttrsPacket(id, info), false
@@ -150,7 +150,7 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		}
 		rel, ok := s.normalizePath(path, true)
 		if !ok {
-			s.deny("path_invalid", "opendir: "+path)
+			s.deny("path_invalid", "opendir")
 			return encodeStatus(id, statusPermissionDenied, "invalid path"), false
 		}
 		f, oerr := s.Root.OpenDir(rel)
@@ -213,12 +213,12 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		}
 		if pflags&^uint32(0x1) != 0 {
 			// Any write/create/truncate/append/exclusive flag is rejected.
-			s.deny("write_attempt", fmt.Sprintf("open %q pflags=0x%x", path, pflags))
+			s.deny("write_attempt", fmt.Sprintf("open pflags=0x%x", pflags))
 			return encodeStatus(id, statusPermissionDenied, "read-only SFTP: writes are not allowed"), false
 		}
 		rel, err := pathsafe.ValidateRel(path, false)
 		if err != nil {
-			s.deny("path_invalid", "open: "+path)
+			s.deny("path_invalid", "open")
 			return encodeStatus(id, statusPermissionDenied, "invalid path"), false
 		}
 		f, info, oerr := s.Root.OpenRead(rel)

@@ -3,6 +3,7 @@
 package trust
 
 import (
+	"crypto/ecdh"
 	"crypto/ed25519"
 	"regexp"
 	"sort"
@@ -207,11 +208,16 @@ func parsePolicyGrants(v any) ([]PolicyGrant, *Error) {
 		if e != nil {
 			return nil, e
 		}
-		// Grant public keys are canonical unpadded base64url. The fixtures use
-		// 32-byte keys and P-256 points are 65 bytes; both are accepted here.
+		// The 32-byte legacy encoding is exclusively an Ed25519 public key.
+		// New P-256 grants must be complete, valid uncompressed SEC1 points.
 		dec, derr := DecodeBase64URL(pub, -1)
-		if derr != nil || (len(dec) != 32 && len(dec) != 65) {
+		if derr != nil || (len(dec) != ed25519.PublicKeySize && len(dec) != 65) {
 			return nil, newError(CodeInvalidPayload, "invalid grant public_key")
+		}
+		if len(dec) == 65 {
+			if _, err := ecdh.P256().NewPublicKey(dec); err != nil {
+				return nil, newError(CodeInvalidPayload, "invalid P-256 grant point")
+			}
 		}
 		remote, e := asString(obj["remote"], CodeInvalidPayload)
 		if e != nil {
@@ -237,6 +243,9 @@ func parsePolicyGrants(v any) ([]PolicyGrant, *Error) {
 		}
 		if clip && remote != "control" {
 			return nil, newError(CodeInvalidPayload, "grant clipboard=true requires remote=control")
+		}
+		if remote == "deny" && files == "deny" {
+			return nil, newError(CodeInvalidPayload, "grant has no permitted channel")
 		}
 		out = append(out, PolicyGrant{
 			SourceID: src, Name: name, PublicKey: pub, Remote: remote, Files: files, Clipboard: clip,
@@ -300,6 +309,17 @@ func parseHostPolicyPayload(payload map[string]any) (*HostPolicy, *Error) {
 	grants, e := parsePolicyGrants(payload["grants"])
 	if e != nil {
 		return nil, e
+	}
+	peerNames := make(map[string]string, len(peers))
+	for _, peer := range peers {
+		peerNames[peer.ID] = peer.Name
+	}
+	grantKeys := make(map[string]struct{}, len(grants))
+	for _, grant := range grants {
+		if _, dup := grantKeys[grant.PublicKey]; dup || peerNames[grant.SourceID] != grant.Name {
+			return nil, newError(CodeInvalidPayload, "ambiguous SSH key or peer binding")
+		}
+		grantKeys[grant.PublicKey] = struct{}{}
 	}
 	hkeys, e := ParsePlainKeys(payload["host_policy_keys"], PurposeHostPolicy)
 	if e != nil {

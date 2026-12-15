@@ -206,6 +206,8 @@ class Harness:
             headers={"X-Forwarded-For": ipv4, "Content-Type": "application/json"},
         )
         assert resp.status_code == expect_status, resp.text
+        if resp.status_code == 200:
+            client.headers["X-Forwarded-For"] = ipv4
         return resp.json()
 
     # -- convenience ----------------------------------------------------------------

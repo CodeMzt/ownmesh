@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import hmac
 import json
@@ -13,7 +14,7 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import select, update
+from sqlalchemy import func, select, update
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
@@ -35,8 +36,9 @@ from app.services import (
     hostpolicy,
     inventory,
     ops,
+    traffic,
 )
-from app.services.headscale_jobs import headscale_lifespan
+from app.services.events import json_bytes
 from app.services.store import (
     append_audit,
     bump_rev,
@@ -46,6 +48,8 @@ from app.services.store import (
     now_s,
 )
 
+from app.services.streams import TrafficResponse, control_lifespan
+
 logger = logging.getLogger("ownmesh.control")
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
@@ -53,15 +57,6 @@ SESSION_COOKIE = auth.SESSION_COOKIE
 EGRESS_PATHS = ("/internal/v1/egress/auth", "/internal/v1/egress/register", "/internal/v1/egress/tls")
 OPS_PATHS = ("/ops/v1/maintenance/freeze", "/ops/v1/maintenance/thaw", "/ops/v1/egress/join-tokens")
 CHALLENGE_HEX_RE = re.compile(r"^[0-9a-f]{32,64}$")
-
-REV_RESOURCES = (
-    ("inventory_rev", "inventory"),
-    ("access_rev", "access"),
-    ("policy_rev", "policy"),
-    ("subscription_rev", "subscription"),
-    ("target_rev", "targets"),
-)
-
 
 # ---------------------------------------------------------------------------
 # Small helpers
@@ -105,22 +100,6 @@ def _api_etag(domain_rev: int, data: Any) -> str:
     return f'"{domain_rev}-{digest}"'
 
 
-def _read_revs(runtime: Runtime) -> dict[str, int]:
-    with runtime.db.read() as conn:
-        return get_revisions(conn)
-
-
-def _publish_changes(runtime: Runtime, before: dict[str, int], after: dict[str, int], now: int | None = None) -> None:
-    changed_resources: list[str] = []
-    revs: dict[str, int] = {}
-    for key, resource in REV_RESOURCES:
-        if before.get(key) != after.get(key):
-            changed_resources.append(resource)
-            revs[resource] = after[key]
-    if changed_resources:
-        runtime.hub.publish(changed_resources, revs, now)
-
-
 def _json_ok(
     request: Request,
     data: Any,
@@ -140,6 +119,16 @@ def _json_ok(
         if if_none_match is not None and _etag_matches(if_none_match, etag):
             return Response(status_code=304, headers=hdrs)
     return Response(content=body, status_code=status, media_type="application/json", headers=hdrs)
+
+
+def _traffic_response(request: Request, data: Any) -> Response:
+    # Use the actual bytes as validator input, independent of signed canonical JSON.
+    body = json_bytes(data)
+    etag = bundles.etag_for(body)
+    headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
+    if _etag_matches(request.headers.get("if-none-match"), etag):
+        return Response(status_code=304, headers=headers)
+    return Response(content=body, media_type="application/json", headers=headers)
 
 
 def _session_cookie(token: str, max_age: int) -> str:
@@ -204,7 +193,7 @@ def _require_auth(
 ) -> dict[str, Any]:
     ts = _now() if now is None else now
     token = request.cookies.get(SESSION_COOKIE)
-    ctx = auth.resolve_session(runtime, token, ts)
+    ctx = auth.bound_session(runtime, token, _source_ip(request), ts, _rid(request))
     if ctx is None:
         if token:
             raise ProblemError("session_invalid", "session is invalid or expired")
@@ -433,7 +422,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         raise ValueError("listener must be uds, egress, or ops")
     app = FastAPI(
         title="OwnMesh control plane", version=__version__, docs_url=None, redoc_url=None, openapi_url=None,
-        lifespan=headscale_lifespan if listener == "uds" else None,
+        lifespan=control_lifespan if listener == "uds" else None,
     )
     app.router.redirect_slashes = False
     app.state.runtime = runtime
@@ -518,7 +507,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
         token = request.cookies.get(SESSION_COOKIE)
-        ctx = auth.resolve_session(runtime, token, ts)
+        ctx = auth.bound_session(runtime, token, _source_ip(request), ts, _rid(request))
         return _json_ok(request, _session_payload(runtime, ctx, ts), cache="no-store")
 
     @app.post("/api/v1/session")
@@ -598,7 +587,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         rid = _rid(request)
         token = request.cookies.get(SESSION_COOKIE)
-        ctx = auth.resolve_session(runtime, token, ts)
+        ctx = auth.bound_session(runtime, token, _source_ip(request), ts, _rid(request))
         if ctx is None:
             # Only an actually invalid/expired session yields 401 from step-up.
             raise ProblemError("session_invalid", "session is invalid or expired")
@@ -874,6 +863,25 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         data["quarantined"] = runtime.is_quarantined()
         return _json_ok(request, data, cache="no-store")
 
+    @app.get("/api/v1/traffic")
+    async def get_traffic(request: Request) -> Response:
+        await asyncio.to_thread(_require_auth, request, runtime)
+        params = request.query_params
+        if set(params) - {"range", "source", "device"} or len(params.multi_items()) != len(params):
+            raise ProblemError("invalid_request", "unknown or repeated traffic filter")
+        snapshot = await asyncio.to_thread(
+            traffic.query, runtime, params.get("range", "live"), params.get("source", "all"), params.get("device")
+        )
+        return _traffic_response(request, snapshot)
+
+    @app.get("/api/v1/traffic/stream", response_class=TrafficResponse, status_code=200)
+    async def traffic_stream(request: Request) -> Response:
+        ctx = await asyncio.to_thread(_require_auth, request, runtime)
+        ids = request.headers.getlist("last-event-id")
+        if request.query_params or len(ids) > 1:
+            raise ProblemError("invalid_request", "stream does not accept filters or duplicate event IDs")
+        return await TrafficResponse.prepare(runtime, ctx, ids[0] if ids else None)
+
     @app.get("/api/v1/overview")
     async def overview(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
@@ -902,12 +910,14 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             }
             for r in audit_rows
         ]
+        summary = traffic.overview(runtime, now=ts)
+        collector = "unavailable" if not summary["available"] else ("degraded" if summary["stale"] else "ok")
         data = {
             "collected_at": iso(ts),
             "services": [
                 {"id": "headscale", "status": runtime.headscale.status},
                 {"id": "egress", "status": eg["phase"]},
-                {"id": "traffic_collector", "status": "unavailable"},
+                {"id": "traffic_collector", "status": collector},
                 {"id": "database", "status": "ok"},
             ],
             "egress": {
@@ -916,12 +926,11 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 "metrics_url": eg.get("metrics_url"),
                 "selected_pin": eg.get("spki_sha256"),
             },
-            "traffic": {"available": False, "source": "all", "range": "live", "stale": True, "at": None},
+            "traffic": summary,
             "inventory": {"revision": inv_rev, "stale": False, "counts": counts},
             "activity": activity,
         }
-        etag = _api_etag(inv_rev, data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+        return _traffic_response(request, data)
 
     # =====================================================================
     # Devices
@@ -949,12 +958,10 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         _require_auth(request, runtime, write=True, fresh=True, now=ts)
         body = await _read_json(request, runtime)
-        before = _read_revs(runtime)
         with runtime.db.write() as conn:
             created = devices.create_device(runtime, conn, body, ts, _rid(request))
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
-        etag = _api_etag(after["policy_rev"], created)
+        with runtime.db.read() as conn:
+            etag = _api_etag(get_rev(conn, "policy_rev"), created)
         return _json_ok(
             request,
             created,
@@ -989,7 +996,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         ctx = _require_auth(request, runtime, write=True, now=ts)
         body = await _read_json(request, runtime)
-        before = _read_revs(runtime)
         with runtime.db.write() as conn:
             row = devices.get_device_row(conn, device)
             if row is None:
@@ -1001,8 +1007,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                     raise ProblemError("precondition_failed", "If-Match is stale; re-read the device")
             updated = devices.patch_device(runtime, conn, row, body, ts, _rid(request))
             etag = _device_etag(runtime, conn, devices.get_device_row(conn, updated["id"]), ctx["device"]["id"])
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
         return _json_ok(request, updated, cache="private, no-cache", etag=etag)
 
     @app.delete("/api/v1/devices/{device}")
@@ -1010,7 +1014,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
         ctx = _require_auth(request, runtime, write=True, fresh=True, now=ts)
-        before = _read_revs(runtime)
         with runtime.db.write() as conn:
             row = devices.get_device_row(conn, device)
             if row is None:
@@ -1021,8 +1024,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 if not _if_match_ok(if_match, current_etag):
                     raise ProblemError("precondition_failed", "If-Match is stale; re-read the device")
             result = devices.action_revoke(runtime, conn, row, {"confirmation": row["name"]}, ts, _rid(request))
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
         return _json_ok(request, result["device"], status=202, cache="no-store")
 
     @app.post("/api/v1/devices/{device}/actions")
@@ -1038,7 +1039,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         if action in devices.FRESH_ACTIONS and not auth.session_is_fresh(ctx["session"], ts):
             raise ProblemError("fresh_login_required", "this operation requires a fresh password+TOTP session")
         payload = {k: v for k, v in body.items() if k != "action"}
-        before = _read_revs(runtime)
         with runtime.db.read() as conn:
             snapshot = devices.get_device_row(conn, device)
         if snapshot is None:
@@ -1066,8 +1066,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             if isinstance(exc, SigningUnavailable):
                 raise ProblemError("signing_unavailable", "signing key is unavailable") from exc
             raise
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
         return _json_ok(request, result, cache="no-store")
 
     # =====================================================================
@@ -1173,7 +1171,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     ) -> dict[str, Any]:
         remote, files, clipboard = _validate_grant_payload(payload)
         rid = _rid(request)
-        before = _read_revs(runtime)
         with runtime.db.write() as conn:
             src = devices.get_device_row(conn, source_ref)
             tgt = devices.get_device_row(conn, target_ref)
@@ -1239,8 +1236,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 "files": files,
                 "clipboard": clipboard,
             }
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
         return {"rule": rule, "policy_revision": policy_rev, "inventory_revision": inv_rev}
 
     @app.put("/api/v1/access/rules/{source}/{target}")
@@ -1257,7 +1252,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
         _require_auth(request, runtime, write=True, fresh=True, now=ts)
-        before = _read_revs(runtime)
         with runtime.db.write() as conn:
             src = devices.get_device_row(conn, source)
             tgt = devices.get_device_row(conn, target)
@@ -1284,8 +1278,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                     request_id=_rid(request),
                     now=ts,
                 )
-        after = _read_revs(runtime)
-        _publish_changes(runtime, before, after, ts)
         return Response(status_code=204, headers={"Cache-Control": "no-store"})
 
     @app.post("/api/v1/access")
@@ -1415,10 +1407,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             headers={"Cache-Control": "no-store", "Pragma": "no-cache"},
         )
 
-    @app.api_route("/sub/{token}", methods=["GET", "HEAD"])
-    async def subscription(token: str, request: Request) -> Response:
-        runtime: Runtime = request.app.state.runtime
-        ts = _now()
+    def _portal_limit(request: Request, token: str, ts: int) -> None:
         ip = _source_ip(request) or "unknown"
         cfg = runtime.settings.rate_limit
         ok, retry = runtime.limiter.hit(f"portal:ip:{ip}", int(cfg.portal_per_ip), int(cfg.window_s), ts)
@@ -1432,10 +1421,17 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         )
         if not ok:
             raise ProblemError("rate_limited", "portal is rate limited", retry_after_s=retry)
+
+    @app.api_route("/sub/{token}", methods=["GET", "HEAD"])
+    async def subscription(token: str, request: Request) -> Response:
+        runtime: Runtime = request.app.state.runtime
+        ts = _now()
+        _portal_limit(request, token, ts)
         result = bundles.handle_subscription(
             runtime,
             token,
             request.headers.get("x-ownmesh-bootstrap"),
+            head=request.method == "HEAD",
             request_id=_rid(request),
             now=ts,
             if_none_match=request.headers.get("if-none-match"),
@@ -1454,6 +1450,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     async def usage(token: str, request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
+        _portal_limit(request, token, ts)
         if not B64URL43_RE.fullmatch(token):
             raise ProblemError("not_found", "Not found")
         if runtime.is_quarantined():
@@ -1474,6 +1471,9 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 raise ProblemError("not_found", "Not found")
             if m["activated_at"] is None:
                 raise ProblemError("not_found", "Not found")
+            phase = conn.scalar(select(schema.egress_registration.c.phase))
+            if not runtime.settings.egress.enabled or phase not in ("active", "degraded"):
+                raise ProblemError("traffic_unavailable")
             latest = conn.execute(select(schema.traffic_latest).where(schema.traffic_latest.c.id == 1)).first()
         if latest is None:
             raise ProblemError("traffic_unavailable", "no traffic snapshot is available yet")
@@ -1481,24 +1481,20 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         devices_body = body.get("devices") if isinstance(body, dict) else None
         entry = None
         if isinstance(devices_body, dict):
-            entry = devices_body.get(m["device_id"]) or devices_body.get(m["device_name"])
+            entry = devices_body.get(m["device_id"])
         entry = entry if isinstance(entry, dict) else {}
         data = {
             "device": m["device_name"],
             "range": body.get("range", "5m") if isinstance(body, dict) else "5m",
-            "upload_bytes": entry.get("upload_bytes", entry.get("upload", 0)),
-            "download_bytes": entry.get("download_bytes", entry.get("download", 0)),
+            "upload_bytes": entry.get("upload_bytes"),
+            "download_bytes": entry.get("download_bytes"),
             "source": entry.get("source", "all"),
             "at": iso(int(latest._mapping["at"])),
-            "stale": (ts - int(latest._mapping["at"])) > 30,
+            "stale": not -2 <= ts - int(latest._mapping["at"]) <= runtime.settings.egress.stale_after_s,
         }
         if isinstance(body, dict) and "cycle" in body:
             data["cycle"] = body["cycle"]
-        etag = bundles.etag_for(canonical_bytes(data))
-        headers = {"ETag": etag, "Cache-Control": "private, no-cache"}
-        if _etag_matches(request.headers.get("if-none-match"), etag):
-            return Response(status_code=304, headers=headers)
-        return Response(content=canonical_bytes(data), media_type="application/json", headers=headers)
+        return _traffic_response(request, data)
 
     # =====================================================================
     # Internal vhost / egress-service routes
@@ -1640,7 +1636,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 counts = {s: 0 for s in ("pending", "active", "disabled", "revoked")}
                 for row in conn.execute(select(schema.devices.c.status)).all():
                     counts[row[0]] = counts.get(row[0], 0) + 1
-                audit_rows = conn.execute(select(schema.audit_log.c.seq)).all()
+                audit_count = conn.scalar(select(func.count()).select_from(schema.audit_log))
             lines += [
                 "# TYPE ownmesh_inventory_rev gauge",
                 f"ownmesh_inventory_rev {revs['inventory_rev']}",
@@ -1649,7 +1645,12 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 "# TYPE ownmesh_policy_rev gauge",
                 f"ownmesh_policy_rev {revs['policy_rev']}",
                 "# TYPE ownmesh_audit_rows_total counter",
-                f"ownmesh_audit_rows_total {len(audit_rows)}",
+                f"ownmesh_audit_rows_total {audit_count}",
+                "# TYPE ownmesh_sse_streams gauge",
+                f"ownmesh_sse_streams {len(runtime.hub.streams)}",
+                "# TYPE ownmesh_sse_disconnects_total counter",
+                *(f'ownmesh_sse_disconnects_total{{reason="{reason}"}} {count}'
+                  for reason, count in sorted(runtime.hub.disconnects.items())),
                 "# TYPE ownmesh_quarantined gauge",
                 f"ownmesh_quarantined {1 if runtime.is_quarantined() else 0}",
             ]

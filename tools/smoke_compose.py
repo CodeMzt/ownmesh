@@ -2,8 +2,10 @@
 
 Run from a clean, local Docker host. See docs/reviews/linux-integration-report-3.md.
 Uses prebuilt images, a disposable state tree and one shared network namespace
-without host networking or published ports. Only OWNMESH_SMOKE_TUN=1 passes
-/dev/net/tun to one client in this disposable namespace.
+without host networking or published ports. OWNMESH_SMOKE_TUN=1 opts into a TUN
+in the service namespace. OWNMESH_SMOKE_DATAPLANE=1 uses two TUN clients in
+separate namespaces and tests authenticated TCP, UDP and streaming telemetry.
+OWNMESH_SMOKE_RESTORE=1 restores a snapshot into another offline project.
 """
 
 import json
@@ -28,7 +30,7 @@ IMAGES = {
 }
 PREP = """
 from pathlib import Path
-import secrets, tomllib, json
+import sys, tomllib, json
 from meshctl.bootstrap import bootstrap
 from meshctl.caddy import render_caddy
 root = Path('/work')
@@ -37,7 +39,7 @@ dep = tomllib.loads(Path('/repo/deploy/deployment.example.toml').read_text())
 dep['tls']['provider'] = 'internal-ca'
 bootstrap(deployment=dep, state_root=root/'state', runtime_root=root/'run',
           backup_key_dir=root/'backup', apply=True, manage_groups=False,
-          admin_password=secrets.token_urlsafe(32), with_egress=True,
+          admin_password=sys.stdin.read(), with_egress=True,
           image_lock_path=Path('/repo/deploy/images.lock.example.toml'))
 """
 VERIFY = """
@@ -68,13 +70,15 @@ print('PASS control liveness, readiness, initial inventory signing and Headscale
 
 
 def run(*cmd, **opts):
-    return subprocess.run(cmd, check=True, timeout=120, **opts)
+    opts.setdefault("timeout", 120)
+    return subprocess.run(cmd, check=True, **opts)
 
 
-WITH_EGRESS = os.getenv("OWNMESH_SMOKE_TUN") == "1"
+WITH_DATA = os.getenv("OWNMESH_SMOKE_DATAPLANE") == "1"
+WITH_EGRESS = WITH_DATA or os.getenv("OWNMESH_SMOKE_TUN") == "1"
 
 
-def check_egress(dc, helper, node):
+def check_egress(dc, helper, node, plane, admin):
     token = dc("exec", "-T", "control-plane", "python", "-c", """
 from pathlib import Path
 import httpx
@@ -97,8 +101,13 @@ assert not cfg.issues
 for name, text in cfg.files.items():
     if name.startswith('egress/'):
         (Path('/work/state/config') / name).write_text(text)
+guard = Path('/work/run/firewall')
+guard.mkdir(mode=0o755, exist_ok=True)
+guard.chmod(0o755)
 Path('/work/state/secrets/egress/join.token').write_text(node['token'])
 """, input=json.dumps(dict(node, token=token.decode())).encode())
+    if plane:
+        plane.install(PYTHON)
     dc("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "25", "egress-ctl")
     run(*helper, PYTHON, "-c", """
 import json, time
@@ -119,8 +128,9 @@ from cryptography import x509
 from cryptography.hazmat.primitives import serialization
 from app.domain.crypto import b64url_encode
 db = sqlite3.connect('file:/var/lib/ownmesh/control.db?mode=ro', uri=True)
-url, pin, pins = db.execute("SELECT metrics_url, spki_sha256, pin_set_json FROM egress_registration WHERE phase='active'").fetchone()
-assert pin in json.loads(pins) and len(set(json.loads(pins))) == 2
+url, pin, hy2, pins = db.execute("SELECT metrics_url, metrics_spki_sha256, spki_sha256, pin_set_json "
+                                "FROM egress_registration WHERE phase IN ('active','degraded')").fetchone()
+assert pin and hy2 and pin != hy2 and json.loads(pins) == [hy2]
 origin = urlsplit(url)
 # Fetch public certificate without credentials. Check SPKI before trusting the
 # leaf, then use a fresh verified connection with hostname checking enabled.
@@ -137,15 +147,21 @@ with httpx.Client(verify=ctx, trust_env=False, timeout=3) as client:
     assert client.get(endpoint, headers={'Authorization':'Bearer '+token}).status_code == 200
 """)
     print("PASS real egress registration, HY2 pin staging, verified metrics TLS and 401/200")
+    if WITH_DATA:
+        plane.verify(dc, helper, PYTHON, next(ip for ip in node["addresses"] if "." in ip), admin)
     dc("stop", "egress-ctl")
 
 
-def check_clients(dc, work, project, directory, helper):
-    """Run two clients inside a disposable namespace. Only the opt-in second client uses TUN."""
+def check_clients(dc, work, project, directory, helper, admin, restore=None):
+    """Use real joins and the control-plane enrollment and reconciliation services."""
     namespace = dc("ps", "-q", "headscale", stdout=subprocess.PIPE).stdout.decode().strip()
     (work / "hosts").write_text("127.0.0.1 localhost hs.example.test\n")
     (work / "ca.crt").write_bytes(dc("exec", "-T", "caddy", "cat",
         "/data/caddy/pki/authorities/local/root.crt", stdout=subprocess.PIPE).stdout)
+    # These mounts are public trust roots and synthetic names, readable even
+    # when the smoke runner starts with umask 077 and clients drop DAC_OVERRIDE.
+    for name in ("hosts", "ca.crt"):
+        (work / name).chmod(0o644)
     setup = VERIFY.split("async def check():")[0]
 
     def api(body):
@@ -155,17 +171,27 @@ def check_clients(dc, work, project, directory, helper):
 
     clients = []
     nodes = []
+    plane = None
+    if WITH_EGRESS:
+        from smoke_egress import DataPlane
+        plane = DataPlane(run, namespace, project, work, IMAGES["MESH_IMAGE_EGRESS"], clients)
+        (work / "client.hosts").write_text(f"127.0.0.1 localhost\n{plane.underlay} hs.example.test\n")
+        (work / "client.hosts").chmod(0o644)
     try:
         for i in range(2):
             name = f"{project}-client-{i}"
-            tun = WITH_EGRESS and i == 1
+            infra = WITH_EGRESS and i == 1
+            tun = infra or WITH_DATA
+            separate = WITH_DATA and i == 0
+            network = plane.network if separate else f"container:{namespace}"
+            hosts = "client.hosts" if separate else "hosts"
             auth = json.loads(api(f"""from app.runtime import Runtime
 from app.services import devices
 from app.services.store import now_s
 import json
 rt = Runtime.open(cfg)
 with rt.db.write() as conn:
-    created = devices.create_device(rt, conn, dict(name='smoke-{i}',kind='{"infrastructure" if tun else "client"}'), now_s(), 'smoke')
+    created = devices.create_device(rt, conn, dict(name='smoke-{i}',kind='{"infrastructure" if infra else "client"}'), now_s(), 'smoke')
     device = devices.get_device_row(conn, created['id'])
 async with devices.prepare_action(rt, device, 'enroll', now_s()) as prep:
     with rt.db.write() as conn:
@@ -173,15 +199,20 @@ async with devices.prepare_action(rt, device, 'enroll', now_s()) as prep:
     print(json.dumps(dict(prep['preauth'], device=created['id'])))
 rt.close()"""))
             device = auth['device']
-            run("docker", "run", "-d", "--pull=never", "--name", name, "--network", f"container:{namespace}",
+            run("docker", "run", "-d", "--pull=never", "--name", name, "--network", network,
                 "--cap-drop=ALL", "--read-only", "--tmpfs", "/tmp", "--security-opt=no-new-privileges",
                 "-v", f"{directory}:/ts:ro", "-v", f"{work}/ca.crt:/ca.crt:ro", "-e", "SSL_CERT_FILE=/ca.crt",
-                "-v", f"{work}/hosts:/etc/hosts:ro", "-e", "TS_NO_LOGS_NO_SUPPORT=true",
+                "-v", f"{work}/{hosts}:/etc/hosts:ro", "-e", "TS_NO_LOGS_NO_SUPPORT=true",
                 *(["--cap-add=NET_ADMIN", "--device=/dev/net/tun"] if tun else []),
                 "--entrypoint=/ts/tailscaled", PYTHON, "--tun=tailscale0" if tun else "--tun=userspace-networking",
                 "--state=mem:",
                 "--statedir=/tmp", "--socket=/tmp/ts.sock", "--port=0", stdout=subprocess.DEVNULL)
             clients.append(name)
+            run("docker", "exec", name, "python", "-c", """
+import ssl,urllib.request
+ctx = ssl.create_default_context(cafile='/ca.crt')
+assert urllib.request.urlopen('https://hs.example.test/key?v=100', context=ctx, timeout=5).status == 200
+""")
             run("docker", "exec", "-i", name, "sh", "-ec", "umask 077; cat >/tmp/auth",
                 input=auth["key"].encode())
             run("docker", "exec", name, "/ts/tailscale", "--socket=/tmp/ts.sock", "up",
@@ -204,7 +235,9 @@ rt.close()""")
             print("PASS", "TUN" if tun else "userspace", "join, identity binding and address adoption", i)
         assert nodes[0]["id"] != nodes[1]["id"] and set(nodes[0]["addresses"]).isdisjoint(nodes[1]["addresses"])
         if WITH_EGRESS:
-            check_egress(dc, helper, nodes[1])
+            check_egress(dc, helper, nodes[1], plane, admin)
+        if restore:
+            restore()
         for node in nodes:
             api(f"await client.delete_node('{node['id']}')\nassert await client.get_node('{node['id']}') is None")
         print("PASS distinct addresses, deletion and absence checks")
@@ -225,7 +258,9 @@ def smoke(work):
     def dc(*args, **opts):
         return run(*compose, *args, env=env, **opts)
     try:
-        run(*helper, "-v", f"{ROOT}:/repo:ro", "-e", "PYTHONPATH=/repo/tools/meshctl", PYTHON, "-c", PREP)
+        admin = secrets.token_urlsafe(32)
+        run(*helper, "-i", "-v", f"{ROOT}:/repo:ro", "-e", "PYTHONPATH=/repo/tools/meshctl", PYTHON, "-c", PREP,
+            input=admin.encode())
         run("docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--tmpfs=/tmp",
             "-v", f"{work}/acme.json:/etc/caddy/acme.json:ro", IMAGES["MESH_IMAGE_CADDY"],
             "validate", "--config", "/etc/caddy/acme.json")
@@ -235,9 +270,9 @@ def smoke(work):
         doc = yaml.safe_load((config / "compose/compose.single-host.yml").read_text())
         services = doc["services"]
         for name in ("overlay-client", "egress-proxy", "egress-ctl"):
-            if name == "egress-ctl" and WITH_EGRESS:
-                services[name].pop("depends_on")
-                services[name].pop("profiles")
+            if (name == "egress-ctl" and WITH_EGRESS) or (name == "egress-proxy" and WITH_DATA):
+                services[name].pop("depends_on", None)
+                services[name].pop("profiles", None)
             else:
                 del services[name]
         for name, svc in services.items():
@@ -252,15 +287,18 @@ def smoke(work):
         if WITH_EGRESS:
             if not os.getenv("TAILSCALE_BIN_DIR"):
                 raise RuntimeError("TUN mode needs TAILSCALE_BIN_DIR")
-            ctl = services["egress-ctl"]
-            ctl["volumes"] = [v.replace("/run/ownmesh/egress:", f"{work}/run/egress:", 1)
-                              if v.startswith("/run/ownmesh/egress:") else v for v in ctl["volumes"]]
+            for name in ("egress-ctl", "egress-proxy"):
+                if name in services:
+                    svc = services[name]
+                    mounts = ("/run/ownmesh/egress:", "/run/ownmesh/firewall:")
+                    svc["volumes"] = [v.replace("/run/ownmesh/", f"{work}/run/", 1)
+                                      if v.startswith(mounts) else v for v in svc["volumes"]]
         (work / "smoke.yml").write_text(yaml.safe_dump(doc))
         try:
             dc("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "35", "headscale")
             # Pipe the lab key directly into the existing placeholder inode.
             key = dc("exec", "-T", "headscale", "/ko-app/headscale", "apikeys", "create",
-                     "--expiration", "1h", stdout=subprocess.PIPE).stdout.strip()
+                     "--expiration", "2h" if WITH_DATA else "1h", stdout=subprocess.PIPE).stdout.strip()
             if not key or b"\n" in key:
                 raise ValueError("unexpected Headscale credential response")
             run(*helper, "-i", PYTHON, "-c",
@@ -284,8 +322,15 @@ def smoke(work):
                 if code != want:
                     raise ValueError(f"{domain}{path} expected {want}, got {code}")
                 print("PASS", domain, path, code)
+            recovery = None
+            if os.getenv("OWNMESH_SMOKE_RESTORE") == "1":
+                from functools import partial
+                from smoke_restore import drill
+                if not os.getenv("TAILSCALE_BIN_DIR"):
+                    raise RuntimeError("recovery smoke requires two disposable Tailscale clients")
+                recovery = partial(drill, dc, run, COMPOSE, env, doc, helper, PYTHON, work, project)
             if directory := os.getenv("TAILSCALE_BIN_DIR"):
-                check_clients(dc, work, project, Path(directory).resolve(strict=True), helper)
+                check_clients(dc, work, project, Path(directory).resolve(strict=True), helper, admin, recovery)
             services["control-plane"]["environment"] = {"OWNMESH_RESTORE_QUARANTINE": "1"}
             (work / "smoke.yml").write_text(yaml.safe_dump(doc))
             dc("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "30", "control-plane")
@@ -311,5 +356,7 @@ for port, endpoint, name in [(8003, '/ops/v1/egress/join-tokens', 'ops.token'),
 
 
 if __name__ == "__main__":
+    if not __debug__:
+        raise RuntimeError("verification needs assertions enabled")
     with tempfile.TemporaryDirectory(prefix="om-smoke-") as directory:
         smoke(Path(directory))

@@ -87,6 +87,9 @@ func (r *Registry) Register(h *ChannelHandle) {
 	r.mu.Lock()
 	r.handles[h.ID] = h
 	r.mu.Unlock()
+	// Close the gap between currentGrant and registering the handler. A
+	// concurrent lease replacement must either see us or be visible here.
+	h.recheck(r.policy.Current())
 }
 
 // Unregister removes a handle.
@@ -119,7 +122,7 @@ func (r *Registry) CloseAll(reason string) {
 	}
 }
 
-// Recheck implements policy.Revoker: after a policy_revision change, every
+// Recheck implements policy.Revoker: after a verified renewal, every
 // active channel is re-evaluated against the current verified lease/grant and
 // closed if its capability disappeared or was downgraded.
 func (r *Registry) Recheck() {
@@ -131,27 +134,27 @@ func (r *Registry) Recheck() {
 	}
 	r.mu.Unlock()
 	for _, h := range list {
-		if lease == nil {
-			h.revoke("lease_expired")
-			continue
-		}
-		grant := lease.Policy.GrantForPublicKey(h.PublicKey)
-		if grant == nil || grant.SourceID != h.Principal {
-			h.revoke("policy_revoked")
-			continue
-		}
-		if lease.Policy.PeerByID(grant.SourceID) == nil {
-			h.revoke("policy_revoked")
-			continue
-		}
-		if grant.Remote != h.Remote || grant.Files != h.Files || grant.Clipboard != h.Clipboard {
-			h.revoke("policy_downgraded")
-			continue
-		}
-		h.reasonMu.Lock()
-		h.Revision = lease.PolicyRevision
-		h.reasonMu.Unlock()
+		h.recheck(lease)
 	}
+}
+
+func (h *ChannelHandle) recheck(lease *policy.Lease) {
+	if lease == nil {
+		h.revoke("lease_expired")
+		return
+	}
+	grant := lease.Policy.GrantForPublicKey(h.PublicKey)
+	if grant == nil || grant.SourceID != h.Principal || lease.Policy.PeerByID(h.Principal) == nil {
+		h.revoke("policy_revoked")
+		return
+	}
+	if !capabilityAllowed(h.Kind, grant) || grant.Remote != h.Remote || grant.Files != h.Files || grant.Clipboard != h.Clipboard {
+		h.revoke("policy_downgraded")
+		return
+	}
+	h.reasonMu.Lock()
+	h.Revision = lease.PolicyRevision
+	h.reasonMu.Unlock()
 }
 
 // Count returns the number of active handles.

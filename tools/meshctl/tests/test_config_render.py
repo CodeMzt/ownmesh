@@ -374,18 +374,15 @@ def test_firewall_plan_matrix_and_nft(rendered, example_dep):
     for needle in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "100.64.0.0/16", "fd7a:115c:a1e0::/48", "169.254.169.254/32"):
         assert needle in proxy_deny, needle
     ctl_allow = json.dumps(ctl["outbound_allow"])
-    for needle in ("8002", "21090", "21091", "internal.example.test", "443", "53"):
-        assert needle in ctl_allow, needle
+    for needle in ("8002", "21090", "21091"):
+        assert needle in ctl_allow
+    assert "internal.example.test" not in ctl_allow
+    assert not any(rule.get("port") in (53, 443) for rule in ctl["outbound_allow"])
     assert "all other loopback/private/link-local/CGNAT/overlay/metadata/multicast" in " ".join(ctl["outbound_deny"])
     nft = rendered.files["egress/firewall.nft"]
-    assert "meta skuid 10002" in nft and "meta skuid 10003" in nft
-    assert "tcp dport { 8002, 21090, 21091 } accept" in nft
-    assert "elements = { 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, 100.64.0.0/16, 224.0.0.0/4" in nft
-    assert "UNVERIFIED" in nft
-    # proxy must not be granted loopback outbound in the ctl allowlist chain
-    proxy_chain = nft.split("chain proxy_output", 1)[1].split("chain ctl_output", 1)[0]
-    assert "accept" in proxy_chain  # established + remaining public internet
-    assert "8002" not in proxy_chain and "21090" not in proxy_chain
+    assert "OWNMESH_EGRESS_FIREWALL_NOT_READY" in nft and "accept" not in nft
+    assert matrix["firewall"] == {"plan": "blocked", "kernel": "not_checked"}
+    assert any(w.code == "EGR114" for w in rendered.warnings)
 
 
 def test_env_and_lock_are_secret_free_and_digest_pinned(rendered, example_dep):
@@ -537,3 +534,31 @@ def test_egress_plan_selfcheck_rejects_public_or_broad_listeners(example_dep):
     bad_matrix = copy.deepcopy(matrix)
     bad_matrix["uid_matrix"]["egress-ctl"]["outbound_allow"] = []
     assert any(i.code == "EGR110" for i in check_egress_plan(proxy, ctl, bad_matrix))
+
+def test_mobile_endpoint_and_dns_mapping(example_dep):
+    deployment = copy.deepcopy(example_dep)
+    deployment["profiles"]["resolver_ip"] = "9.9.9.9"
+    deployment["instance"]["egress_host"] = "exit.example.test"
+    deployment["ports"].update(hy2_udp=4443, socks_tcp=21087)
+    assert not [i for i in validate_deployment_data(deployment) if i.severity == "error"]
+    control = build_control_config(deployment)
+    assert validate_control_data(control) == []
+    assert control["subscription"]["resolver_ip"] == "9.9.9.9"
+    assert control["egress"]["hy2_host"] == "exit.example.test"
+    assert control["egress"]["hy2_port"] == 4443
+    assert control["egress"]["socks_port"] == 21087
+    del deployment["profiles"]["resolver_ip"]
+    assert build_control_config(deployment)["subscription"]["resolver_ip"] == ""
+    control["egress"]["metrics_url"] = "https://100.64.0.2:9100/traffic"
+    assert validate_control_data(control) == []
+    control["egress"]["metrics_url"] = "https://100.64.0.2:9100/metrics"
+    assert validate_control_data(control)
+
+
+@pytest.mark.parametrize("value", ["127.0.0.1", "10.9.0.1", "100.64.0.2", "169.254.169.254",
+                                   "192.0.2.3", "224.0.0.251", "::1", "example.test", "0.0.0.0"])
+def test_mobile_resolver_rejects_nonpublic_and_ambiguous_values(example_dep, value):
+    deployment = copy.deepcopy(example_dep)
+    deployment["profiles"]["resolver_ip"] = value
+    assert any(issue.severity == "error" for issue in validate_deployment_data(deployment))
+    assert validate_control_data(build_control_config(deployment))

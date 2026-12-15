@@ -280,12 +280,16 @@ func TestControlAuthorizerFailClosed(t *testing.T) {
 		t.Fatalf("API error must fail closed: %+v %v", d, err)
 	}
 	// Unsupported protocol.
-	api.fn = func(authclient.AuthRequest) (authclient.AuthResult, error) { return authclient.AuthResult{OK: true, DeviceID: "x"}, nil }
+	api.fn = func(authclient.AuthRequest) (authclient.AuthResult, error) {
+		return authclient.AuthResult{OK: true, DeviceID: "x"}, nil
+	}
 	if _, err := (&ControlAuthorizer{API: api}).Authorize(context.Background(), "quic", "u", "p"); err == nil {
 		t.Fatal("unsupported protocol must error")
 	}
 	// Normal deny.
-	api.fn = func(authclient.AuthRequest) (authclient.AuthResult, error) { return authclient.AuthResult{OK: false}, nil }
+	api.fn = func(authclient.AuthRequest) (authclient.AuthResult, error) {
+		return authclient.AuthResult{OK: false}, nil
+	}
 	if d, err := (&ControlAuthorizer{API: api}).Authorize(context.Background(), ProtocolHY2, "u", "p"); err != nil || d.Allowed {
 		t.Fatalf("expected clean deny: %+v %v", d, err)
 	}
@@ -397,6 +401,32 @@ func grpcClient(t *testing.T, sock string) authproto.AuthenticatorClient {
 	}
 	t.Cleanup(func() { _ = conn.Close() })
 	return authproto.NewAuthenticatorClient(conn)
+}
+
+func TestGOSTRejectsInvalidClientFieldsAndDeviceID(t *testing.T) {
+	var logs bytes.Buffer
+	plugin := &GOSTPluginServer{
+		Authorizer:      AutoApprove{DeviceID: "dev-1"},
+		ExpectedService: testGOSTService,
+		Logger:          logx.New(&logs, "test", logx.LevelInfo),
+	}
+	for _, req := range []*authproto.AuthenticateRequest{
+		{Service: "UNTRUSTED-CANARY", Username: "dev-1", Password: "test"},
+		{Service: testGOSTService, Username: "dev-1\n", Password: "test"},
+		{Service: testGOSTService, Username: "dev-1", Password: "test\x00"},
+	} {
+		if res, err := plugin.Authenticate(context.Background(), req); err != nil || res.Ok {
+			t.Fatal("invalid GOST fields must fail closed")
+		}
+	}
+	if strings.Contains(logs.String(), "UNTRUSTED-CANARY") {
+		t.Fatal("logged untrusted plugin service")
+	}
+	plugin.Authorizer = AutoApprove{DeviceID: "dev-1\nextra"}
+	res, err := plugin.Authenticate(context.Background(), &authproto.AuthenticateRequest{Service: testGOSTService, Username: "dev-1", Password: "test"})
+	if err != nil || res.Ok {
+		t.Fatal("invalid authenticated device ID must fail closed")
+	}
 }
 
 func TestGOSTGRPCPlugin(t *testing.T) {

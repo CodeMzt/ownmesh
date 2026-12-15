@@ -200,6 +200,18 @@ def _check_absolute_local_path(p: str) -> str | None:
     return None
 
 
+def valid_profile_resolver(value: str) -> bool:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return (
+        str(address) == value and address.is_global and not address.is_multicast and not address.is_reserved
+        and address not in ipaddress.IPv4Network("192.0.0.0/24")
+        and address not in ipaddress.IPv4Network("192.88.99.0/24")
+    )
+
+
 def validate_deployment_data(
     data: Any,
     *,
@@ -354,6 +366,9 @@ def validate_deployment_data(
             issues.append(error("CFG022", "profiles.refresh_interval", "must be between 15m and 24h", "use e.g. 1h"))
     except ValueError:
         pass
+    resolver = profiles.get("resolver_ip")
+    if resolver not in (None, "") and not valid_profile_resolver(resolver):
+        issues.append(error("CFG022", "profiles.resolver_ip", "must be a public unicast IPv4 resolver", "set a trusted DNS address or leave empty to disable mobile issuance"))
     tdir = profiles.get("template_dir", "/etc/ownmesh/profiles")
     problem = _check_absolute_local_path(tdir)
     if problem:
@@ -500,6 +515,9 @@ def build_control_config(dep: dict[str, Any]) -> dict[str, Any]:
         "headscale": {"base_url": "http://127.0.0.1:8080", "timeout_s": 2.0, "retries": 1, "circuit_open_s": 15},
         "egress": {
             "enabled": bool(features.get("egress", False)),
+            "hy2_host": inst.get("egress_host", ""),
+            "hy2_port": dep.get("ports", {}).get("hy2_udp", 443),
+            "socks_port": dep.get("ports", {}).get("socks_tcp", 21080),
             # pending until an authenticated egress registration commits; never invent a URL/pin
             "metrics_url": "",
             "spki_sha256": "",
@@ -520,6 +538,7 @@ def build_control_config(dep: dict[str, Any]) -> dict[str, Any]:
             "stream_queue": 4,
         },
         "subscription": {
+            "resolver_ip": profiles.get("resolver_ip", ""),
             "templates_dir": profiles.get("template_dir", "/etc/ownmesh/profiles"),
             "cache_entries": 256,
             "cache_ttl_s": 86400,
@@ -598,9 +617,11 @@ def validate_control_data(control: dict[str, Any]) -> list[Issue]:
         if spki and not re.fullmatch(r"[A-Za-z0-9_-]{43}", spki):
             issues.append(error("CFG108", "control.egress.spki_sha256", "must be empty while pending or a 43-char unpadded base64url pin", "rendered pins come from egress registration"))
         url = egress.get("metrics_url", "")
-        if url and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?/metrics", url):
-            issues.append(error("CFG108", "control.egress.metrics_url", "must be empty while pending or an https /metrics URL", "rendered URLs come from egress registration"))
+        if url and not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?/traffic", url):
+            issues.append(error("CFG108", "control.egress.metrics_url", "must be empty while pending or an https /traffic URL", "rendered URLs come from egress registration"))
     sub = control.get("subscription", {})
+    if sub.get("resolver_ip") and not valid_profile_resolver(sub["resolver_ip"]):
+        issues.append(error("CFG109", "control.subscription.resolver_ip", "must be a public unicast IPv4 resolver", "check profiles.resolver_ip"))
     if not (900 <= sub.get("refresh_interval_s", 3600) <= 86400):
         issues.append(error("CFG109", "control.subscription.refresh_interval_s", "must be 900-86400 seconds", "profiles.refresh_interval is 15m-24h"))
     return issues

@@ -38,6 +38,7 @@ services:
       - "${OWNMESH_STATE_ROOT}/config/egress-proxy.toml:/etc/ownmesh/egress-proxy.toml:ro"
       - "${OWNMESH_STATE_ROOT}/egress-tls:/var/lib/ownmesh/egress-tls:ro"
       - "/run/ownmesh/egress:/run/ownmesh/egress:rw"
+      - "/run/ownmesh/firewall:/run/ownmesh/firewall:ro"
     command: ["/usr/local/bin/egress-proxy", "--config", "/etc/ownmesh/egress-proxy.toml"]
     restart: unless-stopped
     healthcheck:
@@ -62,6 +63,7 @@ services:
     volumes:
       - "${OWNMESH_STATE_ROOT}/config/egress-ctl.toml:/etc/ownmesh/egress-ctl.toml:ro"
       - "/run/ownmesh/egress:/run/ownmesh/egress:rw"
+      - "/run/ownmesh/firewall:/run/ownmesh/firewall:ro"
       - "egress-state:/var/lib/ownmesh/egress-state"
       - "egress-tls:/var/lib/ownmesh/egress-tls"
       - "${OWNMESH_STATE_ROOT}/secrets/egress.service_token:/run/secrets/egress.service_token:ro"

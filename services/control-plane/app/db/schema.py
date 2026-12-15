@@ -291,6 +291,7 @@ egress_registration = Table(
     Column("addresses_json", Text, nullable=False, server_default="[]"),
     Column("metrics_port", Integer),
     Column("metrics_url", Text),
+    Column("metrics_spki_sha256", Text),
     Column("spki_sha256", Text),
     Column("pin_set_json", Text, nullable=False, server_default="[]"),
     Column("certificate_not_after", Integer),
@@ -305,7 +306,7 @@ egress_registration = Table(
     CheckConstraint("json_valid(pin_set_json)", name="egress_registration_pins_json"),
     CheckConstraint("metrics_port IS NULL OR metrics_port BETWEEN 1 AND 65535", name="egress_registration_port"),
     CheckConstraint(
-        "phase <> 'active' OR (node_id IS NOT NULL AND metrics_url IS NOT NULL AND spki_sha256 IS NOT NULL AND pin_set_json <> '[]')",
+        "phase <> 'active' OR (node_id IS NOT NULL AND metrics_url IS NOT NULL AND metrics_spki_sha256 IS NOT NULL)",
         name="egress_registration_active_fields",
     ),
 )
@@ -601,6 +602,46 @@ restore_state = Table(
     CheckConstraint("id = 1", name="restore_state_single"),
     CheckConstraint("quarantined IN (0,1)", name="restore_state_quarantined"),
     CheckConstraint("json_valid(manifest_json)", name="restore_state_manifest_json"),
+)
+
+traffic_samples = Table(
+    "traffic_samples",
+    metadata,
+    Column("width", Integer, primary_key=True),
+    Column("at", Integer, primary_key=True),
+    Column("device_id", Text, primary_key=True),
+    Column("source", Text, primary_key=True),
+    Column("up_bytes", Integer, nullable=False),
+    Column("down_bytes", Integer, nullable=False),
+    Column("elapsed_ms", Integer, nullable=False),
+    Column("covered_ms", Integer, nullable=False),
+    Column("samples", Integer, nullable=False, server_default="1"),
+    CheckConstraint("width IN (2,60,3600) AND at % width = 0", name="traffic_bucket"),
+    CheckConstraint("source IN ('hy2','socks')", name="traffic_source"),
+    CheckConstraint("typeof(up_bytes)='integer' AND up_bytes>=0", name="traffic_up"),
+    CheckConstraint("typeof(down_bytes)='integer' AND down_bytes>=0", name="traffic_down"),
+    # A missing member still participates in the bucket's coverage test. A
+    # zero-sample marker must never be counted as a measured zero-byte delta.
+    CheckConstraint(
+        "(elapsed_ms>0 AND covered_ms BETWEEN 0 AND elapsed_ms AND samples>0) OR "
+        "(elapsed_ms=0 AND covered_ms=0 AND samples=0 AND up_bytes=0 AND down_bytes=0)",
+        name="traffic_coverage",
+    ),
+    sqlite_with_rowid=False,
+)
+
+traffic_collector_state = Table(
+    "traffic_collector_state",
+    metadata,
+    Column("source", Text, primary_key=True),
+    Column("generation", Text, nullable=False),
+    Column("clock", sa.Float, nullable=False),
+    Column("counters_json", Text, nullable=False),
+    Column("last_at", Integer, nullable=False),
+    Column("updated_at", Integer, nullable=False),
+    CheckConstraint("source IN ('hy2','socks')", name="traffic_state_source"),
+    CheckConstraint("json_valid(counters_json)", name="traffic_state_json"),
+    sqlite_with_rowid=False,
 )
 
 traffic_latest = Table(

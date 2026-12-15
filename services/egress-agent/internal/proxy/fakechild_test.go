@@ -19,6 +19,9 @@ func TestEgressProxyFakeChild(t *testing.T) {
 	}
 	role := os.Getenv("EGRESS_FAKE_ROLE")
 	marker := os.Getenv("EGRESS_FAKE_MARKER")
+	if os.Getenv("OWNMESH_TEST_PARENT") != "" {
+		appendMarker(marker, "inherited", role)
+	}
 	appendMarker(marker, "start", role)
 	if os.Getenv("EGRESS_FAKE_EXIT_NOW") == "1" {
 		os.Exit(1)

@@ -71,8 +71,9 @@ func (p *HY2Poller) Poll(ctx context.Context) (map[string]ByteCounters, error) {
 	return ParseHY2Traffic(data)
 }
 
-// ParseHY2Traffic parses the JSON returned by Hysteria's /traffic endpoint:
-// {"<id>": {"tx": <server->client bytes>, "rx": <client->server bytes>}}.
+// ParseHY2Traffic normalizes Hysteria app/v2.14.0 counters to the OwnMesh
+// server perspective. In Hysteria core/server/copy.go and server.go, tx is
+// traffic from the client to its destination, rx is traffic back to the client.
 func ParseHY2Traffic(data []byte) (map[string]ByteCounters, error) {
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.UseNumber()
@@ -82,6 +83,9 @@ func ParseHY2Traffic(data []byte) (map[string]ByteCounters, error) {
 	}
 	if err := dec.Decode(&raw); err != nil {
 		return nil, fmt.Errorf("parse hy2 traffic: %w", err)
+	}
+	if raw == nil || dec.Decode(new(json.RawMessage)) != io.EOF {
+		return nil, errors.New("parse hy2 traffic: expected one counter object")
 	}
 	if len(raw) > maxCounterKeys {
 		return nil, fmt.Errorf("parse hy2 traffic: too many counters (%d)", len(raw))
@@ -99,7 +103,7 @@ func ParseHY2Traffic(data []byte) (map[string]ByteCounters, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse hy2 traffic: counter %q rx: %w", id, err)
 		}
-		out[id] = ByteCounters{Tx: tx, Rx: rx}
+		out[id] = ByteCounters{Tx: rx, Rx: tx}
 	}
 	return out, nil
 }
@@ -107,14 +111,14 @@ func ParseHY2Traffic(data []byte) (map[string]ByteCounters, error) {
 func parseUint(n json.Number) (uint64, error) {
 	s := strings.TrimSpace(string(n))
 	if s == "" {
-		return 0, nil
+		return 0, errors.New("missing counter")
 	}
 	// JSON numbers could be floats ("1e+06"); reject fractions.
 	if v, err := strconv.ParseUint(s, 10, 64); err == nil {
 		return v, nil
 	}
 	f, err := strconv.ParseFloat(s, 64)
-	if err != nil || f < 0 {
+	if err != nil || f < 0 || f >= 1<<64 || math.Trunc(f) != f {
 		return 0, fmt.Errorf("invalid unsigned value %q", s)
 	}
 	return uint64(f), nil
@@ -168,9 +172,15 @@ func ParseGOSTMetrics(data []byte) (map[string]ByteCounters, error) {
 		if s.Name != "gost_service_transfer_output_bytes_total" && s.Name != "gost_service_transfer_input_bytes_total" {
 			continue
 		}
+		if service := s.Labels["service"]; service != "" && service != "ownmesh-socks5" {
+			continue
+		}
 		ip := normalizeClientLabel(s.Labels["client"])
 		if ip == "" || s.Value < 0 || math.IsNaN(s.Value) || math.IsInf(s.Value, 0) {
 			continue
+		}
+		if s.Value >= 1<<64 || math.Trunc(s.Value) != s.Value {
+			return nil, errors.New("gost metrics: invalid byte count")
 		}
 		c := out[ip]
 		if s.Name == "gost_service_transfer_output_bytes_total" {

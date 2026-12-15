@@ -211,6 +211,8 @@ def test_inventory_verifies_against_trust_seeded_from_issued_bundle(tmp_path):
     r = client.post(f"/api/v1/devices/{target['id']}/actions", json={"action": "issue-certificate"}, headers=h.admin_headers(csrf))
     assert r.status_code == 200
     # Second client device: enroll -> bundle is the out-of-band trust anchor.
+    h.settings.subscription.resolver_ip = "1.1.1.1"
+    h.seed_device("controller", kind="infrastructure", ipv4="100.64.0.1")
     r = client.post("/api/v1/devices", json={"name": "phone-b", "kind": "client", "platform": "android"}, headers=h.admin_headers(csrf))
     phone_b = r.json()
     r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "enroll"}, headers=h.admin_headers(csrf))
@@ -219,7 +221,7 @@ def test_inventory_verifies_against_trust_seeded_from_issued_bundle(tmp_path):
     assert verify_bootstrap_bundle(bundle, now=h.now)["valid"]
     # Consume the bundle on the portal (join profile) -> token activated.
     r = h.portal.get(f"/sub/{bundle['token']}", headers={"X-Forwarded-For": XFF_A, "X-OwnMesh-Bootstrap": enroll["bootstrap_id"]})
-    assert r.status_code == 200 and r.json()["phase"] == "join"
+    assert r.status_code == 200 and r.json()["profile"]["phase"] == "join"
     # Adopt node + activate so the device can log in from its overlay address.
     h.runtime.fake_headscale.register_node(phone_b["id"], "100.64.0.11")
     r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "recheck"}, headers=h.admin_headers(csrf))

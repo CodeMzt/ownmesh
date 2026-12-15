@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import shutil
 import subprocess
@@ -82,3 +84,60 @@ def test_go_loads_rendered_configs(dep_copy, tmp_path, repo):
     )
     assert test.returncode == 0, test.stdout + test.stderr
     assert "--- PASS: TestMeshctlRenderedConfigs " in test.stdout
+
+def test_firewall_generation_fails_closed(tmp_path, example_dep, monkeypatch):
+    from meshctl.render import BLOCKED_NFT
+
+    identity = {"egress_node_id": "17", "adopted_overlay_ipv4": "100.64.0.5"}
+    blocked = render_all(example_dep, **identity)
+    assert blocked.firewall == {"plan": "blocked", "kernel": "not_checked"}
+    assert blocked.files["egress/firewall.nft"] == BLOCKED_NFT
+    dummy = tmp_path / "egress-ctl"
+    dummy.write_bytes(b"")
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: pytest.fail("should not execute before adoption"))
+    assert render_all(example_dep, egress_ctl_bin=dummy).firewall["plan"] == "blocked"
+    monkeypatch.setattr(subprocess, "run", lambda *args, **kwargs: subprocess.CompletedProcess([], 0, b"# placeholder"))
+    invalid = render_all(example_dep, egress_ctl_bin=dummy, **identity)
+    assert invalid.files["egress/firewall.nft"] == BLOCKED_NFT
+    assert "EGR115" in {i.code for i in invalid.issues}
+
+
+@pytest.mark.skipif(not shutil.which("go"), reason="requires Go for the real nft generator")
+def test_firewall_plan_uses_agent_output(tmp_path, repo):
+    binary = tmp_path / ("egress-ctl.exe" if os.name == "nt" else "egress-ctl")
+    subprocess.run(["go", "build", "-o", str(binary), "./cmd/egress-ctl"],
+                   cwd=repo / "services/egress-agent", check=True, timeout=180)
+    config = tmp_path / "deployment.toml"
+    raw = (repo / "deploy/deployment.example.toml").read_text("utf-8")
+    config.write_text("\n".join(line for line in raw.splitlines() if not line.startswith("egress_auth_url")), encoding="utf-8")
+    runner = CliRunner()
+    for profile in ("single-host", "egress"):
+        out = tmp_path / profile
+        cmd = ["config", "render", "-c", str(config), "-o", str(out), "--profile", profile,
+               "--egress-node-id", "17", "--adopted-overlay-ipv4", "100.64.0.5", "--json"]
+        generator = ["--egress-ctl-bin", str(binary)]
+        extra = []
+        if profile == "egress":
+            extra = ["--control-overlay-ip", "100.64.0.3", "--control-overlay-ip", "fd7a:115c:a1e0::3",
+                     "--dns-resolver", "100.100.100.100:53"]
+            assert runner.invoke(app, cmd + generator).exit_code == 2
+            assert not out.exists()
+        result = runner.invoke(app, cmd + generator + extra)
+        assert result.exit_code == 0, result.output
+        actual = (out / "egress/firewall.nft").read_bytes()
+        direct = subprocess.check_output([str(binary), "--config", str(out / "egress/egress-ctl.toml"),
+                                          "--print-firewall-plan", "nft", *extra], timeout=10)
+        assert actual == direct
+        status = json.loads(result.stdout)["egress_firewall"]
+        assert status == {"plan": "rendered", "kernel": "not_checked", "sha256": hashlib.sha256(actual).hexdigest()}
+        assert json.loads((out / "render-report.json").read_text("utf-8"))["egress_firewall"] == status
+        matrix = json.loads((out / "egress/firewall-matrix.json").read_text("utf-8"))
+        assert matrix["firewall"] == status
+        if profile == "egress":
+            assert "8002" not in json.dumps(matrix)
+            assert "100.64.0.3" in json.dumps(matrix)
+        # No silent reuse of a previous plan if the current render has no generator.
+        result = runner.invoke(app, cmd)
+        assert result.exit_code == 0
+        assert json.loads(result.stdout)["egress_firewall"]["plan"] == "blocked"
+        assert b"OWNMESH_EGRESS_FIREWALL_NOT_READY" in (out / "egress/firewall.nft").read_bytes()

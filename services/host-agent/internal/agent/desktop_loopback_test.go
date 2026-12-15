@@ -1,0 +1,84 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+
+package agent_test
+
+import (
+	"bytes"
+	"encoding/json"
+	"net"
+	"os"
+	"testing"
+)
+
+// TestDesktopLoopbackPeer is the child process of the opt-in Rust integration
+// test. The production SSH listener, lease verifier, RFB guard and SFTP server
+// use isolated loopback fixtures. No system VNC, clipboard or user files.
+func TestDesktopLoopbackPeer(t *testing.T) {
+	if os.Getenv("OWNMESH_DESKTOP_LOOPBACK") != "1" {
+		t.Skip("requires desktop loopback test driver")
+	}
+	in, out := json.NewDecoder(os.Stdin), json.NewEncoder(os.Stdout)
+	var init struct {
+		Public     string
+		Credential []byte
+		TigerVNC   bool
+	}
+	if in.Decode(&init) != nil || len(init.Public) != 87 || len(init.Credential) != 8 {
+		t.Fatal("invalid test setup")
+	}
+	opts := defaultVNCOpts()
+	opts.width, opts.height = 640, 480
+	opts.name, opts.password = []byte("fake-vnc"), string(init.Credential)
+	var backend string
+	if init.TigerVNC {
+		backend = newTigerVNC(t, init.Credential)
+	}
+	h := newHarnessWithBackend(t, &opts, backend)
+	const source = "dev_home_pc"
+	h.grantsMu.Lock()
+	h.grants = []grant{{ID: source, Name: "home-pc", Pub: init.Public, Remote: "deny", Files: "read"}}
+	h.grantsMu.Unlock()
+	h.fetch()
+	if err := out.Encode(map[string]any{
+		"port":        h.ln.Addr().(*net.TCPAddr).Port,
+		"fingerprint": h.hostKey.FingerprintPolicy(),
+	}); err != nil {
+		t.Fatal("cannot publish loopback address")
+	}
+	for {
+		var operation string
+		if in.Decode(&operation) != nil {
+			t.Fatal("loopback driver closed early")
+		}
+		switch operation {
+		case "remote":
+			h.updateGrant(source, func(g *grant) {
+				g.Files, g.Remote = "deny", "control"
+			})
+			h.fetch()
+		case "frame":
+			if h.vnc == nil {
+				t.Fatal("real TigerVNC produces its own frames")
+			}
+			for _, expected := range [][]byte{pfMsg(), encMsg(0, 1, 5, 7, -223, -308, -312), fbur(0, 0, 0, 640, 480)} {
+				if !bytes.Equal(vncRx(t, h, expected[0]), expected) {
+					t.Fatal("RFB negotiation differed on the VNC side")
+				}
+			}
+			h.vnc.send <- rawRectUpdate(0, 0, 2, 2, 0, bytes.Repeat([]byte{16, 32, 48, 0}, 4))
+		case "revoke":
+			// Simulate key withdrawal at the same policy revision.
+			h.grantsMu.Lock()
+			h.grants = nil
+			h.grantsMu.Unlock()
+			h.fetch()
+		case "quit":
+			return
+		default:
+			t.Fatal("unexpected loopback operation")
+		}
+		if out.Encode(true) != nil {
+			t.Fatal("cannot advance loopback driver")
+		}
+	}
+}

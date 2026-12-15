@@ -395,7 +395,6 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 	}
 	m.mu.Lock()
 	old := m.lease
-	recheck := old == nil || old.PolicyRevision != lease.PolicyRevision
 	m.lease = lease
 	// Re-baseline wall/monotonic observation at each completed fetch so step
 	// detection compares against the freshest paired observation.
@@ -414,10 +413,10 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 	if old != nil && old.PolicyRevision != lease.PolicyRevision {
 		m.audit.Log(audit.Event{Event: "policy_revision_changed", Revision: lease.PolicyRevision, Detail: fmt.Sprintf("from=%d", old.PolicyRevision)})
 	}
-	if recheck {
-		if r := m.revokerRef(); r != nil {
-			r.Recheck()
-		}
+	// Device/key withdrawal or a drain can remove grants at the same
+	// revision. Idle channels must be closed on those renewals too.
+	if r := m.revokerRef(); r != nil {
+		r.Recheck()
 	}
 	return nil
 }

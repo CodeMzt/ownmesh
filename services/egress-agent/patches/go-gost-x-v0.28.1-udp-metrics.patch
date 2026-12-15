@@ -1,0 +1,25 @@
+--- a/handler/socks/v5/udp.go
++++ b/handler/socks/v5/udp.go
+@@ -132,3 +132,2 @@
+ 	log.Debugf("bind on %s OK", cc.LocalAddr())
+-	pc = metrics.WrapPacketConn(ro.Service, pc)
+ 
+@@ -166,8 +165,3 @@
+ 	}
+-	pc1 := socks.UDPConn(
+-		&filteredPacketConn{
+-			PacketConn: cc,
+-			filterIP:   tcpAddr.IP,
+-		},
+-		h.md.udpBufferSize)
++	pc1 := socks.UDPConn(clientMetricsConn(ro.Service, cc, tcpAddr.IP), h.md.udpBufferSize)
+ 
+@@ -232,2 +226,8 @@
+ 
++// Count accepted SOCKS datagrams on the client side. The outbound socket's
++// peer is the destination, not the authenticated overlay client.
++func clientMetricsConn(service string, cc net.PacketConn, client net.IP) net.PacketConn {
++	return metrics.WrapPacketConn(service, &filteredPacketConn{PacketConn: cc, filterIP: client})
++}
++
+ // filteredPacketConn implements SOCKS5 RFC 1928 UDP relay security by filtering

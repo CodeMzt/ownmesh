@@ -47,6 +47,7 @@ func main() {
 	}
 	if *printFP {
 		fmt.Printf("host_key_fingerprint_sha256=%s\nopenssh=%s\n", hostKey.FingerprintHex(), hostKey.FingerprintOpenSSH())
+		fmt.Printf("ssh_host_fingerprint=%s\n", hostKey.FingerprintPolicy())
 		return
 	}
 

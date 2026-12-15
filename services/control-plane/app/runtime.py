@@ -16,6 +16,7 @@ from app.db.database import Database
 from app.domain import totp as totp_mod
 from app.domain.password import hash_password
 from app.domain.totp import encode_totp_seed
+from app.services.events import EventHub
 from app.services.keys import KeyService, ensure_base_keys
 from app.services.secrets import SecretStore
 from app.services.store import (
@@ -31,52 +32,36 @@ from app.services.store import (
 RESTORE_ENV = "OWNMESH_RESTORE_QUARANTINE"
 
 
-class EventHub:
-    """In-process invalidation log; SSE publication is suspended during freezes."""
-
-    def __init__(self, max_events: int = 200) -> None:
-        self.events: list[dict[str, Any]] = []
-        self.max_events = max_events
-        self.suspended = False
-
-    def publish(self, resources: list[str], revs: dict[str, int], now: int | None = None) -> dict[str, Any] | None:
-        if self.suspended:
-            return None
-        event = {
-            "type": "invalidate",
-            "resources": list(resources),
-            "rev": dict(revs),
-            "at": now_s() if now is None else now,
-        }
-        self.events.append(event)
-        if len(self.events) > self.max_events:
-            del self.events[: len(self.events) - self.max_events]
-        return event
-
-    def recent(self, limit: int = 50) -> list[dict[str, Any]]:
-        return self.events[-limit:]
-
-
 class InMemoryRateLimiter:
     """Fixed-window counters for in-memory scopes (portal, bootstrap, pairing)."""
 
-    def __init__(self) -> None:
+    def __init__(self, capacity: int = 16384) -> None:
+        self._capacity = capacity
         self._buckets: dict[str, tuple[int, int]] = {}
+        self._reap_at = 0
 
     def hit(self, scope: str, limit: int, window_s: int, now: int | None = None) -> tuple[bool, int]:
         ts = now_s() if now is None else now
         window_start = ts - (ts % window_s)
-        start, count = self._buckets.get(scope, (window_start, 0))
-        if start != window_start:
-            start, count = window_start, 0
+        until = window_start + window_s
+        if scope not in self._buckets and len(self._buckets) >= self._capacity:
+            if ts >= self._reap_at:
+                # Never evict a live budget to admit an arbitrary new token.
+                self._buckets = {k: v for k, v in self._buckets.items() if v[0] > ts}
+                self._reap_at = min((v[0] for v in self._buckets.values()), default=until)
+            if len(self._buckets) >= self._capacity:
+                return False, max(1, self._reap_at - ts)
+        expires, count = self._buckets.get(scope, (until, 0))
+        if expires != until:
+            count = 0
         if count >= limit:
-            self._buckets[scope] = (start, count)
-            return False, max(1, start + window_s - ts)
-        self._buckets[scope] = (start, count + 1)
+            return False, max(1, until - ts)
+        self._buckets[scope] = (until, count + 1)
         return True, 0
 
     def reset(self) -> None:
         self._buckets.clear()
+        self._reap_at = 0
 
 
 class FakeHeadscale:
@@ -209,6 +194,7 @@ class Runtime:
             instance_id=str(instance_id),
             restore_env=((os.environ if env is None else env).get(RESTORE_ENV) == "1"),
         )
+        db.on_revisions = runtime.hub.committed
         reconcile_auth_digests(runtime)
         clear_freeze_on_startup(runtime)
         return runtime

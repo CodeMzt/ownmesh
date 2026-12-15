@@ -357,7 +357,7 @@ func (a *Agent) handleConn(raw net.Conn) {
 
 func (a *Agent) handleGlobalRequests(reqs <-chan *ssh.Request, sessID, principal string) {
 	for req := range reqs {
-		a.audit.Log(audit.Event{Event: "forwarding_denied", Code: "global_request_denied", Principal: principal, Session: sessID, Reason: req.Type})
+		a.audit.Log(audit.Event{Event: "forwarding_denied", Code: "global_request_denied", Principal: principal, Session: sessID, Reason: "unsupported_global_request"})
 		if req.WantReply {
 			_ = req.Reply(false, nil)
 		}
@@ -367,7 +367,7 @@ func (a *Agent) handleGlobalRequests(reqs <-chan *ssh.Request, sessID, principal
 func (a *Agent) handleChannels(chans <-chan ssh.NewChannel, sessID, principal, pub string) {
 	for nc := range chans {
 		if nc.ChannelType() != "session" {
-			a.audit.Log(audit.Event{Event: "channel_denied", Code: "channel_type_denied", Principal: principal, Session: sessID, Reason: nc.ChannelType()})
+			a.audit.Log(audit.Event{Event: "channel_denied", Code: "channel_type_denied", Principal: principal, Session: sessID, Reason: "unsupported_channel"})
 			_ = nc.Reject(ssh.UnknownChannelType, "channel type not allowed")
 			continue
 		}

@@ -18,7 +18,7 @@ from app.services.store import append_audit, get_rev, now_s, set_setting, verify
 def test_alembic_upgrade_head_and_downgrade(tmp_path):
     db_path = tmp_path / "control.db"
     head = migrate.head_revision()
-    assert head == "0001_initial"
+    assert head == "0002_traffic"
     assert migrate.current_revision(db_path) is None
     migrate.upgrade(db_path)
     assert migrate.current_revision(db_path) == head
@@ -42,6 +42,8 @@ def test_alembic_upgrade_head_and_downgrade(tmp_path):
                 "egress_registration",
                 "egress_join_tokens",
                 "egress_tls_pins",
+                "traffic_samples",
+                "traffic_collector_state",
                 "maintenance",
                 "signing_keys",
                 "host_policies",

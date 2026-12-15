@@ -14,9 +14,6 @@ from .config import DEFAULT_EGRESS_GID, Issue, error
 from .util import parse_duration
 
 ADOPTED_OVERLAY_PLACEHOLDER = "${OWNMESH_ADOPTED_OVERLAY_ADDRESS}"
-INTERNAL_OVERLAY_IP_PLACEHOLDER = "@OWNMESH_INTERNAL_OVERLAY_IP@"
-DNS_RESOLVER_PLACEHOLDER = "@OWNMESH_EGRESS_DNS_RESOLVER@"
-
 HY2_STATS_LISTEN = "127.0.0.1:21090"
 GOST_STATS_LISTEN = "127.0.0.1:21091"
 EGRESS_RUNTIME_DIR = "/run/ownmesh/egress"
@@ -79,7 +76,7 @@ def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
             "magic_dns": True,
             "base_domain": overlay.get("magic_dns_suffix", "mesh.internal"),
             "override_local_dns": True,
-            "nameservers": {"global": ["1.1.1.1"], "split": {}},
+            "nameservers": {"global": [dep.get("profiles", {}).get("resolver_ip") or "1.1.1.1"], "split": {}},
             "search_domains": [],
             "extra_records": [],
         },
@@ -195,7 +192,11 @@ def egress_ctl_config(
     }
 
 
-def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
+def firewall_matrix(
+    dep: dict[str, Any], *, profile: str = "single-host",
+    dns_resolvers: tuple[str, ...] = (), control_ips: tuple[str, ...] = (),
+) -> dict[str, Any]:
+    """Describe the intended endpoints. Only the Go agent generates enforceable policy."""
     inst = dep.get("instance", {})
     domain = inst.get("domain", "example.test")
     internal_host = inst.get("internal_host", f"internal.{domain}")
@@ -203,10 +204,15 @@ def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
     egress = dep.get("egress", {})
     v4 = overlay.get("ipv4_cidr", "100.64.0.0/16")
     v6 = overlay.get("ipv6_cidr", "fd7a:115c:a1e0::/48")
+    control_rule = (
+        {"destination": "127.0.0.1/32 (or ::1/128)", "port": 8002, "proto": "tcp", "scope": "single-host egress-auth only"}
+        if profile == "single-host" else
+        {"destination": internal_host, "adopted_ips": list(control_ips), "port": 443, "proto": "tcp", "scope": "split control node only"}
+    )
     return {
         "schema": 1,
         "generated_by": "meshctl config render",
-        "note": "Planning matrix for host firewall/cgroup-v2 rules keyed to real UIDs. Enforcement is installed at bootstrap/upgrade on Linux; meshctl does not claim the rules are installed by rendering.",
+        "note": "Intended endpoints only. Generation neither installs nor verifies kernel enforcement.",
         "uid_matrix": {
             "egress-proxy": {
                 "uid": 10002,
@@ -221,7 +227,7 @@ def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
                     {"bind": "unix", "path": f"{EGRESS_RUNTIME_DIR}/proxy/control.sock", "directory_owner": "10002:ownmesh-egress", "directory_mode": "0750", "socket_mode": "0660", "purpose": "TLS reload control (peer UID 10003)"},
                 ],
                 "outbound_allow": ["public Internet only (plus established replies to its own listeners; local UDS is not IP)"],
-                "outbound_deny": ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", v4, v6, "fc00::/7", "224.0.0.0/4", "ff00::/8", "169.254.169.254/32", "fd00:ec2::254/128", "blocked_ports 25/465/587"],
+                "outbound_deny": ["127.0.0.0/8", "::1/128", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "fe80::/10", v4, v6, "fc00::/7", "224.0.0.0/4", "ff00::/8", "169.254.169.254/32", "fd00:ec2::254/128", "host-local routes", "100.64.0.0/10", "blocked_ports " + "/".join(map(str, egress.get("blocked_ports", [25, 465, 587])))],
                 "tokens": "none; only its own stats secret",
             },
             "egress-ctl": {
@@ -235,9 +241,8 @@ def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
                     {"bind": "unix", "path": f"{EGRESS_RUNTIME_DIR}/proxy-stats.sock", "owner": "10003:ownmesh-egress", "dir_mode": "0750", "socket_mode": "0660", "accepted_peer_uid": 10002, "optional": True, "purpose": "optional proxy stats provider"},
                 ],
                 "outbound_allow": [
-                    {"destination": "127.0.0.1/32 (or ::1/128)", "port": 8002, "proto": "tcp", "scope": "single-host egress-auth only"},
-                    {"destination": internal_host, "resolved": "adopted overlay address", "port": 443, "proto": "tcp", "scope": "split egress-auth/register/TLS via Caddy internal vhost"},
-                    {"destination": DNS_RESOLVER_PLACEHOLDER, "port": 53, "proto": "udp/tcp", "scope": "configured resolver only"},
+                    control_rule,
+                    *({"destination": resolver, "port": 53, "proto": "udp/tcp", "scope": "configured resolver only"} for resolver in dns_resolvers),
                     {"destination": HY2_STATS_LISTEN, "port": 21090, "proto": "tcp", "scope": "local HY2 stats API"},
                     {"destination": GOST_STATS_LISTEN, "port": 21091, "proto": "tcp", "scope": "local GOST stats API"},
                     {"destination": "local UDS", "scope": "auth.sock, gost-auth.sock, proxy-stats.sock, proxy/control.sock"},
@@ -249,56 +254,6 @@ def firewall_matrix(dep: dict[str, Any]) -> dict[str, Any]:
         "overlay_cidrs": [v4, v6],
         "blocked_ports": list(egress.get("blocked_ports", [25, 465, 587])),
     }
-
-
-def render_firewall_nft(dep: dict[str, Any]) -> str:
-    matrix = firewall_matrix(dep)
-    internal_host = dep.get("instance", {}).get("internal_host", "internal.example.test")
-    v4 = matrix["overlay_cidrs"][0]
-    v6 = matrix["overlay_cidrs"][1]
-    hy2_port = dep.get("ports", {}).get("hy2_udp", 443)
-    blocked = ", ".join(str(p) for p in matrix["blocked_ports"])
-    return f"""#!/usr/sbin/nft -f
-# OwnMesh egress host firewall plan — rendered by meshctl config render (M0.5 skeleton).
-# UNVERIFIED: load only on a Linux host after review and after substituting the placeholders:
-#   {DNS_RESOLVER_PLACEHOLDER}  -> configured DNS resolver IP for the egress node
-#   {INTERNAL_OVERLAY_IP_PLACEHOLDER} -> adopted overlay address of {internal_host}
-# Rules are keyed to real service UIDs (egress-proxy 10002, egress-ctl 10003) and applied on
-# the host. Established/related replies are accepted so loopback stats scrapes work.
-# This file only covers egress-node OUTPUT; host/provider firewalls must also restrict INPUT
-# (only HY2 {hy2_port}/udp public; metrics 9100/tcp and SOCKS/relay on adopted overlay; no public admin).
-table inet ownmesh_egress {{
-  set ownmesh_private_v4 {{
-    type ipv4_addr; flags interval
-    elements = {{ 127.0.0.0/8, 10.0.0.0/8, 172.16.0.0/12, 192.168.0.0/16, 169.254.0.0/16, {v4}, 224.0.0.0/4, 0.0.0.0/8, 169.254.169.254/32 }}
-  }}
-  set ownmesh_private_v6 {{
-    type ipv6_addr; flags interval
-    elements = {{ ::1/128, fc00::/7, fe80::/10, {v6}, ff00::/8, fd00:ec2::254/128 }}
-  }}
-
-  chain proxy_output {{
-    type filter hook output priority 0; policy accept;
-    meta skuid 10002 ct state established,related accept
-    meta skuid 10002 ip daddr @ownmesh_private_v4 drop
-    meta skuid 10002 ip6 daddr @ownmesh_private_v6 drop
-    meta skuid 10002 tcp dport {{ {blocked} }} drop
-    # Remaining destinations are public Internet only (private/overlay/metadata ranges dropped above).
-    meta skuid 10002 accept
-  }}
-
-  chain ctl_output {{
-    type filter hook output priority 0; policy accept;
-    meta skuid 10003 ct state established,related accept
-    meta skuid 10003 ip daddr 127.0.0.1 tcp dport {{ 8002, 21090, 21091 }} accept
-    meta skuid 10003 ip6 daddr ::1 tcp dport {{ 8002 }} accept
-    meta skuid 10003 ip daddr {INTERNAL_OVERLAY_IP_PLACEHOLDER} tcp dport 443 accept
-    meta skuid 10003 ip daddr {DNS_RESOLVER_PLACEHOLDER} udp dport 53 accept
-    meta skuid 10003 ip daddr {DNS_RESOLVER_PLACEHOLDER} tcp dport 53 accept
-    meta skuid 10003 drop
-  }}
-}}
-"""
 
 
 def check_egress_plan(proxy: dict[str, Any], ctl: dict[str, Any], matrix: dict[str, Any]) -> list[Issue]:
@@ -359,8 +314,10 @@ def check_egress_plan(proxy: dict[str, Any], ctl: dict[str, Any], matrix: dict[s
     ):
         issues.append(error("EGR105", "egress-proxy.control_socket", "control.sock must use the provider-owned directory", "G4-01"))
     allowed = matrix_ctl.get("outbound_allow", [])
-    if sorted(item.get("port") for item in allowed if "port" in item) != [53, 443, 8002, 21090, 21091]:
-        issues.append(error("EGR106", "egress-ctl.outbound_allow", "invalid control, stats or DNS ports", "see the egress firewall matrix"))
+    control_port = 8002 if egress.get("profile") == "single-host" else 443
+    ports = sorted(rule["port"] for rule in allowed if "port" in rule and rule["port"] != 53)
+    if ports != [control_port, 21090, 21091]:
+        issues.append(error("EGR110", "egress-ctl.outbound_allow", "invalid control or stats ports", "check the selected deployment profile"))
     expected_url = "http://127.0.0.1:8002" if egress.get("profile") == "single-host" else next(
         (f"https://{rule.get('destination')}" for rule in allowed if rule.get("port") == 443), None
     )
@@ -372,11 +329,6 @@ def check_egress_plan(proxy: dict[str, Any], ctl: dict[str, Any], matrix: dict[s
     for needle in ("127.0.0.0/8", "10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "169.254.0.0/16", "224.0.0.0/4", "169.254.169.254/32"):
         if needle not in deny_text:
             issues.append(error("EGR109", "egress/firewall-matrix.json", f"egress-proxy deny list is missing {needle}", "default-deny private/loopback/link-local/CGNAT/overlay/metadata/multicast"))
-            break
-    allow_text = " ".join(str(x) for x in matrix_ctl.get("outbound_allow", []))
-    for needle in ("8002", "21090", "21091", "53", "443"):
-        if needle not in allow_text:
-            issues.append(error("EGR110", "egress/firewall-matrix.json", f"egress-ctl allowlist is missing port {needle}", "ctl allowlist: 8002, 21090, 21091, internal 443, dns 53"))
             break
     return issues
 

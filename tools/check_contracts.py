@@ -615,6 +615,8 @@ def check_deployment_semantics(dep: dict[str, Any], label: str) -> list[str]:
     if not (1 <= traffic.get("quota_cycle_day", 4) <= 28):
         errs.append("traffic.quota_cycle_day must be 1-28")
     profiles = dep.get("profiles", {})
+    if profiles.get("resolver_ip") and not valid_profile_resolver(profiles["resolver_ip"]):
+        errs.append("profiles.resolver_ip must be public unicast IPv4")
     refresh = parse_duration(profiles.get("refresh_interval", "1h"))
     if not (900 <= refresh <= 86400):
         errs.append("profiles.refresh_interval must be 15m-24h")
@@ -718,8 +720,8 @@ def check_control_semantics(control: dict[str, Any], label: str) -> list[str]:
     if egress.get("enabled", False):
         url = egress.get("metrics_url", "")
         if url:
-            if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?/metrics", url):
-                errs.append("egress.metrics_url must be an https metrics URL or empty while pending")
+            if not re.fullmatch(r"https://[a-z0-9.-]+(:[0-9]{1,5})?/traffic", url):
+                errs.append("egress.metrics_url must be an https /traffic URL or empty while pending")
         spki = egress.get("spki_sha256", "")
         if spki and not B64U43_RE.fullmatch(spki):
             errs.append("egress.spki_sha256 must be empty or 43-char unpadded base64url")
@@ -729,6 +731,8 @@ def check_control_semantics(control: dict[str, Any], label: str) -> list[str]:
     if traffic.get("collector_interval_s", 2) > 10 or traffic.get("collector_interval_s", 2) < 1:
         errs.append("traffic.collector_interval_s must be 1-10")
     sub = control.get("subscription", {})
+    if sub.get("resolver_ip") and not valid_profile_resolver(sub["resolver_ip"]):
+        errs.append("subscription.resolver_ip must be public unicast IPv4")
     if not (900 <= sub.get("refresh_interval_s", 3600) <= 86400):
         errs.append("subscription.refresh_interval_s must be 900-86400")
     db = control.get("db", {})
@@ -789,6 +793,10 @@ def check_config(loaded: dict[str, Any]) -> None:
     expect_equal(ctl["traffic"]["retention_hour_s"], parse_duration(dep["traffic"]["retention"]["hour"]), "render retention hour")
     expect_equal(ctl["retention"]["audit_days"], dep["control"]["audit_retention_days"], "render audit_days")
     expect_equal(ctl["subscription"]["templates_dir"], dep["profiles"]["template_dir"], "render templates_dir")
+    expect_equal(ctl["egress"]["hy2_host"], dep["instance"]["egress_host"], "render HY2 SNI")
+    expect_equal(ctl["egress"]["hy2_port"], dep["ports"]["hy2_udp"], "render HY2 UDP port")
+    expect_equal(ctl["egress"]["socks_port"], dep["ports"]["socks_tcp"], "render SOCKS port")
+    expect_equal(ctl["subscription"]["resolver_ip"], dep["profiles"]["resolver_ip"], "render mobile resolver")
     expect_equal(ctl["subscription"]["refresh_interval_s"], parse_duration(dep["profiles"]["refresh_interval"]), "render refresh_interval_s")
     expect_equal(ctl["egress"]["metrics_url"], "", "pending egress must not invent metrics_url")
     expect_equal(ctl["egress"]["spki_sha256"], "", "pending egress must not invent spki pin")
@@ -908,7 +916,7 @@ def check_config(loaded: dict[str, Any]) -> None:
     ctl_bad["db"]["auto_migrate"] = True
     check(bool(check_control_semantics(ctl_bad, "bad")), "control semantics must reject auto_migrate without insecure_http")
     ctl_bad = dup(ctl)
-    ctl_bad["egress"]["metrics_url"] = "http://127.0.0.1:9100/metrics"
+    ctl_bad["egress"]["metrics_url"] = "http://127.0.0.1:9100/traffic"
     check(nerr(ctl_bad, ctl_schema) > 0, "control schema must reject non-https egress.metrics_url")
     ctl_bad = dup(ctl)
     ctl_bad["egress"]["spki_sha256"] = "too-short"
@@ -1942,6 +1950,18 @@ def check_security(loaded: dict[str, Any]) -> None:
 
 
 # --------------------------------------------------------------------------- main
+
+
+def valid_profile_resolver(value: str) -> bool:
+    try:
+        address = ipaddress.IPv4Address(value)
+    except ValueError:
+        return False
+    return (
+        str(address) == value and address.is_global and not address.is_multicast and not address.is_reserved
+        and address not in ipaddress.IPv4Network("192.0.0.0/24")
+        and address not in ipaddress.IPv4Network("192.88.99.0/24")
+    )
 
 
 def main() -> int:

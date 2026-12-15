@@ -488,8 +488,37 @@ func basePayload(nonce string, rev int64, issued time.Time, dur time.Duration, h
 
 // keyHP0pubUnused returns a syntactically valid device key (not a signing key).
 func keyHP0pubUnused() string {
-	// 32 bytes of 0x42, canonical base64url (Ed25519-shaped device key).
-	return base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{0x42}, 32))
+	// Exercise the legacy Ed25519 path with an actual test-only public key.
+	pub := ed25519.NewKeyFromSeed(bytes.Repeat([]byte{0x42}, 32)).Public().(ed25519.PublicKey)
+	return base64.RawURLEncoding.EncodeToString(pub)
+}
+
+func TestGrantChannelMatrix(t *testing.T) {
+	peer := Peer{ID: "dev_phone_a", Name: "phone-a"}
+	peers := map[string]Peer{peer.ID: peer}
+	for _, tc := range []struct {
+		remote, files string
+		clipboard, ok bool
+	}{
+		{"deny", "read", false, true}, {"deny", "write", false, true},
+		{"view", "deny", false, true}, {"control", "deny", true, true},
+		{"deny", "deny", false, false}, {"deny", "read", true, false},
+		{"view", "write", true, false}, {"control", "none", false, false},
+	} {
+		g := Grant{SourceID: peer.ID, Name: peer.Name, PublicKey: keyHP0pubUnused(), Remote: tc.remote, Files: tc.files, Clipboard: tc.clipboard}
+		if (validateGrant(g, peers, 0) == nil) != tc.ok {
+			t.Fatalf("wrong verdict for %v", tc)
+		}
+	}
+	for _, invalid := range []string{
+		base64.RawURLEncoding.EncodeToString(append([]byte{4}, make([]byte, 64)...)),
+		base64.RawURLEncoding.EncodeToString(append([]byte{2}, make([]byte, 32)...)),
+		keyHP0pubUnused() + "=",
+	} {
+		if _, err := ParseDevicePublicKey(invalid); err == nil {
+			t.Fatal("accepted invalid or ambiguous encoding")
+		}
+	}
 }
 
 // ---- fake clock & HTTP helpers ----

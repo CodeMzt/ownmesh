@@ -1,17 +1,66 @@
-# API contract (placeholder)
+# HTTP API contracts
 
-This directory is reserved for the control-plane HTTP API contract. `openapi.json` is
-**not present yet** at M0: the design requires it to be generated from the FastAPI
-application (`services/control-plane`, not yet implemented), checked in, and diffed in CI
-(`docs/design/13` §2, `docs/design/12` §4–§5). Do not hand-author or copy a synthetic
-OpenAPI document in its place.
+The exporter reads the installed FastAPI application's routes offline. It does not start a
+listener, initialize a database, load deployment secrets, or enable online documentation.
+The control plane multiplexes three vhosts over one Unix socket and serves two additional
+listeners. Each client should consume only the contract for its own surface.
 
-## Planned files
+| Snapshot | Listener and audience | Operations with modeled success responses |
+|---|---|---:|
+| [openapi.json](openapi.json) | Unix socket, overlay admin | 29/29 |
+| [openapi.portal.json](openapi.portal.json) | Unix socket, public portal | 6/6 |
+| [openapi.internal.json](openapi.internal.json) | Unix socket, overlay service calls | 4/4 |
+| [openapi.egress.json](openapi.egress.json) | Egress service | 3/3 |
+| [openapi.ops.json](openapi.ops.json) | Loopback operations and probes | 6/6 |
 
-| File | Source | Policy |
-|---|---|---|
-| `openapi.json` | Exported from the FastAPI app by a documented script | Generated-and-checked: CI fails if the exported schema differs from the committed snapshot. |
-| generated TypeScript types/client | Generated from `openapi.json` | Generated-at-build or generated-and-checked per the export pipeline; never hand-edited. |
+Counts include GET and HEAD separately and the three egress operations on both supported
+listeners. The service uses pre-encoded responses and reads request bodies directly. The
+exporter replaces FastAPI's inferred defaults with explicit wire schemas from
+[`openapi_models.py`](../../services/control-plane/app/openapi_models.py). These types never
+run in the request path. `x-ownmesh-auth` records the endpoint's authentication class.
+Pairing also has `x-ownmesh-purpose-auth` to distinguish initial login from authenticated
+registration. Admin requests must originate from the enrolled device for the session.
+The edge supplies this identity through its trusted forwarding path.
+
+The traffic stream uses `text/event-stream`. Its `x-ownmesh-sse` extension maps each named
+event to the schema of its JSON data. The `traffic` event carries the live GET response.
+Heartbeats and reconnect timing directives carry no event data.
+
+The exporter fails on unclassified routes and missing success contracts. For the 13
+device actions, `x-ownmesh-actions` maps each action to its request, response and
+Fresh or Write requirement. Signed envelopes use
+[dedicated models](../../services/control-plane/app/openapi_signed.py) and embed the
+reachable definitions from the [bootstrap contract](../bootstrap/bootstrap-bundle.schema.json).
+The [subscription schemas](../../services/control-plane/app/openapi_profiles.py)
+distinguish mobile join, overlay and egress profiles from legacy flat JSON. The
+proxy-only YAML document is represented as text. HEAD and 304 have no response body.
+
+Wire validation covers message structure. Clients also enforce signer trust, canonical
+encoding, key lifetimes, address ownership and cross-field bindings. See the
+[signed protocol contracts](../protocol/README.md) for byte-level requirements.
+Business rules, rate limits and idempotency behavior remain covered by the design
+documents and service tests.
+
+## Regenerate and verify
+
+From the repository root, activate the control-plane Python 3.12 environment with
+`services/control-plane[dev]` installed. Use the committed Web lockfile.
+
+```sh
+python tools/export_openapi.py
+npm --prefix apps/web ci
+npm --prefix apps/web run generate:api
+```
+
+Commit all five JSON files and [generated.ts](../../apps/web/src/api/generated.ts)
+together with the handler and test changes. Use these read-only checks for drift.
+
+```sh
+python tools/export_openapi.py --check
+python -m pytest services/control-plane/tests/test_openapi.py
+npm --prefix apps/web run check:api
+npm --prefix apps/web run check:api-wire
+```
 
 ## Normative API rules the export must reflect
 
@@ -39,16 +88,15 @@ OpenAPI document in its place.
   signatures use the canonical encodings frozen in the vectors.
 - `info.version` tracks `contracts/version.json` (`version`) through `tools/sync_version`.
 
-## Contract tests (when the API lands)
+## Contract tests
 
-- Export OpenAPI from the FastAPI app and diff against `openapi.json`; fail on drift.
-- Assert problem shapes, single-status code mapping, ETag/cache headers, and client
-  compatibility; snapshot the sole `maintenance_in_progress` code and the absence of a
-  `maintenance_freeze` API error.
-- Validate web and mobile client fixtures against the exported schema; verify bootstrap
-  lookup cache/error semantics, locator handling, and signed-document byte equality with
-  `contracts/protocol/vectors/`.
-
-Until the control-plane exists, `contracts/protocol/` and `contracts/bootstrap/` are the
-implemented, validated API-adjacent contracts. This placeholder intentionally contains no
-fabricated endpoint output or fake openapi.json.
+[`test_openapi.py`](../../services/control-plane/tests/test_openapi.py) compares the
+exported operation sets against the real listener and vhost gate, validates the complete
+problem-code table including retry policy, and checks representative ASGI requests,
+responses, all device actions, conditional GETs, signed documents, subscriptions and
+SSE frames against JSON Schema. `check:api-wire` checks a sample of admin JSON requests
+and responses from a disposable ASGI application against the generated TypeScript
+`paths`. The compiler uses an in-memory source file. Failures report diagnostic codes
+and sample line numbers without request or response data. Set `OWNMESH_CONTROL_PYTHON`
+to select the control-plane Python interpreter outside the default local virtual
+environment. The portal, internal, egress and ops surfaces have no Web client bindings.

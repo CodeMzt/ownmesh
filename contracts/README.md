@@ -13,7 +13,7 @@ and terminology.
 | [`config/`](config/README.md) | `deployment.schema.json`, `control.schema.json`, and `guard-policy.schema.json` (with examples) plus render/validate and fixed-identity rules. | [config/README.md](config/README.md) |
 | [`design/`](design/README.md) | `tokens.json` (light/dark colors, typography, spacing, radius, shadows, glass, motion, breakpoints, platform mapping) and token rules. | [design/README.md](design/README.md) |
 | [`i18n/`](i18n/README.md) | `glossary.json` (05 §4) and initial `en.json` / `zh-CN.json` catalogs with plural and placeholder parity rules. | [i18n/README.md](i18n/README.md) |
-| [`api/`](api/README.md) | Reserved for FastAPI-exported `openapi.json` and generated client contracts (not yet exported at M0). | [api/README.md](api/README.md) |
+| [`api/`](api/README.md) | Listener-specific OpenAPI snapshots from FastAPI and generated admin types for Web. | [api/README.md](api/README.md) |
 
 ## Shared rules
 

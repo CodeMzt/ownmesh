@@ -418,9 +418,8 @@ func (e *Engine) drainCallbacks(s *Session) {
 		s.queueMu.Unlock()
 		s.cbMu.Lock()
 		cb := s.cb
-		destroyed := s.destroyed
 		s.cbMu.Unlock()
-		if cb == nil || destroyed {
+		if cb == nil {
 			continue
 		}
 		invokeCallback(cb, ev)
@@ -512,10 +511,10 @@ func (e *Engine) Close(handle uint64) []byte {
 		return errorEnvelope(CodeHandleStale, "session is already closed")
 	}
 	s.destroyed = true
-	s.callMu.Unlock()
 	s.cbMu.Lock()
 	s.cb = nil
 	s.cbMu.Unlock()
+	s.callMu.Unlock()
 	s.queueMu.Lock()
 	s.queue = nil
 	s.queueMu.Unlock()
@@ -549,10 +548,10 @@ func (e *Engine) Destroy() {
 	for _, s := range sessions {
 		s.callMu.Lock()
 		s.destroyed = true
-		s.callMu.Unlock()
 		s.cbMu.Lock()
 		s.cb = nil
 		s.cbMu.Unlock()
+		s.callMu.Unlock()
 		s.queueMu.Lock()
 		s.queue = nil
 		s.queueMu.Unlock()

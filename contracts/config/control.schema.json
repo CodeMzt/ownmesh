@@ -288,9 +288,9 @@
         },
         "metrics_url": {
           "type": "string",
-          "pattern": "^(|https://[a-z0-9.-]+(:[0-9]{1,5})?/metrics)$",
+          "pattern": "^(|https://[a-z0-9.-]+(:[0-9]{1,5})?/traffic)$",
           "default": "",
-          "description": "Required only when egress is active; empty while pending."
+          "description": "Empty during bootstrap. Authenticated registration supplies the pinned HTTPS traffic endpoint."
         },
         "spki_sha256": {
           "type": "string",
@@ -321,6 +321,31 @@
           "minimum": 0,
           "maximum": 16,
           "default": 8
+        },
+        "hy2_host": {
+          "type": "string",
+          "anyOf": [
+            {
+              "const": ""
+            },
+            {
+              "pattern": "^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\\.)+[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?$"
+            }
+          ],
+          "default": "",
+          "description": "Public Hysteria host and SNI. Never an overlay management name."
+        },
+        "hy2_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 443
+        },
+        "socks_port": {
+          "type": "integer",
+          "minimum": 1,
+          "maximum": 65535,
+          "default": 21080
         }
       }
     },
@@ -414,6 +439,12 @@
           "minimum": 900,
           "maximum": 86400,
           "default": 3600
+        },
+        "resolver_ip": {
+          "type": "string",
+          "pattern": "^(|(?:[0-9]{1,3}\\.){3}[0-9]{1,3})$",
+          "default": "",
+          "description": "Public unicast IPv4 DNS resolver for the bootstrap profile. Mobile issuance is unavailable when empty."
         }
       }
     },

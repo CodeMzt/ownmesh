@@ -17,6 +17,7 @@ from sqlalchemy import select, update
 from app.db import schema
 from app.domain.crypto import b64url_encode, derive_egress_credential, iso_ts_to_epoch
 from app.services import ops as ops_service
+from app.services.reaper import reap_once
 from support import Harness, make_harness, reopen_harness
 
 XFF_ADMIN = "100.64.0.10"
@@ -164,7 +165,8 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
     # overlay client: enroll -> consume join -> adopt node -> active final profile with egress pending
-    dev = client.post("/api/v1/devices", json={"name": "phone-c", "kind": "client", "platform": "android"}, headers=h.admin_headers(csrf)).json()
+    # This test checks the transitional flat profile and enrolls infrastructure later.
+    dev = client.post("/api/v1/devices", json={"name": "phone-c", "kind": "client", "platform": ""}, headers=h.admin_headers(csrf)).json()
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     r = h.portal.get(f"/sub/{out['bundle']['token']}", headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": out["bootstrap_id"]})
     assert r.status_code == 200 and r.json()["phase"] == "join"
@@ -203,7 +205,8 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
     assert row["phase"] == "active" and row["node_id"] == infra_ctx["node_id"]
     assert json.loads(row["addresses_json"]) == [CTL_IP]
     assert row["metrics_port"] == 9100 and row["metrics_url"] == metrics_url
-    assert row["spki_sha256"] == spki and json.loads(row["pin_set_json"]) == [spki]
+    assert row["metrics_spki_sha256"] == spki
+    assert row["spki_sha256"] is None and json.loads(row["pin_set_json"]) == []
     assert row["transport"] == "both" and row["certificate_not_after"] is not None and row["registered_at"] is not None
     # Join token was consumed atomically; token_hash stored raw sha256 only.
     with h.db.read() as conn:
@@ -211,7 +214,17 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
         assert bytes(jrow["token_hash"]) == hashlib.sha256(jtok.encode()).digest()
         assert jrow["consumed_at"] is not None and jrow["consumed_request_id"]
         pin_rows = [dict(x._mapping) for x in conn.execute(select(schema.egress_tls_pins)).all()]
-        assert [(p["spki_sha256"], p["status"]) for p in pin_rows] == [(spki, "active")]
+        assert pin_rows == []
+    pending = h.portal.get(f"/sub/{token}", headers={"X-Forwarded-For": XFF_ADMIN})
+    assert pending.json()["egress_available"] is False and spki not in pending.text
+    # The Go ctl process stages the distinct proxy pin immediately after registration.
+    rejected = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki},
+                             headers=_egress_headers(h))
+    assert rejected.status_code == 422
+    _, spki = make_egress_cert([CTL_IP], h.now)
+    staged = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki},
+                           headers=_egress_headers(h))
+    assert staged.status_code == 200 and staged.json()["pin_set"] == [spki]
     # Profile now advertises egress: pins, outbound, egress routes, egress_available true.
     r = h.portal.get(f"/sub/{token}", headers={"X-Forwarded-For": XFF_ADMIN})
     assert r.status_code == 200
@@ -339,7 +352,7 @@ def test_egress_register_validation_and_one_time_join_token(tmp_path):
     # Replaying the same join token fails; previous active registration stays intact.
     r2 = h.egress.post("/internal/v1/egress/register", json=dict(good, join_token=tok), headers=_egress_headers(h))
     assert r2.status_code == 403 and r2.json()["code"] == "join_token_invalid"
-    assert _reg_row(h)["phase"] == "active" and _reg_row(h)["spki_sha256"] == spki
+    assert _reg_row(h)["phase"] == "active" and _reg_row(h)["metrics_spki_sha256"] == spki
 
 
 # ---------------------------------------------------------------------------
@@ -443,8 +456,17 @@ def test_egress_tls_pin_stage_retire_and_profile_pins(tmp_path):
     pem1, spki1 = make_egress_cert([CTL_IP], h.now)
     r = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki1}, headers=_egress_headers(h))
     assert r.status_code == 409 and r.json()["code"] == "device_state_invalid"
-    r, spki1, _, _, _ = _register(h, infra_ctx)
+    r, metrics_pin, _, _, _ = _register(h, infra_ctx)
     assert r.status_code == 200
+    r = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki1},
+                      headers=_egress_headers(h))
+    assert r.status_code == 200 and r.json()["pin_set"] == [spki1]
+    assert _reg_row(h)["metrics_spki_sha256"] == metrics_pin
+    # Re-registration keeps verified proxy identity only on the same node.
+    fresh, metrics_pin, *_ = _register(h, infra_ctx)
+    assert fresh.status_code == 200
+    assert _reg_row(h)["metrics_spki_sha256"] == metrics_pin
+    assert _reg_row(h)["spki_sha256"] == spki1
     # Create a proxy_only device to observe pins in its rendered profile.
     dev, token, bid = _proxy_active(h, client, csrf)
     def profile_pins() -> list[str]:
@@ -476,6 +498,12 @@ def test_egress_tls_pin_stage_retire_and_profile_pins(tmp_path):
     with h.db.read() as conn:
         pins = {p._mapping["spki_sha256"]: p._mapping["status"] for p in conn.execute(select(schema.egress_tls_pins)).all()}
     assert pins == {spki1: "active", spki2: "staged"}
+    _, spki3 = make_egress_cert([CTL_IP], h.now)
+    third = {"action": "stage", "spki_sha256": spki3}
+    r = h.egress.post("/internal/v1/egress/tls", json=third, headers=_egress_headers(h))
+    assert r.status_code == 409 and r.json()["code"] == "device_state_invalid"
+    assert profile_pins() == [spki1, spki2]
+    assert reap_once(h.runtime)["egress_tls_pins"] == 0
     # Staging the same pin again is idempotent and does not bump subscription_rev.
     r = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki2}, headers=_egress_headers(h))
     assert r.status_code == 200 and r.json()["pin_set"] == [spki1, spki2] and r.json()["subscription_rev"] == rev_before + 1
@@ -504,6 +532,30 @@ def test_egress_tls_pin_stage_retire_and_profile_pins(tmp_path):
     assert r.status_code == 422 and r.json()["code"] == "validation_failed"
     r = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": spki1}, headers={"Content-Type": "application/json"})
     assert r.status_code == 401 and r.json()["code"] == "service_auth_failed"
+    # Once the old pin is retired the next rotation can start, even as the
+    # reaper removes the retired key. Neither advertised key is pruned.
+    r = h.egress.post("/internal/v1/egress/tls", json=third, headers=_egress_headers(h))
+    assert r.status_code == 200 and r.json()["subscription_rev"] == rev_before + 3
+    assert reap_once(h.runtime)["egress_tls_pins"] == 1
+    assert profile_pins() == [spki2, spki3]
+    with h.db.read() as conn:
+        tls = schema.egress_tls_pins.c
+        assert dict(conn.execute(select(tls.spki_sha256, tls.status)).all()) == {spki2: "active", spki3: "staged"}
+
+
+def test_registration_does_not_inherit_a_different_nodes_proxy_key(tmp_path):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    first = _setup_infra(h, client, csrf)
+    second = _setup_infra(h, client, csrf, ip="100.64.0.33", name="other-node")
+    assert _register(h, first)[0].status_code == 200
+    _, pin = make_egress_cert([CTL_IP], h.now)
+    stage = h.egress.post("/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": pin},
+                          headers=_egress_headers(h))
+    assert stage.status_code == 200
+    assert _register(h, second)[0].status_code == 200
+    assert _reg_row(h)["spki_sha256"] is None
+    assert json.loads(_reg_row(h)["pin_set_json"]) == []
 
 
 # ---------------------------------------------------------------------------
@@ -519,7 +571,7 @@ def test_ops_health_ready_metrics_and_listener_isolation(tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok" and body["mode"] == "normal"
-    assert body["schema_version"] == "0001_initial"
+    assert body["schema_version"] == "0002_traffic"
     deps = body["dependencies"]
     assert deps["database"] == "ok" and deps["signing"] == "ok"
     assert deps["egress"] == {"phase": "pending"}
@@ -584,7 +636,7 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
     # Prepare an active overlay device/token and a pending proxy_only enrollment for consumption tests.
-    dev = client.post("/api/v1/devices", json={"name": "phone-z", "kind": "client", "platform": "android"}, headers=h.admin_headers(csrf)).json()
+    dev = client.post("/api/v1/devices", json={"name": "phone-z", "kind": "client", "platform": ""}, headers=h.admin_headers(csrf)).json()
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     pending_dev = client.post("/api/v1/devices", json={"name": "proxy-z", "kind": "proxy_only", "platform": "linux"}, headers=h.admin_headers(csrf)).json()
     pending_out = _action(h, client, csrf, pending_dev["id"], "enroll").json()
@@ -612,7 +664,7 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
     fz = r.json()
     assert fz["freeze_id"] == fid
     assert iso_ts_to_epoch(fz["expires_at"]) - h.now <= 60
-    assert fz["schema_version"] == "0001_initial"
+    assert fz["schema_version"] == "0002_traffic"
     assert "inventory" in fz["high_water"]["targets"] or fz["high_water"]["targets"] == {}
     assert isinstance(fz["high_water"]["subjects"], dict)
     assert h.runtime.hub.suspended is True

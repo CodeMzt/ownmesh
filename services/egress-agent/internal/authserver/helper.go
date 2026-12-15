@@ -75,7 +75,7 @@ func CallAuthSocket(ctx context.Context, client *http.Client, path, protocol, us
 	if err := json.Unmarshal(data, &out); err != nil {
 		return "", errors.New("auth adapter response malformed")
 	}
-	if !out.OK || out.ID == "" {
+	if !out.OK || !validUsername(out.ID) {
 		return "", errors.New("denied")
 	}
 	return out.ID, nil

@@ -24,6 +24,9 @@ func TestLoadOrCreateHostKey(t *testing.T) {
 	if !strings.HasPrefix(key.FingerprintOpenSSH(), "SHA256:") {
 		t.Fatalf("bad OpenSSH fingerprint %q", key.FingerprintOpenSSH())
 	}
+	if key.FingerprintPolicy() != key.FingerprintOpenSSH()+"=" {
+		t.Fatal("target certificate fingerprint must use padded base64")
+	}
 	if !strings.Contains(key.AuthorizedKey(), "ssh-ed25519 ") {
 		t.Fatalf("authorized key line = %q", key.AuthorizedKey())
 	}

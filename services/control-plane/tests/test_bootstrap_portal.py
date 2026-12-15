@@ -311,7 +311,8 @@ def test_master_key_rotation_supersedes_erases_and_new_epoch(tmp_path):
 def test_overlay_sub_consumption_join_then_final_profile(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
-    dev = _create_device(h, client, csrf, "phone-f", "client", "android")
+    # Empty platform preserves the legacy flat subscription during migration.
+    dev = _create_device(h, client, csrf, "phone-f", "client", "")
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     bundle = out["bundle"]
     token = bundle["token"]
@@ -412,6 +413,8 @@ def test_overlay_sub_consumption_join_then_final_profile(tmp_path):
 def test_head_request_and_uniform_token_404s(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
+    h.settings.subscription.resolver_ip = "1.1.1.1"
+    h.seed_device("controller", kind="infrastructure", ipv4="100.64.0.1")
     dev = _create_device(h, client, csrf, "phone-g", "client", "android")
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     token = out["bundle"]["token"]
@@ -489,7 +492,7 @@ def test_proxy_only_single_phase_activation_on_consume(tmp_path):
 def test_rotate_token_reauth_bundle_disable_enable_and_old_token_404(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
-    dev = _create_device(h, client, csrf, "phone-h", "client", "android")
+    dev = _create_device(h, client, csrf, "phone-h", "client", "")
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     old_token = out["bundle"]["token"]
     h.runtime.fake_headscale.register_node(dev["id"], "100.64.0.12")
@@ -635,6 +638,32 @@ def test_enable_invalid_node_requires_reset_enrollment_then_pending(tmp_path):
     assert out2["bundle"]["purpose"] == "enroll"
     assert verify_bootstrap_bundle(out2["bundle"], now=h.now)["valid"]
     assert _bundle_row(h, out2["bootstrap_id"])["status"] == "issued"
+    h.runtime.fake_headscale.register_node(dev["id"], "100.64.0.13")
+    assert _action(h, client, csrf, dev["id"], "recheck").json()["device"]["status"] == "active"
+    with h.db.read() as conn:
+        rows = conn.execute(select(schema.egress_credentials).where(
+            schema.egress_credentials.c.device_id == dev["id"]
+        ).order_by(schema.egress_credentials.c.epoch)).all()
+    assert [row.epoch for row in rows] == [1, 2]
+    assert rows[0].status != "active" and rows[1].status == "active"
+
+
+def test_proxy_activation_after_restore_preserves_credential_epoch(tmp_path):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    dev = _create_device(h, client, csrf, "proxy-restored", "proxy_only")
+    with h.db.write() as conn:
+        conn.execute(schema.egress_credentials.insert().values(
+            device_id=dev["id"], status="revoked", algorithm="hkdf-sha256-v1", epoch=7, created_at=h.now, retired_at=h.now
+        ))
+    out = _action(h, client, csrf, dev["id"], "enroll").json()
+    response = h.portal.get("/sub/" + out["bundle"]["token"],
+                            headers={"X-Forwarded-For": XFF, "X-OwnMesh-Bootstrap": out["bootstrap_id"]})
+    assert response.status_code == 200
+    with h.db.read() as conn:
+        assert conn.scalar(select(schema.egress_credentials.c.epoch).where(
+            schema.egress_credentials.c.device_id == dev["id"], schema.egress_credentials.c.status == "active"
+        )) == 8
 
 
 # ---------------------------------------------------------------------------

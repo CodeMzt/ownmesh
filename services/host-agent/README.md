@@ -38,7 +38,9 @@ CLI flags:
 - `-check-config` — validate the configuration and exit
 - `-print-fingerprint` — load/create the host key, print
   `host_key_fingerprint_sha256=<64 hex of SHA-256(SSH wire public key blob)>`
-  and the OpenSSH-style `SHA256:<base64>` fingerprint, then exit
+  and the OpenSSH-style `SHA256:<base64>` fingerprint, then exit.
+  Use the additional `ssh_host_fingerprint` line for control-plane enrollment.
+  Its standard base64 digest includes the required trailing padding.
 
 On startup the agent generates its Ed25519 host key if missing (OpenSSH PEM,
 file `0600`, directory `0700`), loads or initializes `policy-keys.json`,
@@ -137,7 +139,8 @@ Verification (`policy.VerifyHostPolicy`):
    `issued_at <= now+skew`, `now <= expires_at+skew`, monotonic
    `policy_revision`, unique peers with valid ids/names/IP addresses, grants
    referencing known peers with matching names, Ed25519 or uncompressed P-256
-   device keys, `remote∈{view,control}`, `files∈{none,read,write}`.
+   device keys, `remote∈{deny,view,control}`, `files∈{deny,read,write}`.
+   A grant must permit at least one channel. Clipboard requires control.
 6. Announcement arrays: non-empty `host_policy_keys`, canonical Ed25519 key
    objects, no cross-purpose kid reuse. New kids are learned; absent old kids
    become retired tombstones; tombstone resurrection and binding changes fail.
@@ -164,8 +167,8 @@ Lease (`policy.Manager`):
   requires a fresh verified fetch before further I/O.
 - `Run(ctx)` fetches immediately, polls every `poll_interval` (default 15 s,
   max 30 s), and checks the deadline every 250 ms.
-- A `policy_revision` change triggers an immediate per-channel grant re-check
-  (`Registry.Recheck`); renewal alone does not disturb channels. After any
+- Every verified lease triggers a per-channel grant recheck
+  (`Registry.Recheck`). Unchanged bindings remain open. After any
   agent restart no SSH authentication is possible until a fresh nonce-bearing
   lease is verified with persisted pins.
 - Grants, peers, and leases live only in memory.
@@ -197,7 +200,7 @@ Lease (`policy.Manager`):
   `ownmesh-clipboard-v1` needs `remote=control && clipboard=true`;
   `ownmesh-rotate-v1` needs `remote=control`.
 - Every channel is tracked in `Registry` with principal, device public key,
-  session, grant snapshot, and revision. A revision change closes channels
+  session, grant snapshot, and revision. Each verified renewal closes channels
   whose grant disappeared or whose `remote`/`files`/`clipboard` values changed
   (`policy_downgraded`); lease expiry closes everything (`lease_expired`).
 
@@ -416,6 +419,31 @@ are never logged.
 
 ## Tests
 
+The opt-in desktop cross-process test uses this Go agent's real SSH server,
+signed policy manager, SFTP reader and RFB guard with ephemeral loopback
+ports, a temporary file root and a synthetic VNC backend. From `apps/desktop`
+run `cargo test --locked -p ownmesh-desktop --test remote_flow -- go_host_agent_files_rfb_and_revocation --ignored`
+with the Go toolchain available. The test checks key rejection, permission
+changes, frame bytes and revocation, including a same-revision renewal.
+
+The second opt-in test uses a dedicated headless TigerVNC server on Linux.
+Prepare the [desktop build](../../apps/desktop/README.md#building-and-testing)
+and install `tigervnc-standalone-server` and `tigervnc-tools` on the isolated
+Ubuntu test runner. Run from `apps/desktop`.
+
+```sh
+cargo test --locked -p ownmesh-desktop --test remote_flow -j 1 -- go_host_agent_tigervnc_loopback --ignored
+```
+
+The Go test peer starts its own `Xtigervnc` child on an automatically
+allocated display. The fixture uses a white 640×480 root window, private
+X authority and a mode-0600 RFB Unix socket. It disables X and RFB TCP
+listeners, keyboard, pointer and clipboard. No existing display, user
+home or VNC service is used. A test-only VncAuth fixture travels over
+anonymous pipes to `tigervncpasswd -f`. The Rust driver requests a small
+raw rectangle, checks the white pixels and then withdraws access. This
+Linux-only variant has not run on the Windows development machine.
+
 `go test ./...` runs ~4 s on Windows and covers:
 
 - `internal/agent`: real `x/crypto/ssh` clients (Ed25519 + P-256) through the
@@ -477,8 +505,10 @@ Be aware of these before treating this as production-complete:
   covers standard subencodings but was only exercised with synthetic tiles.
   Extended clipboard messages are bounded and gated but their flags/compressed
   payloads are treated as opaque bytes (no 64 KiB decompression enforcement of
-  extended text beyond the wire payload bound). No noVNC/Rust bridge,
-  request-pacing, or real TightVNC/TigerVNC tests exist in this module.
+  extended text beyond the wire payload bound). The separate Linux
+  integration fixture covers a small Raw update through the Rust bridge.
+  TightVNC, real compressed frames and the packaged WebView remain
+  integration work.
 - **SFTP scope:** minimal SFTP v3 read-only server (no write/rename/mkdir/
   remove/setstat/readlink/symlink/statvfs/posix-rename/fsync/limits
   extensions, no download quota, no concurrent request pipelining beyond
