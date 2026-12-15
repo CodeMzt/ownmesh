@@ -408,8 +408,16 @@ def test_trusted_key_register_login_step_up_and_revoke(tmp_path):
     # register challenge message format, with ssh suffix, TTL 90s
     r, challenge = _register_key(h, client, csrf, admin_pub, sign, ssh=(ssh_pub, ssh_sign))
     assert r.json()["kind"] == "admin_login" and r.json()["ssh_key_id"]
-    assert challenge["message"].startswith(f"OwnMesh v1\n{ADMIN_ORIGIN}\nregister\n")
-    assert challenge["message"].endswith(f"\nssh-p256:{ssh_pub}")
+    with h.db.read() as conn:
+        source_device_id = conn.execute(
+            select(schema.devices.c.id).where(schema.devices.c.ipv4 == "100.64.0.10")
+        ).scalar_one()
+    expected_register = (
+        f"OwnMesh v1\n{ADMIN_ORIGIN}\nregister\n{source_device_id}\n"
+        f"{challenge['nonce']}\nssh-p256:{ssh_pub}"
+    )
+    assert challenge["message"] == expected_register
+    assert challenge["message"].encode("ascii") == expected_register.encode("ascii")
     # Keys listed
     r = client.get("/api/v1/trusted-devices", headers={"X-Forwarded-For": "100.64.0.10"})
     assert r.status_code == 200
