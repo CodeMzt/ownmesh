@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 import re
 import secrets
 from typing import Any
@@ -10,6 +11,7 @@ from cryptography.hazmat.primitives import hashes
 from cryptography.hazmat.primitives.asymmetric import ec
 from cryptography.hazmat.primitives.asymmetric.utils import encode_dss_signature
 from sqlalchemy import select, update
+from sqlalchemy.exc import OperationalError
 
 from app.db import schema
 from app.domain.crypto import (
@@ -33,6 +35,8 @@ from app.services.store import (
 
 SESSION_COOKIE = "mesh_admin_session"
 NONCE_RE = re.compile(r"^[A-Za-z0-9_-]{43}$")
+SESSION_ACTIVITY_MAX_INTERVAL_S = 60
+logger = logging.getLogger(__name__)
 
 
 class TotpRace(Exception):
@@ -283,6 +287,32 @@ def _password_rev_valid(conn, session: dict[str, Any]) -> bool:
     return int(session["verifier_rev"]) == get_rev(conn, "verifier_rev")
 
 
+def _validated_session_device(conn, runtime, session: dict[str, Any], now: int) -> dict[str, Any] | None:
+    """Shared session validity check used by reads and activity-touch rechecks."""
+
+    if session["revoked_at"] is not None:
+        return None
+    if int(session["expires_at"]) <= now:
+        return None
+    if now - int(session["last_used_at"]) > int(runtime.settings.security.session_idle_s):
+        return None
+    if not _password_rev_valid(conn, session):
+        return None
+    if session["key_id"] is not None:
+        krow = conn.execute(
+            select(schema.device_keys.c.revoked_at).where(schema.device_keys.c.id == session["key_id"])
+        ).first()
+        if krow is None or krow[0] is not None:
+            return None
+    drow = conn.execute(select(schema.devices).where(schema.devices.c.id == session["device_id"])).first()
+    if drow is None:
+        return None
+    device = dict(drow._mapping)
+    if device["status"] != "active":
+        return None
+    return device
+
+
 def resolve_session(runtime, token: str | None, now: int | None = None) -> dict[str, Any] | None:
     """Validate a session cookie; returns {session, device, csrf} or None."""
 
@@ -295,28 +325,95 @@ def resolve_session(runtime, token: str | None, now: int | None = None) -> dict[
         if row is None:
             return None
         session = dict(row._mapping)
-        if session["revoked_at"] is not None:
-            return None
-        if int(session["expires_at"]) <= ts:
-            return None
-        if ts - int(session["last_used_at"]) > int(runtime.settings.security.session_idle_s):
-            return None
-        if not _password_rev_valid(conn, session):
-            return None
-        if session["key_id"] is not None:
-            krow = conn.execute(
-                select(schema.device_keys.c.revoked_at).where(schema.device_keys.c.id == session["key_id"])
-            ).first()
-            if krow is None or krow[0] is not None:
-                return None
-        drow = conn.execute(select(schema.devices).where(schema.devices.c.id == session["device_id"])).first()
-        if drow is None:
-            return None
-        device = dict(drow._mapping)
-        if device["status"] != "active":
+        device = _validated_session_device(conn, runtime, session, ts)
+        if device is None:
             return None
     csrf = compute_csrf(runtime.master_key(), token)
     return {"session": session, "device": device, "csrf": csrf, "token": token}
+
+
+def _session_activity_interval(runtime) -> int:
+    """Normal cap is 60 s; very short legal idle windows need an earlier touch."""
+
+    idle_s = int(runtime.settings.security.session_idle_s)
+    return min(SESSION_ACTIVITY_MAX_INTERVAL_S, max(1, idle_s // 2))
+
+
+def _maintenance_active(conn, now: int) -> bool:
+    row = conn.execute(
+        select(schema.maintenance.c.freeze_id, schema.maintenance.c.expires_at).where(schema.maintenance.c.id == 1)
+    ).first()
+    if row is None:
+        return False
+    m = row._mapping
+    return m["expires_at"] is not None and int(m["expires_at"]) > now
+
+
+def _read_only_period_active(runtime, conn, now: int) -> bool:
+    if runtime.restore_env:
+        return True
+    quarantined = conn.scalar(select(schema.restore_state.c.quarantined).where(schema.restore_state.c.id == 1))
+    if bool(quarantined):
+        return True
+    return _maintenance_active(conn, now)
+
+
+def _touch_session_activity(runtime, session: dict[str, Any], address: str | None, now: int) -> None:
+    """Persist bounded session activity without extending expiry or touching trust state.
+
+    This is best-effort: a read-only/frozen database or a racing revocation must not
+    turn an otherwise valid read into an error, and a stale concurrent request must
+    never overwrite a newer ``last_used_at`` with an older timestamp.
+    """
+
+    sid = session.get("id")
+    last_used = session.get("last_used_at")
+    if not isinstance(sid, str) or last_used is None:
+        return
+    interval = _session_activity_interval(runtime)
+    if now - int(last_used) < interval:
+        return
+    try:
+        with runtime.db.read() as conn:
+            if _read_only_period_active(runtime, conn, now):
+                return
+        idle_s = int(runtime.settings.security.session_idle_s)
+        with runtime.db.write() as conn:
+            if _read_only_period_active(runtime, conn, now):
+                return
+            row = conn.execute(select(schema.sessions).where(schema.sessions.c.id == sid)).first()
+            if row is None:
+                return
+            current = dict(row._mapping)
+            if current["device_id"] != session.get("device_id"):
+                return
+            device = _validated_session_device(conn, runtime, current, now)
+            if device is None or not address or address not in (device["ipv4"], device["ipv6"]):
+                return
+            conn.execute(
+                update(schema.sessions)
+                .where(
+                    schema.sessions.c.id == sid,
+                    schema.sessions.c.device_id == current["device_id"],
+                    schema.sessions.c.revoked_at.is_(None),
+                    schema.sessions.c.expires_at > now,
+                    # Recheck validity and throttle in the UPDATE itself so a
+                    # slower concurrent request cannot write an older timestamp.
+                    schema.sessions.c.last_used_at >= now - idle_s,
+                    schema.sessions.c.last_used_at <= now - interval,
+                )
+                .values(last_used_at=now)
+            )
+    except OperationalError:
+        logger.warning("session activity update skipped after operational database error")
+
+
+def record_session_activity(runtime, ctx: dict[str, Any], now: int) -> None:
+    """Record a bounded activity touch after auth, source and write/fresh checks."""
+
+    session = ctx.get("session")
+    if isinstance(session, dict):
+        _touch_session_activity(runtime, session, ctx.get("source_ip"), now)
 
 
 def bound_session(runtime, token, address, now, request_id=""):

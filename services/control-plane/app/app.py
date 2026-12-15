@@ -49,7 +49,6 @@ from app.services.store import (
     iso,
     now_s,
 )
-
 from app.services.streams import TrafficResponse, control_lifespan
 
 logger = logging.getLogger("ownmesh.control")
@@ -204,6 +203,7 @@ def _require_auth(
     write: bool = False,
     fresh: bool = False,
     now: int | None = None,
+    activity: bool = True,
 ) -> dict[str, Any]:
     ts = _now() if now is None else now
     token = request.cookies.get(SESSION_COOKIE)
@@ -216,6 +216,8 @@ def _require_auth(
         _check_write_headers(request, runtime, ctx)
     if fresh and not auth.session_is_fresh(ctx["session"], ts):
         raise ProblemError("fresh_login_required", "this operation requires a fresh password+TOTP session")
+    if activity:
+        auth.record_session_activity(runtime, ctx, ts)
     return ctx
 
 
@@ -522,6 +524,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         token = request.cookies.get(SESSION_COOKIE)
         ctx = auth.bound_session(runtime, token, _source_ip(request), ts, _rid(request))
+        if ctx is not None:
+            auth.record_session_activity(runtime, ctx, ts)
         return _json_ok(request, _session_payload(runtime, ctx, ts), cache="no-store")
 
     @app.post("/api/v1/session")
@@ -625,7 +629,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     async def delete_session(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
-        ctx = _require_auth(request, runtime, write=True, now=ts)
+        ctx = _require_auth(request, runtime, write=True, now=ts, activity=False)
         with runtime.db.write() as conn:
             conn.execute(
                 update(schema.sessions).where(schema.sessions.c.id == ctx["session"]["id"]).values(revoked_at=ts)
@@ -1072,7 +1076,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
         rid = _rid(request)
-        ctx = _require_auth(request, runtime, write=True, now=ts)
+        ctx = _require_auth(request, runtime, write=True, now=ts, activity=False)
         body = await _read_json(request, runtime)
         operation = Mutation.for_request(
             request, ctx["device"]["id"], body, ts, retention_s=_idempotency_retention(runtime)
@@ -1085,6 +1089,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         payload = {k: v for k, v in body.items() if k != "action"}
         if ops.active_freeze(runtime):
             raise ProblemError("maintenance_in_progress", retry_after_s=5)
+        auth.record_session_activity(runtime, ctx, ts)
         handler = devices.ACTION_HANDLERS[action]
         external = False
         submission = PreauthSubmission()
@@ -1110,7 +1115,14 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                         raise ProblemError("restore_quarantined")
                     if ops.active_freeze(runtime, ts):
                         raise ProblemError("maintenance_in_progress", retry_after_s=5)
-                    _require_auth(request, runtime, write=True, fresh=action in devices.FRESH_ACTIONS, now=ts)
+                    _require_auth(
+                        request,
+                        runtime,
+                        write=True,
+                        fresh=action in devices.FRESH_ACTIONS,
+                        now=ts,
+                        activity=False,
+                    )
                 with runtime.db.write() as conn:
                     row = devices.get_device_row(conn, device)
                     if row != snapshot:
@@ -1260,10 +1272,11 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 if not _if_match_ok(if_match, current_etag):
                     raise ProblemError("precondition_failed", "If-Match is stale; re-read the access matrix")
             existing = conn.execute(
-                select(schema.access_rules.c.source_id).where(
+                select(schema.access_rules).where(
                     schema.access_rules.c.source_id == src["id"], schema.access_rules.c.target_id == tgt["id"]
                 )
-            ).first()
+            ).mappings().first()
+            unchanged = False
             if existing is None:
                 conn.execute(
                     schema.access_rules.insert().values(
@@ -1276,6 +1289,12 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                         updated_by="admin",
                     )
                 )
+            elif (
+                existing["remote"] == remote
+                and existing["files"] == files
+                and bool(existing["clipboard"]) == clipboard
+            ):
+                unchanged = True
             else:
                 conn.execute(
                     schema.access_rules.update()
@@ -1284,9 +1303,13 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                     )
                     .values(remote=remote, files=files, clipboard=1 if clipboard else 0, updated_at=ts, updated_by="admin")
                 )
-            bump_rev(conn, "access_rev", ts)
-            policy_rev = bump_rev(conn, "policy_rev", ts)
-            inv_rev = bump_rev(conn, "inventory_rev", ts)
+            if unchanged:
+                policy_rev = get_rev(conn, "policy_rev")
+                inv_rev = get_rev(conn, "inventory_rev")
+            else:
+                bump_rev(conn, "access_rev", ts)
+                policy_rev = bump_rev(conn, "policy_rev", ts)
+                inv_rev = bump_rev(conn, "inventory_rev", ts)
             append_audit(
                 conn,
                 actor_type="admin",
