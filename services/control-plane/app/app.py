@@ -14,10 +14,11 @@ from urllib.parse import urlsplit
 
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
-from sqlalchemy import func, select, update
+from sqlalchemy import delete, func, select, update
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
+from app.adapters.headscale import PreauthSubmission
 from app.db import schema
 from app.db.migrate import head_revision
 from app.domain.canonical import canonical_bytes
@@ -39,6 +40,7 @@ from app.services import (
     traffic,
 )
 from app.services.events import json_bytes
+from app.services.idempotency import Mutation, Receipt
 from app.services.store import (
     append_audit,
     bump_rev,
@@ -129,6 +131,18 @@ def _traffic_response(request: Request, data: Any) -> Response:
     if _etag_matches(request.headers.get("if-none-match"), etag):
         return Response(status_code=304, headers=headers)
     return Response(content=body, media_type="application/json", headers=headers)
+
+
+def _replayed(request: Request, receipt: Receipt) -> Response:
+    headers = {"Idempotent-Replayed": "true"}
+    if receipt.status == 201:
+        headers["Location"] = f"/api/v1/devices/{receipt.body['id']}"
+    return _json_ok(request, receipt.body, status=receipt.status, headers=headers, etag=receipt.etag,
+                    cache="private, no-cache" if receipt.status == 201 else "no-store")
+
+
+def _idempotency_retention(runtime: Runtime) -> int:
+    return int(runtime.settings.retention.idempotency_hours) * 3600
 
 
 def _session_cookie(token: str, max_age: int) -> str:
@@ -956,12 +970,17 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     async def _create_device(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
-        _require_auth(request, runtime, write=True, fresh=True, now=ts)
+        ctx = _require_auth(request, runtime, write=True, fresh=True, now=ts)
         body = await _read_json(request, runtime)
+        operation = Mutation.for_request(
+            request, ctx["device"]["id"], body, ts, retention_s=_idempotency_retention(runtime)
+        )
         with runtime.db.write() as conn:
+            if receipt := operation.claim(conn):
+                return _replayed(request, receipt)
             created = devices.create_device(runtime, conn, body, ts, _rid(request))
-        with runtime.db.read() as conn:
             etag = _api_etag(get_rev(conn, "policy_rev"), created)
+            operation.complete(conn, created, status=201, etag=etag)
         return _json_ok(
             request,
             created,
@@ -1014,7 +1033,28 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
         ctx = _require_auth(request, runtime, write=True, fresh=True, now=ts)
+        max_body = int(runtime.settings.server.max_body_bytes)
+        length_header = request.headers.get("content-length")
+        if length_header is not None:
+            try:
+                declared_too_large = int(length_header) > max_body
+            except ValueError:
+                declared_too_large = False
+            if declared_too_large:
+                raise ProblemError("payload_too_large", "request body exceeds server.max_body_bytes")
+        seen = 0
+        async for chunk in request.stream():
+            seen += len(chunk)
+            if seen > max_body:
+                raise ProblemError("payload_too_large", "request body exceeds server.max_body_bytes")
+        if seen:
+            raise ProblemError("invalid_request", "device deletion does not take a request body")
+        operation = Mutation.for_request(
+            request, ctx["device"]["id"], {}, ts, retention_s=_idempotency_retention(runtime)
+        )
         with runtime.db.write() as conn:
+            if receipt := operation.claim(conn):
+                return _replayed(request, receipt)
             row = devices.get_device_row(conn, device)
             if row is None:
                 raise ProblemError("not_found", "device not found")
@@ -1024,6 +1064,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 if not _if_match_ok(if_match, current_etag):
                     raise ProblemError("precondition_failed", "If-Match is stale; re-read the device")
             result = devices.action_revoke(runtime, conn, row, {"confirmation": row["name"]}, ts, _rid(request))
+            operation.complete(conn, result["device"], status=202)
         return _json_ok(request, result["device"], status=202, cache="no-store")
 
     @app.post("/api/v1/devices/{device}/actions")
@@ -1033,20 +1074,36 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         rid = _rid(request)
         ctx = _require_auth(request, runtime, write=True, now=ts)
         body = await _read_json(request, runtime)
+        operation = Mutation.for_request(
+            request, ctx["device"]["id"], body, ts, retention_s=_idempotency_retention(runtime)
+        )
         action = body.get("action")
         if not isinstance(action, str) or action not in devices.ACTIONS:
             raise ProblemError("action_not_allowed", "unknown or unsupported device action")
         if action in devices.FRESH_ACTIONS and not auth.session_is_fresh(ctx["session"], ts):
             raise ProblemError("fresh_login_required", "this operation requires a fresh password+TOTP session")
         payload = {k: v for k, v in body.items() if k != "action"}
-        with runtime.db.read() as conn:
-            snapshot = devices.get_device_row(conn, device)
-        if snapshot is None:
-            raise ProblemError("not_found", "device not found")
         if ops.active_freeze(runtime):
             raise ProblemError("maintenance_in_progress", retry_after_s=5)
+        handler = devices.ACTION_HANDLERS[action]
+        external = False
+        submission = PreauthSubmission()
         try:
-            async with devices.prepare_action(runtime, snapshot, action, ts) as prepared:
+            with runtime.db.write() as conn:
+                if receipt := operation.claim(conn):
+                    return _replayed(request, receipt)
+                snapshot = devices.get_device_row(conn, device)
+                if snapshot is None:
+                    raise ProblemError("not_found", "device not found")
+                if not devices.needs_preparation(snapshot, action):
+                    result = handler(runtime, conn, snapshot, payload, ts, rid)
+                    operation.complete(conn, result)
+                    return _json_ok(request, result, cache="no-store")
+
+            # The reservation commits before bounded Headscale I/O. Never
+            # hold the SQLite write lock across a request to another service.
+            external = True
+            async with devices.prepare_action(runtime, snapshot, action, ts, submission) as prepared:
                 if prepared:
                     ts = _now()
                     if runtime.is_quarantined():
@@ -1058,11 +1115,25 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                     row = devices.get_device_row(conn, device)
                     if row != snapshot:
                         raise ProblemError("conflict", "device changed during operation")
-                    handler = devices.ACTION_HANDLERS[action]
                     result = handler(runtime, conn, row, payload, ts, rid, **prepared)
-        except Exception as exc:
+                    operation.complete(conn, result)
+        except BaseException as exc:
             from app.services.store import SigningUnavailable
 
+            if external and not runtime.is_quarantined() and not ops.active_freeze(runtime):
+                # A preauth POST that may have left the process can still
+                # mean a key was issued even when a later step fails. A failure
+                # proven to happen before that POST releases the reservation
+                # and removes compensation that has no remote key to expire.
+                uncertain = action == "enroll" and submission.may_have_sent
+                with runtime.db.write() as conn:
+                    operation.abort(conn, uncertain=uncertain)
+                    if action == "enroll" and not submission.may_have_sent and submission.intent_id:
+                        conn.execute(
+                            delete(schema.outbox_jobs).where(
+                                schema.outbox_jobs.c.id == submission.intent_id
+                            )
+                        )
             if isinstance(exc, SigningUnavailable):
                 raise ProblemError("signing_unavailable", "signing key is unavailable") from exc
             raise
@@ -1693,4 +1764,3 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         return _json_ok(request, result, cache="no-store")
 
     return app
-

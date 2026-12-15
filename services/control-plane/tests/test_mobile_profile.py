@@ -7,6 +7,7 @@ from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 from sqlalchemy import select, update
+from support import mutation_headers
 from support import make_harness, make_settings
 
 from app.db import schema
@@ -29,12 +30,12 @@ def _issue(h, platform, *, control=True):
         h.seed_device("controller", kind="infrastructure", ipv4=CONTROL)
     headers = h.admin_headers(h.admin_login()["csrf"])
     r = h.admin.post("/api/v1/devices", json={"name": "phone-b", "kind": "client", "platform": platform},
-                     headers=headers)
+                     headers=mutation_headers(headers))
     assert r.status_code == 201
     did = r.json()["id"]
 
     def action(name, **fields):
-        result = h.admin.post(f"/api/v1/devices/{did}/actions", json={"action": name, **fields}, headers=headers)
+        result = h.admin.post(f"/api/v1/devices/{did}/actions", json={"action": name, **fields}, headers=mutation_headers(headers))
         assert result.status_code == 200
         return result.json()
 

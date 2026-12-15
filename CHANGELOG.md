@@ -8,6 +8,13 @@ All notable changes to OwnMesh are documented in this file. The format follows
 
 ### Added
 
+- Device creation, actions and deletion now require an `Idempotency-Key`.
+  Retries on the same source device can recover the outcome for the configured
+  retention (`retention.idempotency_hours`, 1–168 hours, default 24).
+  Enrollment and token rotation omit one-time credentials on replay. A stale
+  pending reservation returns `409 idempotency_conflict` for the remainder of retention
+  and is not automatically reissued.
+
 - Verified a two-client isolated Headscale mesh, authenticated egress TCP and
   UDP accounting, pinned traffic collection, resumable SSE and startup checks
   against live nftables output. Added signed snapshot recovery on a second

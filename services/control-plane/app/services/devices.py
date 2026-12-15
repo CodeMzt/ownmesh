@@ -9,7 +9,7 @@ from typing import Any
 
 from sqlalchemy import delete, select, update
 
-from app.adapters.headscale import user_for_device
+from app.adapters.headscale import HeadscaleClient, PreauthSubmission, user_for_device
 from app.db import schema
 from app.domain.crypto import (
     DEVICE_NAME_RE,
@@ -549,9 +549,18 @@ async def _node_for(runtime, device: dict[str, Any]) -> dict[str, Any] | None:
     return node
 
 
+def needs_preparation(device: dict, action: str) -> bool:
+    """These actions are the only ones that may leave SQLite for Headscale."""
+    return action in ("enable", "reset-enrollment", "recheck") or (action == "enroll" and device["kind"] != "proxy_only")
+
+
 @asynccontextmanager
-async def prepare_action(runtime, device: dict, action: str, now: int):
+async def prepare_action(
+    runtime, device: dict, action: str, now: int, submission: PreauthSubmission | None = None
+):
     """Perform bounded network I/O outside SQLite. The caller rechecks the snapshot."""
+    if submission is None:
+        submission = PreauthSubmission()
     if action in ("enable", "reset-enrollment", "recheck"):
         if action in ("enable", "reset-enrollment") and device["status"] != "disabled":
             raise ProblemError("device_state_invalid", "operation requires a disabled device")
@@ -559,7 +568,7 @@ async def prepare_action(runtime, device: dict, action: str, now: int):
             raise ProblemError("device_state_invalid", "device is revoked")
         yield {"node": await _node_for(runtime, device)}
         return
-    if action != "enroll" or device["kind"] == "proxy_only":
+    if not needs_preparation(device, action):
         yield {}
         return
     if device["status"] != "pending":
@@ -581,7 +590,15 @@ async def prepare_action(runtime, device: dict, action: str, now: int):
                 intent = enqueue_outbox(
                     conn, "headscale_expire", did, {"user": user, "orphan_expiry": now + 900}, now=now
                 )
-        preauth = await runtime.headscale.create_preauth_key(did, now, user=user)
+            submission.intent_id = intent
+        if isinstance(runtime.headscale, HeadscaleClient):
+            preauth = await runtime.headscale.create_preauth_key(
+                did, now, user=user, submission=submission
+            )
+        else:
+            # An unknown adapter cannot report whether it sent the request.
+            submission.mark_sent()
+            preauth = await runtime.headscale.create_preauth_key(did, now, user=user)
         yield {"preauth": preauth, "intent": intent}
     finally:
         runtime.enrolling.discard(did)

@@ -18,6 +18,7 @@ from app.domain.crypto import B64URL43_RE
 from app.errors import ERROR_STATUS, RETRYABLE
 from app.runtime import Runtime
 from app.services import devices
+from app.services.idempotency import KEY_PATTERN
 from app.services.traffic_data import SOURCES
 from app.services.traffic_queries import RANGES
 
@@ -88,7 +89,7 @@ RESULT = {
     "_create_device": (m.Device,),
     "patch_device": (m.Device,),
     "delete_device": (m.RevokedDevice,),
-    "device_action": tuple(dict.fromkeys(s.ACTIONS.values())),
+    "device_action": (*dict.fromkeys(s.ACTIONS.values()), s.BundleReceipt),
     "get_inventory": (s.SignedInventory,),
     "host_policy": (s.SignedPolicy,),
     "desktop_password_authorize": (s.Authorized,),
@@ -179,6 +180,8 @@ def _actions():
                 "request": _ref(request),
                 "response": _ref(result),
             }
+            if result is s.IssuedBundle:
+                mapping[name]["replay"] = _ref(s.BundleReceipt)
     fresh, write = set(devices.FRESH_ACTIONS), set(devices.WRITE_ACTIONS)
     if mapping.keys() != set(devices.ACTIONS) or fresh & write or fresh | write != mapping.keys():
         raise ValueError("Incomplete device action contract")
@@ -237,6 +240,9 @@ def _describe(operation, route, method, auth):
             "headers": {"Cache-Control": _header("no-store"), "Retry-After": _header()},
         }
     headers = {"Cache-Control": _header("no-store")}
+    if name in {"_create_device", "device_action", "delete_device"}:
+        params.append(_parameter("Idempotency-Key", "header", required=True, pattern=KEY_PATTERN))
+        headers["Idempotent-Replayed"] = _header()
     if name in CACHE:
         headers.update(
             {

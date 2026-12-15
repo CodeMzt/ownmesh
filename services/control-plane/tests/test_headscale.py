@@ -10,9 +10,10 @@ from pathlib import Path
 import httpx
 import pytest
 from sqlalchemy import select
+from support import mutation_headers
 from support import make_harness
 
-from app.adapters.headscale import HeadscaleClient, user_for_device
+from app.adapters.headscale import HeadscaleClient, PreauthSubmission, user_for_device
 from app.config import make_test_config
 from app.db import schema
 from app.errors import ProblemError
@@ -67,9 +68,63 @@ def test_explicitly_disabled_is_not_a_fake(tmp_path):
     h = make_harness(tmp_path, overrides={"development": {"fake_headscale": False}})
     with pytest.raises(RuntimeError):
         _ = h.runtime.fake_headscale
-    with pytest.raises(ProblemError, match="headscale_unavailable"):
-        asyncio.run(h.runtime.headscale.create_preauth_key(DEVICE))
+    submission = PreauthSubmission()
+    with pytest.raises(ProblemError, match="headscale_unavailable") as exc:
+        asyncio.run(h.runtime.headscale.create_preauth_key(DEVICE, submission=submission))
+    assert exc.value.code == "headscale_unavailable"
+    assert not submission.may_have_sent
     assert h.ops.get("/readyz").json()["dependencies"]["headscale"] == "disabled"
+
+
+def test_pre_send_failure_marker_requires_send_boundary_not_status_code(tmp_path):
+    pre_dir = tmp_path / "pre"
+    pre_dir.mkdir()
+    pre_calls = []
+
+    def pre_handler(request):
+        pre_calls.append((request.method, request.url.path))
+        return httpx.Response(502, text=AUTH)
+
+    pre = adapter(pre_dir, pre_handler)
+    pre_submission = PreauthSubmission()
+    with pytest.raises(ProblemError) as pre_exc:
+        asyncio.run(pre.create_preauth_key(DEVICE, submission=pre_submission))
+    assert pre_exc.value.code == "headscale_unavailable"
+    assert not pre_submission.may_have_sent
+    assert pre_calls == [("GET", "/api/v1/user")]
+
+    post_dir = tmp_path / "post"
+    post_dir.mkdir()
+    post_calls = []
+
+    def post_handler(request):
+        post_calls.append((request.method, request.url.path))
+        if request.method == "GET":
+            return httpx.Response(200, json={"users": [USER]})
+        return httpx.Response(502, text=AUTH)
+
+    post = adapter(post_dir, post_handler)
+    post_submission = PreauthSubmission()
+    with pytest.raises(ProblemError) as post_exc:
+        asyncio.run(post.create_preauth_key(DEVICE, submission=post_submission))
+    assert post_exc.value.code == "headscale_unavailable"
+    assert post_submission.may_have_sent
+    assert ("POST", "/api/v1/preauthkey") in post_calls
+
+    lost_dir = tmp_path / "lost"
+    lost_dir.mkdir()
+
+    def lost_handler(request):
+        if request.method == "GET":
+            return httpx.Response(200, json={"users": [USER]})
+        raise httpx.ReadTimeout("lost response")
+
+    lost = adapter(lost_dir, lost_handler)
+    lost_submission = PreauthSubmission()
+    with pytest.raises(ProblemError) as lost_exc:
+        asyncio.run(lost.create_preauth_key(DEVICE, submission=lost_submission))
+    assert lost_exc.value.code == "headscale_timeout"
+    assert lost_submission.may_have_sent
 
 
 class Gateway:
@@ -214,9 +269,12 @@ def real_harness(tmp_path):
     h.seed_device("phone", device_id=DEVICE, kind="client", status="pending", platform="linux")
     csrf = h.admin_login()["csrf"]
 
-    def action(name, **payload):
+    def action(name, *, key=None, **payload):
+        headers = mutation_headers(h.admin_headers(csrf))
+        if key is not None:
+            headers["Idempotency-Key"] = key
         return h.admin.post(
-            f"/api/v1/devices/{DEVICE}/actions", headers=h.admin_headers(csrf), json={"action": name, **payload}
+            f"/api/v1/devices/{DEVICE}/actions", headers=headers, json={"action": name, **payload}
         )
 
     return h, gateway, action
@@ -246,7 +304,9 @@ def test_enroll_consume_recheck_revoke_and_dispatch(tmp_path):
 def test_ambiguous_preauth_commit_is_compensated_after_freeze(tmp_path):
     h, gateway, action = real_harness(tmp_path)
     gateway.drop_create_response = True
-    r = action("enroll")
+    r = action("enroll", key="recovery-intent")
+    retry = action("enroll", key="recovery-intent")
+    assert retry.status_code == 409 and retry.json()["code"] == "idempotency_conflict"
     assert r.status_code == 504 and AUTH not in r.text and MEMBERSHIP not in r.text
     assert gateway.calls.count(("POST", "preauthkey")) == 1
     with h.db.read() as conn:
@@ -261,3 +321,21 @@ def test_ambiguous_preauth_commit_is_compensated_after_freeze(tmp_path):
     assert asyncio.run(dispatch_headscale(h.runtime))
     assert gateway.calls.count(("POST", "preauthkey/expire")) == 1
     assert h.ops.get("/readyz").status_code == 200
+
+
+def test_pre_send_headscale_failure_releases_key_for_retry(tmp_path):
+    h, gateway, action = real_harness(tmp_path)
+    gateway.down = True
+    first = action("enroll", key="pre-send-retry")
+    assert first.status_code == 503 and first.json()["code"] == "headscale_unavailable"
+    assert gateway.calls == [("GET", "user")]
+    with h.db.read() as conn:
+        assert not conn.execute(select(schema.idempotency_keys)).first()
+        assert not conn.execute(select(schema.outbox_jobs)).first()
+
+    gateway.down = False
+    retry = action("enroll", key="pre-send-retry")
+    assert retry.status_code == 200 and retry.json()["bundle"]
+    assert gateway.calls.count(("POST", "preauthkey")) == 1
+    with h.db.read() as conn:
+        assert len(conn.execute(select(schema.bootstrap_bundles)).all()) == 1

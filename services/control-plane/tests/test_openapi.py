@@ -7,6 +7,7 @@ import pytest
 from fastapi.routing import APIRoute
 from jsonschema import Draft202012Validator
 from sqlalchemy import update
+from support import mutation_headers
 from support import make_harness, make_p256
 from test_egress_ops import _egress_headers, _ops_headers, _register, _setup_infra, make_egress_cert
 from test_hostpolicy import _challenge, _policy
@@ -207,12 +208,12 @@ def test_devices_trust_and_access(harness, documents):
         {"name": "tablet", "kind": "client"},
         {"name": "home", "kind": "target", "transport": "exchange", "ssh_host_fingerprint": fp},
     ]:
-        created = client.post("/api/v1/devices", json=payload, headers=headers)
+        created = client.post("/api/v1/devices", json=payload, headers=mutation_headers(headers))
         _check(doc, created, 201)
         path = created.headers["location"]
         _check(doc, client.get(path, headers=headers), path=template)
         _check(doc, client.patch(path, json={"display_order": 1}, headers=headers), path=template)
-        _check(doc, client.delete(path, headers=headers), 202, template)
+        _check(doc, client.delete(path, headers=mutation_headers(headers)), 202, template)
     rule = {"remote": "control", "files": "read"}
     template = "/api/v1/access/rules/{source}/{target}"
     names = {"source": source["name"], "target": target["name"]}
@@ -291,7 +292,7 @@ def test_signed_documents(harness, documents):
     data = challenge.json()
     body["proof"] = {"nonce": data["nonce"], "public": ctx["admin_pub"], "signature": ctx["sign"](data["message"])}
     _check(admin, client.post("/api/v1/desktop-password/authorize", json=body, headers=headers))
-    _check(admin, client.delete("/api/v1/devices/work-pc", headers=headers), 202, "/api/v1/devices/{device}")
+    _check(admin, client.delete("/api/v1/devices/work-pc", headers=mutation_headers(headers)), 202, "/api/v1/devices/{device}")
     inventory = client.get("/api/v1/inventory", headers=headers)
     _check(admin, inventory)
     assert len(inventory.json()["payload"]["revoked_targets"]) == 1
@@ -306,11 +307,20 @@ def _action(h, doc, headers, device, action, **kwargs):
     mapping = operation["x-ownmesh-actions"]
     assert set(mapping) == set(devices.ACTIONS)
     assert {name for name, metadata in mapping.items() if metadata["auth"] == "fresh"} == set(devices.FRESH_ACTIONS)
-    response = h.admin.post(ACTION_PATH.format(device=device), headers=headers, json=body)
+    intent = mutation_headers(headers)
+    response = h.admin.post(ACTION_PATH.format(device=device), headers=intent, json=body)
     _check(doc, response, path=ACTION_PATH)
     _validate(doc, mapping[action]["request"], body)
     result = response.json()
     _validate(doc, mapping[action]["response"], result)
+    repeated = h.admin.post(ACTION_PATH.format(device=device), headers=intent, json=body)
+    _check(doc, repeated, path=ACTION_PATH)
+    assert repeated.headers["Idempotent-Replayed"] == "true"
+    _validate(doc, mapping[action].get("replay", mapping[action]["response"]), repeated.json())
+    if action in ("enroll", "rotate-token"):
+        assert repeated.json() == {"ok": True, "device": result["device"], "replay_secret_omitted": True}
+    else:
+        assert repeated.content == response.content
     return result
 
 

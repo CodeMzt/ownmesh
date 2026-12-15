@@ -19,6 +19,7 @@ from app.domain.trust import (
     verify_ticket_response,
 )
 from conftest import load_vector
+from support import mutation_headers
 from support import Harness, make_harness
 
 XFF_A = "100.64.0.10"
@@ -208,14 +209,14 @@ def test_inventory_verifies_against_trust_seeded_from_issued_bundle(tmp_path):
     client, csrf = _login(h)
     # Active target with certificate so the inventory has content.
     target = h.seed_device("work-pc", kind="target", status="active", ipv4="100.64.0.20", transport="exchange", fingerprint=FP_B)
-    r = client.post(f"/api/v1/devices/{target['id']}/actions", json={"action": "issue-certificate"}, headers=h.admin_headers(csrf))
+    r = client.post(f"/api/v1/devices/{target['id']}/actions", json={"action": "issue-certificate"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 200
     # Second client device: enroll -> bundle is the out-of-band trust anchor.
     h.settings.subscription.resolver_ip = "1.1.1.1"
     h.seed_device("controller", kind="infrastructure", ipv4="100.64.0.1")
-    r = client.post("/api/v1/devices", json={"name": "phone-b", "kind": "client", "platform": "android"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "phone-b", "kind": "client", "platform": "android"}, headers=mutation_headers(h.admin_headers(csrf)))
     phone_b = r.json()
-    r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "enroll"}, headers=h.admin_headers(csrf))
+    r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "enroll"}, headers=mutation_headers(h.admin_headers(csrf)))
     enroll = r.json()
     bundle = enroll["bundle"]
     assert verify_bootstrap_bundle(bundle, now=h.now)["valid"]
@@ -224,7 +225,7 @@ def test_inventory_verifies_against_trust_seeded_from_issued_bundle(tmp_path):
     assert r.status_code == 200 and r.json()["profile"]["phase"] == "join"
     # Adopt node + activate so the device can log in from its overlay address.
     h.runtime.fake_headscale.register_node(phone_b["id"], "100.64.0.11")
-    r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "recheck"}, headers=h.admin_headers(csrf))
+    r = client.post(f"/api/v1/devices/{phone_b['id']}/actions", json={"action": "recheck"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.json()["device"]["status"] == "active"
     # Initial trust from the bundle: active + retiring signers seed trust; next is recorded.
     trust_state = {

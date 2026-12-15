@@ -23,6 +23,7 @@ from app.services.keys import (
     announce_next_authority,
     promote_authority,
 )
+from support import mutation_headers
 from support import (
     ADMIN_ORIGIN,
     PORTAL_ORIGIN,
@@ -44,7 +45,7 @@ def _action(h: Harness, client, csrf: str, ref: str, action: str, **payload):
     return client.post(
         f"/api/v1/devices/{ref}/actions",
         json={"action": action, **payload},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
 
 
@@ -52,7 +53,7 @@ def _create_device(h: Harness, client, csrf: str, name: str, kind: str, platform
     r = client.post(
         "/api/v1/devices",
         json={"name": name, "kind": kind, "platform": platform},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
     assert r.status_code == 201, r.text
     return r.json()
@@ -678,7 +679,7 @@ def test_revoke_erases_bundle_and_blocks_everything(tmp_path):
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     bid, token = out["bootstrap_id"], out["bundle"]["token"]
     # Forward reference: bundle row is issued; revoke (DELETE alias uses If-Match optionally).
-    r = client.delete(f"/api/v1/devices/{dev['id']}", headers=h.admin_headers(csrf))
+    r = client.delete(f"/api/v1/devices/{dev['id']}", headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 202, r.text
     revoked = r.json()
     assert revoked["status"] == "revoked" and revoked["cleanup_pending"] is True

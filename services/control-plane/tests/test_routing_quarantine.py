@@ -11,6 +11,7 @@ from app.db import schema
 from app.domain.crypto import derive_egress_credential, iso_ts_to_epoch
 from app.domain.trust import verify_host_policy
 from app.services import ops as ops_service
+from support import mutation_headers
 from support import Harness, make_harness, reopen_harness
 
 XFF_ADMIN = "100.64.0.10"
@@ -28,7 +29,7 @@ def _action(h: Harness, client, csrf: str, ref: str, action: str, **payload):
     return client.post(
         f"/api/v1/devices/{ref}/actions",
         json={"action": action, **payload},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
 
 
@@ -207,7 +208,7 @@ def test_response_security_headers_request_id_and_problem_shape(tmp_path):
     assert hdrs["x-frame-options"] == "DENY"
     assert len(hdrs["x-request-id"]) == 32
     # Problem details shape
-    r = client.post("/api/v1/devices", json={"name": "bad name!", "kind": "client"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "bad name!", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 422
     assert r.headers["content-type"].startswith("application/problem+json")
     body = r.json()
@@ -219,12 +220,12 @@ def test_response_security_headers_request_id_and_problem_shape(tmp_path):
     assert body["instance"] == "/api/v1/devices"
     assert r.headers["cache-control"] == "no-store"
     # Malformed JSON -> 400 invalid_request; non-object JSON -> 400.
-    r = client.post("/api/v1/devices", content=b"{not-json", headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", content=b"{not-json", headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 400 and r.json()["code"] == "invalid_request"
-    r = client.post("/api/v1/devices", content=b"[1,2]", headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", content=b"[1,2]", headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 400 and r.json()["code"] == "invalid_request"
     # Oversized body -> 413 payload_too_large
-    r = client.post("/api/v1/devices", content=b'{"x":"' + b"a" * 40000 + b'"}', headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", content=b'{"x":"' + b"a" * 40000 + b'"}', headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 413 and r.json()["code"] == "payload_too_large"
 
 
@@ -238,11 +239,11 @@ def _setup_quarantine_env(h: Harness):
     # target for host policy target-auth (pinned target row; no cert needed for auth)
     target = h.seed_device("work-pc", kind="target", status="active", ipv4=XFF_TARGET, transport="exchange", fingerprint=FP_B)
     # pending proxy device with an issued, unconsumed bundle/token
-    r = client.post("/api/v1/devices", json={"name": "proxy-q", "kind": "proxy_only", "platform": "linux"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "proxy-q", "kind": "proxy_only", "platform": "linux"}, headers=mutation_headers(h.admin_headers(csrf)))
     pending_dev = r.json()
     pend = _action(h, client, csrf, pending_dev["id"], "enroll").json()
     # active proxy device with an active epoch-1 credential (bundle consumed before quarantine)
-    r = client.post("/api/v1/devices", json={"name": "proxy-q2", "kind": "proxy_only", "platform": "linux"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "proxy-q2", "kind": "proxy_only", "platform": "linux"}, headers=mutation_headers(h.admin_headers(csrf)))
     active_dev = r.json()
     act = _action(h, client, csrf, active_dev["id"], "enroll").json()
     r = h.portal.get(
@@ -403,7 +404,7 @@ def test_restore_quarantine_blocks_admin_portal_lookup_and_egress_auth(tmp_path)
     login = h.admin_login(client=fresh_admin)
     r = fresh_admin.get("/api/v1/devices", headers={"X-Forwarded-For": XFF_ADMIN})
     assert r.status_code == 200
-    r = fresh_admin.post("/api/v1/devices", json={"name": "post-restore", "kind": "client"}, headers=h.admin_headers(login["csrf"]))
+    r = fresh_admin.post("/api/v1/devices", json={"name": "post-restore", "kind": "client"}, headers=mutation_headers(h.admin_headers(login["csrf"])))
     assert r.status_code == 201
     assert h.portal.get(f"/sub/{token}", headers={"X-Forwarded-For": XFF_ADMIN}).status_code == 404
 
@@ -433,4 +434,4 @@ def test_restore_quarantine_env_flag(tmp_path):
     c3 = h2.fresh_uds_client("admin.example.test")
     login = h2.admin_login(client=c3)
     assert c3.get("/api/v1/devices", headers={"X-Forwarded-For": XFF_ADMIN}).status_code == 200
-    assert c3.post("/api/v1/devices", json={"name": "env-cleared", "kind": "client"}, headers=h2.admin_headers(login["csrf"])).status_code == 201
+    assert c3.post("/api/v1/devices", json={"name": "env-cleared", "kind": "client"}, headers=mutation_headers(h2.admin_headers(login["csrf"]))).status_code == 201

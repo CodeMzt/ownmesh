@@ -7,6 +7,7 @@ import json
 from concurrent.futures import ThreadPoolExecutor
 
 from sqlalchemy import select, update
+from support import mutation_headers
 from support import make_harness
 
 from app.db import schema as s
@@ -28,7 +29,7 @@ def test_erase_and_prune_bundle_preserving_audit(tmp_path):
     h.seed_active_admin_source()
     did = h.seed_device("pending", status="pending")["id"]
     csrf = h.admin_login()["csrf"]
-    response = h.admin.post(f"/api/v1/devices/{did}/actions", json={"action": "enroll"}, headers=h.admin_headers(csrf))
+    response = h.admin.post(f"/api/v1/devices/{did}/actions", json={"action": "enroll"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert response.status_code == 200
     with h.db.read() as conn:
         row = conn.execute(select(s.bootstrap_bundles)).one()

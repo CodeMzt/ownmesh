@@ -351,12 +351,38 @@ Regenerate and check the OpenAPI documents with `tools/export_openapi.py`
 from the repository root using the control-plane Python environment. The
 Web package checks its client against those documents and real HTTP replies.
 
+## Retrying device writes
+
+Send one `Idempotency-Key` matching `^[A-Za-z0-9_-]{8,128}$` for each
+`POST /api/v1/devices`, `POST /api/v1/devices/{device}/actions` and
+`DELETE /api/v1/devices/{device}`. Generate a random key for each new
+intent. Keep the key, method, path, JSON values and `If-Match` unchanged
+when a response is lost. Each retry still requires valid authorization,
+CSRF checks and any applicable fresh login.
+
+Receipts last for `retention.idempotency_hours` (default 24 hours, range
+1–168; the configured value is the effective retention) per source device,
+across login refreshes. A completed retry returns the original outcome with
+`Idempotent-Replayed: true`. Refresh the device to see later changes. For
+`enroll` and `rotate-token`, the receipt contains only `ok`, `device` and
+`replay_secret_omitted: true`. If the original bundle was lost, explicitly
+issue a replacement with a new key after checking device state. The previous
+bundle will be superseded.
+
+Concurrent retries return `409 idempotency_in_progress` with `Retry-After`.
+Reusing a key for different input, or retrying an uncertain Headscale
+issuance, returns `409 idempotency_conflict`. Reconcile before issuing
+another request. A crash during external I/O can leave a stale pending
+reservation (older than 30 seconds); retries with that key return
+`409 idempotency_conflict` for the remainder of the retention period, and the
+server does not automatically reissue a credential. After expiry a key has no
+replay protection.
+
 ## Remaining M0.5 limits
 
 - First-admin provisioning and node reconciliation need operator action.
   The dispatcher handles Headscale jobs. Egress kicks and host and
   certificate revocation notifications remain queued.
-- Write endpoints accept `Idempotency-Key`. Durable replay remains open.
 - `restore clear-quarantine --confirm` revokes local sessions, device keys,
   subscription tokens and egress credentials, erases issued bundles and
   advances the master-key epoch. An operator must also reconcile the

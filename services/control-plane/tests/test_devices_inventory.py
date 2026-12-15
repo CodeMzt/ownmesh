@@ -17,6 +17,7 @@ from app.services.keys import (
     transition_authority,
 )
 from app.services.store import get_rev, verify_audit_chain
+from support import mutation_headers
 from support import Harness, make_harness
 
 XFF_A = "100.64.0.10"
@@ -36,12 +37,12 @@ def _action(h: Harness, client, csrf: str, ref: str, action: str, **payload):
     return client.post(
         f"/api/v1/devices/{ref}/actions",
         json={"action": action, **payload},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
 
 
 def _create(h: Harness, client, csrf: str, **body):
-    return client.post("/api/v1/devices", json=body, headers=h.admin_headers(csrf))
+    return client.post("/api/v1/devices", json=body, headers=mutation_headers(h.admin_headers(csrf)))
 
 
 def _trust_state_from(authority_keys, *, statuses=("active", "retiring", "next")):
@@ -86,7 +87,7 @@ def test_device_create_validation_patch_rename_and_etag(tmp_path):
         {"name": "ok-name"},
         {"name": "ok-name", "kind": "client", "unknown": 1},
     ):
-        r = client.post("/api/v1/devices", json=bad, headers=headers)
+        r = client.post("/api/v1/devices", json=bad, headers=mutation_headers(headers))
         assert r.status_code == 422 and r.json()["code"] == "validation_failed", bad
     # Create + Location + defaults
     r = _create(h, client, csrf, name="desk-one", kind="client", platform="windows", display={"title": "My Desk", "order": 3})

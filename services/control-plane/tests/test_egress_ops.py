@@ -18,6 +18,7 @@ from app.db import schema
 from app.domain.crypto import b64url_encode, derive_egress_credential, iso_ts_to_epoch
 from app.services import ops as ops_service
 from app.services.reaper import reap_once
+from support import mutation_headers
 from support import Harness, make_harness, reopen_harness
 
 XFF_ADMIN = "100.64.0.10"
@@ -76,7 +77,7 @@ def _action(h: Harness, client, csrf: str, ref: str, action: str, **payload):
     return client.post(
         f"/api/v1/devices/{ref}/actions",
         json={"action": action, **payload},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
 
 
@@ -132,7 +133,7 @@ def _reg_row(h: Harness) -> dict:
 
 
 def _proxy_active(h: Harness, client, csrf: str, name: str = "proxy-one") -> tuple[dict, str, str]:
-    r = client.post("/api/v1/devices", json={"name": name, "kind": "proxy_only", "platform": "linux"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": name, "kind": "proxy_only", "platform": "linux"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 201, r.text
     dev = r.json()
     r = _action(h, client, csrf, dev["id"], "enroll")
@@ -166,7 +167,7 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
     client, csrf = _admin(h)
     # overlay client: enroll -> consume join -> adopt node -> active final profile with egress pending
     # This test checks the transitional flat profile and enrolls infrastructure later.
-    dev = client.post("/api/v1/devices", json={"name": "phone-c", "kind": "client", "platform": ""}, headers=h.admin_headers(csrf)).json()
+    dev = client.post("/api/v1/devices", json={"name": "phone-c", "kind": "client", "platform": ""}, headers=mutation_headers(h.admin_headers(csrf))).json()
     out = _action(h, client, csrf, dev["id"], "enroll").json()
     r = h.portal.get(f"/sub/{out['bundle']['token']}", headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": out["bootstrap_id"]})
     assert r.status_code == 200 and r.json()["phase"] == "join"
@@ -636,9 +637,9 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
     # Prepare an active overlay device/token and a pending proxy_only enrollment for consumption tests.
-    dev = client.post("/api/v1/devices", json={"name": "phone-z", "kind": "client", "platform": ""}, headers=h.admin_headers(csrf)).json()
+    dev = client.post("/api/v1/devices", json={"name": "phone-z", "kind": "client", "platform": ""}, headers=mutation_headers(h.admin_headers(csrf))).json()
     out = _action(h, client, csrf, dev["id"], "enroll").json()
-    pending_dev = client.post("/api/v1/devices", json={"name": "proxy-z", "kind": "proxy_only", "platform": "linux"}, headers=h.admin_headers(csrf)).json()
+    pending_dev = client.post("/api/v1/devices", json={"name": "proxy-z", "kind": "proxy_only", "platform": "linux"}, headers=mutation_headers(h.admin_headers(csrf))).json()
     pending_out = _action(h, client, csrf, pending_dev["id"], "enroll").json()
     # Active device with an already-activated token (fresh profile reads stay available).
     h.runtime.fake_headscale.register_node(dev["id"], "100.64.0.11")
@@ -743,7 +744,7 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
     # Thaw with the wrong id conflicts; matching thaw resumes service.
     r = h.ops.post("/ops/v1/maintenance/thaw", json={"freeze_id": other}, headers=_ops_headers(h))
     assert r.status_code == 409 and r.json()["code"] == "conflict"
-    assert client.post("/api/v1/devices", json={"name": "still-frozen", "kind": "client"}, headers=h.admin_headers(csrf)).status_code == 503
+    assert client.post("/api/v1/devices", json={"name": "still-frozen", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf))).status_code == 503
     r = h.ops.post("/ops/v1/maintenance/thaw", json={"freeze_id": fid}, headers=_ops_headers(h))
     assert r.status_code == 200 and r.json()["thawed"] is True and r.json()["was_frozen"] is True
     assert h.runtime.hub.suspended is False
@@ -753,7 +754,7 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
         actions = [r._mapping["action"] for r in conn.execute(select(schema.audit_log)).all()]
         assert "maintenance-freeze" in actions and "maintenance-thaw" in actions
     # Mutations work again.
-    r = client.post("/api/v1/devices", json={"name": "after-thaw", "kind": "client"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "after-thaw", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 201, r.text
     r = h.portal.get(f"/sub/{pending_out['bundle']['token']}", headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": pending_out["bootstrap_id"]})
     assert r.status_code == 200
@@ -797,7 +798,7 @@ def test_maintenance_freeze_expiry_and_startup_clear(tmp_path):
             .where(schema.settings.c.key == "maintenance_freeze")
             .values(value=json.dumps({"freeze_id": fid, "expires_at": past}))
         )
-    r = client.post("/api/v1/devices", json={"name": "expired-freeze-ok", "kind": "client"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "expired-freeze-ok", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 201, r.text
     assert h.runtime.hub.suspended is False
     with h.db.read() as conn:
@@ -810,7 +811,7 @@ def test_maintenance_freeze_expiry_and_startup_clear(tmp_path):
     # Startup clears a freeze left behind by a crashed helper, with audit.
     fid2 = secrets.token_hex(16)
     assert h.ops.post("/ops/v1/maintenance/freeze", json={"freeze_id": fid2}, headers=_ops_headers(h)).status_code == 200
-    assert client.post("/api/v1/devices", json={"name": "blocked", "kind": "client"}, headers=h.admin_headers(csrf)).status_code == 503
+    assert client.post("/api/v1/devices", json={"name": "blocked", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf))).status_code == 503
     h2 = reopen_harness(h)
     h.runtime.close()
     assert h2.runtime.startup_freeze_cleared is True
@@ -821,5 +822,5 @@ def test_maintenance_freeze_expiry_and_startup_clear(tmp_path):
         assert "maintenance-freeze-cleared" in actions
     c2 = h2.fresh_uds_client("admin.example.test")
     login2 = h2.admin_login(client=c2)
-    r = c2.post("/api/v1/devices", json={"name": "after-restart", "kind": "client"}, headers=h2.admin_headers(login2["csrf"]))
+    r = c2.post("/api/v1/devices", json={"name": "after-restart", "kind": "client"}, headers=mutation_headers(h2.admin_headers(login2["csrf"])))
     assert r.status_code == 201, r.text

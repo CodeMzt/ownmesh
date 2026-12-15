@@ -22,6 +22,7 @@ from app.domain.trust import verify_host_policy, verify_ticket_response
 from app.services import ops as ops_service
 from app.services.keys import activate_host_key, add_host_key, retire_host_key
 from app.services.store import get_rev
+from support import mutation_headers
 from support import Harness, make_harness, make_p256
 
 FP_B = "SHA256:" + "A" * 43 + "="
@@ -39,7 +40,7 @@ def _action(h: Harness, client, csrf: str, ref: str, action: str, **payload):
     return client.post(
         f"/api/v1/devices/{ref}/actions",
         json={"action": action, **payload},
-        headers=h.admin_headers(csrf),
+        headers=mutation_headers(h.admin_headers(csrf)),
     )
 
 

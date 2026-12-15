@@ -203,6 +203,10 @@ class IssuedBundle(ChangedDevice):
     expires_at: Timestamp
 
 
+class BundleReceipt(ChangedDevice):
+    replay_secret_omitted: Literal[True]
+
+
 class RotatedCredential(ChangedDevice):
     credential_epoch: Count
     subscription_rev: Count

@@ -7,6 +7,7 @@ import ipaddress
 import json
 import os
 from pathlib import Path
+import secrets
 import socket
 import socketserver
 import ssl
@@ -24,6 +25,7 @@ from cryptography.hazmat.primitives import serialization
 # The production deny lists include all TEST-NET prefixes. The test attaches a
 # synthetic /32 to a second container on an internal bridge with no default route.
 SINK = "192.31.196.23"
+ADMIN_ORIGIN = "https://admin.example.test"
 PORT = 18331
 UPLOAD = bytes(range(256)) * 256
 DOWNLOAD = bytes(range(255, -1, -1)) * 1024
@@ -373,15 +375,183 @@ def exercise(client, cfg, process):
     short_soak(client, cfg, guest, hy, creds)
 
 
+def device_writes(client, csrf):
+    """Exercise device write idempotency over the real Caddy/overlay session.
+
+    Response bodies, headers and generated names stay in memory; only fixed
+    PASS lines are printed.
+    """
+    suffix = secrets.token_hex(6)
+    name = "smoke-io-" + suffix
+    altered = "smoke-ix-" + suffix
+    create_key = secrets.token_hex(16)
+    enroll_key = secrets.token_hex(16)
+    delete_key = secrets.token_hex(16)
+
+    def headers(key):
+        return {"Origin": ADMIN_ORIGIN, "X-CSRF-Token": csrf, "Idempotency-Key": key}
+
+    def identities():
+        response = client.get("/api/v1/devices")
+        assert response.status_code == 200
+        return {
+            row["id"]: (row["name"], row["status"], row["kind"])
+            for row in response.json()["devices"]
+        }
+
+    before = identities()
+    assert len(before) >= 2
+
+    created = client.post(
+        "/api/v1/devices",
+        json={"name": name, "kind": "client", "platform": "linux"},
+        headers=headers(create_key),
+    )
+    assert created.status_code == 201
+    assert "idempotent-replayed" not in created.headers
+    assert created.headers.get("content-type", "").startswith("application/json")
+    assert created.headers.get("cache-control") == "private, no-cache"
+    location = created.headers.get("location")
+    etag = created.headers.get("etag")
+    assert location and etag
+    created_body = created.json()
+    created_id = created_body["id"]
+    assert created_body["name"] == name and created_body["kind"] == "client"
+    assert created_body["status"] == "pending"
+    assert location == "/api/v1/devices/" + created_id
+
+    replayed = client.post(
+        "/api/v1/devices",
+        json={"kind": "client", "platform": "linux", "name": name},
+        headers=headers(create_key),
+    )
+    assert replayed.status_code == 201
+    assert replayed.headers.get("idempotent-replayed") == "true"
+    assert replayed.headers.get("content-type", "").startswith("application/json")
+    assert replayed.headers.get("cache-control") == "private, no-cache"
+    assert replayed.headers.get("location") == location
+    assert replayed.headers.get("etag") == etag
+    assert replayed.content == created.content
+    assert replayed.json()["id"] == created_id
+
+    after_create = identities()
+    assert after_create == {**before, created_id: (name, "pending", "client")}
+
+    conflict = client.post(
+        "/api/v1/devices",
+        json={"name": altered, "kind": "client", "platform": "linux"},
+        headers=headers(create_key),
+    )
+    assert conflict.status_code == 409
+    assert "idempotent-replayed" not in conflict.headers
+    assert conflict.headers.get("cache-control") == "no-store"
+    assert conflict.headers.get("content-type", "").split(";")[0].strip() == "application/problem+json"
+    conflict_body = conflict.json()
+    assert conflict_body["code"] == "idempotency_conflict"
+    assert conflict_body["status"] == 409
+    assert conflict_body["retryable"] is False
+    assert identities() == after_create
+    print("PASS temporary device create replay and altered-request conflict headers", flush=True)
+
+    action_url = "/api/v1/devices/" + created_id + "/actions"
+    enrolled = client.post(action_url, json={"action": "enroll"}, headers=headers(enroll_key))
+    assert enrolled.status_code == 200
+    assert "idempotent-replayed" not in enrolled.headers
+    assert enrolled.headers.get("content-type", "").startswith("application/json")
+    assert enrolled.headers.get("cache-control") == "no-store"
+    enrolled_body = enrolled.json()
+    assert enrolled_body["ok"] is True
+    assert "replay_secret_omitted" not in enrolled_body
+    assert enrolled_body["device"]["id"] == created_id
+    assert enrolled_body["device"]["status"] == "pending"
+    bundle = enrolled_body["bundle"]
+    locator = enrolled_body["locator"]
+    assert isinstance(bundle, dict) and isinstance(locator, str)
+    assert locator.startswith("ownmesh://join/v1?")
+    assert bundle["purpose"] == "enroll" and bundle["device"]["id"] == created_id
+    membership = bundle.get("membership_key")
+    token = bundle.get("token")
+    subscription = bundle.get("subscription_url")
+    bootstrap_id = enrolled_body.get("bootstrap_id")
+    assert isinstance(membership, str) and membership
+    assert isinstance(token, str) and token
+    assert isinstance(subscription, str) and subscription
+    assert isinstance(bootstrap_id, str) and bootstrap_id
+    assert identities() == after_create
+
+    enrolled_replay = client.post(action_url, json={"action": "enroll"}, headers=headers(enroll_key))
+    assert enrolled_replay.status_code == 200
+    assert enrolled_replay.headers.get("idempotent-replayed") == "true"
+    assert enrolled_replay.headers.get("content-type", "").startswith("application/json")
+    assert enrolled_replay.headers.get("cache-control") == "no-store"
+    receipt = enrolled_replay.json()
+    assert receipt == {
+        "ok": True,
+        "device": enrolled_body["device"],
+        "replay_secret_omitted": True,
+    }
+    assert set(receipt) == {"ok", "device", "replay_secret_omitted"}
+
+    forbidden = {
+        "bundle", "locator", "bootstrap_id", "token", "membership_key",
+        "subscription_url", "csrf", "csrf_token", "cookie", "set-cookie",
+        "authorization", "password", "secret", "private_key", "auth_key",
+    }
+
+    def keys(value):
+        if isinstance(value, dict):
+            for key, item in value.items():
+                yield str(key).lower()
+                yield from keys(item)
+        elif isinstance(value, list):
+            for item in value:
+                yield from keys(item)
+
+    assert forbidden.isdisjoint(keys(receipt))
+    secret_values = [locator, membership, token, subscription, bootstrap_id]
+    if isinstance(bundle.get("bootstrap_id"), str):
+        secret_values.append(bundle["bootstrap_id"])
+    assert all(value and value.encode() not in enrolled_replay.content for value in secret_values)
+    current = client.get("/api/v1/devices/" + created_id)
+    assert current.status_code == 200
+    assert current.json()["id"] == created_id and current.json()["status"] == "pending"
+    assert identities() == after_create
+    print("PASS temporary device enroll once and replay receipt omitted secrets", flush=True)
+
+    removed = client.delete("/api/v1/devices/" + created_id, headers=headers(delete_key))
+    assert removed.status_code == 202
+    assert "idempotent-replayed" not in removed.headers
+    assert removed.headers.get("content-type", "").startswith("application/json")
+    assert removed.headers.get("cache-control") == "no-store"
+    removed_body = removed.json()
+    assert removed_body["id"] == created_id and removed_body["status"] == "revoked"
+    assert removed_body["cleanup_pending"] is True
+
+    removed_replay = client.delete("/api/v1/devices/" + created_id, headers=headers(delete_key))
+    assert removed_replay.status_code == 202
+    assert removed_replay.headers.get("idempotent-replayed") == "true"
+    assert removed_replay.headers.get("content-type", "").startswith("application/json")
+    assert removed_replay.headers.get("cache-control") == "no-store"
+    assert removed_replay.content == removed.content
+    revoked = client.get("/api/v1/devices/" + created_id)
+    assert revoked.status_code == 200
+    assert revoked.json()["id"] == created_id and revoked.json()["status"] == "revoked"
+    assert identities() == before
+    print("PASS temporary device DELETE replay and cleanup state", flush=True)
+
+
 def probe():
     isolated()
     os.umask(0o077)
     cfg = json.load(sys.stdin)
     ctx = ssl.create_default_context(cafile="/ca.crt")
-    with httpx.Client(base_url="https://admin.example.test", verify=ctx, timeout=8, trust_env=False) as client:
+    with httpx.Client(base_url=ADMIN_ORIGIN, verify=ctx, timeout=8, trust_env=False) as client:
         session = client.post("/api/v1/session", json={"password": cfg["admin"]})
         assert session.status_code == 200, f"admin login failed ({session.status_code})"
         assert session.json()["device"]["id"] == cfg["device"]
+        csrf = session.json().get("csrf")
+        assert isinstance(csrf, str) and csrf
+        device_writes(client, csrf)
         with tempfile.TemporaryDirectory() as directory, tempfile.TemporaryFile() as diagnostics:
             creds = cfg["device"], cfg["credential"]
             process = start_hy2(Path(directory), cfg, creds, diagnostics)

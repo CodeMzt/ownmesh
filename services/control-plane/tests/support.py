@@ -308,3 +308,8 @@ def make_harness(tmp_path: Path, *, totp: bool = False, overrides: dict[str, Any
         admin_password=admin_password,
         totp_secret=totp_secret,
     )
+
+
+def mutation_headers(headers: dict[str, str]) -> dict[str, str]:
+    """One fresh intent for a normal client write. Replay tests explicitly reuse this result."""
+    return {**headers, "Idempotency-Key": secrets.token_urlsafe(18)}

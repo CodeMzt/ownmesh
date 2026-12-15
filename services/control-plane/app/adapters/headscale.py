@@ -19,6 +19,19 @@ from app.services.secrets import SecretStore
 MAX_RESPONSE = 2 * 1024 * 1024
 
 
+class PreauthSubmission:
+    """Per-operation state for the non-idempotent preauth key POST."""
+
+    __slots__ = ("may_have_sent", "intent_id")
+
+    def __init__(self) -> None:
+        self.may_have_sent = False
+        self.intent_id: str | None = None
+
+    def mark_sent(self) -> None:
+        self.may_have_sent = True
+
+
 def user_for_device(device_id: str) -> str:
     if not re.fullmatch(r"dev_[a-z0-9-]{1,48}", device_id):
         raise ProblemError("headscale_conflict", "device has no valid Headscale identity")
@@ -175,7 +188,13 @@ class HeadscaleClient:
         return _check_owner(data["user"], name)
 
     async def create_preauth_key(
-        self, device_id: str, now: int | None = None, ttl_s: int = 900, *, user: str | None = None
+        self,
+        device_id: str,
+        now: int | None = None,
+        ttl_s: int = 900,
+        *,
+        user: str | None = None,
+        submission: PreauthSubmission | None = None,
     ) -> dict[str, Any]:
         name = user or user_for_device(device_id)
         expiration = (int(time.time()) if now is None else now) + ttl_s
@@ -187,6 +206,8 @@ class HeadscaleClient:
                 "ephemeral": False,
                 "expiration": datetime.fromtimestamp(expiration, UTC).isoformat().replace("+00:00", "Z"),
             }
+            if submission is not None:
+                submission.mark_sent()
             data = await self._request(client, "POST", "preauthkey", json=body)
             key = data["preAuthKey"]
             if (

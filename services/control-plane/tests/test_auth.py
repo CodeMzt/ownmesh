@@ -10,6 +10,7 @@ from app.db import schema
 from app.domain.crypto import compute_csrf
 from app.domain.password import hash_password, legacy_scrypt_hash
 from app.services import auth as auth_service
+from support import mutation_headers
 from support import (
     overwrite_secret,
     ADMIN_ORIGIN,
@@ -99,34 +100,34 @@ def test_write_guards_origin_csrf_content_type_and_auth(tmp_path):
     base = {"X-Forwarded-For": "100.64.0.10", "Content-Type": "application/json"}
     # No session
     anon = h.fresh_uds_client("admin.example.test")
-    r = anon.post("/api/v1/devices", json=body, headers={**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": csrf})
+    r = anon.post("/api/v1/devices", json=body, headers=mutation_headers({**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": csrf}))
     assert r.status_code == 401 and r.json()["code"] == "unauthenticated"
     # Origin mismatch / missing
-    r = client.post("/api/v1/devices", json=body, headers={**base, "X-CSRF-Token": csrf})
+    r = client.post("/api/v1/devices", json=body, headers=mutation_headers({**base, "X-CSRF-Token": csrf}))
     assert r.status_code == 403 and r.json()["code"] == "origin_mismatch"
     r = client.post(
-        "/api/v1/devices", json=body, headers={**base, "Origin": "https://evil.example.test", "X-CSRF-Token": csrf}
+        "/api/v1/devices", json=body, headers=mutation_headers({**base, "Origin": "https://evil.example.test", "X-CSRF-Token": csrf})
     )
     assert r.status_code == 403 and r.json()["code"] == "origin_mismatch"
     # CSRF missing / wrong
-    r = client.post("/api/v1/devices", json=body, headers={**base, "Origin": ADMIN_ORIGIN})
+    r = client.post("/api/v1/devices", json=body, headers=mutation_headers({**base, "Origin": ADMIN_ORIGIN}))
     assert r.status_code == 403 and r.json()["code"] == "csrf_failed"
     r = client.post(
-        "/api/v1/devices", json=body, headers={**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": "wrong-token"}
+        "/api/v1/devices", json=body, headers=mutation_headers({**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": "wrong-token"})
     )
     assert r.status_code == 403 and r.json()["code"] == "csrf_failed"
     # Content-Type must be application/json
     r = client.post(
         "/api/v1/devices",
         content=b'{"name":"x-device","kind":"client"}',
-        headers={**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": csrf, "Content-Type": "text/plain"},
+        headers=mutation_headers({**base, "Origin": ADMIN_ORIGIN, "X-CSRF-Token": csrf, "Content-Type": "text/plain"}),
     )
     assert r.status_code == 415 and r.json()["code"] == "unsupported_media_type"
     # Nothing was created by any rejected request.
     with h.db.read() as conn:
         assert conn.execute(select(schema.devices).where(schema.devices.c.name == "new-device")).first() is None
     # All good -> 201 + Location
-    r = client.post("/api/v1/devices", json=body, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json=body, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 201, r.text
     assert r.headers["location"].startswith("/api/v1/devices/dev_")
     # Reads need a valid session but not Origin/CSRF.
@@ -474,7 +475,7 @@ def test_trusted_key_register_login_step_up_and_revoke(tmp_path):
     session_before = r.json()
     assert session_before["fresh"] is False and session_before["fresh_until"] is None
     # Trusted-key session is never Fresh: POST /devices rejected with 403 fresh_login_required.
-    r = trusted.post("/api/v1/devices", json={"name": "blocked-device", "kind": "client"}, headers=t_headers)
+    r = trusted.post("/api/v1/devices", json={"name": "blocked-device", "kind": "client"}, headers=mutation_headers(t_headers))
     assert r.status_code == 403 and r.json()["code"] == "fresh_login_required"
     with h.db.read() as conn:
         assert conn.execute(select(schema.devices).where(schema.devices.c.name == "blocked-device")).first() is None
@@ -502,7 +503,7 @@ def test_trusted_key_register_login_step_up_and_revoke(tmp_path):
         row = conn.execute(select(schema.sessions).where(schema.sessions.c.auth_method == "trusted_key")).first()._mapping
         assert row["fresh_until"] is not None and row["fresh_until"] > h.now
     # Now the Fresh operation succeeds.
-    r = trusted.post("/api/v1/devices", json={"name": "allowed-device", "kind": "client"}, headers=t_headers)
+    r = trusted.post("/api/v1/devices", json={"name": "allowed-device", "kind": "client"}, headers=mutation_headers(t_headers))
     assert r.status_code == 201, r.text
     # Step-up on a missing session -> 401 session_invalid; invalid cookie -> 401 session_invalid.
     anon = h.fresh_uds_client("admin.example.test")
@@ -546,12 +547,12 @@ def test_trusted_key_limit_and_fresh_expiry(tmp_path):
     # Fresh expires: password session becomes non-fresh after fresh_until passes.
     with h.db.write() as conn:
         conn.execute(update(schema.sessions).where(schema.sessions.c.auth_method == "password_totp").values(fresh_until=h.now - 1))
-    r = client.post("/api/v1/devices", json={"name": "too-late", "kind": "client"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "too-late", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 403 and r.json()["code"] == "fresh_login_required"
     # Step-up restores Fresh on the same password session (with TOTP not configured).
     r = client.post("/api/v1/session/step-up", json={"password": ADMIN_PASSWORD}, headers=h.admin_headers(csrf))
     assert r.status_code == 200 and r.json()["fresh"] is True
-    r = client.post("/api/v1/devices", json={"name": "now-fine", "kind": "client"}, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/devices", json={"name": "now-fine", "kind": "client"}, headers=mutation_headers(h.admin_headers(csrf)))
     assert r.status_code == 201
 
 
@@ -637,7 +638,7 @@ def test_step_up_totp_required_and_replay(tmp_path):
     r = client.post("/api/v1/session/step-up", json={"password": ADMIN_PASSWORD, "code": code}, headers=headers)
     assert r.status_code == 200 and r.json()["fresh"] is True
     # Fresh operation works after step-up (create device).
-    r = client.post("/api/v1/devices", json={"name": "step-up-created", "kind": "client"}, headers=headers)
+    r = client.post("/api/v1/devices", json={"name": "step-up-created", "kind": "client"}, headers=mutation_headers(headers))
     assert r.status_code == 201
     # Replaying the same code for another step-up (after expiring fresh again) fails
     # and leaves the session valid but non-fresh.
@@ -645,7 +646,7 @@ def test_step_up_totp_required_and_replay(tmp_path):
         conn.execute(update(schema.sessions).values(fresh_until=h.now - 1))
     r = client.post("/api/v1/session/step-up", json={"password": ADMIN_PASSWORD, "code": code}, headers=headers)
     assert r.status_code == 403 and r.json()["code"] == "step_up_failed"
-    r = client.post("/api/v1/devices", json={"name": "step-up-created-2", "kind": "client"}, headers=headers)
+    r = client.post("/api/v1/devices", json={"name": "step-up-created-2", "kind": "client"}, headers=mutation_headers(headers))
     assert r.status_code == 403 and r.json()["code"] == "fresh_login_required"
 
 
