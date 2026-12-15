@@ -6,8 +6,8 @@ import asyncio
 import hashlib
 import hmac
 import json
-import logging
 import re
+import time
 import uuid
 from typing import Any
 from urllib.parse import urlsplit
@@ -28,6 +28,13 @@ from app.domain.crypto import (
     sha256_bytes,
 )
 from app.errors import ProblemError, problem_payload, problem_response
+from app.logging import (
+    log_access,
+    log_application_event,
+    request_log_context,
+    route_template,
+    safe_method,
+)
 from app.runtime import Runtime
 from app.services import (
     auth,
@@ -50,8 +57,6 @@ from app.services.store import (
     now_s,
 )
 from app.services.streams import TrafficResponse, control_lifespan
-
-logger = logging.getLogger("ownmesh.control")
 
 SAFE_METHODS = ("GET", "HEAD", "OPTIONS")
 SESSION_COOKIE = auth.SESSION_COOKIE
@@ -283,6 +288,39 @@ class FrontMiddleware:
         rid = uuid.uuid4().hex
         state = scope.setdefault("state", {})
         state["request_id"] = rid
+        state.pop("error_code", None)
+        log_method = safe_method(method)
+        started = time.perf_counter_ns()
+        logged = False
+
+        def emit_access(status: int) -> None:
+            nonlocal logged
+            if logged:
+                return
+            logged = True
+            try:
+                if not self.runtime.settings.logging.access_log:
+                    return
+                log_access(
+                    request_id=rid,
+                    route=route_template(scope),
+                    method=log_method,
+                    status=status,
+                    duration_ms=(time.perf_counter_ns() - started) / 1_000_000,
+                    error_code=state.get("error_code"),
+                )
+            except Exception:
+                return
+
+        async def observe_send(message):
+            if message["type"] == "http.response.start":
+                try:
+                    status = int(message.get("status", 500))
+                except (TypeError, ValueError):
+                    status = 500
+                emit_access(status)
+            await send(message)
+
         host = (headers.get("host") or "").strip().lower()
         if self.listener == "uds" and host.endswith(":443"):
             host = host[:-4]
@@ -290,7 +328,8 @@ class FrontMiddleware:
             host = host[:-3]
         vhost, problem = self._decide(path, method, headers, host, state)
         if problem is not None:
-            await self._send_problem(send, problem, path, rid)
+            state["error_code"] = problem["code"]
+            await self._send_problem(observe_send, problem, path, rid)
             return
 
         async def send_wrapper(message):
@@ -307,9 +346,16 @@ class FrontMiddleware:
                     if key not in existing:
                         hdrs.append((key, value))
                 message = {**message, "headers": hdrs}
-            await send(message)
+            await observe_send(message)
 
-        await self.app(scope, receive, send_wrapper)
+        try:
+            with request_log_context(request_id=rid, method=log_method):
+                await self.app(scope, receive, send_wrapper)
+        except Exception:
+            if not logged:
+                state["error_code"] = "internal_error"
+                emit_access(500)
+            raise
 
     def _decide(self, path: str, method: str, headers: dict[str, str], host: str, state: dict[str, Any]):
         runtime = self.runtime
@@ -445,9 +491,14 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     app.state.listener = listener
     app.add_middleware(FrontMiddleware, runtime=runtime, listener=listener)
 
+    def _mark_error(request: Request, code: str) -> None:
+        state = request.scope.setdefault("state", {})
+        state["error_code"] = code
+
     # -- exception handlers --------------------------------------------------------
     @app.exception_handler(ProblemError)
     async def _problem_error(request: Request, exc: ProblemError):
+        _mark_error(request, exc.code)
         return problem_response(exc, instance=request.url.path, request_id=_rid(request))
 
     @app.exception_handler(StarletteHTTPException)
@@ -455,6 +506,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         code = {404: "not_found", 405: "method_not_allowed", 413: "payload_too_large"}.get(
             exc.status_code, "invalid_request"
         )
+        _mark_error(request, code)
         body = problem_payload(code, instance=request.url.path, request_id=_rid(request))
         return Response(
             status_code=exc.status_code,
@@ -465,6 +517,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
 
     @app.exception_handler(RequestValidationError)
     async def _validation_error(request: Request, exc: RequestValidationError):
+        _mark_error(request, "validation_failed")
         body = problem_payload(
             "validation_failed",
             instance=request.url.path,
@@ -480,7 +533,17 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
 
     @app.exception_handler(Exception)
     async def _unhandled(request: Request, exc: Exception):
-        logger.exception("unhandled control-plane error request_id=%s", _rid(request))
+        _mark_error(request, "internal_error")
+        log_application_event(
+            "error",
+            "unhandled_error",
+            "unhandled control-plane error",
+            request_id=_rid(request),
+            error_code="internal_error",
+            outcome="error",
+            route=route_template(request.scope),
+            method=safe_method(request.scope.get("method", "GET")),
+        )
         body = problem_payload("internal_error", instance=request.url.path, request_id=_rid(request))
         return Response(
             status_code=500,

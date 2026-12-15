@@ -18,6 +18,7 @@ from contextlib import contextmanager
 from app.config import ConfigError, Settings, load_config
 from app.db import migrate
 from app.db.database import Database
+from app.logging import configure_logging, reset_logging
 from app.services import keys as keys_service
 from app.services import ops as ops_service
 from app.services.secrets import SecretsError
@@ -214,74 +215,77 @@ def _cmd_serve(args) -> int:
     import uvicorn
 
     settings = _load(args)
-    runtime = _open_runtime(settings)
-    from app.app import create_app
-
-    if args.listener == "all":
-        # One control-plane process serving all three roles: the Caddy-facing
-        # Unix socket, the loopback egress-service listener, and the loopback
-        # ops listener. Used by the container entrypoint; each listener still
-        # gets its own listener gate and Host/vhost policy.
-        uds_app = create_app(runtime, "uds")
-        egress_app = create_app(runtime, "egress")
-        ops_app = create_app(runtime, "ops")
-
-        def _split(bind: str) -> tuple[str, int]:
-            host, port_s = bind.rsplit(":", 1)
-            return host.strip("[]"), int(port_s)
-
-        egress_host, egress_port = _split(settings.server.egress_auth_bind)
-        ops_host, ops_port = _split(settings.server.ops_bind)
-        configs = [
-            uvicorn.Config(
-                uds_app,
-                uds=settings.server.socket_path,
-                log_level=settings.logging.level,
-                lifespan="on",
-                access_log=False,  # Portal URLs contain bearer tokens.
-                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
-            ),
-            uvicorn.Config(
-                egress_app,
-                host=egress_host,
-                port=egress_port,
-                log_level=settings.logging.level,
-                lifespan="on",
-                access_log=False,  # Portal URLs contain bearer tokens.
-                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
-            ),
-            uvicorn.Config(
-                ops_app,
-                host=ops_host,
-                port=ops_port,
-                log_level=settings.logging.level,
-                lifespan="on",
-                access_log=False,  # Portal URLs contain bearer tokens.
-                timeout_graceful_shutdown=settings.server.shutdown_grace_s,
-            ),
-        ]
-        class Listener(uvicorn.Server):
-            def handle_exit(self, sig, frame):
-                runtime.hub.shutdown()
-                for listener in servers:
-                    listener.should_exit = True
-
-        servers = [Listener(c) for c in configs]
-
-        async def _run_all() -> None:
-            # Only the UDS lifespan owns the shared runtime workers.
-            for c in configs[1:]:
-                c.lifespan = "off"
-            with _control_socket(settings.server.socket_path) as sock:
-                await asyncio.gather(servers[0].serve(sockets=[sock]), *(s.serve() for s in servers[1:]))
-
-        try:
-            asyncio.run(_run_all())
-        finally:
-            runtime.close()
-        return 0
-
+    configure_logging(settings.logging)
+    runtime = None
     try:
+        runtime = _open_runtime(settings)
+        from app.app import create_app
+
+        if args.listener == "all":
+            # One control-plane process serving all three roles: the Caddy-facing
+            # Unix socket, the loopback egress-service listener, and the loopback
+            # ops listener. Used by the container entrypoint; each listener still
+            # gets its own listener gate and Host/vhost policy.
+            uds_app = create_app(runtime, "uds")
+            egress_app = create_app(runtime, "egress")
+            ops_app = create_app(runtime, "ops")
+
+            def _split(bind: str) -> tuple[str, int]:
+                host, port_s = bind.rsplit(":", 1)
+                return host.strip("[]"), int(port_s)
+
+            egress_host, egress_port = _split(settings.server.egress_auth_bind)
+            ops_host, ops_port = _split(settings.server.ops_bind)
+            configs = [
+                uvicorn.Config(
+                    uds_app,
+                    uds=settings.server.socket_path,
+                    log_level=settings.logging.level,
+                    log_config=None,
+                    lifespan="on",
+                    access_log=False,  # Safe access logs come from app.logging.
+                    timeout_graceful_shutdown=settings.server.shutdown_grace_s,
+                ),
+                uvicorn.Config(
+                    egress_app,
+                    host=egress_host,
+                    port=egress_port,
+                    log_level=settings.logging.level,
+                    log_config=None,
+                    lifespan="on",
+                    access_log=False,  # Safe access logs come from app.logging.
+                    timeout_graceful_shutdown=settings.server.shutdown_grace_s,
+                ),
+                uvicorn.Config(
+                    ops_app,
+                    host=ops_host,
+                    port=ops_port,
+                    log_level=settings.logging.level,
+                    log_config=None,
+                    lifespan="on",
+                    access_log=False,  # Safe access logs come from app.logging.
+                    timeout_graceful_shutdown=settings.server.shutdown_grace_s,
+                ),
+            ]
+
+            class Listener(uvicorn.Server):
+                def handle_exit(self, sig, frame):
+                    runtime.hub.shutdown()
+                    for listener in servers:
+                        listener.should_exit = True
+
+            servers = [Listener(c) for c in configs]
+
+            async def _run_all() -> None:
+                # Only the UDS lifespan owns the shared runtime workers.
+                for c in configs[1:]:
+                    c.lifespan = "off"
+                with _control_socket(settings.server.socket_path) as sock:
+                    await asyncio.gather(servers[0].serve(sockets=[sock]), *(s.serve() for s in servers[1:]))
+
+            asyncio.run(_run_all())
+            return 0
+
         app = create_app(runtime, args.listener)
         if args.listener == "uds":
             with _control_socket(settings.server.socket_path) as sock:
@@ -291,15 +295,28 @@ def _cmd_serve(args) -> int:
                         super().handle_exit(sig, frame)
 
                 UDSListener(uvicorn.Config(
-                    app, log_level=settings.logging.level, access_log=False, timeout_graceful_shutdown=settings.server.shutdown_grace_s
+                    app,
+                    log_level=settings.logging.level,
+                    log_config=None,
+                    access_log=False,
+                    timeout_graceful_shutdown=settings.server.shutdown_grace_s,
                 )).run(sockets=[sock])
         else:
             bind = settings.server.ops_bind if args.listener == "ops" else settings.server.egress_auth_bind
             host, port_s = bind.rsplit(":", 1)
-            uvicorn.run(app, host=host.strip("[]"), port=int(port_s), log_level=settings.logging.level, access_log=False)
+            uvicorn.run(
+                app,
+                host=host.strip("[]"),
+                port=int(port_s),
+                log_level=settings.logging.level,
+                log_config=None,
+                access_log=False,
+            )
+        return 0
     finally:
-        runtime.close()
-    return 0
+        if runtime is not None:
+            runtime.close()
+        reset_logging()
 
 
 # ---------------------------------------------------------------------------
