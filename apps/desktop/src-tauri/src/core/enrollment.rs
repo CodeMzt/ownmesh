@@ -13,12 +13,41 @@ use zeroize::Zeroizing;
 
 fn receipt(status: &'static str) -> ApiOutcome {
     ApiOutcome {
+        idempotent_replayed: status == "replayed",
         status: 200,
         ok: true,
         body: Some(json!({ "delivery": status })),
         problem: None,
         session_expired: false,
     }
+}
+
+/// Only contract problem codes may cross the native delivery boundary; details
+/// are stripped separately, and unknown codes collapse to `unavailable`.
+fn delivery_problem_code(code: &str) -> &'static str {
+    match code {
+        "session_invalid" => "session_invalid",
+        "fresh_login_required" => "fresh_login_required",
+        "rate_limited" => "rate_limited",
+        "device_state_invalid" => "device_state_invalid",
+        "conflict" => "conflict",
+        "not_found" => "not_found",
+        "forbidden" => "forbidden",
+        "idempotency_conflict" => "idempotency_conflict",
+        "idempotency_in_progress" => "idempotency_in_progress",
+        "headscale_unavailable" => "headscale_unavailable",
+        "headscale_timeout" => "headscale_timeout",
+        "signing_unavailable" => "signing_unavailable",
+        "maintenance_in_progress" => "maintenance_in_progress",
+        "restore_quarantined" => "restore_quarantined",
+        _ => "unavailable",
+    }
+}
+
+enum BundleSave {
+    Saved,
+    WriteFailed,
+    Unverified,
 }
 
 impl AppCore {
@@ -106,22 +135,10 @@ impl AppCore {
             return Ok(receipt("unknown"));
         };
         if !(200..300).contains(&raw.status) {
-            let mut outcome = self.finalize_api_response(&raw, epoch).await?;
+            let mut outcome = self.finalize_api_response(&raw, epoch, false).await?;
             outcome.body = None;
             if let Some(p) = &mut outcome.problem {
-                if !matches!(
-                    p.code.as_str(),
-                    "session_invalid"
-                        | "fresh_login_required"
-                        | "rate_limited"
-                        | "device_state_invalid"
-                        | "not_found"
-                        | "maintenance"
-                        | "forbidden"
-                        | "idempotency_conflict"
-                ) {
-                    p.code = "unavailable".to_owned();
-                }
+                p.code = delivery_problem_code(&p.code).to_owned();
                 p.detail = None;
                 p.title = None;
                 p.request_id = None;
@@ -129,12 +146,9 @@ impl AppCore {
             }
             return Ok(outcome);
         }
-        let saved = self.deliver_bundle(&mut raw, output, epoch, target, action);
-        Ok(receipt(if saved.is_some() {
-            "saved"
-        } else {
-            "delivery_failed"
-        }))
+        Ok(receipt(
+            self.deliver_bundle(&mut raw, output, epoch, target, action),
+        ))
     }
 
     fn deliver_bundle(
@@ -144,35 +158,88 @@ impl AppCore {
         epoch: u64,
         target: &str,
         action: &str,
-    ) -> Option<()> {
+    ) -> &'static str {
         let body = Zeroizing::new(std::mem::take(&mut raw.body));
-        let data: JsonValue = serde_json::from_slice(&body).ok()?;
-        let locator = data.get("locator")?.as_str()?;
-        let contents = Zeroizing::new(serde_json::to_string(data.get("bundle")?).ok()?);
-        let verified = self.verify_bundle_input(&contents, Some(locator)).ok()?;
+        // A response from a superseded session is never accepted, including a
+        // replay receipt: the reserved output is dropped either way.
+        let session_current = {
+            let rt = lock(&self.runtime);
+            rt.session_epoch == epoch && rt.session.is_some() && rt.fail_closed.is_none()
+        };
+        if !session_current {
+            return "unknown";
+        }
+        // A successful replay acknowledges the action only. Drop the reserved
+        // output even if a malformed peer included a valid bundle as well.
+        if raw.idempotent_replayed {
+            return "replayed";
+        }
+        if body.is_empty() {
+            return "unknown";
+        }
+        let Ok(data) = serde_json::from_slice::<JsonValue>(&body) else {
+            return "unknown";
+        };
+        if data
+            .get("replay_secret_omitted")
+            .is_some_and(|v| v.as_bool() != Some(false))
+        {
+            return "replayed";
+        }
+        match self.save_verified_bundle(&data, output, epoch, target, action) {
+            BundleSave::Saved => "saved",
+            BundleSave::WriteFailed => "delivery_failed",
+            BundleSave::Unverified => "unknown",
+        }
+    }
+
+    fn save_verified_bundle(
+        &self,
+        data: &JsonValue,
+        output: Output,
+        epoch: u64,
+        target: &str,
+        action: &str,
+    ) -> BundleSave {
+        let Some(locator) = data.get("locator").and_then(JsonValue::as_str) else {
+            return BundleSave::Unverified;
+        };
+        let Some(bundle_value) = data.get("bundle") else {
+            return BundleSave::Unverified;
+        };
+        let Ok(contents) = serde_json::to_string(bundle_value) else {
+            return BundleSave::Unverified;
+        };
+        let contents = Zeroizing::new(contents);
+        let Ok(verified) = self.verify_bundle_input(&contents, Some(locator)) else {
+            return BundleSave::Unverified;
+        };
         let bundle = &verified.bundle;
         let expected = match action {
             "enroll" => "enroll",
             "rotate-token" => "reauth",
-            _ => return None,
+            _ => return BundleSave::Unverified,
         };
         let rt = lock(&self.runtime);
-        let instance = rt.instance.as_ref()?;
+        let Some(instance) = rt.instance.as_ref() else {
+            return BundleSave::Unverified;
+        };
         if rt.session_epoch != epoch
             || rt.session.is_none()
             || rt.fail_closed.is_some()
-            || !data.get("ok")?.as_bool()?
+            || data.get("ok").and_then(JsonValue::as_bool) != Some(true)
             || bundle.purpose != expected
             || bundle.device.id != target
             || bundle.instance_id != instance.instance_id
             || bundle.origin != instance.origin
             || bundle.portal_origin != instance.portal_origin
         {
-            return None;
+            return BundleSave::Unverified;
         }
-        output
-            .commit(verified.canonical_signed_bundle.as_bytes())
-            .ok()
+        match output.commit(verified.canonical_signed_bundle.as_bytes()) {
+            Ok(()) => BundleSave::Saved,
+            Err(_) => BundleSave::WriteFailed,
+        }
     }
 }
 
@@ -207,12 +274,13 @@ async fn delivery_binds_signed_bundle_to_approved_device_session_and_purpose() {
             rt.session_epoch
         };
         let path = dir.path().join("bundle.json");
-        let attempt = |epoch: u64, target: &str, action: &str| {
+        let attempt = |epoch: u64, target: &str, action: &str, header: bool, omitted: bool| {
             let mut raw = RawResponse {
+                idempotent_replayed: header,
                 status: 200,
                 content_type: "application/json".into(),
                 body: serde_json::to_vec(
-                    &json!({"ok":true, "bundle":doc, "locator":fixture["locator"]}),
+                    &json!({"ok":true, "bundle":doc, "locator":fixture["locator"], "replay_secret_omitted":omitted}),
                 )
                 .unwrap(),
                 set_cookies: vec![],
@@ -232,14 +300,163 @@ async fn delivery_binds_signed_bundle_to_approved_device_session_and_purpose() {
         } else {
             ("rotate-token", "enroll")
         };
-        assert!(attempt(epoch, "dev_other", action).is_none());
-        assert!(attempt(epoch, target, other).is_none());
-        assert!(attempt(epoch + 1, target, action).is_none());
+        assert_eq!(
+            attempt(epoch, "dev_other", action, false, false),
+            "unknown"
+        );
+        assert_eq!(
+            attempt(epoch, target, other, false, false),
+            "unknown"
+        );
+        assert_eq!(
+            attempt(epoch + 1, target, action, false, false),
+            "unknown"
+        );
+        assert_eq!(
+            attempt(epoch + 1, target, action, true, true),
+            "unknown"
+        );
         assert!(!path.exists());
-        assert!(attempt(epoch, target, action).is_some());
+        for (header, omitted) in [(true, false), (false, true), (true, true)] {
+            assert_eq!(attempt(epoch, target, action, header, omitted), "replayed");
+            assert!(!path.exists());
+        }
+        let raw_attempt = |body: Vec<u8>, header: bool| {
+            let mut raw = RawResponse {
+                idempotent_replayed: header,
+                status: 200,
+                content_type: "application/json".into(),
+                body,
+                set_cookies: vec![],
+                retry_after: None,
+                location: None,
+            };
+            core.deliver_bundle(
+                &mut raw,
+                Output::reserve(path.clone()).unwrap(),
+                epoch,
+                target,
+                action,
+            )
+        };
+        // A malformed replay acknowledgement still must not save or leak bytes.
+        assert_eq!(raw_attempt(b"not json".to_vec(), true), "replayed");
+        assert!(!path.exists());
+        assert_eq!(
+            raw_attempt(
+                serde_json::to_vec(&json!({"ok": false, "replay_secret_omitted": true})).unwrap(),
+                false
+            ),
+            "replayed"
+        );
+        assert!(!path.exists());
+        // Empty, malformed or non-envelope 2xx responses leave the server
+        // outcome uncertain and must preserve the idempotency key.
+        assert_eq!(raw_attempt(Vec::new(), false), "unknown");
+        assert!(!path.exists());
+        assert_eq!(raw_attempt(b"not json".to_vec(), false), "unknown");
+        assert!(!path.exists());
+        assert_eq!(raw_attempt(b"{}".to_vec(), false), "unknown");
+        assert!(!path.exists());
+        assert_eq!(raw_attempt(b"null".to_vec(), false), "unknown");
+        assert!(!path.exists());
+        assert_eq!(
+            raw_attempt(
+                serde_json::to_vec(&json!({"ok": false, "bundle": doc, "locator": fixture["locator"]})).unwrap(),
+                false
+            ),
+            "unknown"
+        );
+        assert!(!path.exists());
+        let mut empty204 = RawResponse {
+            idempotent_replayed: false,
+            status: 204,
+            content_type: String::new(),
+            body: Vec::new(),
+            set_cookies: vec![],
+            retry_after: None,
+            location: None,
+        };
+        assert_eq!(
+            core.deliver_bundle(
+                &mut empty204,
+                Output::reserve(path.clone()).unwrap(),
+                epoch,
+                target,
+                action,
+            ),
+            "unknown"
+        );
+        assert!(!path.exists());
+        assert_eq!(
+            raw_attempt(
+                serde_json::to_vec(&json!({
+                    "ok": true,
+                    "bundle": doc,
+                    "locator": fixture["locator"]
+                }))
+                .unwrap(),
+                false
+            ),
+            "saved"
+        );
+        assert!(std::fs::read_to_string(&path).unwrap() == contents);
+        std::fs::remove_file(&path).unwrap();
+        let mut failed_output = Output::reserve(path.clone()).unwrap();
+        failed_output.fail_commit_for_test();
+        let mut failed_raw = RawResponse {
+            idempotent_replayed: false,
+            status: 200,
+            content_type: "application/json".into(),
+            body: serde_json::to_vec(&json!({
+                "ok": true,
+                "bundle": doc,
+                "locator": fixture["locator"]
+            }))
+            .unwrap(),
+            set_cookies: vec![],
+            retry_after: None,
+            location: None,
+        };
+        assert_eq!(
+            core.deliver_bundle(&mut failed_raw, failed_output, epoch, target, action),
+            "delivery_failed"
+        );
+        assert!(!path.exists());
+        assert_eq!(attempt(epoch, target, action, false, false), "saved");
         assert!(std::fs::read_to_string(&path).unwrap() == contents);
         assert!(receipt("saved").body == Some(json!({"delivery":"saved"})));
+        let replayed = receipt("replayed");
+        assert!(replayed.idempotent_replayed);
+        assert_eq!(replayed.body, Some(json!({"delivery":"replayed"})));
+        let unknown = receipt("unknown");
+        assert!(!unknown.idempotent_replayed);
+        assert_eq!(unknown.body, Some(json!({"delivery":"unknown"})));
     }
+}
+
+#[test]
+fn delivery_problem_codes_match_the_contract() {
+    for code in [
+        "session_invalid",
+        "fresh_login_required",
+        "rate_limited",
+        "device_state_invalid",
+        "conflict",
+        "not_found",
+        "forbidden",
+        "idempotency_conflict",
+        "idempotency_in_progress",
+        "headscale_unavailable",
+        "headscale_timeout",
+        "signing_unavailable",
+        "maintenance_in_progress",
+        "restore_quarantined",
+    ] {
+        assert_eq!(delivery_problem_code(code), code);
+    }
+    assert_eq!(delivery_problem_code("maintenance"), "unavailable");
+    assert_eq!(delivery_problem_code("internal_error"), "unavailable");
 }
 
 #[cfg(windows)]

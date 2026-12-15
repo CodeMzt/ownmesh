@@ -9,6 +9,8 @@ pub(super) struct Output {
     #[cfg(target_os = "linux")]
     path: PathBuf,
     committed: bool,
+    #[cfg(test)]
+    fail_commit: bool,
 }
 
 impl Output {
@@ -60,8 +62,15 @@ impl Output {
             #[cfg(target_os = "linux")]
             path,
             committed: false,
+            #[cfg(test)]
+            fail_commit: false,
         };
         output.valid().then_some(output)
+    }
+
+    #[cfg(test)]
+    pub(super) fn fail_commit_for_test(&mut self) {
+        self.fail_commit = true;
     }
 
     #[cfg(target_os = "linux")]
@@ -108,6 +117,10 @@ impl Output {
     }
 
     pub(super) fn commit(mut self, bytes: &[u8]) -> io::Result<()> {
+        #[cfg(test)]
+        if self.fail_commit {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
         if !self.valid() || bytes.is_empty() {
             return Err(io::ErrorKind::PermissionDenied.into());
         }

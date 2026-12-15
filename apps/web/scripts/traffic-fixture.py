@@ -58,10 +58,13 @@ def wire_samples(h):
     client = h.admin
     samples = []
 
-    def capture(response, *, path=None, status=200):
+    def capture(response, *, path=None, status=200, replay=False):
         if response.status_code != status:
             raise ValueError("Unexpected sample status")
         request = response.request
+        if replay != (response.headers.get("Idempotent-Replayed") == "true"):
+            raise ValueError("Incorrect replay marker")
+        write = request.method in {"POST", "DELETE"} and request.url.path.startswith("/api/v1/devices")
         samples.append({
             "path": path or request.url.path,
             "method": request.method.lower(),
@@ -69,6 +72,12 @@ def wire_samples(h):
             "status": status,
             "mediaType": response.headers["content-type"].split(";")[0],
             "result": response.json(),
+            "write": write and status < 400,
+            "replay": replay,
+            "requestHeaders": {
+                "Origin": request.headers.get("Origin"),
+                "Idempotency-Key": request.headers.get("Idempotency-Key"),
+            } if write and status < 400 else None,
         })
         return response.json()
 
@@ -82,10 +91,34 @@ def wire_samples(h):
     sample(h, device["id"])
     for name in ("traffic", "traffic?range=5m", "overview", "devices", "access", "inventory"):
         capture(client.get("/api/v1/" + name, headers=headers))
-    capture(client.post("/api/v1/devices", headers=headers, json={"name": "tablet", "kind": "client"}), status=201)
+    create = "/api/v1/devices"
+    draft = {"name": "tablet", "kind": "client"}
+    for values in ([], ["short"], ["unsafe/key"], ["a" * 129], ["fixture-key", "other-fixture-key"]):
+        invalid = list(headers.items()) + [("Idempotency-Key", value) for value in values]
+        error = capture(client.post(create, headers=invalid, json=draft), status=400)
+        assert error["code"] == "invalid_request"
+    keyed = {**headers, "Idempotency-Key": "fixture-device-create"}
+    result = capture(client.post(create, headers=keyed, json=draft), status=201)
+    repeated = capture(client.post(create, headers=keyed, json=draft), status=201, replay=True)
+    assert repeated == result
+    conflict = capture(client.post(create, headers=keyed, json={**draft, "name": "different"}), status=409)
+    assert conflict["code"] == "idempotency_conflict"
     path = "/api/v1/devices/{device}/actions"
-    for body in ({"action": "rename", "display_title": "Tablet"}, {"action": "enroll"}):
-        capture(client.post(path.format(device="tablet"), headers=headers, json=body), path=path)
+    for body in ({"action": "rename", "display_title": "Tablet"}, {"action": "enroll"}, {"action": "rotate-token"}):
+        url = path.format(device=device["id"] if body["action"] == "rotate-token" else "tablet")
+        keyed = {**headers, "Idempotency-Key": "fixture-device-" + body["action"]}
+        original = capture(client.post(url, headers=keyed, json=body), path=path)
+        replay = capture(client.post(url, headers=keyed, json=body), path=path, replay=True)
+        if body["action"] in {"enroll", "rotate-token"}:
+            assert "bundle" in original and set(replay) == {"ok", "device", "replay_secret_omitted"}
+            assert replay["replay_secret_omitted"] is True
+        else:
+            assert original == replay
+    path = "/api/v1/devices/{device}"
+    keyed = {**headers, "Idempotency-Key": "fixture-device-delete"}
+    result = capture(client.delete(path.format(device="tablet"), headers=keyed), path=path, status=202)
+    repeated = capture(client.delete(path.format(device="tablet"), headers=keyed), path=path, status=202, replay=True)
+    assert repeated == result
     return samples
 
 

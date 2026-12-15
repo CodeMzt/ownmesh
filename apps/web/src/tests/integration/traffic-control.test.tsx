@@ -31,6 +31,8 @@ it.skipIf(!python)('renders empty, then live SSE and observed traffic from the c
     if (!origin) throw new Error('Control-plane fixture did not start');
     let cookie = '';
     let streamOpen = false;
+    let replayCount = 0;
+    let dropNextActionResponse = false;
     const runtime = createRuntime({
       fetchImpl: async (path, init) => {
         if (!String(path).startsWith('/api/v1/')) throw new Error('Unexpected fixture origin');
@@ -38,6 +40,12 @@ it.skipIf(!python)('renders empty, then live SSE and observed traffic from the c
         headers.set('Origin', 'https://admin.example.test');
         if (cookie) headers.set('Cookie', cookie);
         const response = await fetch(origin + path, { ...init, headers });
+        if (response.headers.get('Idempotent-Replayed') === 'true') replayCount++;
+        if (dropNextActionResponse && String(path).endsWith('/actions')) {
+          dropNextActionResponse = false;
+          await response.text();
+          return new Response(null, { status: 204 });
+        }
         const session = response.headers.get('set-cookie');
         if (session) cookie = session.split(';')[0];
         if (path === '/api/v1/traffic/stream' && response.ok) streamOpen = true;
@@ -45,6 +53,36 @@ it.skipIf(!python)('renders empty, then live SSE and observed traffic from the c
       },
     });
     runtime.authStore.setSession(await runtime.api.session.login({ password }));
+    // Exercise real HTTP headers and the browser adapter on the same private
+    // fixture. Never print or compare entire enrollment responses.
+    const devices = runtime.api.devices;
+    const draft = { name: 'tablet', kind: 'client' as const, platform: 'android' };
+    const created = await devices.create(draft, 'wire-create');
+    expect((await devices.create(draft, 'wire-create')).id).toBe(created.id);
+    let conflict = false;
+    try {
+      await devices.create({ ...draft, name: 'other' }, 'wire-create');
+    } catch (error) {
+      conflict = (error as { code?: string }).code === 'idempotency_conflict';
+    }
+    expect(conflict).toBe(true);
+    expect(Boolean((await devices.action(created.id, { action: 'enroll' }, 'wire-enroll')).bundle)).toBe(true);
+    const replay = await devices.action(created.id, { action: 'enroll' }, 'wire-enroll');
+    expect(replay.replaySecretOmitted).toBe(true);
+    expect(replay.bundle === null).toBe(true);
+    const rotate = () => devices.action('phone-a', { action: 'rotate-token' }, 'wire-rotate');
+    expect(Boolean((await rotate()).bundle)).toBe(true);
+    expect((await rotate()).replaySecretOmitted).toBe(true);
+    expect((await devices.remove(created.id, 'wire-remove')).status).toBe('revoked');
+    expect((await devices.remove(created.id, 'wire-remove')).status).toBe('revoked');
+    const emptyDevice = await devices.create({ name: 'empty-tablet', kind: 'client', platform: 'android' }, 'wire-empty-create');
+    dropNextActionResponse = true;
+    await expect(devices.action(emptyDevice.id, { action: 'enroll' }, 'wire-empty-enroll'))
+      .rejects.toMatchObject({ code: 'invalid_response' });
+    const emptyReplay = await devices.action(emptyDevice.id, { action: 'enroll' }, 'wire-empty-enroll');
+    expect(emptyReplay.replaySecretOmitted).toBe(true);
+    expect(emptyReplay.bundle).toBeNull();
+    expect(replayCount).toBe(5);
     const view = render(
       <I18nProvider initialLocale="en">
         <RuntimeProvider runtime={runtime}>

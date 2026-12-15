@@ -93,6 +93,19 @@ displaying a subscription token.
   `Idempotency-Key` for `POST /devices`, device actions and delete, `AbortController` timeout +
   caller cancellation, RFC 9457 `application/problem+json` parsing into `ApiError`
   (`status`, `code`, `retryAfterS`, `recovery`, `requestId`, field errors).
+- **Device writes** (`src/features/devices/useDeviceWrites.ts`). Each open dialog
+  keeps unresolved keys in memory by admin device, target and draft. A Fresh
+  challenge, lost connection or `409 idempotency_in_progress` preserves the
+  key for the same operation. `409 idempotency_conflict` ends that attempt and
+  refreshes device state. A 404 also ends the attempt. Leaving the page,
+  changing the target, closing the dialog, switching accounts or signing
+  out clears unresolved keys. A delayed step-up cannot then resend the
+  operation, and a late response cannot reopen the bundle panel or affect
+  another session's intent. Repeated identical clicks share one in-flight
+  request instead of sending a second POST.
+  On an Enroll or Rotate token replay, `Idempotent-Replayed: true` or
+  `replay_secret_omitted: true` suppresses the bundle panel. The user must
+  explicitly request a replacement. It invalidates the previous bundle.
 - **Error dispatch** (`src/api/errors.ts`, `src/stores/auth.ts`): any `401` except the login
   call dispatches `onSessionInvalid` → session cleared, query cache cleared, SSE stopped,
   step-up dialog aborted, redirect to `/login` with a notice. `POST /session` `401
@@ -144,33 +157,34 @@ budget or web-only violations. Latest run (`dist/bundle-report.json`):
 
 | Metric | Measured (gzip) | Raw | Budget |
 |---|---|---|---|
-| First-load JS (`index` + `vendor`, React 19 + react-dom + entry app/shell/en catalog) | **107.80 KiB** | 346.12 KiB | ≤ 110 KiB |
+| First-load JS (`index` + `vendor`, React 19 + react-dom + entry app/shell/en catalog) | **108.38 KiB** | 347.79 KiB | ≤ 110 KiB |
 | First-load CSS (`index-*.css`: tokens, base, shared components, shell) | **7.95 KiB** | 44.04 KiB | ≤ 16 KiB |
-| Lazy zh-CN catalog chunk (loaded before first paint for zh-CN users) | 12.30 KiB | — | — |
-| Lazy route chunks (gzip) | Devices 7.89, Overview 5.90, Traffic 5.79, Permissions 3.94, Security 3.88, Settings 2.89, Login 2.69, Onboarding 2.65, BundlePanel 4.58 KiB | — | — |
+| Lazy zh-CN catalog chunk (loaded before first paint for zh-CN users) | 12.63 KiB | — | — |
+| Lazy route chunks (gzip) | Devices 7.96, Overview 5.89, Traffic 5.79, Permissions 3.94, Security 3.87, Settings 2.89, Login 2.69, Onboarding 2.65, BundlePanel 4.58 KiB | — | — |
 
 The gate also asserts zero `@tauri-apps` strings, zero remote/files/novnc chunks, no
 `@font-face` or external CSS/HTML asset URLs, and no external font/CDN references.
 The 110 KiB gate counts the entry graph with the English catalog inlined. A zh-CN user
-fetches the 12.30 KiB catalog before first render (≈120.1 KiB gzip JS total).
+fetches the 12.63 KiB catalog before first render (≈121 KiB gzip JS total).
 
 ## Tests
 
-`npm test` runs 128 tests by default. The optional control-plane test brings the total to 129.
+`npm test` runs 143 tests by default. The optional control-plane test brings the total to 144.
 
 - **Unit**: QR encoder round-trip through jsQR (versions 1–10 incl. locator), locator grammar
   vectors, fingerprint/canonical JSON/SHA-256, i18n parity + fixtures + lazy locale switch,
   formatters + orbit math, SSE parser (byte-split chunks, multibyte UTF-8, comments, retry/id),
   normalizers (gaps stay null, cert revision extraction, bundle fingerprint/locator), API
   client 401/step-up dispatch + CSRF/idempotency/timeout/404 neutralization, step-up runner
-  retry-once/cancel/no-loop, permission combo + clipboard linkage + eligibility + directional
+  retry-once/cancel/no-loop, device-write single-flight/key lifecycle/session isolation,
+  permission combo + clipboard linkage + eligibility + directional
   rule lookup, query store (dedupe, retry, invalidation, keepPreviousData, clear), theme/toast/
   diagnostics/auth stores, live traffic store (SSE, polling fallback, reconnect, stale, hidden
   pause/resume).
 - **Component**: SegmentedControl roving tabindex/arrow keys, Switch, Dialog focus trap +
   inert + Esc + focus restore, ErrorState 404 neutral copy, RateChart gaps + keyboard slider +
   data table.
-- **Integration** (`src/tests/integration/app.test.tsx`, 17 tests against
+- **Integration** (`src/tests/integration/app.test.tsx`, 20 tests against
   `src/tests/fixtures/mockBackend.ts` — a synthetic in-memory control plane with real Fresh/
   CSRF/state-machine semantics): sign-in + returnTo + orbit overview + zh-CN, step-up
   `step_up_failed` draft/focus/retry-once, `429` countdown, `401` expiry notice, disabled
@@ -181,7 +195,7 @@ fetches the 12.30 KiB catalog before first render (≈120.1 KiB gzip JS total).
   settings instance/theme/language/about/diagnostics, onboarding steps/lookup error states,
   404, desktop-only, quarantine, boot-error retry.
 
-### Control-plane traffic integration
+### Control-plane traffic and device integration
 
 From `apps/web`, point `OWNMESH_CONTROL_PYTHON` to a Python environment with the
 control-plane test dependencies installed. Run the test in PowerShell with
@@ -193,7 +207,9 @@ npm test -- src/tests/integration/traffic-control.test.tsx
 
 On Linux, use `OWNMESH_CONTROL_PYTHON=/path/to/venv/bin/python npm test` to include it.
 The test starts Uvicorn on a temporary loopback port, migrates a temporary SQLite DB,
-logs in, and renders the traffic page in jsdom. It checks the initial 503 and empty
+logs in, then checks device creation, enrollment, rotation, deletion,
+replays and conflicts over HTTP. It renders the traffic page in jsdom
+and checks the initial 503 and empty
 history, a real SSE update, upload/download rates and byte totals, device and source
 filters, overview, and session revocation on an open stream. The fixture supplies a
 test admin vhost and overlay address, fake Headscale membership and synthetic counter
@@ -239,7 +255,7 @@ errors, 0 horizontal overflow** at 1440×940 (light/dark/en/zh-CN), 390×844 and
   on. Stylelint token rules remain fully enforced.
 - **Browser + proxy verification** remains open. The loopback SSE test runs in jsdom
   and bypasses Caddy, browser TLS and the external egress metrics transport.
-- Bundle headroom is small (107.80 / 110 KiB gzip); new entry-level dependencies or large
+- Bundle headroom is small (108.38 / 110 KiB gzip); new entry-level dependencies or large
   English strings will trip `scripts/check-bundle.mjs` unless placed behind a lazy route.
 
 ## Directory map

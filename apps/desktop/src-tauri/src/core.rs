@@ -775,6 +775,19 @@ fn session_invalid_problem() -> Problem {
     }
 }
 
+fn unconfirmed_response_problem(status: u16) -> Problem {
+    Problem {
+        code: "unavailable".to_string(),
+        title: Some("Unconfirmed response".to_string()),
+        status: Some(status),
+        detail: None,
+        retryable: true,
+        retry_after_s: None,
+        recovery: None,
+        request_id: None,
+    }
+}
+
 fn strip_sensitive_fields(value: &mut JsonValue) {
     match value {
         JsonValue::Object(map) => {
@@ -1764,6 +1777,7 @@ impl AppCore {
                 ok: true,
                 body: Some(sanitized),
                 problem: None,
+                idempotent_replayed: false,
                 session_expired: false,
             })
         } else {
@@ -1777,6 +1791,7 @@ impl AppCore {
                 ok: false,
                 body,
                 problem,
+                idempotent_replayed: false,
                 session_expired: false,
             })
         }
@@ -1844,7 +1859,7 @@ impl AppCore {
             MAX_API_BODY_BYTES,
         )
         .await?;
-        let outcome = self.finalize_api_response(&raw, epoch).await?;
+        let outcome = self.finalize_api_response(&raw, epoch, false).await?;
         if raw.status == 200 {
             if let Ok(v) = serde_json::from_slice::<JsonValue>(&raw.body) {
                 let fresh_until = v.get("fresh_until").and_then(parse_server_timestamp);
@@ -1917,7 +1932,12 @@ impl AppCore {
         })
     }
 
-    async fn finalize_api_response(&self, raw: &RawResponse, epoch: u64) -> Result<ApiOutcome, CommandError> {
+    async fn finalize_api_response(
+        &self,
+        raw: &RawResponse,
+        epoch: u64,
+        require_json: bool,
+    ) -> Result<ApiOutcome, CommandError> {
         let mut problem = parse_problem(raw);
         let ok_status = (200..300).contains(&raw.status);
         let cookie_update = extract_session_cookie(&raw.set_cookies);
@@ -1947,24 +1967,38 @@ impl AppCore {
         let mut ok = ok_status;
         if ok_status {
             if raw.status == 204 || raw.body.is_empty() {
-                body = None;
+                if require_json {
+                    ok = false;
+                    problem = Some(unconfirmed_response_problem(raw.status));
+                } else {
+                    body = None;
+                }
             } else {
                 match serde_json::from_slice::<JsonValue>(&raw.body) {
                     Ok(mut v) => {
-                        strip_sensitive_fields(&mut v);
-                        body = Some(v);
+                        if require_json && !v.as_object().is_some_and(|map| !map.is_empty()) {
+                            ok = false;
+                            problem = Some(unconfirmed_response_problem(raw.status));
+                        } else {
+                            strip_sensitive_fields(&mut v);
+                            body = Some(v);
+                        }
                     }
                     Err(_) => {
                         ok = false;
-                        problem = Some(Problem {
-                            code: "invalid_response".to_string(),
-                            title: Some("Invalid response".to_string()),
-                            status: Some(raw.status),
-                            detail: None,
-                            retryable: false,
-                            retry_after_s: None,
-                            recovery: None,
-                            request_id: None,
+                        problem = Some(if require_json {
+                            unconfirmed_response_problem(raw.status)
+                        } else {
+                            Problem {
+                                code: "invalid_response".to_string(),
+                                title: Some("Invalid response".to_string()),
+                                status: Some(raw.status),
+                                detail: None,
+                                retryable: false,
+                                retry_after_s: None,
+                                recovery: None,
+                                request_id: None,
+                            }
                         });
                     }
                 }
@@ -2008,6 +2042,7 @@ impl AppCore {
             ok,
             body,
             problem,
+            idempotent_replayed: raw.idempotent_replayed,
             session_expired,
         })
     }
@@ -2038,14 +2073,25 @@ impl AppCore {
                 return Err(CommandError::invalid_input("body.action", "action is not allowlisted"));
             }
         }
-        if let Some(key) = &req.idempotency_key {
-            require_idempotency_key(key)?;
-            if method_str != "POST" && method_str != "DELETE" {
+        // These are the three writes defined by ownmesh-actions-v1. Only they
+        // accept an Idempotency-Key in the OpenAPI contract; forwarding a key
+        // anywhere else would imply replay protection the server does not give.
+        let requires_key = is_idempotent_device_write(&route);
+        match (&req.idempotency_key, requires_key) {
+            (None, true) => {
                 return Err(CommandError::invalid_input(
                     "idempotency_key",
-                    "only allowed on POST and DELETE requests",
+                    "required for this device write",
                 ));
             }
+            (Some(_), false) => {
+                return Err(CommandError::invalid_input(
+                    "idempotency_key",
+                    "only allowed on device creation, deletion and actions",
+                ));
+            }
+            (Some(key), true) => require_idempotency_key(key)?,
+            (None, false) => {}
         }
         let body_bytes = match &req.body {
             Some(v) => {
@@ -2077,6 +2123,7 @@ impl AppCore {
                     ok: false,
                     body: None,
                     problem: Some(session_invalid_problem()),
+                    idempotent_replayed: false,
                     session_expired: false,
                 });
             };
@@ -2087,6 +2134,7 @@ impl AppCore {
                     ok: false,
                     body: None,
                     problem: Some(session_invalid_problem()),
+                    idempotent_replayed: false,
                     session_expired: true,
                 });
             };
@@ -2097,8 +2145,10 @@ impl AppCore {
                 ("Cookie".to_string(), format!("mesh_admin_session={}", cookie.as_str())),
                 ("X-CSRF-Token".to_string(), csrf.as_str().to_string()),
             ];
-            if let Some(key) = &req.idempotency_key {
-                headers.push(("Idempotency-Key".to_string(), key.clone()));
+            if requires_key {
+                if let Some(key) = &req.idempotency_key {
+                    headers.push(("Idempotency-Key".to_string(), key.clone()));
+                }
             }
             let raw = send_raw(
                 &client,
@@ -2109,7 +2159,7 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            self.finalize_api_response(&raw, epoch).await
+            self.finalize_api_response(&raw, epoch, requires_key).await
         } else {
             let mut headers = vec![("Accept".to_string(), "application/json".to_string())];
             if let Some(cookie) = &cookie {
@@ -2124,7 +2174,7 @@ impl AppCore {
                 MAX_API_RESPONSE_BYTES,
             )
             .await?;
-            self.finalize_api_response(&raw, epoch).await
+            self.finalize_api_response(&raw, epoch, requires_key).await
         }
     }
 
@@ -2887,6 +2937,16 @@ fn is_allowed_device_action(action: &str) -> bool {
     )
 }
 
+/// Device creation, deletion and device actions are the only routes whose
+/// OpenAPI operations declare a required Idempotency-Key parameter.
+fn is_idempotent_device_write(route: &ResolvedRoute) -> bool {
+    match route.method.as_str() {
+        "POST" => route.is_device_action || route.path == "/api/v1/devices",
+        "DELETE" => route.path.starts_with("/api/v1/devices/"),
+        _ => false,
+    }
+}
+
 fn traffic_query_allowed(path: &str) -> bool {
     let Some(query) = path.strip_prefix("/api/v1/traffic?") else {
         return false;
@@ -2924,6 +2984,22 @@ fn only_scoped_traffic_queries_and_display_data_cross_ipc() {
     }
     assert!(!is_allowed_device_action("enroll"));
     assert!(!is_allowed_device_action("rotate-token"));
+    for (method, path) in [
+        ("POST", "/api/v1/devices"),
+        ("POST", "/api/v1/devices/dev_a/actions"),
+        ("DELETE", "/api/v1/devices/dev_a"),
+    ] {
+        assert!(is_idempotent_device_write(&resolve_api_route(method, path).unwrap()));
+    }
+    for (method, path) in [
+        ("GET", "/api/v1/devices"),
+        ("PATCH", "/api/v1/devices/dev_a"),
+        ("DELETE", "/api/v1/sessions/sess_a"),
+        ("DELETE", "/api/v1/trusted-devices/key_a"),
+        ("DELETE", "/api/v1/access/rules/dev_a/dev_b"),
+    ] {
+        assert!(!is_idempotent_device_write(&resolve_api_route(method, path).unwrap()));
+    }
     let mut display = json!({"ok": true, "nested": [{"cookie": null, "membership_key": null, "token": null, "bundle": null, "locator": null}]});
     strip_sensitive_fields(&mut display);
     assert_eq!(display, json!({"ok": true, "nested": [{}]}));

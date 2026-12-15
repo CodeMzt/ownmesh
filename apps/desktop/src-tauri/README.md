@@ -151,6 +151,7 @@ All commands return `Result<T, CommandError>`; arguments are snake_case
 ```ts
 type CommandError = { code: string; message: string; retryable: boolean; details?: unknown };
 type ApiOutcome = {
+  idempotent_replayed: boolean;
   status: number; ok: boolean; body: unknown | null;
   problem: { code: string; title?: string; status?: number; detail?: string;
              retryable: boolean; retry_after_s?: number; recovery?: string; request_id?: string } | null;
@@ -197,6 +198,23 @@ type ApiOutcome = {
 | `files_enqueue`, `files_control`, `files_manage`, `files_set_rate_limit`, `remote_send_clipboard`, `remote_read_clipboard`, `remote_reset_password`, `remote_set_capture`, `updater_check`, `network_status`, `network_refresh` | transfer/clipboard/rotate/updater/network | declared | Always return structured `NOT_IMPLEMENTED` (`{ code: "NOT_IMPLEMENTED", details: { feature } }`). |
 
 ### Allowlisted `api_request` routes
+
+Only the three device writes defined by the contract accept an
+`Idempotency-Key`: `POST /api/v1/devices`, `DELETE /api/v1/devices/{device}`
+and `POST /api/v1/devices/{device}/actions`. They require one URL-safe key of
+8–128 characters (`^[A-Za-z0-9_-]{8,128}$`). Rust and `bridge.ts` reject a
+missing or invalid key, or a key on any other proxied request, before sending
+any HTTP request; callers cannot assume undocumented replay protection.
+The proxy forwards the exact key, preserves the `Idempotent-Replayed`
+response marker, and returns only the documented problem fields (`code`,
+`retryable`, `retry_after_s`, `recovery`) to the WebView. Replayed responses
+never carry an enrollment secret body.
+
+The three device writes require a non-empty JSON object success body
+(`201`/`200`/`202`). An empty `200`, a `204`, malformed JSON or a non-object
+2xx is reported as `unavailable` with `retryable: true` and never as a
+success, so the renderer keeps the same idempotency key instead of issuing a
+new request. Other endpoints keep their valid empty `204` success contract.
 
 `GET /api/v1/session`, `DELETE /api/v1/session`, `GET /api/v1/overview`,
 `GET|POST /api/v1/devices`, `GET|PATCH|DELETE /api/v1/devices/{device}`,
@@ -306,10 +324,47 @@ exclusive handle before submitting the action. The generic API proxy
 rejects these actions. On success Rust verifies the signed bundle against
 its locator, expected device, purpose and configured instance before saving.
 The renderer receives only a delivery status. A cancelled chooser does
-not issue a request. If issuance succeeds but saving fails, request a
-replacement. Keep the saved file private, transfer it securely and delete
-it after import. Use a private directory on Linux with kernel support for
-`openat2`, or a local Windows volume with persistent ACLs.
+not issue a request. If the server acknowledges a previous issuance
+without returning the secret (`Idempotent-Replayed: true` or
+`replay_secret_omitted: true`, even when the response also carries an
+unexpected bundle, or when the replay header accompanies a malformed body),
+Rust drops and deletes the reserved output and returns only
+`delivery: "replayed"` with `idempotent_replayed: true`. It never writes,
+returns or exposes a bundle from this path. The UI reports that the original
+request completed and offers an explicit replacement; the next Enroll or
+Rotate token action uses a fresh key and invalidates the previous open
+bundle/preauth. If a 2xx response is empty, malformed, not an envelope, or
+does not verify against the expected device, purpose, instance and current
+session, Rust cannot confirm whether the server committed a one-time
+issuance: it deletes the reserved output and returns `delivery: "unknown"`,
+never `saved` or `delivery_failed`. The UI retains the same idempotency key,
+so a retry receives the same-key replay receipt instead of silently issuing
+a new preauth/bundle. Only after the signed bundle has been fully verified
+but the local private write fails does Rust return `delivery:
+"delivery_failed"`; the UI then requests an explicit replacement with a
+fresh key. A response that arrives after logout or a session change is
+rejected as `unknown` and its output is removed. Keep the saved file private,
+transfer it securely and delete it after import. Use a private directory on
+Linux with kernel support for `openat2`, or a local Windows volume with
+persistent ACLs.
+
+### Device write retry keys
+
+The renderer generates one key per unresolved write intent and keeps only
+non-secret inputs in memory. A `403 fresh_login_required`, lost transport
+response, `409 idempotency_in_progress` (retryable, `retry_after_s`), an empty
+or malformed 2xx device-write response (proxy: HTTP 502 `unavailable`
+retryable; native: `unknown`) or native `unknown` delivery keeps the same key
+for the retry. A terminal `409 idempotency_conflict`, `404`, validation error,
+valid JSON success response, verified local write failure (`delivery_failed`)
+or replay releases the key so the next user action starts a new request.
+Leaving the dialog, changing target/session or signing out clears unresolved
+keys. Rust stores no keys and never retries HTTP requests itself. The server
+scopes receipts to the admin caller, method/path/body digest (including
+`If-Match`) and retains them for 24 h; an expired key is a new
+request, not a replay. A lost key or a replay
+acknowledgement is handled by an explicit replacement, never by silently
+reusing a one-time credential.
 
 `/remote` requests view-only access. The patched noVNC client receives
 a single-use loopback URL after Rust completes VncAuth. The renderer

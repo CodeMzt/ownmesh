@@ -1,5 +1,5 @@
 import type { ApiClient, RequestOptions } from './client';
-import type { components, paths } from './generated';
+import type { components } from './generated';
 import {
   clientError,
 } from './errors';
@@ -18,6 +18,8 @@ import {
   normalizeTrafficHistory,
   normalizeTrafficLive,
   normalizeTrustedDevices,
+  isConfirmedDeviceAction,
+  isObj,
   timestamp,
 } from './normalize';
 import type {
@@ -48,6 +50,13 @@ import type {
 const enc = encodeURIComponent;
 
 export type { DeviceActionBody } from './types';
+
+function normalizeDeviceWriteResponse(raw: unknown): NormalizedDevice {
+  if (!isObj(raw)) throw clientError('invalid_response');
+  const device = normalizeDevice(raw);
+  if (!device.id) throw clientError('invalid_response');
+  return device;
+}
 
 export interface TrafficQuery {
   range: TrafficRange;
@@ -134,16 +143,26 @@ export class OwnMeshApi {
       this.req('/devices', { signal }).then(normalizeDeviceList),
     get: (id: string, signal?: AbortSignal): Promise<NormalizedDevice> =>
       this.req(`/devices/${enc(id)}`, { signal }).then(normalizeDevice),
-    create: (body: CreateDeviceRequest, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> =>
-      this.req('/devices', { method: 'POST', body, idempotencyKey, signal }).then(normalizeDevice),
+    create: async (body: CreateDeviceRequest, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> => {
+      const raw = await this.req<unknown>('/devices', { method: 'POST', body, idempotencyKey, signal });
+      return normalizeDeviceWriteResponse(raw);
+    },
     patch: (id: string, body: components['schemas']['PatchDevice'], signal?: AbortSignal): Promise<NormalizedDevice> =>
       this.req(`/devices/${enc(id)}`, { method: 'PATCH', body, signal }).then(normalizeDevice),
-    action: (id: string, body: DeviceActionBody, idempotencyKey: string, signal?: AbortSignal): Promise<DeviceActionResponse> =>
-      this.req<paths['/api/v1/devices/{device}/actions']['post']['responses'][200]['content']['application/json']>(
-        `/devices/${enc(id)}/actions`, { method: 'POST', body, idempotencyKey, signal },
-      ).then(normalizeDeviceAction),
-    remove: (id: string, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> =>
-      this.req(`/devices/${enc(id)}`, { method: 'DELETE', idempotencyKey, signal }).then(normalizeDevice),
+    action: async (id: string, body: DeviceActionBody, idempotencyKey: string, signal?: AbortSignal): Promise<DeviceActionResponse> => {
+      let replayed = false;
+      const raw = await this.req<unknown>(
+        `/devices/${enc(id)}/actions`, { method: 'POST', body, idempotencyKey, signal, onReplay: () => { replayed = true; } },
+      );
+      if (!isObj(raw) || raw.ok !== true) throw clientError('invalid_response');
+      const result = normalizeDeviceAction(raw, replayed && (body.action === 'enroll' || body.action === 'rotate-token'));
+      if (!isConfirmedDeviceAction(result, body.action)) throw clientError('invalid_response');
+      return result;
+    },
+    remove: async (id: string, idempotencyKey: string, signal?: AbortSignal): Promise<NormalizedDevice> => {
+      const raw = await this.req<unknown>(`/devices/${enc(id)}`, { method: 'DELETE', idempotencyKey, signal });
+      return normalizeDeviceWriteResponse(raw);
+    },
   };
 
   readonly access = {

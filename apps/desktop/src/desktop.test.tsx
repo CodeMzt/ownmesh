@@ -66,11 +66,147 @@ it('routes enrollment exclusively to the native save dialog and only returns sta
       target_id: 'dev_target', action: 'enroll', idempotency_key: 'test-idem',
     });
   }
+  native.invoke.mockResolvedValueOnce({ status: 204, ok: true, body: null });
+  const empty = await action('dev_target', { action: 'enroll' }, 'test-idem');
+  expect(empty.nativeDelivery).toBe('unknown');
+  expect(empty.replaySecretOmitted).toBe(false);
+  expect(empty.bundle).toBeNull();
   native.invoke.mockResolvedValueOnce({ status: 403, ok: false, problem: { code: 'fresh_login_required' } });
   await expect(action('dev_target', { action: 'rotate-token' }, 'test-idem')).rejects.toMatchObject({ code: 'fresh_login_required' });
   expect(fallback).not.toHaveBeenCalled();
   await action('dev_target', { action: 'disable' }, 'test-idem');
   expect(fallback).toHaveBeenCalledOnce();
+});
+
+it('rejects unkeyed device writes and protects native exports from replay', async () => {
+  const action = nativeActions(vi.fn());
+  for (const key of ['short', 'unsafe/key', 'z'.repeat(129), undefined]) {
+    await expect(action('dev_target', { action: 'enroll' }, key as unknown as string)).rejects.toMatchObject({ code: 'invalid_request' });
+  }
+  for (const [method, path] of [['POST', '/devices'], ['POST', '/devices/dev_target/actions'], ['DELETE', '/devices/dev_target']]) {
+    expect((await desktopFetch('/api/v1' + path, { method })).status).toBe(400);
+    expect((await desktopFetch('/api/v1' + path, { method, headers: { 'Idempotency-Key': 'unsafe/key' } })).status).toBe(400);
+  }
+  expect((await desktopFetch('/api/v1/sessions/sess_1', { method: 'DELETE', headers: { 'Idempotency-Key': 'intent-test' } })).status).toBe(400);
+  expect((await desktopFetch('/api/v1/devices', { headers: { 'Idempotency-Key': 'intent-test' } })).status).toBe(400);
+  expect(native.invoke).not.toHaveBeenCalled();
+  for (const value of [
+    { body: { delivery: 'saved' }, idempotent_replayed: true },
+    { body: { delivery: 'replayed' } },
+  ]) {
+    native.invoke.mockResolvedValueOnce({ status: 200, ok: true, ...value });
+    const result = await action('dev_target', { action: 'rotate-token' }, 'intent-test');
+    expect(result.replaySecretOmitted).toBe(true);
+    expect(result.bundle).toBeNull();
+    expect(result.device).toBeNull();
+    expect(result.nativeDelivery).toBeUndefined();
+    expect(result.raw).toEqual({ ok: true, replay_secret_omitted: true });
+  }
+  native.invoke.mockResolvedValueOnce({ status: 201, ok: true, body: { id: 'dev_target' }, idempotent_replayed: true });
+  const response = await desktopFetch('/api/v1/devices', { method: 'post', headers: { 'idempotency-key': 'intent-test' } });
+  expect(response.status).toBe(201);
+  expect(response.headers.get('Idempotent-Replayed')).toBe('true');
+  expect(native.invoke).toHaveBeenLastCalledWith('api_request', {
+    request: { method: 'POST', path: '/api/v1/devices', body: undefined, idempotency_key: 'intent-test' },
+  });
+  native.invoke.mockResolvedValueOnce({ status: 202, ok: true, body: { id: 'dev_target', status: 'revoked' }, idempotent_replayed: false });
+  const deleted = await desktopFetch('/api/v1/devices/dev_target', { method: 'DELETE', headers: { 'Idempotency-Key': 'intent-test' } });
+  expect(deleted.status).toBe(202);
+  expect(deleted.headers.get('Idempotent-Replayed')).toBeNull();
+});
+
+it('preserves idempotency retry metadata and error statuses through the proxy', async () => {
+  native.invoke.mockResolvedValueOnce({
+    status: 409, ok: false,
+    problem: { code: 'idempotency_in_progress', retryable: true, retry_after_s: 1 },
+  });
+  const pending = await desktopFetch('/api/v1/devices/dev_target/actions', {
+    method: 'POST', body: JSON.stringify({ action: 'recheck' }), headers: { 'Idempotency-Key': 'intent-test' },
+  });
+  expect(pending.status).toBe(409);
+  expect(pending.headers.get('Content-Type')).toBe('application/problem+json');
+  expect(await pending.json()).toEqual({ code: 'idempotency_in_progress', retryable: true, retry_after_s: 1 });
+
+  native.invoke.mockResolvedValueOnce({
+    status: 409, ok: false,
+    problem: { code: 'idempotency_conflict', retryable: false, recovery: 'rotate-token' },
+  });
+  const conflict = await desktopFetch('/api/v1/devices/dev_target/actions', {
+    method: 'POST', body: JSON.stringify({ action: 'recheck' }), headers: { 'Idempotency-Key': 'intent-test' },
+  });
+  expect(conflict.status).toBe(409);
+  expect(await conflict.json()).toEqual({ code: 'idempotency_conflict', retryable: false, recovery: 'rotate-token' });
+
+  native.invoke.mockResolvedValueOnce({
+    status: 200, ok: false, problem: { code: 'invalid_response', retryable: false },
+  });
+  const malformed = await desktopFetch('/api/v1/devices', {
+    method: 'POST', body: '{}', headers: { 'Idempotency-Key': 'intent-test' },
+  });
+  expect(malformed.status).toBe(502);
+  expect(await malformed.json()).toEqual({ code: 'invalid_response', retryable: false });
+});
+
+it('treats empty device-write 2xx as unconfirmed and preserves generic 204', async () => {
+  for (const [method, path, body] of [
+    ['POST', '/api/v1/devices', '{"name":"pc","kind":"client"}'],
+    ['POST', '/api/v1/devices/dev_target/actions', '{"action":"recheck"}'],
+    ['DELETE', '/api/v1/devices/dev_target', undefined],
+  ] as const) {
+    for (const outcome of [
+      { status: 200, ok: true, body: null },
+      { status: 200, ok: true },
+      { status: 204, ok: true, body: null },
+      { status: 200, ok: true, body: {} },
+    ]) {
+      native.invoke.mockResolvedValueOnce(outcome);
+      const result = await desktopFetch(path, {
+        method, body, headers: { 'Idempotency-Key': 'intent-test' },
+      });
+      expect(result.ok).toBe(false);
+      expect(result.status).toBe(502);
+      expect(result.headers.get('Content-Type')).toBe('application/problem+json');
+      expect(await result.json()).toEqual({ code: 'unavailable', retryable: true });
+    }
+  }
+  native.invoke.mockResolvedValueOnce({ status: 204, ok: true, body: null });
+  const gone = await desktopFetch('/api/v1/sessions/sess_1', { method: 'DELETE' });
+  expect(gone.status).toBe(204);
+  native.invoke.mockResolvedValueOnce({
+    status: 204, ok: false, problem: { code: 'unavailable', retryable: true },
+  });
+  const failed = await desktopFetch('/api/v1/sessions/sess_1', { method: 'DELETE' });
+  expect(failed.status).toBe(502);
+  expect(await failed.json()).toEqual({ code: 'unavailable', retryable: true });
+});
+
+it('maps failed native enrollment commands instead of reporting an unconfirmed delivery', async () => {
+  const action = nativeActions(vi.fn());
+  for (const [error, expected] of [
+    [{ code: 'INVALID_INPUT', message: 'bad' }, { status: 400, code: 'invalid_request' }],
+    [{ code: 'INPUT_TOO_LARGE', message: 'large' }, { status: 413, code: 'payload_too_large' }],
+    [{ code: 'SESSION_INVALID', message: 'expired' }, { status: 401, code: 'session_invalid' }],
+    [{ code: 'FILES_BUSY', message: 'busy' }, { status: 503, code: 'unavailable', retryable: true }],
+    [{ code: 'TRUST_FAIL_CLOSED', message: 'blocked' }, { status: 503, code: 'unavailable', retryable: true }],
+    [new Error('ipc failed'), { status: 503, code: 'unavailable', retryable: true }],
+  ] as const) {
+    native.invoke.mockRejectedValueOnce(error);
+    await expect(action('dev_target', { action: 'enroll' }, 'intent-test')).rejects.toMatchObject(expected);
+  }
+  native.invoke.mockResolvedValueOnce({
+    status: 409, ok: false,
+    problem: { code: 'idempotency_in_progress', retryable: true, retry_after_s: 1 },
+  });
+  await expect(action('dev_target', { action: 'enroll' }, 'intent-test')).rejects.toMatchObject({
+    status: 409, code: 'idempotency_in_progress', retryable: true, retryAfterS: 1,
+  });
+  native.invoke.mockResolvedValueOnce({
+    status: 409, ok: false,
+    problem: { code: 'idempotency_conflict', retryable: false },
+  });
+  await expect(action('dev_target', { action: 'rotate-token' }, 'intent-test')).rejects.toMatchObject({
+    status: 409, code: 'idempotency_conflict', retryable: false,
+  });
 });
 
 it('keeps the release CSP local and loads the desktop build only', () => {

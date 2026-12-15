@@ -1,5 +1,5 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react';
-import { makeIdempotencyKey } from '@/api/client';
+import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useDeviceWrites } from './useDeviceWrites';
 import { errorMessageKey, isApiError } from '@/api/errors';
 import { invalidateDeviceQueries } from '@/api/queries';
 import type { BundleEnvelope, DeviceActionResponse, DeviceKind, NormalizedDevice } from '@/api/types';
@@ -8,7 +8,7 @@ import { Button } from '@/components/ui/Button';
 import { Dialog } from '@/components/ui/Dialog';
 import { SelectField, TextField } from '@/components/ui/Field';
 import { useI18n } from '@/i18n';
-import { useRuntime, useStepUpRunner, useToasts } from '@/app/providers/runtime';
+import { useRuntime, useToasts } from '@/app/providers/runtime';
 import { isStepUpCancelled } from '@/stores/stepUp';
 
 export interface AddDeviceDialogProps {
@@ -50,9 +50,11 @@ function defaultPlatform(kind: DeviceKind): string {
  */
 export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated }: AddDeviceDialogProps) {
   const { t } = useI18n();
-  const { api, queryClient } = useRuntime();
-  const stepUp = useStepUpRunner();
+  const { queryClient } = useRuntime();
+  const writes = useDeviceWrites(open ? 'add' : null);
   const toasts = useToasts();
+  const active = useRef(false);
+  const operation = useRef(0);
 
   const [name, setName] = useState('');
   const [kind, setKind] = useState<DeviceKind>('client');
@@ -66,6 +68,8 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
   const [created, setCreated] = useState<NormalizedDevice | null>(null);
 
   useEffect(() => {
+    operation.current += 1;
+    active.current = false;
     if (open) {
       setName('');
       setKind('client');
@@ -83,11 +87,19 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
   const kindHint = useMemo(() => t(KIND_OPTIONS.find((k) => k.value === kind)?.hintKey ?? 'devices.kindClientHint'), [kind, t]);
   const trimmedName = name.trim();
   const nameValid = trimmedName.length >= 2 && trimmedName.length <= 32 && NAME_PATTERN.test(trimmedName);
+  const close = () => {
+    if (!busy && !active.current) onClose();
+  };
 
-  const requestEnroll = async (device: NormalizedDevice, key: string): Promise<boolean> => {
+  const requestEnroll = async (device: NormalizedDevice, token: number): Promise<boolean> => {
     try {
-      const result: DeviceActionResponse = await stepUp.run(() => api.devices.action(device.id, { action: 'enroll' }, key));
+      const result: DeviceActionResponse = await writes.action(device.id, { action: 'enroll' });
+      if (operation.current !== token) return false;
       invalidateDeviceQueries(queryClient);
+      if (result.replaySecretOmitted) {
+        setErrorKey('bundle.delivery.replayed');
+        return false;
+      }
       if (result.nativeDelivery === 'saved') {
         toasts.success('bundle.delivery.saved');
         onClose();
@@ -105,6 +117,7 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
       setErrorKey('bundle.deviceMissing');
       return false;
     } catch (error) {
+      if (operation.current !== token) return false;
       if (isStepUpCancelled(error)) return false;
       setErrorKey(errorMessageKey(error));
       if (isApiError(error) && error.code === 'device_state_invalid') invalidateDeviceQueries(queryClient);
@@ -114,41 +127,43 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
 
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy || created) return;
+    if (active.current || created) return;
     setTouched(true);
     if (!nameValid) {
       setNameError(t('devices.nameInvalid'));
       return;
     }
+    const token = operation.current;
+    active.current = true;
     setNameError(null);
     setErrorKey(null);
     setBusy('create');
-    const createKey = makeIdempotencyKey();
-    const enrollKey = makeIdempotencyKey();
     try {
-      const device = await stepUp.run(() =>
-        api.devices.create(
-          {
-            name: trimmedName,
-            kind,
-            platform,
-            ...(title.trim() ? { display: { title: title.trim().slice(0, 48) } } : {}),
-          },
-          createKey,
-        ),
-      );
+      const device = await writes.create({
+        name: trimmedName,
+        kind,
+        platform,
+        ...(title.trim() ? { display: { title: title.trim().slice(0, 48) } } : {}),
+      });
+      if (operation.current !== token) return;
       invalidateDeviceQueries(queryClient);
       setCreated(device);
       onDeviceCreated?.(device);
       setBusy('enroll');
-      const ok = await requestEnroll(device, enrollKey);
+      const ok = await requestEnroll(device, token);
+      if (operation.current !== token) return;
       if (!ok) {
         // Keep the dialog open on the created-device step so the operator can retry Enroll.
+        active.current = false;
         setBusy(null);
         return;
       }
+      active.current = false;
+      setBusy(null);
       toasts.success('devices.created');
     } catch (error) {
+      if (operation.current !== token) return;
+      active.current = false;
       setBusy(null);
       if (isStepUpCancelled(error)) return;
       if (isApiError(error) && error.code === 'name_taken') {
@@ -161,19 +176,21 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
   };
 
   const retryEnroll = async () => {
-    if (!created || busy) return;
+    if (!created || active.current) return;
+    const token = operation.current;
+    active.current = true;
     setBusy('enroll');
     setErrorKey(null);
-    const ok = await requestEnroll(created, makeIdempotencyKey());
-    if (!ok) setBusy(null);
+    await requestEnroll(created, token);
+    if (operation.current !== token) return;
+    active.current = false;
+    setBusy(null);
   };
 
   return (
     <Dialog
       open={open}
-      onClose={() => {
-        if (!busy) onClose();
-      }}
+      onClose={close}
       busy={busy !== null}
       title={t('devices.addTitle')}
       description={t('devices.addBody')}
@@ -181,16 +198,16 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
       footer={
         created ? (
           <>
-            <Button variant="secondary" onClick={onClose} disabled={busy !== null}>
+            <Button variant="secondary" onClick={close} disabled={busy !== null}>
               {t('bundle.closeButton')}
             </Button>
             <Button variant="primary" icon="key" onClick={() => void retryEnroll()} loading={busy === 'enroll'} loadingLabel={t('common.working')}>
-              {t('devices.enrollAction')}
+              {t(errorKey === 'bundle.delivery.replayed' ? 'bundle.delivery.replace' : 'devices.enrollAction')}
             </Button>
           </>
         ) : (
           <>
-            <Button variant="secondary" onClick={onClose} disabled={busy !== null}>
+            <Button variant="secondary" onClick={close} disabled={busy !== null}>
               {t('common.cancel')}
             </Button>
             <Button
@@ -213,8 +230,10 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
             {t('devices.created')} · {created.title}
           </Notice>
           {errorKey ? (
-            <Notice tone="danger" live>
-              <span>{t('devices.createdEnrollFailed')}</span> <span className="om-tertiary">{t(errorKey)}</span>
+            <Notice tone={errorKey === 'bundle.delivery.replayed' ? 'warn' : 'danger'} live>
+              {errorKey === 'bundle.delivery.replayed' ? t(errorKey) : <>
+                <span>{t('devices.createdEnrollFailed')}</span> <span className="om-tertiary">{t(errorKey)}</span>
+              </>}
             </Notice>
           ) : null}
         </>

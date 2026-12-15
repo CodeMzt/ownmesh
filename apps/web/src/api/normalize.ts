@@ -321,18 +321,39 @@ export function normalizeBundleEnvelope(responseRaw: unknown): BundleEnvelope | 
   return { bundle, locator, fingerprint, raw: o };
 }
 
-export function normalizeDeviceAction(raw: unknown): DeviceActionResponse {
+export function normalizeDeviceAction(raw: unknown, replayedSecret = false): DeviceActionResponse {
   const o = asObj(raw);
+  const omitted = replayedSecret || ('replay_secret_omitted' in o && o.replay_secret_omitted !== false);
   const dev = isObj(o.device) ? normalizeDevice(o.device) : null;
   return {
     ok: o.ok !== false,
     device: dev,
-    bundle: normalizeBundleEnvelope(o),
+    replaySecretOmitted: omitted,
+    bundle: omitted ? null : normalizeBundleEnvelope(o),
     credentialEpoch: num(o.credential_epoch),
     subscriptionRev: (o.subscription_rev as string | number | undefined) ?? null,
     cleanupPending: o.cleanup_pending === true,
-    raw: o,
+    raw: omitted ? { ok: o.ok !== false, replay_secret_omitted: true } : o,
   };
+}
+
+/** A 2xx action result is only settled when it carries a contract shape or an
+ * explicit replay marker. Empty/default-normalized objects must keep their key. */
+export function isConfirmedDeviceAction(result: DeviceActionResponse, action: string | null): boolean {
+  if (result.ok !== true || result.raw.ok !== true) return false;
+  if (result.replaySecretOmitted === true) return true;
+  if (action === 'enroll' || action === 'rotate-token') return result.bundle !== null;
+  if (
+    result.bundle !== null
+    || (result.device !== null && result.device.id.length > 0)
+    || result.credentialEpoch !== null
+    || result.subscriptionRev !== null
+    || result.cleanupPending
+  ) {
+    return true;
+  }
+  const raw = result.raw;
+  return isObj(raw.certificate) || isObj(raw.target) || isObj(raw.observed) || typeof raw.changed === 'boolean';
 }
 
 /* ------------------------------------------------------------------------- */

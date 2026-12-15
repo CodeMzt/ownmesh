@@ -34,6 +34,19 @@ new credentials. Choose a new JSON file in a private local directory.
 The renderer receives only a delivery status. See the [desktop adapter
 notes](src-tauri/README.md#frontend-integration-desktop-adapter).
 
+Device creation, deletion and actions require an `Idempotency-Key`;
+`bridge.ts` and Rust reject missing/invalid keys, or keys on other routes,
+before any request. Retryable failures, `idempotency_in_progress` and empty or
+malformed 2xx device-write responses (HTTP 502 `unavailable` retryable) keep
+the same key, while terminal errors, verified success and replay release it.
+An unconfirmed or unverified enrollment response reports `unknown` and keeps
+the key; only a verified bundle whose local private write failed reports
+`delivery_failed` and asks for an explicit replacement. An Enroll or Rotate
+token replay acknowledges the earlier request without returning a secret;
+Rust deletes the reserved output, reports `replayed`, and the next explicit
+action requests a replacement with a fresh key. See [device write retry
+keys](src-tauri/README.md#device-write-retry-keys).
+
 ## Building and testing
 
 Toolchain used (Rust 1.100.1 GNU on Windows, crates fetched from crates.io). Point the
@@ -261,22 +274,24 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
 
 ## Test results (this environment)
 
-* `cargo test --workspace --locked -j 1` — **120 passed, 0 failed, 1 ignored**
-  (Windows GNU debug profile, 2026-12-14).
+* `cargo test --workspace --locked -j 1` — **123 passed, 0 failed, 1 ignored**
+  (Windows GNU debug profile; shell count updated for device retry tests).
   - Core crates **80 passed**: `ownmesh-trust` 22 unit + 4 `pin_state` + 12 `vectors`;
     `ownmesh-rfb` 16 unit + 8 `bridge` integration; `ownmesh-ssh` 6 unit + 6 `local_server`
     integration (real in-process russh server on loopback with host-key mismatch, wrong key,
     software signer, OS-vault architecture, fixed channel requests, data echo, signed policy
     grant key match); `ownmesh-journal` 6 integration tests. The four core crates also passed
     **78 / 78** under `cargo test --workspace --release` earlier.
-  - Tauri 2 shell (`ownmesh-desktop`, `src-tauri/`) **40 passed** with 21 unit,
+  - Tauri 2 shell (`ownmesh-desktop`, `src-tauri/`) **43 passed** with 24 unit,
     7 `core_flows`, 1 `http_hardening`, 2 `journal_roots`, 7 `remote_flow`
     and 2 `session_api`. These include logout during SSH authentication,
     native expiration, exclusive file creation, rollback of partial writes
-    and binding a signed bundle to its device, purpose and session.
+    and binding a signed bundle to its device, purpose and session, plus
+    idempotency key enforcement/forwarding, replay header parsing, replay
+    secret suppression and reserved-output cleanup.
     The additional Go host-agent test is ignored in this run and passed when explicitly enabled.
 * `node build.mjs --check` — passed (archive/patch/patched-tree/dist hashes match the pin).
-* `npm test` — **9 passed**. `npm run check:webview` also passed in headless
+* `npm test` — **13 passed**; `npm run typecheck` passed. `npm run check:webview` also passed in headless
   Edge with a temporary browser context, simulated native IPC and test-only
   RFB frames. It checked the first pixel, input rejection, withdrawal
   cleanup and the release CSP.

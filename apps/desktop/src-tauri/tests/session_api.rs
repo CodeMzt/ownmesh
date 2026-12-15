@@ -157,12 +157,58 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 }
                 let body = req.json_body().unwrap_or(JsonValue::Null);
                 match body["action"].as_str().unwrap_or("") {
-                    "recheck" => TestResponse::json(200, json!({ "ok": true, "action": "recheck" })),
+                    "recheck" => {
+                        let mut response = TestResponse::json(200, json!({ "ok": true, "action": "recheck" }));
+                        response.headers.push(("Idempotent-Replayed".into(), "true".into()));
+                        response
+                    }
                     "revoke" => TestResponse::problem(403, "fresh_login_required", false, None),
                     "disable" => TestResponse::problem(403, "step_up_failed", false, None),
                     "enable" => TestResponse::problem(429, "rate_limited", true, Some(12)),
+                    "rename" => TestResponse::problem(409, "idempotency_in_progress", true, Some(1)),
+                    "set-egress" => TestResponse::problem(409, "idempotency_conflict", false, None),
+                    "rotate-host-key" => TestResponse::empty(200),
+                    "issue-certificate" => TestResponse::empty(204),
+                    "rotate-credential" => TestResponse::json(200, json!({})),
+                    "enroll-target" => TestResponse::text(200, "not-json"),
                     _ => TestResponse::problem(400, "invalid_request", false, None),
                 }
+            }
+            ("POST", "/api/v1/devices") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                match req.header("idempotency-key") {
+                    Some("idem-create-0001") => {
+                        TestResponse::json(201, json!({ "id": "dev_new", "name": "pc", "kind": "client" }))
+                            .with_header("Idempotent-Replayed", "true")
+                            .with_header("Location", "/api/v1/devices/dev_new")
+                    }
+                    Some("idem-empty-create") => TestResponse::empty(200),
+                    _ => TestResponse::problem(400, "invalid_request", false, None),
+                }
+            }
+            ("DELETE", "/api/v1/devices/dev_work_pc") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                if !req.body.is_empty() {
+                    return TestResponse::problem(400, "invalid_request", false, None);
+                }
+                match req.header("idempotency-key") {
+                    Some("idem-delete-0001") => {
+                        TestResponse::json(202, json!({ "id": "dev_work_pc", "status": "revoked" }))
+                            .with_header("Idempotent-Replayed", "true")
+                    }
+                    Some("idem-empty-delete") => TestResponse::empty(204),
+                    _ => TestResponse::problem(400, "invalid_request", false, None),
+                }
+            }
+            ("DELETE", "/api/v1/sessions/sess_done") => {
+                if !authed(req, &sim) {
+                    return TestResponse::problem(401, "session_invalid", false, None);
+                }
+                TestResponse::empty(204)
             }
             _ => TestResponse::problem(404, "not_found", false, None),
         }
@@ -334,6 +380,18 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
             "INVALID_INPUT",
         ),
         (
+            ApiRequest { method: "DELETE".into(), path: "/api/v1/sessions/sess_other".into(), body: None, idempotency_key: Some("idem-key-0001".into()) },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "DELETE".into(), path: "/api/v1/access/rules/dev_a/dev_b".into(), body: None, idempotency_key: Some("idem-key-0001".into()) },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({"action": "enroll"})), idempotency_key: Some("idem-key-0001".into()) },
+            "INVALID_INPUT",
+        ),
+        (
             ApiRequest { method: "POST".into(), path: "/api/v1/devices/dev_work_pc/actions".into(), body: Some(json!({"action": "recheck", "pad": "x".repeat(70 * 1024)})), idempotency_key: Some("idem-key-0002".into()) },
             "INPUT_TOO_LARGE",
         ),
@@ -341,6 +399,18 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     for (req, code) in bad_requests {
         let err = core.api_request(req).await.unwrap_err();
         assert_eq!(err.code, code, "request should be rejected locally: {err:?}");
+    }
+    for (method, path, body) in [
+        ("POST", "/api/v1/devices", Some(json!({"name":"pc"}))),
+        ("POST", "/api/v1/devices/dev_work_pc/actions", Some(json!({"action":"recheck"}))),
+        ("DELETE", "/api/v1/devices/dev_work_pc", None),
+    ] {
+        for key in [None, Some(String::new()), Some("short".into()), Some("a".repeat(129)), Some("long/unsafe".into())] {
+            let error = core.api_request(ApiRequest {
+                method: method.into(), path: path.into(), body: body.clone(), idempotency_key: key,
+            }).await.unwrap_err();
+            assert_eq!(error.code, "INVALID_INPUT");
+        }
     }
     assert_eq!(admin.request_count(), before, "rejected requests must never reach the network");
 
@@ -357,6 +427,7 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     assert_eq!(outcome.status, 200);
     assert!(outcome.ok);
     assert_eq!(outcome.body.as_ref().unwrap()["action"], "recheck");
+    assert!(outcome.idempotent_replayed);
     let req = admin.last_request().unwrap();
     assert_eq!(
         req.header("cookie"),
@@ -366,6 +437,140 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     assert_eq!(req.header("origin"), Some(admin.origin.as_str()));
     assert_eq!(req.header("idempotency-key"), Some("idem-key-0001"));
     assert_eq!(req.json_body().unwrap()["action"], "recheck");
+
+    // --- create/delete replay markers and exact key forwarding ---
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices".into(),
+            body: Some(json!({ "name": "pc", "kind": "client" })),
+            idempotency_key: Some("idem-create-0001".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 201);
+    assert!(outcome.ok);
+    assert!(outcome.idempotent_replayed);
+    let req = admin.last_request().unwrap();
+    assert_eq!(req.method, "POST");
+    assert_eq!(req.path, "/api/v1/devices");
+    assert_eq!(req.header("idempotency-key"), Some("idem-create-0001"));
+    assert_eq!(req.header("origin"), Some(admin.origin.as_str()));
+    assert!(req.header("x-csrf-token").is_some());
+
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "DELETE".into(),
+            path: "/api/v1/devices/dev_work_pc".into(),
+            body: None,
+            idempotency_key: Some("idem-delete-0001".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 202);
+    assert!(outcome.ok);
+    assert!(outcome.idempotent_replayed);
+    let req = admin.last_request().unwrap();
+    assert_eq!(req.method, "DELETE");
+    assert_eq!(req.path, "/api/v1/devices/dev_work_pc");
+    assert_eq!(req.header("idempotency-key"), Some("idem-delete-0001"));
+    assert!(req.body.is_empty());
+
+    // --- idempotency conflicts keep their contract code and retry metadata ---
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices/dev_work_pc/actions".into(),
+            body: Some(json!({ "action": "rename", "display_title": "new" })),
+            idempotency_key: Some("idem-key-0004".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 409);
+    assert!(!outcome.ok);
+    let problem = outcome.problem.as_ref().unwrap();
+    assert_eq!(problem.code, "idempotency_in_progress");
+    assert!(problem.retryable);
+    assert_eq!(problem.retry_after_s, Some(1));
+
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices/dev_work_pc/actions".into(),
+            body: Some(json!({ "action": "set-egress", "egress_pref": "auto" })),
+            idempotency_key: Some("idem-key-0005".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 409);
+    assert!(!outcome.ok);
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "idempotency_conflict");
+    assert!(!outcome.problem.as_ref().unwrap().retryable);
+
+    // --- empty, non-JSON and non-object 2xx device writes are unconfirmed ---
+    for (action, status) in [
+        ("rotate-host-key", 200),
+        ("issue-certificate", 204),
+        ("rotate-credential", 200),
+        ("enroll-target", 200),
+    ] {
+        let outcome = core
+            .api_request(ApiRequest {
+                method: "POST".into(),
+                path: "/api/v1/devices/dev_work_pc/actions".into(),
+                body: Some(json!({ "action": action })),
+                idempotency_key: Some(format!("idem-uncertain-{action}")),
+            })
+            .await
+            .unwrap();
+        assert_eq!(outcome.status, status);
+        assert!(!outcome.ok);
+        assert!(outcome.body.is_none());
+        let problem = outcome.problem.as_ref().unwrap();
+        assert_eq!(problem.code, "unavailable");
+        assert!(problem.retryable);
+    }
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "POST".into(),
+            path: "/api/v1/devices".into(),
+            body: Some(json!({ "name": "pc", "kind": "client" })),
+            idempotency_key: Some("idem-empty-create".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 200);
+    assert!(!outcome.ok);
+    assert!(outcome.body.is_none());
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "unavailable");
+    assert!(outcome.problem.as_ref().unwrap().retryable);
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "DELETE".into(),
+            path: "/api/v1/devices/dev_work_pc".into(),
+            body: None,
+            idempotency_key: Some("idem-empty-delete".into()),
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 204);
+    assert!(!outcome.ok);
+    assert!(outcome.body.is_none());
+    assert_eq!(outcome.problem.as_ref().unwrap().code, "unavailable");
+    assert!(outcome.problem.as_ref().unwrap().retryable);
+    // Non-device endpoints keep their valid empty 204 success contract.
+    let outcome = core
+        .api_request(ApiRequest {
+            method: "DELETE".into(),
+            path: "/api/v1/sessions/sess_done".into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert_eq!(outcome.status, 204);
+    assert!(outcome.ok);
+    assert!(outcome.body.is_none());
 
     // 403 fresh_login_required is passed through unchanged; session stays intact.
     let outcome = core

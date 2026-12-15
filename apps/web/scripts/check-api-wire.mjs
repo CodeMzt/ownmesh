@@ -27,6 +27,10 @@ function check(samples) {
   let requests = 0;
   for (const sample of samples) {
     const operation = `paths[${JSON.stringify(sample.path)}][${JSON.stringify(sample.method)}]`;
+    if (sample.write) {
+      lines.push(`(${JSON.stringify(sample.requestHeaders)}) satisfies ${operation}["parameters"]["header"];`);
+      if (sample.replay) lines.push(`("true") satisfies ${operation}["responses"][${sample.status}]["headers"]["Idempotent-Replayed"];`);
+    }
     if (sample.body !== null) {
       lines.push(`(${JSON.stringify(sample.body)}) satisfies ${operation}["requestBody"]["content"]["application/json"];`);
       requests++;
@@ -36,6 +40,12 @@ function check(samples) {
   }
   if (requests === 0 || samples.length === 0) throw new Error('Empty sample set');
   lines.push(
+    '// @ts-expect-error Creating a device requires an idempotency key.',
+    '({ Origin: "https://admin.example.test" }) satisfies paths["/api/v1/devices"]["post"]["parameters"]["header"];',
+    '// @ts-expect-error Device actions require an idempotency key.',
+    '({ Origin: "https://admin.example.test" }) satisfies paths["/api/v1/devices/{device}/actions"]["post"]["parameters"]["header"];',
+    '// @ts-expect-error Deleting a device requires an idempotency key.',
+    '({ Origin: "https://admin.example.test" }) satisfies paths["/api/v1/devices/{device}"]["delete"]["parameters"]["header"];',
     '// @ts-expect-error A revoke action needs confirmation.',
     '({ action: "revoke" }) satisfies paths["/api/v1/devices/{device}/actions"]["post"]["requestBody"]["content"]["application/json"];',
     '// @ts-expect-error A successful session lookup has a boolean authenticated flag.',
@@ -61,7 +71,7 @@ function check(samples) {
     process.exitCode = 1;
     return;
   }
-  console.log(`Verified ${requests} request bodies, ${samples.length} responses and 2 negative type checks.`);
+  console.log(`Verified ${requests} request bodies, ${samples.length} responses, ${samples.filter(s => s.replay).length} replays and 5 negative type checks.`);
 }
 
 try {

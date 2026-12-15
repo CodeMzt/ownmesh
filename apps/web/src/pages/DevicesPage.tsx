@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
-import { makeIdempotencyKey } from '@/api/client';
+import { useDeviceWrites } from '@/features/devices/useDeviceWrites';
 import { errorMessageKey, isApiError } from '@/api/errors';
 import { invalidateDeviceQueries, useDevicesQuery, useRestoreStatusQuery } from '@/api/queries';
 import type { BundleEnvelope, DeviceActionBody, DeviceActionResponse, NormalizedDevice } from '@/api/types';
@@ -23,7 +23,7 @@ import { useI18n } from '@/i18n';
 import { AddDeviceDialog } from '@/features/devices/AddDeviceDialog';
 import { PageHeader } from '@/app/layout/PageHeader';
 import { buildSearch, useRouter, useSearchParams } from '@/app/router';
-import { useRuntime, useStepUpRunner, useToasts } from '@/app/providers/runtime';
+import { useRuntime, useToasts } from '@/app/providers/runtime';
 import { isStepUpCancelled } from '@/stores/stepUp';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import './devices.css';
@@ -407,8 +407,8 @@ function LifecycleDialogs({
   onBundle: (envelope: BundleEnvelope, device: NormalizedDevice | null) => void;
 }) {
   const { t } = useI18n();
-  const { api, queryClient } = useRuntime();
-  const stepUp = useStepUpRunner();
+  const { queryClient } = useRuntime();
+  const writes = useDeviceWrites(dialog.kind === null ? null : dialog.kind + '/' + dialog.device.id);
   const toasts = useToasts();
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
@@ -418,12 +418,16 @@ function LifecycleDialogs({
   const [fieldError, setFieldError] = useState<string | null>(null);
   const [enabledOutcome, setEnabledOutcome] = useState(false);
   const [rotatingBundle, setRotatingBundle] = useState(false);
+  const actionLock = useRef(false);
+  const operation = useRef(0);
 
   const device = dialog.kind !== null ? dialog.device : null;
   const kind = dialog.kind;
   const nextTransport = 'device' in dialog && dialog.device.target?.transport === 'linux-ssh' ? 'linux-ssh' : 'exchange';
 
   useEffect(() => {
+    operation.current += 1;
+    actionLock.current = false;
     setBusy(false);
     setErrorKey(null);
     setTyped('');
@@ -448,7 +452,11 @@ function LifecycleDialogs({
     setErrorKey(errorMessageKey(error));
   };
 
-  const handledNativeDelivery = (result: DeviceActionResponse) => {
+  const handledDelivery = (result: DeviceActionResponse) => {
+    if (result.replaySecretOmitted) {
+      setErrorKey('bundle.delivery.replayed');
+      return true;
+    }
     if (!result.nativeDelivery) return false;
     if (result.nativeDelivery === 'saved') {
       toasts.success('bundle.delivery.saved');
@@ -466,23 +474,28 @@ function LifecycleDialogs({
       onRecovery?: () => void;
     } = {},
   ) => {
-    if (busy) return;
+    if (actionLock.current) return;
+    actionLock.current = true;
+    const token = operation.current;
     setBusy(true);
     setErrorKey(null);
-    const key = makeIdempotencyKey();
     try {
-      const result = await stepUp.run(() => api.devices.action(device.id, body, key));
+      const result = await writes.action(device.id, body);
+      if (operation.current !== token) return;
       invalidateDeviceQueries(queryClient);
       setBusy(false);
-      if (!handledNativeDelivery(result)) handlers.onOk?.(result.bundle);
+      if (!handledDelivery(result)) handlers.onOk?.(result.bundle);
     } catch (error) {
+      if (operation.current !== token) return;
       setBusy(false);
       handleError(error, handlers.onRecovery);
+    } finally {
+      if (operation.current === token) actionLock.current = false;
     }
   };
 
   const errorNotice = errorKey ? (
-    <Notice tone="danger" live>
+    <Notice tone={errorKey === 'bundle.delivery.replayed' ? 'warn' : 'danger'} live>
       <span data-testid="dialog-error">{t(errorKey)}</span>
     </Notice>
   ) : null;
@@ -510,7 +523,7 @@ function LifecycleDialogs({
           busy={busy}
           title={t('devices.enrollTitle', { name: device.title })}
           body={t('devices.enrollBody')}
-          confirmLabel={t('devices.enrollAction')}
+          confirmLabel={t(errorKey === 'bundle.delivery.replayed' ? 'bundle.delivery.replace' : 'devices.enrollAction')}
         >
           {errorNotice}
         </ConfirmDialog>
@@ -546,16 +559,17 @@ function LifecycleDialogs({
             open
             onCancel={onClose}
             onConfirm={() => {
-              if (rotatingBundle) return;
+              if (rotatingBundle || actionLock.current) return;
+              actionLock.current = true;
+              const token = operation.current;
               setRotatingBundle(true);
               setErrorKey(null);
-              const key = makeIdempotencyKey();
-              stepUp
-                .run(() => api.devices.action(device.id, { action: 'rotate-token' }, key))
+              writes.action(device.id, { action: 'rotate-token' })
                 .then((result) => {
+                  if (operation.current !== token) return;
                   invalidateDeviceQueries(queryClient);
                   setRotatingBundle(false);
-                  if (handledNativeDelivery(result)) return;
+                  if (handledDelivery(result)) return;
                   if (result.bundle) {
                     toasts.success('devices.rotated');
                     onBundle(result.bundle, result.device ?? device);
@@ -565,15 +579,19 @@ function LifecycleDialogs({
                   }
                 })
                 .catch((error: unknown) => {
+                  if (operation.current !== token) return;
                   setRotatingBundle(false);
                   if (!isStepUpCancelled(error)) setErrorKey(errorMessageKey(error));
+                })
+                .finally(() => {
+                  if (operation.current === token) actionLock.current = false;
                 });
             }}
             busy={rotatingBundle}
             tone="primary"
             title={t('devices.enabledToast')}
             body={t('devices.enableNextStep')}
-            confirmLabel={t('devices.enableNeedsReauth')}
+            confirmLabel={t(errorKey === 'bundle.delivery.replayed' ? 'bundle.delivery.replace' : 'devices.enableNeedsReauth')}
           >
             {errorNotice}
           </ConfirmDialog>
@@ -692,7 +710,7 @@ function LifecycleDialogs({
           tone="primary"
           title={t('devices.rotateTokenTitle', { name: device.title })}
           body={t('devices.rotatedTokenNote')}
-          confirmLabel={t('devices.rotateToken')}
+          confirmLabel={t(errorKey === 'bundle.delivery.replayed' ? 'bundle.delivery.replace' : 'devices.rotateToken')}
         >
           {errorNotice}
         </ConfirmDialog>
@@ -802,49 +820,60 @@ function LifecycleDialogs({
 
 function RenameDialog({ device, onClose }: { device: NormalizedDevice | null; onClose: () => void }) {
   const { t } = useI18n();
-  const { api, queryClient } = useRuntime();
-  const stepUp = useStepUpRunner();
+  const { queryClient } = useRuntime();
+  const writes = useDeviceWrites(device?.id ?? null);
   const toasts = useToasts();
+  const active = useRef(false);
+  const operation = useRef(0);
   const [value, setValue] = useState(device?.title && device.title !== device.name ? device.title : '');
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [fieldError, setFieldError] = useState<string | null>(null);
   useEffect(() => {
+    operation.current += 1;
+    active.current = false;
     setValue(device?.title && device.title !== device.name ? device.title : '');
     setBusy(false);
     setErrorKey(null);
     setFieldError(null);
   }, [device]);
   if (!device) return null;
+  const close = () => {
+    if (!busy && !active.current) onClose();
+  };
   const submit = async (event: FormEvent) => {
     event.preventDefault();
-    if (busy) return;
+    if (active.current) return;
     const title = value.trim();
     if (title.length < 1 || title.length > 48 || hasControlChars(title)) {
       setFieldError(t('devices.renameEmpty'));
       return;
     }
+    const token = operation.current;
+    active.current = true;
     setBusy(true);
     setErrorKey(null);
     try {
-      await stepUp.run(() => api.devices.action(device.id, { action: 'rename', display_title: title }, makeIdempotencyKey()));
+      await writes.action(device.id, { action: 'rename', display_title: title });
+      if (operation.current !== token) return;
       invalidateDeviceQueries(queryClient);
       toasts.success('devices.renamedToast');
       setBusy(false);
       onClose();
     } catch (error) {
+      if (operation.current !== token) return;
       setBusy(false);
       if (isStepUpCancelled(error)) return;
       if (isApiError(error) && error.code === 'device_state_invalid') invalidateDeviceQueries(queryClient);
       setErrorKey(errorMessageKey(error));
+    } finally {
+      if (operation.current === token) active.current = false;
     }
   };
   return (
     <Dialog
       open
-      onClose={() => {
-        if (!busy) onClose();
-      }}
+      onClose={close}
       busy={busy}
       title={t('devices.renameTitle')}
       description={t('devices.renameBody')}
@@ -871,7 +900,7 @@ function RenameDialog({ device, onClose }: { device: NormalizedDevice | null; on
           required
         />
         <div className="dev-dialog__form-actions">
-          <Button variant="secondary" onClick={onClose} disabled={busy}>
+          <Button variant="secondary" onClick={close} disabled={busy}>
             {t('common.cancel')}
           </Button>
           <Button type="submit" variant="primary" loading={busy} loadingLabel={t('devices.creating')}>
@@ -911,8 +940,8 @@ export default function DevicesPage() {
   const { navigate } = useRouter();
   const params = useSearchParams();
   const compact = useMediaQuery('(max-width: 839px)');
-  const { api, queryClient } = useRuntime();
-  const stepUp = useStepUpRunner();
+  const { queryClient } = useRuntime();
+  const writes = useDeviceWrites(params.get('device') || 'devices');
   const toasts = useToasts();
   const devicesQuery = useDevicesQuery();
   const restore = useRestoreStatusQuery();
@@ -938,6 +967,7 @@ export default function DevicesPage() {
   const renameDevice = dialog.kind === 'rename' ? dialog.device : null;
   const [bundle, setBundle] = useState<{ envelope: BundleEnvelope; device: NormalizedDevice | null } | null>(null);
   const [quickPending, setQuickPending] = useState<string | null>(null);
+  const quickLock = useRef(false);
 
   const setView = (next: 'table' | 'list') => {
     setViewState(next);
@@ -1049,19 +1079,21 @@ export default function DevicesPage() {
   // Quick egress preference change (Write, indicator via pending state + toast).
   const quickEgress = useCallback(
     async (device: NormalizedDevice, pref: 'hy2' | 'mesh-socks') => {
-      if (quickPending) return;
+      if (quickLock.current) return;
+      quickLock.current = true;
       setQuickPending(device.id);
       try {
-        await stepUp.run(() => api.devices.action(device.id, { action: 'set-egress', egress_pref: pref }, makeIdempotencyKey()));
+        await writes.action(device.id, { action: 'set-egress', egress_pref: pref });
         invalidateDeviceQueries(queryClient);
         toasts.success('devices.egressSet');
       } catch (error) {
         if (!isStepUpCancelled(error)) toasts.error(errorMessageKey(error));
       } finally {
+        quickLock.current = false;
         setQuickPending(null);
       }
     },
-    [api, queryClient, quickPending, stepUp, toasts],
+    [queryClient, writes, toasts],
   );
 
   const rowMenuItems = useCallback(

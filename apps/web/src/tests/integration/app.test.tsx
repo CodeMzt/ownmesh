@@ -166,6 +166,8 @@ describe('step-up verification flow', () => {
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Disable “Studio laptop”?' })).not.toBeInTheDocument());
     expect(backend.state.devices.find((d) => d.id === 'dev-laptop')?.status).toBe('disabled');
     expect(backend.state.calls.filter((c) => c.path === '/api/v1/devices/dev-laptop/actions' && c.body?.action === 'disable')).toHaveLength(2);
+    const retryKeys = backend.state.calls.filter((c) => c.body?.action === 'disable').map(c => c.headers['idempotency-key']);
+    expect(new Set(retryKeys).size).toBe(1);
     expect(runtime.authStore.getState().session?.fresh).toBe(true);
     expect(await screen.findByTestId('toast')).toHaveTextContent('Device disabled');
     // Drawer reflects the new state (Enabled action available, no Enroll while disabled).
@@ -292,6 +294,114 @@ describe('device lifecycle, bundle panel and recovery', () => {
     expect(bundle.purpose).toBe('reauth');
     expect(bundle.membership_key).toBeUndefined();
     expect(backend.state.devices.find((d) => d.id === 'dev-proxy-disabled')?.status).toBe('active');
+  });
+
+  it('keeps an uncertain enrollment key until a replay, then requires explicit replacement', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const { user, runtime } = await renderApp(backend, { url: '/devices?device=dev-tablet' });
+    const drawer = await screen.findByRole('dialog', { name: 'Old tablet' });
+    const keys: string[] = [];
+    let reads = 0;
+    runtime.apiClient.setFetchImpl(async (input, init) => {
+      if (input === '/api/v1/devices') reads++;
+      if (input === '/api/v1/devices/dev-tablet/actions') {
+        keys.push(new Headers(init?.headers).get('Idempotency-Key') ?? '');
+        if (keys.length === 1) throw new Error('connection closed');
+        if (keys.length === 2) return Response.json({ code: 'idempotency_in_progress' }, { status: 409 });
+        if (keys.length === 3) return Response.json({ ok: true, replay_secret_omitted: true }, { headers: { 'Idempotent-Replayed': 'true' } });
+        if (keys.length === 4) return Response.json({ code: 'idempotency_conflict' }, { status: 409 });
+      }
+      return backend.fetchImpl(input, init);
+    });
+    await user.click(within(drawer).getByRole('button', { name: 'Create enrollment bundle' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create enrollment bundle for “Old tablet”?' });
+    const submit = () => user.click(within(dialog).getByRole('button', { name: 'Create enrollment bundle' }));
+    await submit();
+    await submit();
+    expect(await within(dialog).findByText(/still being processed/)).toBeInTheDocument();
+    await submit();
+    expect(await within(dialog).findByText(/This retry returned no bundle/)).toBeInTheDocument();
+    expect(screen.queryByTestId('bundle-panel')).not.toBeInTheDocument();
+    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+    expect(new Set(keys).size).toBe(1);
+    const before = reads;
+    await user.click(within(dialog).getByRole('button', { name: 'Issue replacement' }));
+    expect(await within(dialog).findByText(/conflicts with an earlier change/)).toBeInTheDocument();
+    await waitFor(() => expect(reads).toBeGreaterThan(before));
+    expect(keys[3]).not.toBe(keys[2]);
+    await submit();
+    expect(keys[4]).not.toBe(keys[3]);
+  });
+
+  it('keeps the add-device enrollment key across a failure and offers replacement only after replay', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const { user, runtime } = await renderApp(backend, { url: '/devices?add=1' });
+    const dialog = await screen.findByRole('dialog', { name: 'Add a device' });
+    await user.type(within(dialog).getByLabelText('Device name (identifier)'), 'new-tablet');
+    const keys: string[] = [];
+    const baseFetch = backend.fetchImpl;
+    runtime.apiClient.setFetchImpl(async (input, init) => {
+      const path = typeof input === 'string' ? input : input instanceof URL ? input.pathname : input.url;
+      if (path === '/api/v1/devices/dev-new-1/actions') {
+        const key = new Headers(init?.headers).get('Idempotency-Key') ?? '';
+        keys.push(key);
+        if (keys.length === 1) throw new Error('connection closed');
+        if (keys.length === 2) {
+          return Response.json(
+            { ok: true, replay_secret_omitted: true },
+            { headers: { 'Idempotent-Replayed': 'true' } },
+          );
+        }
+      }
+      return baseFetch(input, init);
+    });
+
+    await user.click(within(dialog).getByRole('button', { name: 'Create and get bundle' }));
+    await waitFor(() => expect(within(dialog).getByRole('button', { name: 'Create enrollment bundle' })).toBeEnabled());
+    expect(screen.queryByTestId('bundle-panel')).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole('button', { name: 'Create enrollment bundle' }));
+    expect(await within(dialog).findByText(/This retry returned no bundle/)).toBeInTheDocument();
+    expect(within(dialog).getByRole('button', { name: 'Issue replacement' })).toBeInTheDocument();
+    expect(screen.queryByTestId('bundle-panel')).not.toBeInTheDocument();
+    expect(keys).toHaveLength(2);
+    expect(keys[0]).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+    expect(keys[1]).toBe(keys[0]);
+
+    await user.click(within(dialog).getByRole('button', { name: 'Issue replacement' }));
+    expect(await screen.findByTestId('bundle-panel')).toBeInTheDocument();
+    expect(keys).toHaveLength(3);
+    expect(keys[2]).not.toBe(keys[1]);
+  });
+
+  it('ignores a repeated confirmation click while the enrollment request is in flight', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const { user, runtime } = await renderApp(backend, { url: '/devices?device=dev-tablet' });
+    const drawer = await screen.findByRole('dialog', { name: 'Old tablet' });
+    await user.click(within(drawer).getByRole('button', { name: 'Create enrollment bundle' }));
+    const dialog = await screen.findByRole('dialog', { name: 'Create enrollment bundle for “Old tablet”?' });
+    let calls = 0;
+    let release!: () => void;
+    const gate = new Promise<void>((resolve) => { release = resolve; });
+    const baseFetch = backend.fetchImpl;
+    runtime.apiClient.setFetchImpl(async (input, init) => {
+      if (input === '/api/v1/devices/dev-tablet/actions') {
+        calls += 1;
+        const response = await baseFetch(input, init);
+        await gate;
+        return response;
+      }
+      return baseFetch(input, init);
+    });
+    const confirm = within(dialog).getByRole('button', { name: 'Create enrollment bundle' });
+    const firstClick = user.click(confirm);
+    await waitFor(() => expect(calls).toBe(1));
+    expect(confirm).toBeDisabled();
+    await user.click(confirm);
+    expect(calls).toBe(1);
+    release();
+    await firstClick;
+    expect(await screen.findByTestId('bundle-panel')).toBeInTheDocument();
+    expect(calls).toBe(1);
   });
 
   it('requires typing the exact device identifier to revoke and shows the terminal state afterwards', async () => {

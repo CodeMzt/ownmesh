@@ -182,6 +182,7 @@ export interface BundleEnvelope {
 }
 
 export interface DeviceActionResponse {
+  replaySecretOmitted?: boolean;
   /** Set only by the native desktop command. Never inferred from a server response. */
   nativeDelivery?: 'saved' | 'cancelled' | 'unsafe_destination' | 'delivery_failed' | 'unknown';
   ok: boolean;

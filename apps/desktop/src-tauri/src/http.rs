@@ -55,6 +55,8 @@ pub struct Problem {
 /// secrets such as `csrf`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct ApiOutcome {
+    #[serde(default)]
+    pub idempotent_replayed: bool,
     pub status: u16,
     pub ok: bool,
     pub body: Option<serde_json::Value>,
@@ -68,6 +70,7 @@ pub struct ApiOutcome {
 /// Raw HTTP response with body capped by the caller.
 #[derive(Debug, Clone)]
 pub struct RawResponse {
+    pub idempotent_replayed: bool,
     pub status: u16,
     pub content_type: String,
     pub body: Vec<u8>,
@@ -297,6 +300,7 @@ pub async fn send_raw(
     };
     let content_type = header("content-type").unwrap_or_default();
     let retry_after = header("retry-after");
+    let idempotent_replayed = idempotent_replayed(resp.headers());
     let location = header("location");
     let set_cookies: Vec<String> = resp
         .headers()
@@ -319,6 +323,7 @@ pub async fn send_raw(
         buf.extend_from_slice(&chunk);
     }
     Ok(RawResponse {
+        idempotent_replayed,
         status,
         content_type,
         body: buf,
@@ -326,6 +331,14 @@ pub async fn send_raw(
         retry_after,
         location,
     })
+}
+
+fn idempotent_replayed(headers: &reqwest::header::HeaderMap) -> bool {
+    headers
+        .get_all("idempotent-replayed")
+        .iter()
+        .filter_map(|value| value.to_str().ok())
+        .any(|value| value.trim().eq_ignore_ascii_case("true"))
 }
 
 fn truncate_chars(s: &str, max: usize) -> String {
@@ -516,6 +529,7 @@ mod tests {
     fn problem_parsing_keeps_only_documented_fields() {
         let body = br#"{"type":"urn:ownmesh:problem:step_up_failed","title":"Forbidden","status":403,"detail":"step-up failed","code":"step_up_failed","request_id":"req_1","retryable":false,"extra":"ignored"}"#.to_vec();
         let raw = RawResponse {
+            idempotent_replayed: false,
             status: 403,
             content_type: "application/problem+json".into(),
             body,
@@ -529,6 +543,7 @@ mod tests {
         assert!(!p.retryable);
         assert_eq!(p.request_id.as_deref(), Some("req_1"));
         let raw429 = RawResponse {
+            idempotent_replayed: false,
             status: 429,
             content_type: "application/problem+json".into(),
             body: br#"{"code":"rate_limited","retryable":true,"retry_after_s":30}"#.to_vec(),
@@ -539,6 +554,39 @@ mod tests {
         let p = parse_problem(&raw429).unwrap();
         assert_eq!(p.code, "rate_limited");
         assert_eq!(p.retry_after_s, Some(30));
+    }
+
+    #[test]
+    fn idempotent_replayed_header_is_parsed_case_insensitively_and_strictly() {
+        use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
+        let name = HeaderName::from_static("idempotent-replayed");
+        let empty = HeaderMap::new();
+        assert!(!idempotent_replayed(&empty));
+        for (value, expected) in [
+            ("true", true),
+            ("TRUE", true),
+            (" true ", true),
+            ("false", false),
+            ("1", false),
+            ("", false),
+        ] {
+            let mut headers = HeaderMap::new();
+            headers.insert(name.clone(), HeaderValue::from_str(value).unwrap());
+            assert_eq!(idempotent_replayed(&headers), expected, "{value:?}");
+        }
+        let mut repeated = HeaderMap::new();
+        repeated.append(name.clone(), HeaderValue::from_static("false"));
+        repeated.append(name, HeaderValue::from_static("true"));
+        assert!(idempotent_replayed(&repeated));
+    }
+
+    #[test]
+    fn older_outcomes_default_the_replay_marker_to_false() {
+        let outcome: ApiOutcome = serde_json::from_str(
+            r#"{"status":200,"ok":true,"body":null,"problem":null,"session_expired":false}"#,
+        )
+        .unwrap();
+        assert!(!outcome.idempotent_replayed);
     }
 
     #[test]

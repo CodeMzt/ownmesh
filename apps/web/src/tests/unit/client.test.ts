@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import { createApiClient, makeIdempotencyKey } from '@/api/client';
+import { createApiClient, makeIdempotencyKey, type RequestOptions } from '@/api/client';
 import { createApi } from '@/api/endpoints';
 import { ApiError, errorDiagnostic, errorMessageKey, isAbortError, isApiError } from '@/api/errors';
 import { createMockBackend } from '../fixtures/mockBackend';
@@ -62,7 +62,7 @@ describe('API client 401 / step-up dispatch', () => {
   it('does not expire the session for 403 fresh_login_required', async () => {
     const onSessionInvalid = vi.fn();
     const client = createApiClient({ fetchImpl: async () => problemResponse(403, 'fresh_login_required'), onSessionInvalid });
-    const error = (await client.request('/devices/dev-1/actions', { method: 'POST', body: { action: 'disable' } }).catch((e: unknown) => e)) as ApiError;
+    const error = (await client.request('/devices/dev-1/actions', { method: 'POST', body: { action: 'disable' }, idempotencyKey: 'intent-01' }).catch((e: unknown) => e)) as ApiError;
     expect(error.isFreshLoginRequired).toBe(true);
     expect(errorMessageKey(error)).toBe('errors.freshLoginRequired');
     expect(onSessionInvalid).not.toHaveBeenCalled();
@@ -182,6 +182,16 @@ describe('API client problems, headers and transport', () => {
     });
     await client.request('https://mesh.example.test/api/v1/bootstrap/' + 'a'.repeat(32), { auth: 'portal', absoluteUrl: 'https://mesh.example.test/api/v1/bootstrap/' + 'a'.repeat(32) }).catch(() => undefined);
     expect(calls[0].credentials).toBe('omit');
+    expect(new Headers(calls[0].headers).get('Idempotency-Key')).toBeNull();
+  });
+
+  it('does not attach a device key to portal bootstrap lookups', async () => {
+    const backend = createMockBackend({ authenticated: false });
+    const api = createApi(createApiClient({ fetchImpl: backend.fetchImpl }));
+    await api.bootstrap.lookup('https://mesh.example.test', backend.state.portalBundleId);
+    const call = backend.state.calls.find((c) => c.path === `/api/v1/bootstrap/${backend.state.portalBundleId}`);
+    expect(call).toBeDefined();
+    expect(call?.headers['idempotency-key']).toBeUndefined();
   });
 
   it('generates URL-safe idempotency keys (8–128 chars, unique)', () => {
@@ -189,5 +199,124 @@ describe('API client problems, headers and transport', () => {
     const b = makeIdempotencyKey();
     expect(a).not.toBe(b);
     expect(a).toMatch(/^[A-Za-z0-9_-]{8,128}$/);
+  });
+
+  it('rejects missing, duplicate or malformed device write keys before issuing requests', async () => {
+    const send = vi.fn(async () => jsonResponse(200, {}));
+    const client = createApiClient({ fetchImpl: send });
+    for (const [method, path] of [['POST', '/devices'], ['POST', '/devices/test/actions'], ['DELETE', '/devices/test']] as const) {
+      for (const idempotencyKey of [undefined, 'short', 'unsafe/key', 'z'.repeat(129)]) {
+        await expect(client.request(path, { method, idempotencyKey })).rejects.toMatchObject({ code: 'invalid_request' });
+      }
+      await expect(client.request(path, { method, idempotencyKey: 'accepted', headers: { 'idempotency-key': 'duplicate' } }))
+        .rejects.toMatchObject({ code: 'invalid_request' });
+    }
+    expect(send).not.toHaveBeenCalled();
+    for (const idempotencyKey of ['AB_de-34', 'Z'.repeat(128)]) await client.request('/devices', { method: 'POST', idempotencyKey });
+    expect(send).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects device keys or headers on non-device routes before fetching', async () => {
+    const send = vi.fn(async () => jsonResponse(200, {}));
+    const client = createApiClient({ fetchImpl: send });
+    const portalUrl = 'https://mesh.example.test/api/v1/bootstrap/' + 'a'.repeat(32);
+    const cases: Array<[string, RequestOptions]> = [
+      ['/session', { method: 'POST', body: { password: 'p' }, auth: 'login', idempotencyKey: 'intent-01' }],
+      ['/devices/test', { method: 'PATCH', body: { display_title: 'x' }, idempotencyKey: 'intent-01' }],
+      ['/access/rules/a/b', { method: 'PUT', body: {}, idempotencyKey: 'intent-01' }],
+      ['/sessions/test', { method: 'DELETE', idempotencyKey: 'intent-01' }],
+      ['/traffic?range=live', { idempotencyKey: 'intent-01' }],
+      [portalUrl, { auth: 'portal', absoluteUrl: portalUrl, idempotencyKey: 'intent-01' }],
+      [portalUrl, { auth: 'portal', absoluteUrl: portalUrl, headers: { 'idempotency-key': 'intent-01' } }],
+      ['/devices', { method: 'POST', auth: 'portal', absoluteUrl: portalUrl, idempotencyKey: 'intent-01' }],
+      ['/devices', { method: 'POST', absoluteUrl: portalUrl, idempotencyKey: 'intent-01' }],
+    ];
+    for (const [path, options] of cases) {
+      await expect(client.request(path, options)).rejects.toMatchObject({ status: 400, code: 'invalid_request' });
+    }
+    await expect(client.request('/overview', { headers: { 'Idempotency-Key': 'intent-01' } }))
+      .rejects.toMatchObject({ status: 400, code: 'invalid_request' });
+    expect(send).not.toHaveBeenCalled();
+    await client.request('/devices/test', { method: 'PATCH', body: { display_title: 'x' } });
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects device key headers on streaming requests', async () => {
+    const send = vi.fn(async () => new Response('ok'));
+    const client = createApiClient({ fetchImpl: send });
+    await expect(client.requestStream('/traffic/stream', { headers: { 'Idempotency-Key': 'intent-01' } }))
+      .rejects.toMatchObject({ status: 400, code: 'invalid_request' });
+    expect(send).not.toHaveBeenCalled();
+    await expect(client.requestStream('/traffic/stream')).resolves.toBeInstanceOf(Response);
+    expect(send).toHaveBeenCalledOnce();
+  });
+
+  it('rejects empty, malformed or non-object 2xx bodies for device writes', async () => {
+    const bodies: Array<() => Response> = [
+      () => new Response(null, { status: 200 }),
+      () => new Response(null, { status: 204 }),
+      () => new Response('', { status: 201, headers: { 'content-type': 'application/json' } }),
+      () => new Response('{"ok":', { status: 200, headers: { 'content-type': 'application/json' } }),
+      () => new Response('not json', { status: 200, headers: { 'content-type': 'text/plain' } }),
+      () => jsonResponse(200, null),
+      () => jsonResponse(200, []),
+      () => jsonResponse(200, 'ok'),
+    ];
+    for (const [method, path] of [['POST', '/devices'], ['POST', '/devices/test/actions'], ['DELETE', '/devices/test']] as const) {
+      for (const makeBody of bodies) {
+        const client = createApiClient({ fetchImpl: async () => makeBody() });
+        await expect(client.request(path, { method, idempotencyKey: 'intent-01' }))
+          .rejects.toMatchObject({ code: 'invalid_response', status: 0, kind: 'invalid_response' });
+      }
+    }
+  });
+
+  it('rejects unexpected device write objects but accepts explicit replay and certificate results', async () => {
+    const apiFor = (body: unknown, status = 200) =>
+      createApi(createApiClient({ fetchImpl: async () => jsonResponse(status, body) }));
+    const draft = { name: 'device-one', kind: 'client' as const, platform: 'linux' };
+    await expect(apiFor({}).devices.create(draft, 'intent-01')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ ok: true }).devices.create(draft, 'intent-01')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ id: 'dev-1', name: 'device-one' }, 201).devices.create(draft, 'intent-01'))
+      .resolves.toMatchObject({ id: 'dev-1' });
+    await expect(apiFor({}).devices.remove('dev-1', 'intent-01')).rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ id: 'dev-1', status: 'revoked' }, 202).devices.remove('dev-1', 'intent-01'))
+      .resolves.toMatchObject({ id: 'dev-1', status: 'revoked' });
+    await expect(apiFor({ ok: true }).devices.action('dev-1', { action: 'enroll' }, 'intent-01'))
+      .rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ ok: true, device: { id: 'dev-1' } }).devices.action('dev-1', { action: 'enroll' }, 'intent-01'))
+      .rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ ok: true, bundle: {} }).devices.action('dev-1', { action: 'enroll' }, 'intent-01'))
+      .rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ ok: true, replay_secret_omitted: true }).devices.action('dev-1', { action: 'enroll' }, 'intent-01'))
+      .resolves.toMatchObject({ replaySecretOmitted: true, bundle: null });
+    await expect(apiFor({ ok: true }).devices.action('dev-1', { action: 'disable' }, 'intent-01'))
+      .rejects.toMatchObject({ code: 'invalid_response' });
+    await expect(apiFor({ ok: true, device: { id: 'dev-1', name: 'device-one' } }).devices.action('dev-1', { action: 'disable' }, 'intent-01'))
+      .resolves.toMatchObject({ ok: true });
+    const host = 'SHA256:' + 'a'.repeat(43) + '=';
+    await expect(apiFor({ ok: true, certificate: { kid: 'k' }, target: { device_id: 'dev-1' } }).devices.action(
+      'dev-1', { action: 'enroll-target', transport: 'exchange', ssh_host_fingerprint: host }, 'intent-01',
+    )).resolves.toMatchObject({ ok: true });
+  });
+
+  it('discards bundle material on either replay signal and preserves ordinary action metadata', async () => {
+    for (const action of ['enroll', 'rotate-token'] as const) {
+      for (const marker of ['header', 'body']) {
+        const api = createApi(createApiClient({ fetchImpl: async () => jsonResponse(200, {
+          ok: true, replay_secret_omitted: marker === 'body', bundle: { bootstrap_id: '1'.repeat(32) }, locator: 'excluded',
+        }, marker === 'header' ? { 'Idempotent-Replayed': 'true' } : {}) }));
+        const result = await api.devices.action('test', { action }, 'intent-a');
+        expect(result.replaySecretOmitted).toBe(true);
+        expect(result.bundle).toBeNull();
+        expect(result.raw).not.toHaveProperty('locator');
+        expect(result.raw).not.toHaveProperty('bundle');
+      }
+    }
+    const api = createApi(createApiClient({ fetchImpl: async () => jsonResponse(200,
+      { ok: true, credential_epoch: 9 }, { 'Idempotent-Replayed': 'true' }) }));
+    const result = await api.devices.action('test', { action: 'rotate-credential' }, 'intent-b');
+    expect(result.credentialEpoch).toBe(9);
+    expect(result.replaySecretOmitted).toBe(false);
   });
 });

@@ -1,6 +1,7 @@
 import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { problemToApiError } from '@/api/errors';
+import { requiresDeviceKey, validDeviceKey } from '@/api/client';
 import { normalizeDeviceAction } from '@/api/normalize';
 import type { OwnMeshApi } from '@/api/endpoints';
 import type { DeviceActionResponse, ProblemDetails } from '@/api/types';
@@ -30,7 +31,8 @@ export interface FileSession { session_id: string; remote_root_id: string; targe
 interface DesktopSession { session_id: string; effective_mode: string; target_id: string; host_key_verified: boolean }
 interface Bridge { session_id: string; ws_url: string; port: number; single_use: boolean }
 interface State { configured: boolean; session: { authenticated: boolean }; fail_closed?: unknown }
-interface Outcome { status: number; ok: boolean; body?: unknown; problem?: { code: string; retryable?: boolean } }
+interface ProblemInfo { code: string; retryable?: boolean; retry_after_s?: number; recovery?: string }
+interface Outcome { status: number; ok: boolean; idempotent_replayed?: boolean; body?: unknown; problem?: ProblemInfo | null }
 
 export const desktop = {
   state: () => invoke<State>('session_state'),
@@ -52,17 +54,64 @@ export function codeOf(err: unknown): string {
   return err.code;
 }
 
+function problemBody(problem: ProblemInfo | null | undefined) {
+  return {
+    code: problem?.code ?? 'unavailable',
+    retryable: !!problem?.retryable,
+    ...(typeof problem?.retry_after_s === 'number' ? { retry_after_s: problem.retry_after_s } : {}),
+    ...(problem?.recovery ? { recovery: problem.recovery } : {}),
+  };
+}
+
+function problemResponse(status: number, problem: ProblemInfo) {
+  return Response.json(problemBody(problem), {
+    status, headers: { 'Content-Type': 'application/problem+json' },
+  });
+}
+
+function jsonObjectBody(value: unknown): boolean {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+    && Object.keys(value).length > 0;
+}
+
+function nativeCommandFailure(err: unknown) {
+  switch (codeOf(err)) {
+    case 'SESSION_INVALID':
+      return problemToApiError(401, { code: 'session_invalid', retryable: false });
+    case 'INVALID_INPUT':
+      return problemToApiError(400, { code: 'invalid_request', retryable: false });
+    case 'INPUT_TOO_LARGE':
+      return problemToApiError(413, { code: 'payload_too_large', retryable: false });
+    default:
+      // The command may have failed before sending or after a reply arrived;
+      // keep the retryable classification so the UI retains the same key.
+      return problemToApiError(503, { code: 'unavailable', retryable: true });
+  }
+}
+
 // Keep the native file chooser outside HTTP timeouts. Only a delivery
 // receipt returns to the UI, never the selected path, locator or document.
 export function nativeActions(action: OwnMeshApi['devices']['action']): typeof action {
   return async (id, body, key, signal) => {
     if (body.action !== 'enroll' && body.action !== 'rotate-token') return action(id, body, key, signal);
+    if (!validDeviceKey(key)) throw problemToApiError(400, { code: 'invalid_request' });
     signal?.throwIfAborted();
-    const result = await invoke<Outcome>('save_device_bundle', {
-      target_id: id, action: body.action, idempotency_key: key,
-    }).catch(() => null);
-    if (result && !result.ok) throw problemToApiError(result.status, (result.problem ?? null) as ProblemDetails | null);
-    const value = (result?.body as { delivery?: unknown } | undefined)?.delivery;
+    let result: Outcome;
+    try {
+      result = await invoke<Outcome>('save_device_bundle', {
+        target_id: id, action: body.action, idempotency_key: key,
+      });
+    } catch (err) {
+      throw nativeCommandFailure(err);
+    }
+    if (!result.ok) throw problemToApiError(result.status, (result.problem ?? null) as ProblemDetails | null);
+    const value = (result.body as { delivery?: unknown } | undefined)?.delivery;
+    // A replay carries no one-time secret. Leave `nativeDelivery` absent: the
+    // shared write hook then releases the key, and the next explicit action
+    // uses a fresh key to request a replacement that invalidates the old one.
+    if (result.idempotent_replayed || value === 'replayed') {
+      return normalizeDeviceAction({ ok: true, replay_secret_omitted: true });
+    }
     const nativeDelivery: DeviceActionResponse['nativeDelivery'] =
       value === 'saved' || value === 'cancelled' || value === 'unsafe_destination' || value === 'delivery_failed'
         ? value : 'unknown';
@@ -73,7 +122,7 @@ export function nativeActions(action: OwnMeshApi['devices']['action']): typeof a
 // No native fetch fallback. Rust validates the route again and supplies the
 // actual origin, cookie and CSRF. Only JSON bodies from fixed routes cross IPC.
 export const desktopFetch: typeof fetch = async (input, init = {}) => {
-  const method = init.method ?? 'GET';
+  const method = (init.method ?? 'GET').toUpperCase();
   if (typeof input !== 'string' || !input.startsWith('/api/v1/') || input.length > 512) return blocked();
   const route = input.slice(8);
   const req = method + ' ' + route;
@@ -81,6 +130,7 @@ export const desktopFetch: typeof fetch = async (input, init = {}) => {
   try {
     const body = typeof init.body === 'string' ? JSON.parse(init.body) : undefined;
     let outcome: Outcome;
+    let deviceWrite = false;
     if (req === 'GET session') {
       const { session } = await desktop.state();
       return Response.json({ ...session, https: true });
@@ -95,22 +145,34 @@ export const desktopFetch: typeof fetch = async (input, init = {}) => {
     } else {
       if (!allowed(req)) return blocked();
       if (req.endsWith('/actions') && ['enroll', 'rotate-token'].includes(body?.action)) return blocked();
+      const idempotency_key = new Headers(init.headers).get('Idempotency-Key');
+      deviceWrite = requiresDeviceKey(method, '/' + route);
+      if (deviceWrite ? !validDeviceKey(idempotency_key) : idempotency_key !== null) {
+        return problemResponse(400, { code: 'invalid_request', retryable: false });
+      }
       outcome = await invoke<Outcome>('api_request', {
-        request: { method, path: input, body, idempotency_key: new Headers(init.headers).get('Idempotency-Key') },
+        request: { method, path: input, body, idempotency_key },
       });
     }
     init.signal?.throwIfAborted();
-    if (outcome.status === 204) return new Response(null, { status: 204 });
     if (!outcome.ok) {
-      return Response.json({ code: outcome.problem?.code ?? 'unavailable', retryable: !!outcome.problem?.retryable },
-        { status: outcome.status, headers: { 'Content-Type': 'application/problem+json' } });
+      const status = outcome.status >= 400 && outcome.status <= 599 ? outcome.status : 502;
+      return problemResponse(status, outcome.problem ?? { code: 'unavailable', retryable: status >= 500 });
     }
-    return Response.json(outcome.body ?? null, { status: outcome.status });
+    // Device writes must return a JSON object. An empty 2xx cannot confirm
+    // whether the server committed a one-time action; keep the key retryable.
+    if (deviceWrite && (outcome.status === 204 || !jsonObjectBody(outcome.body))) {
+      return problemResponse(502, { code: 'unavailable', retryable: true });
+    }
+    if (outcome.status === 204) return new Response(null, { status: 204 });
+    return Response.json(outcome.body ?? null, {
+      status: outcome.status, headers: outcome.idempotent_replayed ? { 'Idempotent-Replayed': 'true' } : {},
+    });
   } catch (err) {
     init.signal?.throwIfAborted();
     return codeOf(err) === 'SESSION_INVALID'
-      ? Response.json({ code: 'session_invalid' }, { status: 401 })
-      : Response.json({ code: 'unavailable', retryable: true }, { status: 503 });
+      ? problemResponse(401, { code: 'session_invalid', retryable: false })
+      : problemResponse(503, { code: 'unavailable', retryable: true });
   }
 };
 

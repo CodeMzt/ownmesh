@@ -30,8 +30,9 @@ export interface RequestOptions {
   headers?: Record<string, string>;
   signal?: AbortSignal;
   timeoutMs?: number;
-  /** 8–128 URL-safe chars; required by the server for POST /devices & device actions. */
+  /** Required for device creation, actions and DELETE /devices/{id}. */
   idempotencyKey?: string;
+  onReplay?: () => void;
   /** `login` skips CSRF + 401 expiry; `portal` is an absolute public lookup (no cookies). */
   auth?: 'default' | 'login' | 'portal';
   query?: Record<string, QueryValue>;
@@ -54,12 +55,25 @@ function buildQuery(query?: Record<string, QueryValue>): string {
   return s ? `?${s}` : '';
 }
 
+export function requiresDeviceKey(method: string, path: string) {
+  return method === 'POST' && (path === '/devices' || /^\/devices\/[^/]+\/actions$/.test(path))
+    || method === 'DELETE' && /^\/devices\/[^/]+$/.test(path);
+}
+
+export function validDeviceKey(key: unknown): key is string {
+  return typeof key === 'string' && /^[A-Za-z0-9_-]{8,128}$/.test(key);
+}
+
+function hasIdempotencyKeyHeader(headers?: Record<string, string>): boolean {
+  return Object.keys(headers ?? {}).some(key => key.toLowerCase() === 'idempotency-key');
+}
+
 export function makeIdempotencyKey(): string {
   const c = globalThis.crypto as Crypto | undefined;
   if (c && typeof c.randomUUID === 'function') return c.randomUUID();
   const bytes = new Uint8Array(16);
   if (c && typeof c.getRandomValues === 'function') c.getRandomValues(bytes);
-  else for (let i = 0; i < bytes.length; i++) bytes[i] = Math.floor(Math.random() * 256);
+  else throw clientError('invalid_response');
   return [...bytes].map((b) => b.toString(16).padStart(2, '0')).join('');
 }
 
@@ -94,15 +108,26 @@ export class ApiClient {
     const method = options.method ?? 'GET';
     const info: RequestInfoLite = { method, path: options.absoluteUrl ?? path, auth: options.auth ?? 'default' };
     const isPortal = info.auth === 'portal';
+    const deviceWrite = !options.absoluteUrl && info.auth === 'default' && requiresDeviceKey(method, path);
+    const hasHeaderKey = hasIdempotencyKeyHeader(options.headers);
+    if (deviceWrite) {
+      if (!validDeviceKey(options.idempotencyKey) || hasHeaderKey) {
+        throw problemToApiError(400, { code: 'invalid_request' });
+      }
+    } else if (options.idempotencyKey !== undefined || hasHeaderKey) {
+      // Only the three documented device writes accept a key. Never forward a
+      // stray device key to portal, auth, read, or other mutation routes.
+      throw problemToApiError(400, { code: 'invalid_request' });
+    }
     const url = options.absoluteUrl ?? `${this.baseUrl}${path}${buildQuery(options.query)}`;
     const headers: Record<string, string> = { Accept: 'application/json', ...(options.headers ?? {}) };
 
-    if (options.body !== undefined && method !== 'GET') headers['Content-Type'] = 'application/json';
+    if ((options.body !== undefined && method !== 'GET') || method === 'DELETE') headers['Content-Type'] = 'application/json';
     if (UNSAFE.has(method) && info.auth === 'default' && !options.skipCsrf) {
       const csrf = this.cfg.getCsrfToken?.();
       if (csrf) headers['X-CSRF-Token'] = csrf;
     }
-    if (options.idempotencyKey) headers['Idempotency-Key'] = options.idempotencyKey;
+    if (deviceWrite) headers['Idempotency-Key'] = options.idempotencyKey as string;
 
     const controller = new AbortController();
     let timedOut = false;
@@ -151,6 +176,23 @@ export class ApiClient {
     }
 
     if (response.ok) {
+      if (deviceWrite) {
+        if (response.status === 204 || text.trim() === '') {
+          throw this.fail(clientError('invalid_response'), info, false);
+        }
+        let parsed: unknown;
+        try {
+          parsed = JSON.parse(text);
+        } catch (cause) {
+          throw this.fail(clientError('invalid_response', cause), info, false);
+        }
+        if (typeof parsed !== 'object' || parsed === null || Array.isArray(parsed)) {
+          throw this.fail(clientError('invalid_response'), info, false);
+        }
+        if (response.headers.get('Idempotent-Replayed')?.toLowerCase() === 'true') options.onReplay?.();
+        return parsed as T;
+      }
+      if (response.headers.get('Idempotent-Replayed')?.toLowerCase() === 'true') options.onReplay?.();
       if (response.status === 204 || text.trim() === '') return null as T;
       const contentType = response.headers.get('content-type') ?? '';
       if (isJsonContentType(contentType) || text.trim().startsWith('{') || text.trim().startsWith('[')) {
@@ -188,6 +230,9 @@ export class ApiClient {
    */
   async requestStream(path: string, options: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<Response> {
     const info: RequestInfoLite = { method: 'GET', path, auth: 'default' };
+    if (hasIdempotencyKeyHeader(options.headers)) {
+      throw problemToApiError(400, { code: 'invalid_request' });
+    }
     const controller = new AbortController();
     let timedOut = false;
     const external = options.signal;

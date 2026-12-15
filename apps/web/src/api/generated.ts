@@ -548,6 +548,20 @@ export interface components {
         };
         BootstrapPublicKey: string;
         BootstrapUtcTimestamp: string;
+        /** BundleReceipt */
+        BundleReceipt: {
+            device: components["schemas"]["Device"];
+            /**
+             * Ok
+             * @constant
+             */
+            ok: true;
+            /**
+             * Replay Secret Omitted
+             * @constant
+             */
+            replay_secret_omitted: true;
+        };
         /** Caller */
         Caller: {
             /** Device Id */
@@ -2154,6 +2168,7 @@ export interface operations {
             query?: never;
             header: {
                 Origin: string;
+                "Idempotency-Key": string;
             };
             path?: never;
             cookie?: never;
@@ -2169,6 +2184,7 @@ export interface operations {
                 headers: {
                     "Cache-Control"?: "private, no-cache";
                     ETag?: string;
+                    "Idempotent-Replayed"?: string;
                     Location?: string;
                     [name: string]: unknown;
                 };
@@ -2221,6 +2237,7 @@ export interface operations {
             header: {
                 Origin: string;
                 "If-Match"?: string;
+                "Idempotency-Key": string;
             };
             path: {
                 device: string;
@@ -2233,6 +2250,7 @@ export interface operations {
             202: {
                 headers: {
                     "Cache-Control"?: "no-store";
+                    "Idempotent-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
@@ -2279,6 +2297,7 @@ export interface operations {
             query?: never;
             header: {
                 Origin: string;
+                "Idempotency-Key": string;
             };
             path: {
                 device: string;
@@ -2295,10 +2314,11 @@ export interface operations {
             200: {
                 headers: {
                     "Cache-Control"?: "no-store";
+                    "Idempotent-Replayed"?: string;
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["IssuedBundle"] | components["schemas"]["ChangedDevice"] | components["schemas"]["Rechecked"] | components["schemas"]["RotatedCredential"] | components["schemas"]["Revoked"] | components["schemas"]["EnrolledTarget"] | components["schemas"]["IssuedCertificate"];
+                    "application/json": components["schemas"]["IssuedBundle"] | components["schemas"]["ChangedDevice"] | components["schemas"]["Rechecked"] | components["schemas"]["RotatedCredential"] | components["schemas"]["Revoked"] | components["schemas"]["EnrolledTarget"] | components["schemas"]["IssuedCertificate"] | components["schemas"]["BundleReceipt"];
                 };
             };
             default: components["responses"]["Problem"];
