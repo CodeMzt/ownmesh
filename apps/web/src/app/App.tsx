@@ -175,7 +175,11 @@ function AppContent() {
   // Move focus to the page <h1> after route changes for screen-reader announcement (07 §5.1).
   useEffect(() => {
     if (bootPhase !== 'ready' || !authenticated || pathname === '/login') return undefined;
+    const focusAtNavigation = document.activeElement;
     const timer = window.setTimeout(() => {
+      // A deep link can open a drawer before the lazy page finishes rendering.
+      // Never move focus out of a dialog or interrupt an interaction in progress.
+      if (document.querySelector('[aria-modal="true"]') || document.activeElement !== focusAtNavigation) return;
       document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true });
     }, 80);
     return () => window.clearTimeout(timer);

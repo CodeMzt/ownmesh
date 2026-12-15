@@ -227,9 +227,17 @@ def pending_outbox(conn: Connection, device_id: str) -> list[dict[str, Any]]:
 
 
 def retire_active_credentials(conn: Connection, device_id: str, *, status: str, now: int) -> None:
+    # The caller holds BEGIN IMMEDIATE. Resolve the unique active row first:
+    # changing status removes it from the partial index used for that lookup.
+    # Update by the stable WITHOUT ROWID primary key, never by scanning the
+    # index being modified (the original UPDATE crashed on hosted Linux).
+    current = active_egress_credential(conn, device_id)
+    if current is None:
+        return
+    credentials = schema.egress_credentials
     conn.execute(
-        update(schema.egress_credentials)
-        .where(schema.egress_credentials.c.device_id == device_id, schema.egress_credentials.c.status == "active")
+        update(credentials)
+        .where(credentials.c.device_id == device_id, credentials.c.epoch == current["epoch"])
         .values(status=status, retired_at=now)
     )
 

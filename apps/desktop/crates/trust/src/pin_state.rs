@@ -41,7 +41,13 @@ pub fn windows_pin_path(program_data: Option<&OsStr>) -> PathBuf {
         .filter(|s| !s.is_empty())
         .map(PathBuf::from)
         .unwrap_or_else(|| PathBuf::from(r"C:\ProgramData"));
-    base.join(WINDOWS_PIN_REL_PATH)
+    // PathBuf::join would insert the build host's separator on Unix.
+    let mut path = base.into_os_string();
+    if !matches!(path.as_encoded_bytes().last(), Some(b'\\' | b'/')) {
+        path.push(r"\");
+    }
+    path.push(WINDOWS_PIN_REL_PATH);
+    PathBuf::from(path)
 }
 
 /// Default state path for the current platform.
