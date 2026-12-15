@@ -83,9 +83,12 @@ def _replace_upstreams(routes):
                 _replace_upstreams(handler["routes"])
 
 
-@pytest.mark.skipif(not os.getenv("OWNMESH_CADDY_BIN"), reason="set OWNMESH_CADDY_BIN to a Caddy 2.10.2 binary")
 def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
-    binary = os.environ["OWNMESH_CADDY_BIN"]
+    binary = os.getenv("OWNMESH_CADDY_BIN")
+    if not binary:
+        if os.getenv("CI"):
+            pytest.fail("OWNMESH_CADDY_BIN must be set in CI")
+        pytest.skip("set OWNMESH_CADDY_BIN to a Caddy 2.10.2 binary")
     with socket.socket() as plain, socket.socket() as secure:
         plain.bind(("127.0.0.1", 0))
         secure.bind(("127.0.0.1", 0))
@@ -105,7 +108,14 @@ def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
     path.write_text(json.dumps(cfg), encoding="utf-8")
     envfile = tmp_path / "acme-dns.env"
     envfile.write_text("# No DNS credentials for the local issuer.\n", encoding="utf-8")
-    env = dict(os.environ, XDG_DATA_HOME=str(tmp_path), XDG_CONFIG_HOME=str(tmp_path))
+    env = dict(
+        os.environ,
+        HOME=str(tmp_path),
+        XDG_DATA_HOME=str(tmp_path),
+        XDG_CONFIG_HOME=str(tmp_path),
+        XDG_CACHE_HOME=str(tmp_path),
+        XDG_STATE_HOME=str(tmp_path),
+    )
     ca = tmp_path / "caddy" / "pki" / "authorities" / "local" / "root.crt"
 
     def status(host, method, path, *, overlay=False):

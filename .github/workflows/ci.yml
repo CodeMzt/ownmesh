@@ -45,12 +45,18 @@ jobs:
         uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: "3.12"
+      - name: Set up Node 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: "22"
       - name: Install contract tooling (pinned)
         run: |
           python -m venv .venv
           .venv/bin/python -m pip install --disable-pip-version-check --no-input -r tools/requirements.txt
       - name: Verify vectors and bootstrap examples are fresh
         run: .venv/bin/python tools/vectors/build_vectors.py --check
+      - name: Verify exact-byte trust vectors with TypeScript
+        run: node --experimental-strip-types --import ./tools/vectors/register.mjs --test tools/vectors/trust_vectors.test.mjs
       - name: Validate contracts
         run: .venv/bin/python tools/check_contracts.py
       - name: Repository hygiene
@@ -85,6 +91,39 @@ jobs:
         run: python -m pytest
       - name: Run offline inventory smoke tests
         run: python -m pytest -q ../../tools/tests
+      - name: Run real UID 10001 read-only-rootfs verifier test
+        working-directory: ${{ github.workspace }}
+        run: |
+          set -eu
+          ctx="$(mktemp -d)"
+          trap 'rm -rf "$ctx"' EXIT
+          mkdir -p "$ctx/tests"
+          cp services/control-plane/requirements.txt services/control-plane/requirements-dev.txt "$ctx/"
+          cp -R services/control-plane/app "$ctx/app"
+          cp services/control-plane/tests/test_verifier_uid.py "$ctx/tests/"
+          cat > "$ctx/Dockerfile" <<'EOF'
+          FROM python@sha256:1475c4f5b6bcb7d35e57661d6f5d7429ec4041275633c15f2b49350ac898276d
+          ENV PYTHONDONTWRITEBYTECODE=1 PYTHONUNBUFFERED=1
+          WORKDIR /app
+          COPY requirements.txt requirements-dev.txt ./
+          RUN python -m pip install --disable-pip-version-check --no-input --no-cache-dir -r requirements-dev.txt
+          COPY app ./app
+          COPY tests ./tests
+          EOF
+          docker build --tag ownmesh-control-uid10001 "$ctx"
+          docker run --rm \
+            --read-only \
+            --user 10001:10001 \
+            --network none \
+            --cap-drop ALL \
+            --security-opt no-new-privileges \
+            --tmpfs /tmp:rw,nosuid,nodev,noexec,size=128m,mode=1777 \
+            --env HOME=/tmp \
+            --env TMPDIR=/tmp \
+            --env PYTHONDONTWRITEBYTECODE=1 \
+            --env OWNMESH_VERIFIER_UID_REQUIRED=1 \
+            ownmesh-control-uid10001 \
+            python -m pytest -p no:cacheprovider -q tests/test_verifier_uid.py
 
   python-meshctl:
     name: meshctl (pytest)
@@ -111,7 +150,46 @@ jobs:
         run: python -m pip install --disable-pip-version-check --no-input -r requirements.txt
       - name: Install the matching control-plane schema for recovery checks
         run: python -m pip install --disable-pip-version-check --no-input -r ../../services/control-plane/requirements.txt
+      - name: Extract the contract-pinned Caddy 2.10.2 binary for loopback TLS checks
+        id: caddy
+        shell: bash
+        run: |
+          set -euo pipefail
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          upstream = json.loads(Path("../../contracts/version.json").read_text(encoding="utf-8"))["upstream"]["caddy"]
+          assert upstream["version"] == "2.10.2" and upstream["tag"] == "v2.10.2"
+          PY
+          image="caddy@sha256:d8c17a862962def15cde69863a3a463f25a2664942eafd7bdbf050e9c3116b83"
+          work="$(mktemp -d "${RUNNER_TEMP:?}/ownmesh-caddy.XXXXXX")"
+          mkdir -m 0700 "$work/home" "$work/docker-config"
+          export HOME="$work/home" DOCKER_CONFIG="$work/docker-config"
+          container=""
+          cleanup() {
+            if [[ -n "$container" ]]; then
+              docker container rm --force "$container" >/dev/null 2>&1 || true
+            fi
+          }
+          trap cleanup EXIT
+          container="$(docker create --network none "$image")"
+          case "$container" in
+            [0-9a-f]*) ;;
+            *) echo "unexpected container id" >&2; exit 1 ;;
+          esac
+          docker cp "$container:/usr/bin/caddy" "$work/caddy"
+          docker container rm "$container" >/dev/null
+          container=""
+          chmod 0755 "$work/caddy"
+          version="$("$work/caddy" version)"
+          case "$version" in
+            "v2.10.2"|"v2.10.2 "*) ;;
+            *) echo "unexpected Caddy version" >&2; exit 1 ;;
+          esac
+          echo "caddy_bin=$work/caddy" >> "$GITHUB_OUTPUT"
       - name: Run meshctl tests and the Alembic recovery drill
+        env:
+          OWNMESH_CADDY_BIN: ${{ steps.caddy.outputs.caddy_bin }}
         run: OWNMESH_CONTROL_PYTHON="$(command -v python)" python -m pytest
 
   python-guards:
