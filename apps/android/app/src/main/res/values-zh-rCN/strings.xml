@@ -338,7 +338,7 @@
     <string name="devices_nameInvalid">请使用 2–32 个小写字母、数字或连字符，并以字母或数字开头。</string>
     <string name="devices_nameLabel">设备名</string>
     <string name="devices_noAddress">尚无已采纳的地址。</string>
-    <string name="devices_notice_bundleSecretOmitted">请求被重放，因此不会再次返回一次性定位链接。如需新的 reauth bundle，请使用“轮换令牌”。</string>
+    <string name="devices_notice_bundleSecretOmitted">一次性定位链接无法再次获取。待注册设备请重新选择注册，已激活设备请轮换令牌。</string>
     <string name="devices_notice_created">设备已创建，使用“注册”获取其一次性 bundle。</string>
     <string name="devices_notice_importReauth">设备已启用。停用期间它已停止轮询——请导入新的 reauth bundle 以恢复。</string>
     <string name="devices_notice_rechecked">已重新检查设备状态。</string>

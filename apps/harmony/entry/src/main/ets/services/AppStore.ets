@@ -9,7 +9,7 @@ import {
   BundlePayload, DeviceActionOutcome, ActionFields, emptyActionFields, CreateDeviceRequest, SessionsPayload,
   TrustedKeysPayload, actionLabelKey, deviceDisplayName,
 } from './Models';
-import { ControlApi, HttpControlApi, SessionMemory, ApiResult } from './ApiClient';
+import { ControlApi, HttpControlApi, SessionMemory, ApiResult, newIdempotencyKey } from './ApiClient';
 import { PreviewApi } from './PreviewApi';
 import { getNativeBridge } from './NativeBridge';
 import { VpnController, VpnSnapshot, UnlinkedVpnController, PreviewVpnController } from './VpnController';
@@ -38,6 +38,10 @@ import {
   DeviceAction, DeviceFacts, availableActions, actionAuthClass, needsTypedRevoke, revokeConfirmationMatches,
   validateCreateDevice, validateDisplayTitle,
 } from '../core/devices';
+import {
+  DeviceActionGate, DeviceWriteIntents, createDeviceWriteBody, deviceActionWriteBody, replayOmissionNoticeKey,
+  shouldRetainWriteIntent,
+} from '../core/deviceIntents';
 import {
   CadenceController, CadenceTier, RemoteErrorCode, normalizeRemoteError, remoteErrorSpec, RFB_ALLOWED_ENCODINGS,
   setPixelFormatMessage,
@@ -139,6 +143,7 @@ export class AppStore {
   @Trace revokeDraft: string = '';
   @Trace actionBusy: boolean = false;
   @Trace actionError: string = '';
+  @Trace actionNotice: string = '';
   @Trace resetRecoveryDeviceId: string = '';
   @Trace activeBundle: BundlePayload | null = null;
   @Trace createName: string = '';
@@ -191,6 +196,10 @@ export class AppStore {
   private foreground: boolean = true;
   private activeOnboardingBundle: BundleValidation | null = null;
   private pollingProfile: boolean = false;
+  private writeIntents: DeviceWriteIntents = new DeviceWriteIntents();
+  private writeEpoch: number = 0;
+  private actionGate: DeviceActionGate = new DeviceActionGate();
+  private actionUiEpoch: number = 0;
 
   constructor() {
     this.polling.register({
@@ -340,6 +349,7 @@ export class AppStore {
       await uiPreferences.setString('preview_mode', 'on');
     }
     this.sessionMemory.clear();
+    this.resetDeviceWriteState();
     this.stepUp = null;
     this.resumeAction = null;
     this.confirm = null;
@@ -378,6 +388,7 @@ export class AppStore {
       await uiPreferences.setString('preview_mode', 'off');
     }
     this.sessionMemory.clear();
+    this.resetDeviceWriteState();
     this.stepUp = null;
     this.resumeAction = null;
     this.confirm = null;
@@ -402,6 +413,10 @@ export class AppStore {
   }
 
   private resetProtectedUi(): void {
+    this.resetDeviceWriteState();
+    this.stepUp = null;
+    this.resumeAction = null;
+    this.actionBusy = false;
     this.signedIn = false;
     this.session = emptySession();
     this.devices = [];
@@ -420,8 +435,24 @@ export class AppStore {
     this.activeBundle = null;
     this.resetRecoveryDeviceId = '';
     this.actionError = '';
+    this.actionNotice = '';
     this.remote = new RemoteUiState();
     this.files = new FilesUiState();
+  }
+
+  private resetDeviceWriteState(): void {
+    this.writeIntents.reset();
+    this.writeEpoch = this.writeEpoch + 1;
+    this.actionUiEpoch = this.actionUiEpoch + 1;
+    this.actionGate.reset();
+    this.actionBusy = false;
+  }
+
+  // Device-write intent keys belong to one authenticated session/device identity.
+  private deviceWriteScope(): string {
+    const mode = this.previewMode ? 'preview' : 'real';
+    return mode + '|' + this.sessionMemory.origin + '|' + this.sessionMemory.deviceId + '|' +
+      this.session.deviceId + '|' + this.session.sessionId;
   }
 
   refreshGate(): void {
@@ -484,6 +515,7 @@ export class AppStore {
     if (result.ok && result.value !== null) {
       this.session = result.value;
       if (result.value.authenticated) {
+        this.resetDeviceWriteState();
         this.signedIn = true;
         this.refreshGate();
         await this.refreshAll();
@@ -517,6 +549,7 @@ export class AppStore {
       this.quarantined = false;
       this.session = result.value;
       if (result.value.authenticated) {
+        this.resetDeviceWriteState();
         this.signedIn = true;
         this.refreshGate();
         await this.refreshAll();
@@ -545,6 +578,7 @@ export class AppStore {
     this.signInPassword = '';
     this.signInCode = '';
     if (result.ok && result.value !== null) {
+      this.resetDeviceWriteState();
       this.session = result.value;
       this.signedIn = true;
       this.signInError = '';
@@ -586,7 +620,14 @@ export class AppStore {
   }
 
   private requireStepUp(labelKey: string, retry: () => Promise<void>): void {
-    this.resumeAction = retry;
+    const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
+    this.resumeAction = async (): Promise<void> => {
+      if (epoch !== this.writeEpoch || uiEpoch !== this.actionUiEpoch) {
+        return;
+      }
+      await retry();
+    };
     this.stepUp = new StepUpState(labelKey);
   }
 
@@ -610,8 +651,12 @@ export class AppStore {
     }
     st.busy = true;
     st.errorKey = '';
+    const epoch = this.writeEpoch;
     const result = await this.api.stepUp(st.password, st.code);
     st.password = '';
+    if (epoch !== this.writeEpoch) {
+      return;
+    }
     if (result.ok && result.value !== null) {
       const base = this.session;
       this.session = {
@@ -662,13 +707,21 @@ export class AppStore {
   }
 
   closeSheet(): void {
+    this.invalidateDeviceAction();
     this.sheet = SHEET_NONE;
     this.confirm = null;
     this.deviceDetailId = '';
     this.activeBundle = null;
     this.actionError = '';
+    this.actionNotice = '';
     this.createError = '';
-    this.actionBusy = false;
+    this.actionBusy = this.actionGate.isActive();
+  }
+
+  private invalidateDeviceAction(): void {
+    this.actionUiEpoch = this.actionUiEpoch + 1;
+    this.actionGate.invalidate();
+    this.actionBusy = this.actionGate.isActive();
   }
 
   async confirmProceed(): Promise<void> {
@@ -1422,10 +1475,12 @@ export class AppStore {
   }
 
   openDeviceSheet(id: string): void {
+    this.invalidateDeviceAction();
     this.deviceDetailId = id;
     this.sheet = SHEET_DEVICE;
     this.actionError = '';
-    this.actionBusy = false;
+    this.actionNotice = '';
+    this.actionBusy = this.actionGate.isActive();
     this.revokeDraft = '';
     const device = this.deviceDetail();
     this.renameDraft = device !== null ? deviceDisplayName(device) : '';
@@ -1464,9 +1519,19 @@ export class AppStore {
       this.createError = 'errors.validationFailed';
       return;
     }
+    const epoch = this.writeEpoch;
+    const scope = this.deviceWriteScope();
+    const target = '';
+    const writeId = 'create';
+    const body = createDeviceWriteBody(this.createName, this.createKind, this.createPlatform);
+    const key = this.writeIntents.keyFor(scope, target, writeId, body, () => newIdempotencyKey());
     const input: CreateDeviceRequest = { name: this.createName, kind: this.createKind, platform: this.createPlatform };
-    const result = await this.api.createDevice(input);
+    const result = await this.api.createDevice(input, key);
+    if (epoch !== this.writeEpoch) {
+      return;
+    }
     if (result.ok) {
+      this.writeIntents.resolve(scope, target, writeId, body, key);
       this.sheet = SHEET_NONE;
       this.createError = '';
       await this.refreshDevices();
@@ -1477,6 +1542,15 @@ export class AppStore {
     if (problem === null) {
       this.createError = 'errors.generic';
       return;
+    }
+    if (!shouldRetainWriteIntent(problem.status, problem.code)) {
+      this.writeIntents.resolve(scope, target, writeId, body, key);
+      if (problem.code === 'idempotency_conflict' || problem.status === 404) {
+        await this.refreshDevices();
+        if (epoch !== this.writeEpoch) {
+          return;
+        }
+      }
     }
     if (isFreshRequired(problem) && allowStepUp) {
       this.requireStepUp('devices.addTitle', () => this.createDeviceInternal(false));
@@ -1494,6 +1568,10 @@ export class AppStore {
     if (device === null) {
       return;
     }
+    if (this.actionGate.isActive()) {
+      return;
+    }
+    this.actionNotice = '';
     if (action === 'rename' && !validateDisplayTitle(this.renameDraft)) {
       this.actionError = 'errors.validationFailed';
       return;
@@ -1517,18 +1595,49 @@ export class AppStore {
 
   private async performDeviceAction(action: DeviceAction, fields: ActionFields, allowStepUp: boolean): Promise<void> {
     const device = this.deviceDetail();
-    if (device === null || this.actionBusy) {
+    if (device === null) {
       return;
     }
+    const attempt = this.actionGate.begin();
+    if (attempt === 0) {
+      return;
+    }
+    const epoch = this.writeEpoch;
+    const scope = this.deviceWriteScope();
+    const target = device.id;
+    const writeId = 'action/' + action;
+    const body = deviceActionWriteBody(action, fields.displayTitle, fields.confirmation,
+      fields.egressPref, fields.transport, fields.sshHostFingerprint);
+    const key = this.writeIntents.keyFor(scope, target, writeId, body, () => newIdempotencyKey());
     this.actionBusy = true;
     this.actionError = '';
-    const result = await this.api.deviceAction(device.id, action, fields);
-    this.actionBusy = false;
+    this.actionNotice = '';
+    const result = await this.api.deviceAction(target, action, fields, key);
+    const currentAttempt = this.actionGate.finish(attempt);
+    this.actionBusy = this.actionGate.isActive();
+    if (!currentAttempt || epoch !== this.writeEpoch) {
+      if (!result.ok || result.value === null) {
+        const staleProblem = result.problem;
+        if (staleProblem !== null && !shouldRetainWriteIntent(staleProblem.status, staleProblem.code)) {
+          this.writeIntents.resolve(scope, target, writeId, body, key);
+        }
+      }
+      return;
+    }
     if (!result.ok || result.value === null) {
       const problem = result.problem;
       if (problem === null) {
         this.actionError = 'errors.generic';
         return;
+      }
+      if (!shouldRetainWriteIntent(problem.status, problem.code)) {
+        this.writeIntents.resolve(scope, target, writeId, body, key);
+        if (problem.code === 'idempotency_conflict' || problem.status === 404) {
+          await this.refreshDevices();
+          if (epoch !== this.writeEpoch) {
+            return;
+          }
+        }
       }
       if (isFreshRequired(problem) && allowStepUp) {
         this.requireStepUp(actionLabelKey(action), () => this.performDeviceAction(action, fields, false));
@@ -1549,27 +1658,32 @@ export class AppStore {
       return;
     }
     const outcome: DeviceActionOutcome = result.value;
+    this.writeIntents.resolve(scope, target, writeId, body, key);
     if (action === 'reset-enrollment') {
       this.resetRecoveryDeviceId = '';
     }
     if (outcome.device !== null) {
       this.replaceDevice(outcome.device);
     }
-    if (outcome.bundle !== null) {
+    const noticeKey = replayOmissionNoticeKey(action, outcome.replaySecretOmitted, outcome.bundle !== null);
+    const omitted = noticeKey.length > 0;
+    if (omitted) {
+      // A replayed one-time credential is never shown or re-issued automatically.
+      this.activeBundle = null;
+      this.actionNotice = noticeKey;
+    } else if (outcome.bundle !== null) {
       // One-time bundle stays in memory only and is cleared when its sheet closes.
       this.activeBundle = outcome.bundle;
       this.sheet = SHEET_BUNDLE;
     } else if (action === 'revoke') {
       this.closeSheet();
     }
-    if (action === 'reset-enrollment') {
-      this.toast('devices.resetToPendingDone', false);
-    } else if (action === 'enroll' || action === 'rotate-token') {
-      this.toast('devices.actionDone', false);
-    } else if (action === 'revoke') {
-      this.toast('devices.actionDone', false);
-    } else {
-      this.toast('devices.actionDone', false);
+    if (!omitted) {
+      if (action === 'reset-enrollment') {
+        this.toast('devices.resetToPendingDone', false);
+      } else {
+        this.toast('devices.actionDone', false);
+      }
     }
     this.renameDraft = outcome.device !== null ? deviceDisplayName(outcome.device) : this.renameDraft;
     this.revokeDraft = '';

@@ -505,6 +505,18 @@
       "value": "设备改名"
     },
     {
+      "name": "devices_replaySecretOmitted",
+      "value": "原请求已成功，本次重试未再次返回一次性配置包或链接。请先核实设备状态，再显式重新签发。"
+    },
+    {
+      "name": "devices_replaySecretOmittedEnroll",
+      "value": "注册请求已成功，本次重试未再次返回一次性注册配置包或加入链接。请先核实设备仍处于待注册状态，再显式重新签发注册配置包。"
+    },
+    {
+      "name": "devices_replaySecretOmittedRotateToken",
+      "value": "令牌轮换已成功，本次重试未再次返回一次性重新授权配置包或加入链接。请先核实设备状态，再显式重新轮换令牌以重新签发配置包。"
+    },
+    {
       "name": "devices_resetBody",
       "value": "这将撤销凭据、密钥、证书与授权，清除已固定地址，并将设备恢复为待激活。之后可签发新的注册 bundle。"
     },

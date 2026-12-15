@@ -17,11 +17,14 @@ import { computeBundleFingerprint } from '../core/bundleRules';
 import { utf8ByteLength } from '../core/sha256';
 import { util } from '@kit.ArkTS';
 import {
+  createDeviceWriteBody, deviceActionWriteBody, isIdempotencyKey, isOneTimeBundleAction, replayFlags,
+} from '../core/deviceIntents';
+import {
   SessionView, emptySession, parseSession, DeviceRecord, DevicesPayload, parseDevicesPayload, CreateDeviceRequest,
   DeviceActionOutcome, BundlePayload, ActionFields, OverviewRecord, parseOverview, AccessMatrixRecord, parseAccessMatrix,
   TrustedKeysPayload, parseTrustedKeys, SessionsPayload, parseSessions, InventoryRaw, parseDevice,
 } from './Models';
-import { JsonObject, parseJsonObject, jsonStr, jsonNum, jsonObj } from './Json';
+import { JsonObject, parseJsonObject, jsonStr, jsonNum, jsonBool, jsonObj } from './Json';
 
 export interface ApiResult<T> {
   ok: boolean;
@@ -35,6 +38,14 @@ export function apiOk<T>(value: T): ApiResult<T> {
 
 export function apiErr<T>(problem: ProblemDetails): ApiResult<T> {
   return { ok: false, value: null, problem: problem };
+}
+
+export function newIdempotencyKey(): string {
+  try {
+    return 'idem-' + util.generateRandomUUID(false);
+  } catch (e) {
+    return 'idem-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000000).toString();
+  }
 }
 
 // Session cookie + CSRF live in memory only and are re-established after process death.
@@ -71,8 +82,8 @@ export interface ControlApi {
   stepUp(password: string, code: string): Promise<ApiResult<SessionView>>;
   logout(): Promise<ApiResult<boolean>>;
   getDevices(): Promise<ApiResult<DevicesPayload>>;
-  createDevice(input: CreateDeviceRequest): Promise<ApiResult<DeviceActionOutcome>>;
-  deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields): Promise<ApiResult<DeviceActionOutcome>>;
+  createDevice(input: CreateDeviceRequest, idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>>;
+  deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields, idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>>;
   getAccess(): Promise<ApiResult<AccessMatrixRecord>>;
   saveAccessRule(sourceId: string, targetId: string, grant: Grant): Promise<ApiResult<AccessMatrixRecord>>;
   getTrustedDevices(): Promise<ApiResult<TrustedKeysPayload>>;
@@ -108,14 +119,6 @@ export class HttpControlApi implements ControlApi {
 
   constructor(session: SessionMemory) {
     this.session = session;
-  }
-
-  private newIdempotencyKey(): string {
-    try {
-      return 'idem-' + util.generateRandomUUID(false);
-    } catch (e) {
-      return 'idem-' + Date.now().toString() + '-' + Math.floor(Math.random() * 1000000000).toString();
-    }
   }
 
   private async call(method: string, path: string, body: RequestBody | null, idempotencyKey: string): Promise<HttpResult> {
@@ -267,68 +270,63 @@ export class HttpControlApi implements ControlApi {
     return this.handle<DevicesPayload>(result, (obj: JsonObject | null) => parseDevicesPayload(obj, this.session.deviceId), true);
   }
 
-  async createDevice(input: CreateDeviceRequest): Promise<ApiResult<DeviceActionOutcome>> {
-    const body: RequestBody = newBody();
-    body['name'] = input.name;
-    body['kind'] = input.kind;
-    body['platform'] = input.platform;
-    const result = await this.call('POST', '/api/v1/devices', body, this.newIdempotencyKey());
-    return this.handle<DeviceActionOutcome>(result, (obj: JsonObject | null) => this.parseOutcome(obj), true);
+  async createDevice(input: CreateDeviceRequest, idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>> {
+    if (!isIdempotencyKey(idempotencyKey)) {
+      return apiErr<DeviceActionOutcome>(problemFromCode('invalid_request', 400, 0));
+    }
+    const body: RequestBody = createDeviceWriteBody(input.name, input.kind, input.platform);
+    const result = await this.call('POST', '/api/v1/devices', body, idempotencyKey);
+    return this.handle<DeviceActionOutcome>(result,
+      (obj: JsonObject | null) => this.parseOutcome(obj, result.replayed, false), true);
   }
 
-  async deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields): Promise<ApiResult<DeviceActionOutcome>> {
-    const body: RequestBody = newBody();
-    body['action'] = action;
-    if (fields.displayTitle.length > 0) {
-      body['display_title'] = fields.displayTitle;
+  async deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields, idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>> {
+    if (!isIdempotencyKey(idempotencyKey)) {
+      return apiErr<DeviceActionOutcome>(problemFromCode('invalid_request', 400, 0));
     }
-    if (fields.confirmation.length > 0) {
-      body['confirmation'] = fields.confirmation;
-    }
-    if (fields.egressPref.length > 0) {
-      body['egress_pref'] = fields.egressPref;
-    }
-    if (fields.transport.length > 0) {
-      body['transport'] = fields.transport;
-    }
-    if (fields.sshHostFingerprint.length > 0) {
-      body['ssh_host_fingerprint'] = fields.sshHostFingerprint;
-    }
+    const body: RequestBody = deviceActionWriteBody(action, fields.displayTitle, fields.confirmation,
+      fields.egressPref, fields.transport, fields.sshHostFingerprint);
     const path = '/api/v1/devices/' + encodeURIComponent(deviceId) + '/actions';
-    const result = await this.call('POST', path, body, this.newIdempotencyKey());
-    return this.handle<DeviceActionOutcome>(result, (obj: JsonObject | null) => this.parseOutcome(obj), true);
+    const result = await this.call('POST', path, body, idempotencyKey);
+    return this.handle<DeviceActionOutcome>(result,
+      (obj: JsonObject | null) => this.parseOutcome(obj, result.replayed, isOneTimeBundleAction(action)), true);
   }
 
-  private parseOutcome(obj: JsonObject | null): DeviceActionOutcome | null {
+  private parseOutcome(obj: JsonObject | null, headerReplayed: boolean, oneTimeAction: boolean): DeviceActionOutcome | null {
     if (obj === null) {
       return null;
     }
+    const flags = replayFlags(jsonBool(obj, 'replay_secret_omitted', false), headerReplayed, oneTimeAction);
     const deviceJson = jsonObj(obj, 'device');
     const device: DeviceRecord | null = deviceJson !== null ? parseDevice(deviceJson, this.session.deviceId, false) : null;
     let bundle: BundlePayload | null = null;
-    const bundleJson = jsonObj(obj, 'bundle');
-    if (bundleJson !== null) {
-      // Compute the full fingerprint over the complete signed bundle (including signature)
-      // and build the locator from canonical portal_origin + bootstrap_id + fingerprint.
-      const fingerprint = computeBundleFingerprint(bundleJson);
-      const bootstrapId = jsonStr(bundleJson, 'bootstrap_id', '');
-      const portalOrigin = jsonStr(bundleJson, 'portal_origin', '');
-      const locator = fingerprint.length === 64 && bootstrapId.length === 32 && portalOrigin.length > 0
-        ? buildLocator(portalOrigin, bootstrapId, fingerprint) : '';
-      bundle = {
-        rawJson: JSON.stringify(bundleJson),
-        locator: locator,
-        bootstrapId: bootstrapId,
-        expires: jsonStr(bundleJson, 'expires', ''),
-        fingerprint: fingerprint,
-        purpose: jsonStr(bundleJson, 'purpose', ''),
-      };
+    if (!flags.omitBundle) {
+      const bundleJson = jsonObj(obj, 'bundle');
+      if (bundleJson !== null) {
+        // Compute the full fingerprint over the complete signed bundle (including signature)
+        // and build the locator from canonical portal_origin + bootstrap_id + fingerprint.
+        const fingerprint = computeBundleFingerprint(bundleJson);
+        const bootstrapId = jsonStr(bundleJson, 'bootstrap_id', '');
+        const portalOrigin = jsonStr(bundleJson, 'portal_origin', '');
+        const locator = fingerprint.length === 64 && bootstrapId.length === 32 && portalOrigin.length > 0
+          ? buildLocator(portalOrigin, bootstrapId, fingerprint) : '';
+        bundle = {
+          rawJson: JSON.stringify(bundleJson),
+          locator: locator,
+          bootstrapId: bootstrapId,
+          expires: jsonStr(bundleJson, 'expires', ''),
+          fingerprint: fingerprint,
+          purpose: jsonStr(bundleJson, 'purpose', ''),
+        };
+      }
     }
     return {
       device: device,
       bundle: bundle,
       credentialEpoch: jsonNum(obj, 'credential_epoch', 0),
       subscriptionRev: jsonNum(obj, 'subscription_rev', 0),
+      replayed: flags.replayed,
+      replaySecretOmitted: flags.replaySecretOmitted,
     };
   }
 
@@ -357,7 +355,7 @@ export class HttpControlApi implements ControlApi {
   }
 
   async revokeTrustedDevice(keyId: string): Promise<ApiResult<boolean>> {
-    const result = await this.call('DELETE', '/api/v1/trusted-devices/' + encodeURIComponent(keyId), null, this.newIdempotencyKey());
+    const result = await this.call('DELETE', '/api/v1/trusted-devices/' + encodeURIComponent(keyId), null, newIdempotencyKey());
     return this.handle<boolean>(result, (_obj: JsonObject | null) => true, false);
   }
 

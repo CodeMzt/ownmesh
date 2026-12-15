@@ -105,5 +105,5 @@ object Ids {
     }
 
     fun isIdempotencyKey(value: String): Boolean =
-        value.length in 8..128 && value.all { it.isLetterOrDigit() || it == '_' || it == '-' }
+        value.length in 8..128 && value.all { it in ALPHABET }
 }

@@ -78,6 +78,8 @@ data class DeviceActionOutcome(
     val bundle: BundleEnvelope? = null,
     val credential: CredentialRotation? = null,
     val cleanupPending: Boolean = false,
+    val replayed: Boolean = false,
+    val replaySecretOmitted: Boolean = false,
 )
 
 data class OverviewService(val id: String, val status: String)

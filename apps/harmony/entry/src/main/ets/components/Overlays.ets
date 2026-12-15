@@ -385,6 +385,9 @@ struct DeviceSheetPanel {
           if (this.store.actionError.length > 0) {
             NoticeBar({ text: this.store.t(this.store.actionError), tone: 'danger' })
           }
+          if (this.store.actionNotice.length > 0) {
+            NoticeBar({ text: this.store.t(this.store.actionNotice), tone: 'warn' })
+          }
           if (!this.store.signedIn) {
             NoticeBar({ text: this.store.t('devices.needSession'), tone: 'info' })
           } else if (this.hasFreshAction(this.device()) && !this.store.isFreshNow()) {

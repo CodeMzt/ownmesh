@@ -13,10 +13,10 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 | Area | State in this build | Evidence |
 |---|---|---|
 | Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (13 checks) |
-| Unsigned debug HAP compile (`assembleHap`) | **Built locally on 2026-12-14** | Default 2,399,403 bytes, OpenHarmony verifier 8,762,862 bytes, offline checker 128,512,047 bytes |
+| Unsigned debug HAP compile (`assembleHap`) | **Built locally on 2026-12-15** | Default 2,432,965 bytes; OpenHarmony verifier 8,762,862 bytes and offline checker 128,512,047 bytes from the earlier optional builds |
 | ArkUI pages: onboarding, sign-in, overview, devices, security, remote, files, settings + overlays | Implemented, compiled | `entry/src/main/ets/features/*`, `components/*` |
-| Pure domain logic, including profile validation and materialization | Node tests with frozen contract vectors and synthetic profiles | `tests/core.test.mjs` (23 tests, 23 pass) |
-| i18n (en + zh-CN, 592 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
+| Pure domain logic, including profile validation and materialization | Node tests with frozen contract vectors and synthetic profiles | `tests/core.test.mjs` (34 tests, 34 pass) |
+| i18n (en + zh-CN, 595 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
 | Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier | `services/BootstrapVerifier.ets`, `entry/src/main/cpp/` |
 | Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
@@ -114,8 +114,19 @@ fail closed until the native libraries exist.
   device_state_invalid` with `recovery:"reset-enrollment"`), rotate token, rotate
   credential, enroll; one-time bundle sheet shows locator/JSON with copy buttons,
   expiry, fingerprint and memory-only warning. Fresh actions open the step-up dialog
-  and keep all drafts; only `401` returns to sign-in. Create-device sheet validates the
-  slug rule and sends `Idempotency-Key`.
+  and keep all drafts; only `401` returns to sign-in. Device creation and actions keep
+  one in-memory `Idempotency-Key` per confirmed intent across step-up, transport,
+  `408`/`429`, 5xx and `409 idempotency_in_progress` retries; terminal 4xx settles the
+  intent, and session/device switches, sign-out, `401` expiry and Preview toggles clear
+  all pending intents. A replayed `enroll`/`rotate-token` response
+  (`Idempotent-Replayed` read case-insensitively or body `replay_secret_omitted`)
+  never returns or shows a bundle: any previous one-time bundle is cleared and an
+  action-specific notice states that the original request succeeded, the one-time
+  content was not returned again, and the device status must be verified before
+  explicitly issuing a replacement. Only one device action request may be in flight;
+  closing or reopening the sheet or switching devices invalidates the old response
+  without allowing a concurrent same-intent retry, and logout resets the gate.
+  Create-device sheet validates the slug rule before reserving a key.
 - **Security** (`features/SecurityPage.ets`): directional grant summary and editor
   (remote deny/view/control, files deny/read/write, clipboard toggle enabled only with
   control and auto-cleared otherwise), Save (Fresh), policy revision, trusted device
@@ -159,7 +170,7 @@ surfaces.
 |---|---|
 | `services/AppStore.ets` | Single `@ObservedV2` store (`@Trace` slices) and all UI actions; `@ObservedV2` helper states in `OnboardingUi.ets` |
 | `services/HttpTransport.ets` | `@kit.NetworkKit` http wrapper: redirects/proxies disabled, size cap, timeouts, cookie capture, machine error codes |
-| `services/ApiClient.ets` | `ControlApi` + `HttpControlApi`: session/step-up/logout, devices/actions (Idempotency-Key), access rules, trusted devices, sessions, overview, inventory; in-memory `SessionMemory` (cookie + CSRF, never persisted) |
+| `services/ApiClient.ets` | `ControlApi` + `HttpControlApi`: session/step-up/logout, devices/actions with validated intent-scoped `Idempotency-Key` and replay-secret suppression, access rules, trusted devices, sessions, overview, inventory; in-memory `SessionMemory` (cookie + CSRF, never persisted) |
 | `services/BootstrapService.ets` | Portal-only bootstrap lookup and `/sub/{token}` profile fetch with `X-OwnMesh-Bootstrap`, ETag and uniform 404 handling |
 | `services/TrustService.ets` | Trust state from confirmed bundle; Asset Store persistence; native trust verification (fail-closed) |
 | `services/SecureStore.ets` | Asset Store secrets (`DEVICE_FIRST_UNLOCKED`, `SYNC_TYPE.NEVER`, no plaintext fallback) + Preferences for non-secret UI prefs |
@@ -169,7 +180,7 @@ surfaces.
 | `services/I18n.ets`, `services/ThemeService.ets` | Runtime catalog lookup/plurals; theme application |
 | `services/Models.ets`, `services/Json.ets` | API v1 view models and defensive parsers (server prose never rendered) |
 | `services/PreviewApi.ets`, `services/Fixtures.ets` | Synthetic in-memory `ControlApi` for Preview data only |
-| `core/*.ts` | Platform-free logic: SHA-256, canonical JSON, locator, bundle rules, onboarding reducer, problem dispatch, grants, devices, remote pacing/encodings/errors, transfer queue, polling coordinator, formatters |
+| `core/*.ts` | Platform-free logic: SHA-256, canonical JSON, locator, bundle rules, onboarding reducer, problem dispatch, grants, devices, device-write intent keys/replay flags, remote pacing/encodings/errors, transfer queue, polling coordinator, formatters |
 
 The [HTTP contracts](../../contracts/api/README.md) separate the admin and portal
 surfaces. HarmonyOS API views use hand-written parsers. The subscription validator
@@ -236,6 +247,12 @@ and kernel acceptance still need native integration and device tests.
   and keeps drafts; `POST /api/v1/session/step-up` is retried once on success;
   `403 step_up_failed` and `429 rate_limited` stay inline with the session intact; only
   `401 session_invalid` expires the session and clears protected UI state.
+- **Device writes**: `POST /devices` and device actions use URL-safe 8–128 character
+  keys scoped to the current authenticated session/device identity and request body;
+  retries reuse the same key, while a success, terminal 4xx conflict/validation error
+  or session switch discards it and late step-up responses are ignored. Replay
+  responses never expose or re-issue one-time locators/bundles, and the localized
+  omission notice covers both `enroll` and `rotate-token`.
 - **Grants**: `remote=control` is required for input and clipboard; view-only sessions
   cannot send pointer/key/clipboard; clipboard is explicit, NUL-free, ≤ 64 KiB UTF-8.
   RPC input gating is enforced in `core/grants.ts` and again expected in the Go engine.
@@ -303,14 +320,14 @@ Commands and results (run from `apps/harmony` unless noted):
 
 | Command | Result |
 |---|---|
-| `node --import ./tests/register.mjs --test tests/core.test.mjs` | **23 tests, 23 pass, 0 fail** |
+| `node --import ./tests/register.mjs --test tests/core.test.mjs` | **34 tests, 34 pass, 0 fail** |
 | Control-plane renderer piped to `tests/profile-compat.mjs` | Dual-stack and IPv4-only, 10 valid profiles, 4 tampered profiles rejected |
 | `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
-| `node tools/gen-i18n.mjs --check` | **ok: 592 logical strings, 2 plural families, 7 files current** |
+| `node tools/gen-i18n.mjs --check` | **ok: 595 logical strings, 2 plural families, 7 files current** |
 | `node tools/gen-tokens.mjs --check` | **token check ok** |
 | `ohpm install --all` | exit 0 (no external dependencies) |
 | `hvigorw.bat --mode module -p product=default -p module=entry@default --no-daemon assembleHap` | **BUILD SUCCESSFUL** (CompileArkTS, CompileResource, PackageHap, SignHap skipped: unsigned) |
-| `tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `entry/build/default/outputs/default/entry-default-unsigned.hap`, **2,399,403 bytes**, SHA-256 `b5b1a1015c4e431a548301f34a22b0eedeafcb34c79707c5224f394940b01f00` |
+| `tools/build-hap.ps1` with `DEVECO_STUDIO_HOME` set | exit 0, `entry/build/default/outputs/default/entry-default-unsigned.hap`, **2,432,965 bytes**, SHA-256 `4f35f4702eb0ca96ec035b54613d7c1c47d81624d2eae5ae3ca8618f4f458c4c` |
 | `python tools/check-trust-abi.py` | Windows host C ABI passed both vectors, a newly signed bundle, invalid signatures, fingerprints, expiry, invalid arguments and concurrent calls |
 | `python tools/build-verifier-hap.py --ohos-go <checkout>` | `build/openharmony-verifier/ownmesh-verifier-unsigned.hap`, **8,762,862 bytes**, SHA-256 `e9f87c7cf475752b8c595bc4579736969001fcfb05e87ce64d63bf6e73a3874a` |
 | `python tools/build-verifier-hap.py --mode kernel-check --ohos-go <checkout> --reference <singbox_harmony>` | `build/openharmony-kernel/ownmesh-kernel-check-unsigned.hap`, **128,512,047 bytes**, SHA-256 `11227c9980009864df0c371bda7c54943043fffa936f5ce7380afa6ef62cd5fb` |
@@ -365,15 +382,19 @@ no signing authority, subscription binding, signature format), onboarding state 
 preview ticks), problem dispatch (step-up inline 403/429 vs 401 expiry), grants and
 input gating, clipboard limits, device actions/Fresh classes/enable recovery, RFB
 pixel format/encodings/cadence/auto hysteresis, transfer queue conflicts/reselect/
-concurrency/host-temp rules, polling backoff/Retry-After/staleness/one-in-flight, and
-formatters. HarmonyOS device unit tests (Hypium) are not added or run because they
+concurrency/host-temp rules, device-write intent key contract/format, retry retention,
+replay-secret suppression and session cleanup, localized replay omission notices for
+enroll/rotate-token, case-insensitive replay header parsing, single-flight action
+attempt invalidation across close/reopen/device switch/logout, polling
+backoff/Retry-After/staleness/one-in-flight, and formatters. HarmonyOS device unit
+tests (Hypium) are not added or run because they
 require a device/emulator and the `@ohos/hypium` dependency was deliberately not fetched.
 
 ## Not done / not verified (honest gaps)
 
 - No real control-plane or portal requests were exercised: API parsing, step-up, device
-  actions, access saves, and bootstrap/portal fetches are compile-checked and logic-
-  tested only.
+  actions, Idempotency-Key retry/replay header handling, access saves, and
+  bootstrap/portal fetches are compile-checked and logic-tested only.
 - Bootstrap signature verification passed on the host C ABI. The optional HAP's
   NAPI methods have not run under HarmonyOS. Signed inventory and pairing-key
   signing are unavailable. Real onboarding stops before any subscription or trust

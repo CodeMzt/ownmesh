@@ -129,6 +129,9 @@ function buildEn(): Map<string, string> {
   m.set('devices.rename', 'Rename');
   m.set('devices.renamePlaceholder', 'New display title');
   m.set('devices.renameTitle', 'Rename device');
+  m.set('devices.replaySecretOmitted', 'The original request succeeded. This retry did not return the one-time bundle or locator again. Verify the device status before explicitly issuing a replacement.');
+  m.set('devices.replaySecretOmittedEnroll', 'The enrollment request succeeded. This retry did not return the one-time enrollment bundle or join link again. Verify the device is still pending before explicitly issuing a replacement enrollment bundle.');
+  m.set('devices.replaySecretOmittedRotateToken', 'Token rotation succeeded. This retry did not return the one-time re-authorization bundle or join link again. Verify the device state before explicitly rotating the token again to reissue a replacement bundle.');
   m.set('devices.resetBody', 'This revokes credentials, keys, certificates, and grants, clears pinned addresses, and returns the device to pending. You can issue a new enrollment bundle afterwards.');
   m.set('devices.resetEnrollment', 'Reset enrollment');
   m.set('devices.resetTitle', 'Reset enrollment');
@@ -730,6 +733,9 @@ function buildZh(): Map<string, string> {
   m.set('devices.rename', '改名');
   m.set('devices.renamePlaceholder', '新的显示名称');
   m.set('devices.renameTitle', '设备改名');
+  m.set('devices.replaySecretOmitted', '原请求已成功，本次重试未再次返回一次性配置包或链接。请先核实设备状态，再显式重新签发。');
+  m.set('devices.replaySecretOmittedEnroll', '注册请求已成功，本次重试未再次返回一次性注册配置包或加入链接。请先核实设备仍处于待注册状态，再显式重新签发注册配置包。');
+  m.set('devices.replaySecretOmittedRotateToken', '令牌轮换已成功，本次重试未再次返回一次性重新授权配置包或加入链接。请先核实设备状态，再显式重新轮换令牌以重新签发配置包。');
   m.set('devices.resetBody', '这将撤销凭据、密钥、证书与授权，清除已固定地址，并将设备恢复为待激活。之后可签发新的注册 bundle。');
   m.set('devices.resetEnrollment', '重置注册');
   m.set('devices.resetTitle', '重置注册');
@@ -1203,5 +1209,5 @@ function buildZh(): Map<string, string> {
 
 export const CATALOG_EN: Map<string, string> = buildEn();
 export const CATALOG_ZH: Map<string, string> = buildZh();
-export const CATALOG_LOGICAL_KEYS: number = 594;
+export const CATALOG_LOGICAL_KEYS: number = 597;
 export const CATALOG_PLURAL_FAMILIES: number = 2;

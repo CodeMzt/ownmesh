@@ -261,15 +261,17 @@ fun normalizeDeviceList(raw: JsonElement, fetchedAt: Instant): DeviceListSnapsho
 fun normalizeBundleEnvelope(raw: JsonObject?): BundleEnvelope? {
     if (raw == null) return null
     val inner = raw.obj("bundle") ?: raw
-    val locator = raw.str("locator") ?: inner.str("locator")
+    val locator = raw.str("locator", "bundle_locator") ?: inner.str("locator")
     val fingerprint = raw.str("fingerprint") ?: inner.str("fingerprint")
     val purpose = (raw.str("purpose") ?: inner.str("purpose"))?.let { BundlePurpose.fromWire(it) }
-    val expires = raw.instant("expires") ?: inner.instant("expires")
-    if (locator == null && fingerprint == null && purpose == null && raw.isEmpty()) return null
+    val expires = raw.instant("expires_at", "expires") ?: inner.instant("expires", "expires_at")
+    if (locator == null && fingerprint == null && purpose == null && expires == null) return null
     return BundleEnvelope(locator, fingerprint, purpose, expires)
 }
 
-fun normalizeDeviceAction(raw: JsonObject, now: Instant = Instant.now()): DeviceActionOutcome {
+fun normalizeDeviceAction(raw: JsonObject, now: Instant = Instant.now(), replayed: Boolean = false): DeviceActionOutcome {
+    // Fail closed if a server combines a replay marker with a stale bundle.
+    val omitted = raw.containsKey("replay_secret_omitted") && raw.bool("replay_secret_omitted") != false
     val device = raw.obj("device")?.let { normalizeDevice(it, inventoryStale = false, fetchedAt = now) }
     val credential = raw.obj("credential")
     val epoch = raw.long("credential_epoch") ?: credential?.long("credential_epoch")
@@ -278,11 +280,22 @@ fun normalizeDeviceAction(raw: JsonObject, now: Instant = Instant.now()): Device
     return DeviceActionOutcome(
         ok = raw.bool("ok") ?: true,
         device = device,
-        bundle = normalizeBundleEnvelope(raw.obj("bundle")),
+        bundle = if (replayed || omitted) null else normalizeBundleEnvelope(raw),
+        replayed = replayed || omitted,
+        replaySecretOmitted = omitted,
         credential = credentialRotation,
         cleanupPending = raw.bool("cleanup_pending") ?: false,
     )
 }
+
+/** DELETE /devices/{device} returns the revoked device projection directly, not an action envelope. */
+fun normalizeRevokedDevice(raw: JsonObject, now: Instant = Instant.now(), replayed: Boolean = false): DeviceActionOutcome =
+    DeviceActionOutcome(
+        ok = true,
+        device = normalizeDevice(raw, inventoryStale = false, fetchedAt = now),
+        cleanupPending = raw.bool("cleanup_pending") ?: false,
+        replayed = replayed,
+    )
 
 fun normalizeOverview(raw: JsonObject, fetchedAt: Instant): Overview {
     val egressObj = raw.obj("egress")

@@ -38,6 +38,7 @@ enum class DeviceAction(
 
 /** What the UI should do after a successful device action. */
 sealed interface PostActionHint {
+    data object SecretOmitted : PostActionHint
     /** enroll: show the one-time enroll bundle locator and start onboarding on this device. */
     data class ShowEnrollBundle(val locator: String?) : PostActionHint
     /** rotate-token: old token revoked; show the reauth bundle locator for this device. */
@@ -125,14 +126,17 @@ object DeviceActionPolicy {
     fun enableNeedsHeadscaleNode(kind: DeviceKind): Boolean = kind.isOverlay
 
     fun postActionHint(action: DeviceAction, outcome: DeviceActionOutcome): PostActionHint = when (action) {
-        DeviceAction.ENROLL -> PostActionHint.ShowEnrollBundle(outcome.bundle?.locator)
-        DeviceAction.ROTATE_TOKEN -> PostActionHint.ShowReauthBundle(outcome.bundle?.locator)
+        DeviceAction.ENROLL, DeviceAction.ROTATE_TOKEN -> when {
+            outcome.replayed || outcome.replaySecretOmitted || outcome.bundle?.locator.isNullOrBlank() -> PostActionHint.SecretOmitted
+            action == DeviceAction.ENROLL -> PostActionHint.ShowEnrollBundle(outcome.bundle?.locator)
+            else -> PostActionHint.ShowReauthBundle(outcome.bundle?.locator)
+        }
         DeviceAction.ROTATE_CREDENTIAL -> PostActionHint.CredentialMetadataOnly(
             outcome.credential?.credentialEpoch,
             outcome.credential?.subscriptionRev,
         )
         DeviceAction.ENABLE -> PostActionHint.ImportReauthBundle
-        DeviceAction.RESET_ENROLLMENT -> PostActionHint.EnrollFromPending
+        DeviceAction.RESET_ENROLLMENT -> if (outcome.replayed) PostActionHint.Plain(action) else PostActionHint.EnrollFromPending
         else -> PostActionHint.Plain(action)
     }
 

@@ -7,6 +7,7 @@
 
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
+import { headerValueIgnoreCase, isReplayedHeader } from '../core/httpHeaders';
 
 export interface HttpRequestSpec {
   method: string;
@@ -27,6 +28,7 @@ export interface HttpResult {
   contentType: string;
   cookies: string;
   retryAfter: string;
+  replayed: boolean;
   errorCode: string;
 }
 
@@ -48,24 +50,6 @@ function methodOf(method: string): http.RequestMethod {
     return http.RequestMethod.HEAD;
   }
   return http.RequestMethod.GET;
-}
-
-function headerValue(header: Object, name: string): string {
-  try {
-    const map = header as Record<string, Object>;
-    const lowered = name.toLowerCase();
-    const value: Object = map[lowered];
-    if (typeof value === 'string') {
-      return value as string;
-    }
-    const upper: Object = map[name];
-    if (typeof upper === 'string') {
-      return upper as string;
-    }
-    return '';
-  } catch (e) {
-    return '';
-  }
 }
 
 export async function httpRequest(spec: HttpRequestSpec): Promise<HttpResult> {
@@ -95,9 +79,10 @@ export async function httpRequest(spec: HttpRequestSpec): Promise<HttpResult> {
       ok: true,
       status: status,
       body: body,
-      contentType: headerValue(response.header, 'content-type'),
+      contentType: headerValueIgnoreCase(response.header, 'content-type'),
       cookies: response.cookies !== undefined && response.cookies !== null ? response.cookies : '',
-      retryAfter: headerValue(response.header, 'retry-after'),
+      retryAfter: headerValueIgnoreCase(response.header, 'retry-after'),
+      replayed: isReplayedHeader(response.header),
       errorCode: '',
     };
   } catch (e) {
@@ -116,7 +101,7 @@ export async function httpRequest(spec: HttpRequestSpec): Promise<HttpResult> {
         code = 'network_unreachable';
       }
     }
-    return { ok: false, status: 0, body: '', contentType: '', cookies: '', retryAfter: '', errorCode: code };
+    return { ok: false, status: 0, body: '', contentType: '', cookies: '', retryAfter: '', replayed: false, errorCode: code };
   } finally {
     client.destroy();
   }

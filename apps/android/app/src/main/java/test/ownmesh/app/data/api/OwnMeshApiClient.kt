@@ -26,6 +26,7 @@ import test.ownmesh.app.domain.DeviceAction
 import test.ownmesh.app.domain.DeviceActionOutcome
 import test.ownmesh.app.domain.DeviceListSnapshot
 import test.ownmesh.app.domain.InstanceInfo
+import test.ownmesh.app.domain.Ids
 import test.ownmesh.app.domain.Overview
 import test.ownmesh.app.domain.Problem
 import test.ownmesh.app.domain.RestoreStatus
@@ -59,7 +60,7 @@ class InMemoryCookieJar : CookieJar {
     fun names(): Set<String> = byHost.values.flatten().map { it.name }.toSet()
 }
 
-data class ApiRawResponse(val status: Int, val body: String, val etag: String?)
+data class ApiRawResponse(val status: Int, val body: String, val etag: String?, val replayed: Boolean = false)
 
 /**
  * Control-plane API v1 client (docs/design/02 §4.1-§4.2).
@@ -75,17 +76,20 @@ class OwnMeshApiClient(
     private val tlsPins: TlsPins = TlsPins(),
     val cookieJar: InMemoryCookieJar = InMemoryCookieJar(),
 ) {
+    private val DEVICE_ETAG = Regex("\"[0-9]+-[a-f0-9]{16}\"")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
     @Volatile
     var csrfToken: String? = null
 
-    @Volatile
-    private var cachedClient: Pair<Int, OkHttpClient>? = null
+    private class CachedClient(val origin: String, val version: Int, val client: OkHttpClient)
+    private var cachedClient: CachedClient? = null
 
-    private fun httpClient(): OkHttpClient {
+    /** Bind TLS selection to the actual destination even if the configured base changes. */
+    internal fun httpClient(url: HttpUrl): OkHttpClient = synchronized(tlsPins) {
+        val origin = originHeader(url)
         val version = tlsPins.version
-        cachedClient?.let { (v, c) -> if (v == version) return c }
+        cachedClient?.let { if (it.version == version && it.origin == origin) return it.client }
         val builder = OkHttpClient.Builder()
             .cookieJar(cookieJar)
             .followRedirects(false)
@@ -96,14 +100,14 @@ class OwnMeshApiClient(
             .readTimeout(20, TimeUnit.SECONDS)
             .writeTimeout(20, TimeUnit.SECONDS)
             .callTimeout(30, TimeUnit.SECONDS)
-        try {
-            tlsPins.apply(builder, currentOrigin())
-        } catch (e: Exception) {
-            // A broken pin must fail closed at TLS verification, never silently fall back.
+        val built = try {
+            tlsPins.apply(builder, origin)
+            builder.build()
+        } catch (_: Exception) {
+            throw ApiException(transport = TransportError.TLS)
         }
-        val built = builder.build()
-        cachedClient = version to built
-        return built
+        cachedClient = CachedClient(origin, version, built)
+        built
     }
 
     val baseUrl: String? get() = normalizeBase(baseUrlProvider())
@@ -118,16 +122,9 @@ class OwnMeshApiClient(
         return trimmed
     }
 
-    private fun currentOrigin(): String? {
-        val url = baseUrl?.toHttpUrlOrNull() ?: return null
-        val defaultPort = (url.scheme == "https" && url.port == 443) || (url.scheme == "http" && url.port == 80)
-        return if (defaultPort) "${url.scheme}://${url.host}" else "${url.scheme}://${url.host}:${url.port}"
-    }
-
-    private fun originHeader(url: HttpUrl): String {
-        val defaultPort = (url.scheme == "https" && url.port == 443) || (url.scheme == "http" && url.port == 80)
-        return if (defaultPort) "${url.scheme}://${url.host}" else "${url.scheme}://${url.host}:${url.port}"
-    }
+    private fun originHeader(url: HttpUrl): String =
+        url.newBuilder().username("").password("").encodedPath("/").query(null).fragment(null)
+            .build().toString().trimEnd('/')
 
     fun clearSession() {
         csrfToken = null
@@ -135,6 +132,46 @@ class OwnMeshApiClient(
     }
 
     // ------------------------------------------------------------------ low level
+
+    internal fun prepareRequest(
+        method: String,
+        path: String,
+        body: JsonElement? = null,
+        query: Map<String, String?> = emptyMap(),
+        login: Boolean = false,
+        idempotencyKey: String? = null,
+        extraHeaders: Map<String, String> = emptyMap(),
+    ): Request {
+        val deletion = method == "DELETE" && path.startsWith("/devices/")
+        val creationOrAction = method == "POST" && (path == "/devices" ||
+            path.startsWith("/devices/") && path.endsWith("/actions"))
+        if (extraHeaders.keys.any { it.equals("Idempotency-Key", ignoreCase = true) } ||
+            idempotencyKey != null && !Ids.isIdempotencyKey(idempotencyKey) ||
+            (creationOrAction || deletion) && idempotencyKey == null ||
+            deletion && (body != null || !DEVICE_ETAG.matches(extraHeaders["If-Match"].orEmpty()))
+        ) throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        val base = baseUrl ?: throw ApiException(transport = TransportError.NETWORK)
+        val urlBuilder = (base + path).toHttpUrlOrNull()?.newBuilder()
+            ?: throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        for ((k, v) in query) if (v != null) urlBuilder.addQueryParameter(k, v)
+        val url = urlBuilder.build()
+
+        val requestBuilder = Request.Builder()
+            .url(url)
+            .header("Accept", "application/json")
+            .header("Origin", originHeader(url))
+        val unsafe = method != "GET" && method != "HEAD"
+        if (deletion) requestBuilder.method(method, null).header("Content-Type", "application/json")
+        else if (body != null) requestBuilder.method(method, body.toString().toRequestBody(jsonMedia))
+        else if (unsafe) requestBuilder.method(method, ByteArray(0).toRequestBody(jsonMedia))
+        else requestBuilder.method(method, null)
+        if (unsafe && !login) {
+            csrfToken?.let { requestBuilder.header("X-CSRF-Token", it) }
+        }
+        if (idempotencyKey != null) requestBuilder.header("Idempotency-Key", idempotencyKey)
+        for ((k, v) in extraHeaders) requestBuilder.header(k, v)
+        return requestBuilder.build()
+    }
 
     suspend fun request(
         method: String,
@@ -147,28 +184,9 @@ class OwnMeshApiClient(
         extraHeaders: Map<String, String> = emptyMap(),
         maxBytes: Long = MAX_API_BYTES,
     ): ApiRawResponse = withContext(Dispatchers.IO) {
-        val base = baseUrl ?: throw ApiException(transport = TransportError.NETWORK)
-        val urlBuilder = (base + path).toHttpUrlOrNull()?.newBuilder()
-            ?: throw ApiException(transport = TransportError.INVALID_RESPONSE)
-        for ((k, v) in query) if (v != null) urlBuilder.addQueryParameter(k, v)
-        val url = urlBuilder.build()
-
-        val requestBuilder = Request.Builder()
-            .url(url)
-            .header("Accept", "application/json")
-            .header("Origin", originHeader(url))
-        val unsafe = method != "GET" && method != "HEAD"
-        if (body != null) requestBuilder.method(method, body.toString().toRequestBody(jsonMedia))
-        else if (unsafe) requestBuilder.method(method, ByteArray(0).toRequestBody(jsonMedia))
-        else requestBuilder.method(method, null)
-        if (unsafe && !login) {
-            csrfToken?.let { requestBuilder.header("X-CSRF-Token", it) }
-        }
-        if (idempotencyKey != null) requestBuilder.header("Idempotency-Key", idempotencyKey)
-        for ((k, v) in extraHeaders) requestBuilder.header(k, v)
-
+        val prepared = prepareRequest(method, path, body, query, login, idempotencyKey, extraHeaders)
         val response: Response = try {
-            httpClient().newCall(requestBuilder.build()).execute()
+            httpClient(prepared.url).newCall(prepared).execute()
         } catch (e: SocketTimeoutException) {
             throw ApiException(transport = TransportError.TIMEOUT, cause = e)
         } catch (e: SSLException) {
@@ -176,18 +194,38 @@ class OwnMeshApiClient(
         } catch (e: IOException) {
             throw ApiException(transport = TransportError.NETWORK, cause = e)
         }
-        response.use { res ->
-            val status = res.code
-            if (status in 300..399) throw ApiException(transport = TransportError.REDIRECT_BLOCKED)
-            val text = readCapped(res, maxBytes)
-            if (status in 200..299) {
-                return@withContext ApiRawResponse(status, text, res.header("ETag"))
-            }
-            val problem = Problem.parse(status, text, res.header("Retry-After"))
-            throw ApiException(problem = problem)
+        try {
+            response.use { res -> handleResponse(res, maxBytes) }
+        } catch (e: ApiException) {
+            throw e
+        } catch (e: SocketTimeoutException) {
+            throw ApiException(transport = TransportError.TIMEOUT, cause = e)
+        } catch (e: SSLException) {
+            throw ApiException(transport = TransportError.TLS, cause = e)
+        } catch (e: IOException) {
+            throw ApiException(transport = TransportError.NETWORK, cause = e)
         }
-        @Suppress("UNREACHABLE_CODE")
-        throw ApiException(transport = TransportError.INVALID_RESPONSE)
+    }
+
+    /** Read a response only after headers arrived; body I/O failures leave the write outcome uncertain. */
+    internal fun handleResponse(res: Response, maxBytes: Long): ApiRawResponse {
+        val status = res.code
+        if (status in 300..399) throw ApiException(transport = TransportError.REDIRECT_BLOCKED)
+        val text = try {
+            readCapped(res, maxBytes)
+        } catch (e: SocketTimeoutException) {
+            throw ApiException(transport = TransportError.TIMEOUT, cause = e)
+        } catch (e: SSLException) {
+            throw ApiException(transport = TransportError.TLS, cause = e)
+        } catch (e: IOException) {
+            throw ApiException(transport = TransportError.NETWORK, cause = e)
+        }
+        if (status in 200..299) {
+            return ApiRawResponse(status, text, res.header("ETag"),
+                res.header("Idempotent-Replayed").equals("true", ignoreCase = true))
+        }
+        val problem = Problem.parse(status, text, res.header("Retry-After"))
+        throw ApiException(problem = problem)
     }
 
     private fun readCapped(response: Response, maxBytes: Long): String {
@@ -216,6 +254,12 @@ class OwnMeshApiClient(
         } catch (e: Exception) {
             throw ApiException(transport = TransportError.INVALID_RESPONSE, cause = e)
         }
+    }
+
+    /** Device mutations must return a JSON object; an empty 2xx body leaves the outcome unknown. */
+    private fun parseRequiredObject(text: String): JsonObject {
+        if (text.isBlank()) throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        return parseObject(text)
     }
 
     // ------------------------------------------------------------------ session
@@ -286,7 +330,10 @@ class OwnMeshApiClient(
     ): DeviceActionOutcome {
         val body = buildJsonObject {
             put("action", action.wire)
-            for ((k, v) in extra) put(k, v)
+            for ((k, v) in extra) {
+                if (k == "action") throw ApiException(transport = TransportError.INVALID_RESPONSE)
+                put(k, v)
+            }
         }
         val res = request(
             "POST",
@@ -295,7 +342,28 @@ class OwnMeshApiClient(
             idempotencyKey = idempotencyKey,
             endpoint = AuthEndpoint.ADMIN_API,
         )
-        return normalizeDeviceAction(parseObject(res.body))
+        val raw = parseRequiredObject(res.body)
+        if (raw.bool("ok") != true) throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        val outcome = normalizeDeviceAction(raw, replayed = res.replayed)
+        if ((action == DeviceAction.ENROLL || action == DeviceAction.ROTATE_TOKEN) &&
+            !outcome.replayed && !outcome.replaySecretOmitted && outcome.bundle?.locator.isNullOrBlank()
+        ) {
+            throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        }
+        return outcome
+    }
+
+    /** Conditional soft-revoke alias. The normal UI uses the name-confirmed revoke action. */
+    suspend fun deleteDevice(deviceId: String, ifMatch: String, idempotencyKey: String): DeviceActionOutcome {
+        val res = request(
+            "DELETE", "/devices/${enc(deviceId)}", idempotencyKey = idempotencyKey,
+            extraHeaders = mapOf("If-Match" to ifMatch),
+        )
+        val raw = parseRequiredObject(res.body)
+        if (raw.str("id").isNullOrBlank() && raw.str("name").isNullOrBlank()) {
+            throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        }
+        return normalizeRevokedDevice(raw, replayed = res.replayed)
     }
 
     suspend fun createDevice(
@@ -311,7 +379,11 @@ class OwnMeshApiClient(
             put("platform", platform)
             if (!displayTitle.isNullOrBlank()) put("display", buildJsonObject { put("title", displayTitle.trim()) })
         }
-        return parseObject(request("POST", "/devices", body = body, idempotencyKey = idempotencyKey).body)
+        val raw = parseRequiredObject(request("POST", "/devices", body = body, idempotencyKey = idempotencyKey).body)
+        if (raw.str("id").isNullOrBlank() && raw.str("name").isNullOrBlank()) {
+            throw ApiException(transport = TransportError.INVALID_RESPONSE)
+        }
+        return raw
     }
 
     suspend fun patchDeviceTitle(deviceId: String, displayTitle: String): JsonObject {
@@ -369,7 +441,7 @@ class OwnMeshApiClient(
             ?: throw ApiException(transport = TransportError.INVALID_RESPONSE)
         val request = Request.Builder().url(url).header("Accept", "application/json").get().build()
         val text = try {
-            httpClient().newCall(request).execute().use { res ->
+            httpClient(request.url).newCall(request).execute().use { res ->
                 if (res.code in 300..399) throw ApiException(transport = TransportError.REDIRECT_BLOCKED)
                 val body = readCapped(res, MAX_API_BYTES)
                 if (!res.isSuccessful) throw ApiException(problem = Problem.parse(res.code, body, res.header("Retry-After")))

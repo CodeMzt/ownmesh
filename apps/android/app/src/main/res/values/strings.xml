@@ -342,7 +342,7 @@
     <string name="devices_nameInvalid">Use 2–32 lowercase letters, digits or hyphens, starting with a letter or digit.</string>
     <string name="devices_nameLabel">Device name</string>
     <string name="devices_noAddress">No adopted address yet.</string>
-    <string name="devices_notice_bundleSecretOmitted">The request was replayed, so the one-time locator wasn’t returned again. Use Rotate token if you need a new reauth bundle.</string>
+    <string name="devices_notice_bundleSecretOmitted">The one-time locator is unavailable. For a pending device, choose Enroll again. For an active device, choose Rotate token.</string>
     <string name="devices_notice_created">Device created. Use Enroll to get its one-time bundle.</string>
     <string name="devices_notice_importReauth">Device enabled. It stopped polling while disabled — import a new reauth bundle to resume.</string>
     <string name="devices_notice_rechecked">Device state rechecked.</string>

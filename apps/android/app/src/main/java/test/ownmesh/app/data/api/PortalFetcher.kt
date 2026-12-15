@@ -3,6 +3,7 @@ package test.ownmesh.app.data.api
 
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import okhttp3.HttpUrl.Companion.toHttpUrlOrNull
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.Response
@@ -34,29 +35,34 @@ class TlsPins {
     var version: Int = 0
         private set
 
-    /** Registers/replaces the pinned CA for an origin; invalid input is ignored (system trust). */
+    private fun key(origin: String): String = origin.toHttpUrlOrNull()?.newBuilder()
+        ?.encodedPath("/")?.query(null)?.fragment(null)?.build()?.toString() ?: origin.trimEnd('/')
+
+    /** A supplied but unusable CA blocks this origin. Only an explicit unpin restores platform trust. */
+    @Synchronized
     fun pin(origin: String, caBase64Url: String?): Boolean {
-        if (caBase64Url.isNullOrBlank()) return false
-        val der = Base64Url.decodeStrict(caBase64Url) ?: return false
-        return try {
-            CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
-            pins[origin.trimEnd('/')] = der
-            version++
-            true
-        } catch (e: Exception) {
-            false
-        }
+        if (caBase64Url == null) return false
+        val der = Base64Url.decodeStrict(caBase64Url)
+        val valid = der != null && runCatching {
+            val cert = CertificateFactory.getInstance("X.509").generateCertificate(der.inputStream())
+            cert.encoded.contentEquals(der)
+        }.getOrDefault(false)
+        pins[key(origin)] = if (valid) requireNotNull(der) else byteArrayOf()
+        version++
+        return valid
     }
 
+    @Synchronized
     fun unpin(origin: String) {
-        if (pins.remove(origin.trimEnd('/')) != null) version++
+        if (pins.remove(key(origin)) != null) version++
     }
 
-    fun pinFor(origin: String?): ByteArray? = origin?.let { pins[it.trimEnd('/')] }
+    fun pinFor(origin: String?): ByteArray? = origin?.let { pins[key(it)]?.copyOf() }
 
     @Throws(Exception::class)
     fun apply(builder: OkHttpClient.Builder, origin: String?) {
         val der = pinFor(origin) ?: return
+        if (der.isEmpty()) throw SSLException("invalid_control_ca")
         val ssl = pinnedSsl(der)
         builder.sslSocketFactory(ssl.first, ssl.second)
     }

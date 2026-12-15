@@ -5,6 +5,7 @@ import android.app.Application
 import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
@@ -66,7 +67,12 @@ import test.ownmesh.app.domain.ErrorCatalog
 import test.ownmesh.app.domain.FilesAccess
 import test.ownmesh.app.domain.Freshness
 import test.ownmesh.app.domain.GrantDraft
-import test.ownmesh.app.domain.Ids
+import test.ownmesh.app.domain.DeviceIntent
+import test.ownmesh.app.domain.DeviceIntentCancelledException
+import test.ownmesh.app.domain.DeviceIntentLedger
+import test.ownmesh.app.domain.DeviceWriteIntentId
+import test.ownmesh.app.domain.DeviceWriteRetry
+import test.ownmesh.app.domain.DeviceWriteScope
 import test.ownmesh.app.domain.InputMode
 import test.ownmesh.app.domain.InputOwnership
 import test.ownmesh.app.domain.InventoryTrust
@@ -127,6 +133,8 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private var pendingStepUpAction: (suspend () -> Unit)? = null
     private var pendingStepUpLabelKey: String? = null
+    private val deviceWriteLedger = DeviceIntentLedger()
+    private var deviceWriteScope: DeviceWriteScope? = null
     private var pollJob: Job? = null
     private var remoteHandle: RemoteSessionHandle? = null
     private var filesHandle: RemoteSessionHandle? = null
@@ -518,7 +526,8 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 false
             }
             if (!saved) return@launch
-            bundle.controlCa?.let { container.tlsPins.pin(record.origin, it) }
+            if (bundle.controlCa != null) container.tlsPins.pin(record.origin, bundle.controlCa)
+            else container.tlsPins.unpin(record.origin)
             container.record = record
             _state.update { s ->
                 s.copy(
@@ -952,6 +961,10 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     // ------------------------------------------------------------------ session / login / step-up
 
     private fun onLoggedIn(dto: SessionDto) {
+        pendingStepUpAction = null
+        pendingStepUpLabelKey = null
+        // A new authenticated session never resumes or replays an earlier session's device write.
+        deviceWriteScope = deviceWriteLedger.beginSession()
         _state.update { s ->
             s.copy(
                 session = dto,
@@ -959,6 +972,8 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 authenticated = true,
                 login = LoginUi(),
                 sessionNoticeKey = null,
+                stepUp = StepUpDialogState.hidden(),
+                deviceActionBusy = null,
                 inventory = s.record?.let { initialTrustState(it) } ?: InventoryTrustState(),
                 inventoryErrorKey = null,
                 inventoryVerifiedAt = null,
@@ -1026,10 +1041,12 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val (outcome, retryAfter) = classify(e, endpoint)
         when (outcome) {
             AuthOutcome.PROMPT_STEP_UP -> {
-                if (retry != null) {
-                    pendingStepUpAction = retry
-                    pendingStepUpLabelKey = labelKey
+                if (retry == null) {
+                    onInline("errors.freshLoginRequired", retryAfter)
+                    return
                 }
+                pendingStepUpAction = retry
+                pendingStepUpLabelKey = labelKey
                 _state.update { it.copy(stepUp = StepUpDialogState(visible = true, actionLabelKey = labelKey, draftPreserved = true)) }
             }
             AuthOutcome.SESSION_EXPIRED -> expireSession()
@@ -1092,12 +1109,33 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     fun dismissActionNotice() { _state.update { it.copy(actionNotice = null) } }
 
     private fun expireSession() {
-        pendingStepUpAction = null
+        invalidateDeviceWrites()
         pollJob?.cancel()
         closeRemoteInternal()
         closeFilesInternal()
         container.api.clearSession()
         _state.update { s -> clearedProtectedState(s).copy(sessionNoticeKey = "errors.sessionInvalid", login = s.login.copy(busy = false)) }
+    }
+
+    private fun invalidateDeviceWrites() {
+        pendingStepUpAction = null
+        pendingStepUpLabelKey = null
+        deviceWriteScope = null
+        deviceWriteLedger.endSession()
+    }
+
+    private fun deviceWriteScopeCurrent(scope: DeviceWriteScope?): Boolean =
+        scope != null && deviceWriteLedger.isCurrent(scope)
+
+    private fun clearDeviceActionBusy(scope: DeviceWriteScope?, tag: String, clearConfirm: Boolean) {
+        if (!deviceWriteScopeCurrent(scope)) return
+        _state.update { s ->
+            if (s.deviceActionBusy != tag) {
+                s
+            } else {
+                s.copy(deviceActionBusy = null, confirm = if (clearConfirm) null else s.confirm)
+            }
+        }
     }
 
     private fun clearedProtectedState(s: AppUiState): AppUiState = s.copy(
@@ -1344,15 +1382,34 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     fun createDevice(name: String, kind: DeviceKind, displayTitle: String) {
         val trimmed = name.trim()
         if (trimmed.isEmpty() || _state.value.deviceActionBusy != null) return
-        createDeviceAttempt(trimmed, kind, displayTitle.trim().ifEmpty { null })
+        val title = displayTitle.trim().ifEmpty { null }
+        val fields = buildMap {
+            put("name", trimmed)
+            put("kind", kind.wire)
+            put("platform", "android")
+            if (title != null) put("display.title", title)
+        }
+        val intent = deviceWriteLedger.intent(
+            deviceWriteScope,
+            DeviceWriteIntentId(operation = "create", fields = fields),
+        ) { key -> container.api.createDevice(trimmed, kind.wire, "android", title, key) } ?: return
+        createDeviceAttempt(intent)
     }
 
-    private fun createDeviceAttempt(name: String, kind: DeviceKind, title: String?) {
-        if (_state.value.deviceActionBusy != null) return
-        _state.update { it.copy(deviceActionBusy = "create") }
+    private fun createDeviceAttempt(intent: DeviceIntent<JsonObject>) {
+        if (!intent.isActive() || _state.value.deviceActionBusy != null) return
+        val scope = deviceWriteScope
+        val busyTag = "create"
+        _state.update { it.copy(deviceActionBusy = busyTag) }
         viewModelScope.launch {
+            var accepted = false
             try {
-                container.api.createDevice(name, kind.wire, "android", title, Ids.idempotencyKey())
+                intent.submit()
+                if (!intent.complete()) {
+                    clearDeviceActionBusy(scope, busyTag, clearConfirm = false)
+                    return@launch
+                }
+                accepted = true
                 _state.update { s ->
                     s.copy(
                         deviceActionBusy = null,
@@ -1360,16 +1417,36 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                         createDeviceDoneNonce = s.createDeviceDoneNonce + 1,
                     )
                 }
+                if (!deviceWriteScopeCurrent(scope)) return@launch
                 loadDevicesAndInventory()
+                if (!deviceWriteScopeCurrent(scope)) return@launch
                 loadOverview()
             } catch (e: ApiException) {
+                if (!intent.fail(e)) {
+                    clearDeviceActionBusy(scope, busyTag, clearConfirm = false)
+                    return@launch
+                }
                 _state.update { it.copy(deviceActionBusy = null) }
                 dispatchApiError(
                     e = e,
                     endpoint = AuthEndpoint.ADMIN_API,
                     labelKey = "devices.action.create",
-                    retry = { createDeviceAttempt(name, kind, title) },
+                    retry = intent.afterStepUp(::createDeviceAttempt),
                 ) { key, _ -> _state.update { it.copy(actionNotice = ActionNotice.Message(key)) } }
+                if (DeviceWriteRetry.refreshAfterFailure(e) && deviceWriteScopeCurrent(scope)) {
+                    loadDevicesAndInventory()
+                    if (deviceWriteScopeCurrent(scope)) loadOverview()
+                }
+            } catch (_: DeviceIntentCancelledException) {
+                clearDeviceActionBusy(scope, busyTag, clearConfirm = false)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!accepted) intent.fail(null)
+                clearDeviceActionBusy(scope, busyTag, clearConfirm = false)
+                if (!accepted && deviceWriteScopeCurrent(scope)) {
+                    _state.update { it.copy(actionNotice = ActionNotice.Message("errors.generic")) }
+                }
             }
         }
     }
@@ -1437,12 +1514,34 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private fun performDeviceAction(deviceId: String, action: DeviceAction, extra: Map<String, String>) {
         if (_state.value.deviceActionBusy != null) return
-        _state.update { it.copy(deviceActionBusy = "${deviceId}:${action.wire}", confirm = null) }
+        val fields = extra.toMap()
+        val intent = deviceWriteLedger.intent(
+            deviceWriteScope,
+            DeviceWriteIntentId(operation = "action", target = deviceId, action = action, fields = fields),
+        ) { key -> container.api.deviceAction(deviceId, action, fields, key) } ?: return
+        performDeviceAttempt(deviceId, action, intent)
+    }
+
+    private fun performDeviceAttempt(deviceId: String, action: DeviceAction, intent: DeviceIntent<DeviceActionOutcome>) {
+        if (!intent.isActive() || _state.value.deviceActionBusy != null) return
+        val scope = deviceWriteScope
+        val busyTag = "${deviceId}:${action.wire}"
+        _state.update { it.copy(deviceActionBusy = busyTag, confirm = null) }
         viewModelScope.launch {
+            var accepted = false
             try {
-                val outcome = container.api.deviceAction(deviceId, action, extra, Ids.idempotencyKey())
-                handleDeviceActionSuccess(deviceId, action, outcome)
+                val outcome = intent.submit()
+                if (!intent.complete()) {
+                    clearDeviceActionBusy(scope, busyTag, clearConfirm = true)
+                    return@launch
+                }
+                accepted = true
+                handleDeviceActionSuccess(deviceId, action, outcome, scope)
             } catch (e: ApiException) {
+                if (!intent.fail(e)) {
+                    clearDeviceActionBusy(scope, busyTag, clearConfirm = true)
+                    return@launch
+                }
                 val problem = e.problem
                 if (action == DeviceAction.ENABLE && problem?.code == "device_state_invalid") {
                     val kind = _state.value.devices.firstOrNull { it.id == deviceId }?.kind ?: DeviceKind.CLIENT
@@ -1451,7 +1550,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                     if (recovery.resetEnrollmentRequired) {
                         val name = _state.value.devices.firstOrNull { it.id == deviceId }?.displayName ?: deviceId
                         _state.update { it.copy(actionNotice = ActionNotice.EnableRecovery(deviceId, name)) }
-                        loadDevicesAndInventory()
+                        if (deviceWriteScopeCurrent(scope)) loadDevicesAndInventory()
                     } else {
                         _state.update { it.copy(actionNotice = ActionNotice.Message(ErrorCatalog.keyFor(problem.code))) }
                     }
@@ -1462,17 +1561,40 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                     e = e,
                     endpoint = AuthEndpoint.ADMIN_API,
                     labelKey = "devices.action.${action.wire.replace('-', '_')}",
-                    retry = { performDeviceAction(deviceId, action, extra) },
+                    retry = intent.afterStepUp { performDeviceAttempt(deviceId, action, it) },
                 ) { key, _ -> _state.update { it.copy(actionNotice = ActionNotice.Message(key)) } }
+                if (DeviceWriteRetry.refreshAfterFailure(e) && deviceWriteScopeCurrent(scope)) {
+                    loadDevicesAndInventory()
+                    if (deviceWriteScopeCurrent(scope)) loadOverview()
+                }
+            } catch (_: DeviceIntentCancelledException) {
+                clearDeviceActionBusy(scope, busyTag, clearConfirm = true)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                if (!accepted) intent.fail(null)
+                clearDeviceActionBusy(scope, busyTag, clearConfirm = true)
+                if (!accepted && deviceWriteScopeCurrent(scope)) {
+                    _state.update { it.copy(actionNotice = ActionNotice.Message("errors.generic")) }
+                }
             }
         }
     }
 
-    private suspend fun handleDeviceActionSuccess(deviceId: String, action: DeviceAction, outcome: DeviceActionOutcome) {
+    private suspend fun handleDeviceActionSuccess(
+        deviceId: String,
+        action: DeviceAction,
+        outcome: DeviceActionOutcome,
+        scope: DeviceWriteScope?,
+    ) {
+        if (!deviceWriteScopeCurrent(scope)) return
         val device = outcome.device ?: _state.value.devices.firstOrNull { it.id == deviceId }
         val name = device?.displayName ?: deviceId
         _state.update { it.copy(deviceActionBusy = null) }
         when (val hint = DeviceActionPolicy.postActionHint(action, outcome)) {
+            PostActionHint.SecretOmitted -> _state.update {
+                it.copy(actionNotice = ActionNotice.Message("devices.notice.bundleSecretOmitted"))
+            }
             is test.ownmesh.app.domain.PostActionHint.ShowEnrollBundle -> _state.update {
                 it.copy(actionNotice = ActionNotice.BundleLocator(deviceId, name, BundlePurpose.ENROLL, hint.locator, outcome.bundle?.fingerprint, outcome.bundle?.expires))
             }
@@ -1496,6 +1618,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 // reset-enrollment returns metadata only; the client then calls enroll from pending
                 // (Fresh again; step-up is usually still fresh and server-verified).
                 loadDevicesAndInventory()
+                if (!deviceWriteScopeCurrent(scope)) return
                 performDeviceAction(deviceId, DeviceAction.ENROLL, emptyMap())
                 return
             }
@@ -1506,7 +1629,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 else -> Unit
             }
         }
+        if (!deviceWriteScopeCurrent(scope)) return
         loadDevicesAndInventory()
+        if (!deviceWriteScopeCurrent(scope)) return
         loadOverview()
     }
 
@@ -1854,9 +1979,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun performLogout() {
+        invalidateDeviceWrites()
         viewModelScope.launch {
             runCatching { container.api.logout() }
-            pendingStepUpAction = null
             pollJob?.cancel()
             closeRemoteInternal()
             closeFilesInternal()
@@ -1866,9 +1991,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun performForgetLocal() {
+        invalidateDeviceWrites()
         viewModelScope.launch {
             runCatching { container.vpnController.disconnect() }
-            pendingStepUpAction = null
             pollJob?.cancel()
             closeRemoteInternal()
             closeFilesInternal()

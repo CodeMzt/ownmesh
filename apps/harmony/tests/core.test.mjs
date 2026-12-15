@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import './mobileProfile.test.mjs';
+import './deviceIntents.test.mjs';
 import { verifyLocatorTrust } from '../entry/src/main/ets/core/locatorTrust.ts';
 import assert from 'node:assert/strict';
 import { readFileSync } from 'node:fs';

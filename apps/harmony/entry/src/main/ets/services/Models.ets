@@ -176,6 +176,8 @@ export interface DeviceActionOutcome {
   bundle: BundlePayload | null;
   credentialEpoch: number;
   subscriptionRev: number;
+  replayed: boolean;
+  replaySecretOmitted: boolean;
 }
 
 export interface InventoryRaw {

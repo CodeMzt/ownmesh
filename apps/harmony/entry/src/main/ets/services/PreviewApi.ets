@@ -129,6 +129,18 @@ export class PreviewApi implements ControlApi {
     return apiErr<T>(problem);
   }
 
+  private outcome(device: DeviceRecord | null, bundle: BundlePayload | null, credentialEpoch: number,
+    subscriptionRev: number): DeviceActionOutcome {
+    return {
+      device: device,
+      bundle: bundle,
+      credentialEpoch: credentialEpoch,
+      subscriptionRev: subscriptionRev,
+      replayed: false,
+      replaySecretOmitted: false,
+    };
+  }
+
   private findDevice(deviceId: string): DeviceRecord | null {
     for (let i = 0; i < this.devices.length; i++) {
       const d = this.devices[i];
@@ -218,7 +230,7 @@ export class PreviewApi implements ControlApi {
     return apiOk<DevicesPayload>({ devices: list, inventoryRevision: this.overview.inventoryRevision, inventoryStale: false });
   }
 
-  async createDevice(input: CreateDeviceRequest): Promise<ApiResult<DeviceActionOutcome>> {
+  async createDevice(input: CreateDeviceRequest, _idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>> {
     const issue = validateCreateDevice({ name: input.name, kind: input.kind, platform: input.platform });
     if (issue.length > 0) {
       return this.fail<DeviceActionOutcome>('validation_failed', 422, '');
@@ -245,10 +257,10 @@ export class PreviewApi implements ControlApi {
     d.isSelf = false;
     d.lastSeenSec = null;
     this.devices.push(d);
-    return apiOk<DeviceActionOutcome>({ device: d, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+    return apiOk<DeviceActionOutcome>(this.outcome(d, null, 0, 0));
   }
 
-  async deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields): Promise<ApiResult<DeviceActionOutcome>> {
+  async deviceAction(deviceId: string, action: DeviceAction, fields: ActionFields, _idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>> {
     const device = this.findDevice(deviceId);
     if (device === null) {
       return this.fail<DeviceActionOutcome>('not_found', 404, '');
@@ -259,18 +271,18 @@ export class PreviewApi implements ControlApi {
         return this.fail<DeviceActionOutcome>('validation_failed', 422, '');
       }
       device.displayTitle = fields.displayTitle;
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'recheck') {
       device.online = device.status === 'active' && (device.kind !== 'infrastructure');
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'enroll') {
       if (device.status !== 'pending') {
         return this.fail<DeviceActionOutcome>('device_state_invalid', 409, '');
       }
       const bundle = this.makeBundle(device, 'enroll');
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: bundle, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, bundle, 0, 0));
     }
     if (action === 'disable') {
       if (device.status !== 'active') {
@@ -278,7 +290,7 @@ export class PreviewApi implements ControlApi {
       }
       device.status = 'disabled';
       device.online = false;
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'enable') {
       if (device.status !== 'disabled') {
@@ -290,7 +302,7 @@ export class PreviewApi implements ControlApi {
       }
       device.status = 'active';
       device.online = true;
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'reset-enrollment') {
       if (device.status !== 'disabled' || device.kind === 'proxy_only') {
@@ -306,7 +318,7 @@ export class PreviewApi implements ControlApi {
         this.invalidNodes.splice(idx, 1);
       }
       this.rules = this.rules.filter((r: AccessRuleRecord) => r.sourceId !== device.id && r.targetId !== device.id);
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'revoke') {
       if (device.status === 'revoked') {
@@ -318,24 +330,24 @@ export class PreviewApi implements ControlApi {
       device.status = 'revoked';
       device.online = false;
       this.rules = this.rules.filter((r: AccessRuleRecord) => r.sourceId !== device.id && r.targetId !== device.id);
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     if (action === 'rotate-token') {
       if (device.status !== 'active' && device.status !== 'disabled') {
         return this.fail<DeviceActionOutcome>('device_state_invalid', 409, '');
       }
       const bundle = this.makeBundle(device, 'reauth');
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: bundle, credentialEpoch: 0, subscriptionRev: this.overview.inventoryRevision + 1 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, bundle, 0, this.overview.inventoryRevision + 1));
     }
     if (action === 'rotate-credential') {
       if (device.status !== 'active') {
         return this.fail<DeviceActionOutcome>('device_state_invalid', 409, '');
       }
       this.counter++;
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 2, subscriptionRev: this.counter });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 2, this.counter));
     }
     if (action === 'set-egress') {
-      return apiOk<DeviceActionOutcome>({ device: device, bundle: null, credentialEpoch: 0, subscriptionRev: 0 });
+      return apiOk<DeviceActionOutcome>(this.outcome(device, null, 0, 0));
     }
     return this.fail<DeviceActionOutcome>('action_not_allowed', 403, '');
   }

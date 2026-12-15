@@ -505,6 +505,18 @@
       "value": "Rename device"
     },
     {
+      "name": "devices_replaySecretOmitted",
+      "value": "The original request succeeded. This retry did not return the one-time bundle or locator again. Verify the device status before explicitly issuing a replacement."
+    },
+    {
+      "name": "devices_replaySecretOmittedEnroll",
+      "value": "The enrollment request succeeded. This retry did not return the one-time enrollment bundle or join link again. Verify the device is still pending before explicitly issuing a replacement enrollment bundle."
+    },
+    {
+      "name": "devices_replaySecretOmittedRotateToken",
+      "value": "Token rotation succeeded. This retry did not return the one-time re-authorization bundle or join link again. Verify the device state before explicitly rotating the token again to reissue a replacement bundle."
+    },
+    {
       "name": "devices_resetBody",
       "value": "This revokes credentials, keys, certificates, and grants, clears pinned addresses, and returns the device to pending. You can issue a new enrollment bundle afterwards."
     },
