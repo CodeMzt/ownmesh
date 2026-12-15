@@ -62,6 +62,8 @@ data class SessionDto(
     val deviceName: String?,
     val totpRequired: Boolean,
     val https: Boolean,
+    /** Expiry from `session.expires_at` (GET /session) or top-level `expires_at` (login). */
+    val sessionExpiresAt: Instant? = null,
 )
 
 data class StepUpDto(val fresh: Boolean, val freshUntil: Instant?)
@@ -151,6 +153,7 @@ fun normalizeSession(raw: JsonObject): SessionDto {
         fresh = raw.bool("fresh") ?: false,
         freshUntil = raw.instant("fresh_until"),
         sessionId = session?.str("id") ?: raw.str("session_id"),
+        sessionExpiresAt = session?.instant("expires_at") ?: raw.instant("expires_at"),
         deviceId = raw.obj("device")?.str("id") ?: raw.str("device_id"),
         deviceName = raw.obj("device")?.str("name"),
         totpRequired = raw.bool("totp_required", "totp_enabled") ?: false,

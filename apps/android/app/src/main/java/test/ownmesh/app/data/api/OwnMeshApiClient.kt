@@ -71,11 +71,29 @@ data class ApiRawResponse(val status: Int, val body: String, val etag: String?, 
  * Session cookie + CSRF live in memory only. Errors are RFC 9457 problems mapped by machine
  * code; callers dispatch them with StepUpDispatcher.
  */
-class OwnMeshApiClient(
+class OwnMeshApiClient private constructor(
     private val baseUrlProvider: () -> String?,
-    private val tlsPins: TlsPins = TlsPins(),
-    val cookieJar: InMemoryCookieJar = InMemoryCookieJar(),
+    private val tlsPins: TlsPins,
+    val cookieJar: InMemoryCookieJar,
+    private val testTransportFactory: ((HttpUrl) -> OkHttpClient)?,
 ) {
+    constructor(
+        baseUrlProvider: () -> String?,
+        tlsPins: TlsPins = TlsPins(),
+        cookieJar: InMemoryCookieJar = InMemoryCookieJar(),
+    ) : this(baseUrlProvider, tlsPins, cookieJar, null)
+
+    /**
+     * Kotlin-internal test seam: production clients always take the public constructor above
+     * and build their OkHttpClient through [httpClient] with TLS pins and security hardening.
+     * This is not exposed as a public constructor or runtime configuration option.
+     */
+    internal constructor(
+        baseUrlProvider: () -> String?,
+        cookieJar: InMemoryCookieJar,
+        testTransportFactory: (HttpUrl) -> OkHttpClient,
+    ) : this(baseUrlProvider, TlsPins(), cookieJar, testTransportFactory)
+
     private val DEVICE_ETAG = Regex("\"[0-9]+-[a-f0-9]{16}\"")
     private val jsonMedia = "application/json; charset=utf-8".toMediaType()
 
@@ -87,6 +105,7 @@ class OwnMeshApiClient(
 
     /** Bind TLS selection to the actual destination even if the configured base changes. */
     internal fun httpClient(url: HttpUrl): OkHttpClient = synchronized(tlsPins) {
+        testTransportFactory?.let { return it(url) }
         val origin = originHeader(url)
         val version = tlsPins.version
         cachedClient?.let { if (it.version == version && it.origin == origin) return it.client }
