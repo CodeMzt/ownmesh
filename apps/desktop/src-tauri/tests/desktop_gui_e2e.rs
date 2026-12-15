@@ -12,16 +12,18 @@
 //! DOM text, clipboard contents or arbitrary error strings.
 
 mod common;
+#[path = "common/desktop_gui_fixture.rs"]
+mod gui_fixture;
 
 use common::go_peer::GoPeer;
 use common::*;
+use gui_fixture::boot_gui_fixture;
 use std::path::Path;
 use std::sync::{mpsc, Arc, Mutex};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use tauri::{Listener, Manager};
 use ownmesh_desktop_lib::commands::{invoke_handler, AppState};
-use ownmesh_desktop_lib::core::TestHarness;
 use ownmesh_rfb::protocol::{
     build_set_encodings_message, canonical_set_pixel_format_message,
 };
@@ -29,122 +31,10 @@ use ownmesh_ssh::signer::SoftwareP256Signer;
 
 const RUN_ENV: &str = "OWNMESH_RUN_DESKTOP_GUI_E2E";
 const REPORT_EVENT: &str = "ownmesh-gui-e2e-report";
-const SESSION_COOKIE: &str = "sess_tok_1";
-const CSRF_TOKEN: &str = "csrf_tok_1";
-const GOOD_PASSWORD: &str = "correct horse battery staple";
 const EXPECTED_RGB: [u8; 3] = [16, 32, 48];
 const EXPECTED_ENCODINGS: [i32; 7] = [0, 1, 5, 7, -223, -308, -312];
 
 type SafeResult<T> = Result<T, &'static str>;
-
-struct GuiFixture {
-    inventory: String,
-    now: i64,
-    origin: Mutex<String>,
-}
-
-impl GuiFixture {
-    fn set_origin(&self, origin: &str) {
-        *self.origin.lock().unwrap() = origin.to_string();
-    }
-
-    fn check_origin(&self, req: &TestRequest) -> bool {
-        req.header("origin") == Some(self.origin.lock().unwrap().as_str())
-    }
-}
-
-fn gui_handler(sim: Arc<GuiFixture>) -> impl Fn(&TestRequest) -> TestResponse + Send + Sync + 'static {
-    move |req| {
-        let now = sim.now;
-        match (req.method.as_str(), req.path.as_str()) {
-            ("POST", "/api/v1/session") => {
-                let body = req.json_body().unwrap_or(serde_json::Value::Null);
-                let password = body["password"].as_str().unwrap_or("");
-                let ok = password == GOOD_PASSWORD
-                    && body["code"].as_str() == Some("123456")
-                    && sim.check_origin(req);
-                if !ok {
-                    return TestResponse::problem(401, "invalid_credentials", false, None);
-                }
-                TestResponse::json(
-                    200,
-                    serde_json::json!({
-                        "authenticated": true,
-                        "csrf": CSRF_TOKEN,
-                        "device": { "id": DEVICE_ID, "name": DEVICE_NAME },
-                        "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
-                        "fresh": true,
-                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300)
-                    }),
-                )
-                .with_header(
-                    "Set-Cookie",
-                    &format!("mesh_admin_session={SESSION_COOKIE}; HttpOnly; Secure; SameSite=Strict; Path=/; Max-Age=28800"),
-                )
-            }
-            ("GET", "/api/v1/session") => {
-                let cookie_ok = req
-                    .header("cookie")
-                    .map(|c| c.contains(&format!("mesh_admin_session={SESSION_COOKIE}")))
-                    .unwrap_or(false);
-                if !cookie_ok {
-                    return TestResponse::json(
-                        200,
-                        serde_json::json!({
-                            "authenticated": false,
-                            "csrf": null,
-                            "device": null,
-                            "fresh": false,
-                            "fresh_until": null,
-                            "https": true,
-                            "totp_required": false
-                        }),
-                    );
-                }
-                TestResponse::json(
-                    200,
-                    serde_json::json!({
-                        "authenticated": true,
-                        "csrf": CSRF_TOKEN,
-                        "device": { "id": DEVICE_ID, "name": DEVICE_NAME },
-                        "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800),
-                        "fresh": true,
-                        "fresh_until": ownmesh_trust::encoding::format_timestamp(now + 300),
-                        "https": true,
-                        "totp_required": false,
-                        "session": {
-                            "id": "sess_harness_1",
-                            "expires_at": ownmesh_trust::encoding::format_timestamp(now + 28800)
-                        }
-                    }),
-                )
-            }
-            ("GET", "/api/v1/inventory") => {
-                let cookie_ok = req
-                    .header("cookie")
-                    .map(|c| c.contains(&format!("mesh_admin_session={SESSION_COOKIE}")))
-                    .unwrap_or(false);
-                if !cookie_ok {
-                    return TestResponse::problem(401, "session_invalid", false, None);
-                }
-                TestResponse {
-                    status: 200,
-                    headers: vec![("Content-Type".into(), "application/json".into())],
-                    body: sim.inventory.as_bytes().to_vec(),
-                }
-            }
-            ("GET", path) if path.starts_with("/api/v1/traffic") => TestResponse::json(
-                200,
-                serde_json::json!({ "devices": [], "series": [] }),
-            ),
-            ("GET", "/api/v1/overview") => TestResponse::json(
-                200,
-                serde_json::json!({ "collected_at": "2026-01-01T00:05:00Z", "services": [] }),
-            ),
-            _ => TestResponse::problem(404, "not_found", false, None),
-        }
-    }
-}
 
 fn navigation_guard<R: tauri::Runtime>() -> tauri::plugin::TauriPlugin<R> {
     tauri::plugin::Builder::new("ownmesh-e2e-navigation-guard")
@@ -318,7 +208,13 @@ fn run_gui_scenario(
         if !ok {
             // Fixed stage mapping only: never echo arbitrary JS/DOM strings.
             return Err(match report.get("stage").and_then(serde_json::Value::as_str) {
+                Some("clock") => "driver_clock",
                 Some("shell") => "driver_shell",
+                Some("route") => "driver_route_not_visited",
+                Some("targets_missing") => "driver_targets_missing",
+                Some("targets_disabled") => "driver_targets_disabled",
+                Some("ui_error") => "driver_ui_error",
+                Some("ui_expired") => "driver_ui_expired",
                 Some("targets") => "driver_targets",
                 Some("viewer") => "driver_viewer",
                 Some("canvas") => "driver_canvas",
@@ -367,71 +263,28 @@ fn run() -> SafeResult<()> {
         .build()
         .map_err(|_| "runtime")?;
 
-    let spec = {
-        let mut spec = InventorySpec::base(&cfg.host_key_fingerprint);
-        spec.grant_remote = "view".to_string();
-        spec.grant_files = "deny".to_string();
-        spec.grant_clipboard = false;
-        spec
-    };
-    let inventory = spec.envelope();
-    let sim = Arc::new(GuiFixture {
-        inventory,
-        now: now_s(),
-        origin: Mutex::new(String::new()),
-    });
-
-    let (harness, _admin, _portal, _internal) = runtime.block_on(async {
-        let admin = TestServer::start(gui_handler(sim.clone())).await;
-        sim.set_origin(&admin.origin);
-        let portal = TestServer::start(|_| TestResponse::empty(404)).await;
-        let internal = TestServer::start(|_| TestResponse::empty(404)).await;
-        let bundle = build_bundle(
-            &admin.origin,
-            &portal.origin,
-            &internal.origin,
-            DEVICE_ID,
-            DEVICE_NAME,
-            "target",
-        );
-        let harness = TestHarness::new(
-            app_data.clone(),
-            now_s(),
-            SIGNER_SEED,
-            TEST_PASSPHRASE,
-            true,
-            Some(cfg.port),
-        );
-        harness
-            .core
-            .bundle_apply_trust(&bundle, true, None, false)
-            .await
-            .map_err(|_| "bundle_apply_trust")?;
-
-        let login = harness
-            .core
-            .auth_login(GOOD_PASSWORD, Some("123456"))
-            .await
-            .map_err(|_| "auth_login")?;
-        if login.status != 200 || !login.ok {
-            return Err("auth_login_rejected");
-        }
-        Ok::<_, &'static str>((harness, admin, portal, internal))
+    let boot = runtime.block_on(async {
+        boot_gui_fixture(app_data.clone(), &cfg.host_key_fingerprint, Some(cfg.port)).await
     })?;
+    let now = boot.sim.now;
+    // Keep the fake HTTP servers and harness alive for the whole WebView scenario.
+    let _fixture = boot;
 
     let (report_tx, report_rx) = mpsc::channel::<String>();
-    let core = harness.core.clone();
+    let core = _fixture.harness.core.clone();
 
-    // Align the WebView clock with the fixture clock while keeping it monotonic, so
-    // UI expiry checks match the manual AppCore clock and noVNC request pacing still
-    // advances with real setTimeout delays.
+    // Tauri runs invoke initialization scripts at document start, before app scripts
+    // and route bootstrap. Align the WebView clock with the fixture clock while keeping
+    // it monotonic, so UI expiry checks match the manual AppCore clock and noVNC request
+    // pacing still advances with real setTimeout delays.
     let real_ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_err(|_| "clock")?
         .as_millis() as i64;
-    let offset = now_s().saturating_mul(1000).saturating_sub(real_ms);
+    let offset = now.saturating_mul(1000).saturating_sub(real_ms);
     let clock_script = format!(
-        "(function(){{const realNow=Date.now.bind(Date);const offset={offset};Date.now=()=>realNow()+offset;}})();"
+        "(function(){{const realNow=Date.now.bind(Date);const offset={offset};Date.now=()=>realNow()+offset;Object.defineProperty(window,'__OWNMESH_E2E_NOW_MS__',{{value:{},writable:false,configurable:false}});}})();",
+        now.saturating_mul(1000)
     );
 
     let app = tauri::Builder::default()

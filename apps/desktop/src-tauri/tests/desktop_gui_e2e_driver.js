@@ -31,16 +31,67 @@
   async function run() {
     let stage = "shell";
     try {
+      stage = "clock";
+      const expectedNow = window.__OWNMESH_E2E_NOW_MS__;
+      if (typeof expectedNow !== "number" || !Number.isFinite(expectedNow)
+          || Math.abs(Date.now() - expectedNow) > 120_000) {
+        throw new Error("clock");
+      }
+
+      stage = "shell";
       if (!await waitFor(() => !!document.querySelector('a[href="/remote"]'), 20_000)) {
         throw new Error("shell");
       }
       document.querySelector('a[href="/remote"]').click();
 
-      stage = "targets";
-      if (!await waitFor(() => !!document.querySelector(".desk-target:not([disabled])"), 20_000)) {
-        throw new Error("targets");
+      stage = "route";
+      if (!await waitFor(
+        () => {
+          if (location.pathname === "/remote" || location.pathname.startsWith("/remote/")) return true;
+          // WebKit may reject history updates for the packaged custom scheme even
+          // though the production RouterProvider succeeded in memory. The real
+          // remote route heading/grid is the authoritative DOM signal here.
+          return !!document.querySelector(".desk-heading") || !!document.querySelector(".desk-grid");
+        },
+        5_000,
+      )) {
+        throw new Error("route");
       }
-      document.querySelector(".desk-target:not([disabled])").click();
+
+      stage = "targets";
+      if (!await waitFor(() => {
+        return !!document.querySelector(".desk-grid")
+          || !!document.querySelector('.desk-empty[role="alert"]')
+          || document.querySelectorAll(".desk-target").length > 0
+          || !!document.querySelector('.om-boundary[role="alert"]');
+      }, 20_000)) {
+        if (
+          location.pathname !== "/remote"
+          && !location.pathname.startsWith("/remote/")
+          && !document.querySelector(".desk-heading")
+          && !document.querySelector(".desk-grid")
+        ) {
+          throw new Error("route");
+        }
+        throw new Error("targets_missing");
+      }
+      const enabled = document.querySelector(".desk-target:not([disabled])");
+      if (!enabled) {
+        if (document.querySelector('.om-boundary[role="alert"]')) throw new Error("ui_error");
+        const alert = document.querySelector('.desk-empty[role="alert"]');
+        if (alert) {
+          const text = alert.textContent || "";
+          if (text.includes("Authorization expired") || text.includes("设备授权已过期")) {
+            throw new Error("ui_expired");
+          }
+          throw new Error("ui_error");
+        }
+        if (document.querySelectorAll(".desk-target").length > 0) {
+          throw new Error("targets_disabled");
+        }
+        throw new Error("targets_missing");
+      }
+      enabled.click();
 
       stage = "viewer";
       if (!await waitFor(() => !!document.querySelector(".desk-bar button"), 10_000)) {
