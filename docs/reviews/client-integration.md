@@ -6,25 +6,41 @@
 
 ## 当前补测（在 `fa83d6a` 快照之后）
 
-* Android 最新 Linux 本地结果：157 项 JVM 单元测试通过、0 skipped，`assembleDebug` 通过。
-  新增 `TrustEnvelopeVectorsTest` 覆盖冻结 host-policy 8 项与 desktop-password ticket 5 项
+* Android 最新 Linux 本地结果：`testDebugUnitTest` 157 项测试、0 failures（1 项 skipped
+  为预期的 `MobileProfileContractTest`），`assembleDebug` 通过。新增
+  `TrustEnvelopeVectorsTest` 覆盖冻结 host-policy 8 项与 desktop-password ticket 5 项
   精确字节/哈希、篡改与跨域签名拒绝；Android 仅按客户端角色校验，不声明移动端 host
   policy/pin 状态机。
 * Rust 工作区：128 项通过、1 项忽略（`3ee9a08` 本地复验）。
-* HarmonyOS 最新本地结果：59 项 Node 测试、13 项静态工程检查、i18n 595 逻辑字符串、真实
-  未签名 HAP 构建通过；HAP 仍只证明未签名打包，不等于发布签名，生产 ArkTS/TS 运行时
-  信任接入尚未完成。新增 `trustEnvelopeVectors.test.mjs` 覆盖 host-policy 8 项与
-  desktop-password ticket 5 项精确向量、篡改与跨域拒绝，按客户端角色核验，不声明移动端
-  host policy/pin 状态机。
+* HarmonyOS 最新本地结果：59 项 Node 测试通过、0 失败、13 项静态工程检查、i18n 595
+  逻辑字符串与 tokens 检查通过；此前真实未签名 HAP 构建通过，仍只证明未签名打包，不等于
+  发布签名，生产 ArkTS/TS 运行时信任接入尚未完成。新增 `trustEnvelopeVectors.test.mjs`
+  覆盖 host-policy 8 项与 desktop-password ticket 5 项精确向量、篡改与跨域拒绝，按客户端
+  角色核验，不声明移动端 host policy/pin 状态机。
+* **移动端 RFB decoder 审计：** Android 与 HarmonyOS 当前都没有自带 RFB decoder 或首帧
+  渲染；两侧只有 ArkTS/Kotlin 的 RFB guard 常量/规则（canonical 20 字节 SetPixelFormat、
+  allowlist `[0,1,5,7,-223,-308,-312]`、Tight filter/subencoding 守卫、60/30/15 节奏
+  等）。真实 RFB decoder 位于共享 Go `packages/remote-go/internal/rfb`（有 Go 测试），
+  但未编入 Android `libmeshremote.so`/JNI 或 Harmony NAPI/HAP。Android 集成缺口：Go
+  `transport.Engine` 未注册 `rfb.*` ops（未知 op 返回 `unknown_op`）、Android 打开路径用
+  `op:"ssh.open"` 与 Go `Engine.Open` 要求的 `open` 不一致、错误码映射漂移；Harmony
+  `PostureFrameSink.onFrame` 无像素 buffer 参数、无 `registerSink` 调用、无 NAPI
+  shim/渲染。上述 Android/Harmony 离线测试只证明 guard 常量/纯规则，**不是** decoder 或
+  首帧证据；需完成 JNI/NAPI 接线、frame 渲染及真实首帧 RGB `#102030`/Tight 颜色/
+  SetPixelFormat/SetEncodings/pacing/clipboard/撤销证据后再设备验收（共享 RFB golden
+  vectors 可后续加入）。
 * TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
 * `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
   已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
-* 公开 CI `50071404176`（基线 `2342551`）：**13/13 全部成功**；历史 `50066592088` 的
-  `driver_pacing_window` 与更早 `driver_frame` 均已解决，Linux desktop GUI E2E 通过
-  （`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`），不改写
-  已验收的客户端 #7 等通过项。
+* 公开 CI 记录：当前公开代码基线 `de6b63c` 的公开 CI 结果 pending/未知，不宣称通过；
+  最近完成 run `50075497044`（基线 `4bc7240`）为 **13/13 全部成功**；此前 run
+  `50071404176`（基线 `2342551`）为 **13/13 全部成功**，历史 `50066592088` 的
+  `driver_pacing_window` 与更早 `driver_frame` 均已解决，该 run 的 Linux desktop GUI
+  E2E 通过（`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`），
+  不改写已验收的客户端 #7 等通过项。当前代码提交 `de6b63c` 含 live locator 与
+  host-network egress 验收修复，待新 CI 结果补记。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

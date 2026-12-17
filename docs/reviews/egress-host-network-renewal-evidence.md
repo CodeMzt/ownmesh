@@ -1,0 +1,144 @@
+# Egress host-network TLS/renewal evidence
+
+**Scope: isolated Linux host-network acceptance for M0.5 #6 / G2-09 / G3-04.**
+This record adds the live host-network egress/TLS lifecycle run and the
+locator/host-network acceptance fixes from public commit `de6b63c`. It does not
+promote M0.5: the gate remains OPEN, and #6, #8.4, G2-09 and G3-04 remain
+PARTIAL/BLOCKED for the specific gaps listed below. No machine names or local
+paths are recorded here.
+
+## 1. Environment and isolation boundary
+
+The run used one disposable isolated Linux host. The outer privileged container
+was attached only to a private `--internal` Docker bridge, with no external
+network, no host-port publishing and no real user data. A nested Docker daemon
+inside it rebuilt the control-plane and egress images from the current source
+snapshot at public commit `4bc7240` (the fixes in `de6b63c` were made after and
+for this live acceptance). Inside the isolated host:
+
+| Component | Recorded version / configuration |
+|---|---|
+| Compose | 5.8.1, `network_mode: host` for the host-network services |
+| Kernel | `6.8.0-149-generic` |
+| nftables | 1.0.6 from a cached image |
+| Headscale | 0.27.0 |
+| Caddy | 2.10.2 |
+| Tailscale | real client joined and adopted |
+| Service identities | production egress-proxy UID `10002`, egress-ctl UID `10003`, GID `21002` |
+| Container hardening | read-only rootfs, `cap_drop: ALL`, `no-new-privileges` |
+| Socket activation | root accept-loop simulating systemd socket activation, actually executing `egress-ctl --attest-firewall` and `nft -f` |
+| Materialized artifacts | internal CA / TLS pairs bootstrapped; complete nft plan rendered and installed |
+
+The root accept-loop simulates systemd socket activation; it is **not** a real
+systemd startup/restart test. The default host nftables 1.0.2 was not retested
+after the fix; the run used nftables 1.0.6. The private internal bridge has no
+external network path, so public external HY2, public DNS/ACME and real external
+network paths were not exercised.
+
+## 2. Recorded host-network pass checks
+
+- bootstrap internal CA and TLS pairs; Headscale, migrate, control-plane and
+  Caddy healthy; Caddy CA and Headscale virtual host configured.
+- infra enroll/adopt; one-time join token issued via the ops API; complete nft
+  plan rendered and installed; host firewall verifier attested.
+- verifier socket owned by `root:egress-gid` mode `0660`; runtime sockets owned
+  by UID `10002`/`10003` with `egress-gid` mode `0660`.
+- egress-ctl active registration and initial HY2 pin staging; egress-proxy
+  supervising HY2/GOST children with the old HY2 pair active.
+- metrics TLS pin matched on the overlay listener with HTTP 401/200 checks.
+- UID other than `10003` rejected on proxy `control.sock`; UID other than
+  `10002` closed on ctl `auth.sock` (real UDS peer-UID rejection).
+- host-network containers ran with production UIDs `10002`/`10003`, read-only
+  rootfs, `cap_drop: ALL` and `no-new-privileges`.
+
+## 3. Live TLS renewal smoke
+
+`tools/smoke_egress_renewal.py` was run with explicit opt-in
+`OWNMESH_SMOKE_RENEWAL=1` and exited 0. Fixed PASS lines:
+
+```text
+PASS egress renewal pre-switch old+new pins coexist and old pair remains live
+PASS egress renewal proxy reloaded real children and retired old pin after switch
+PASS egress renewal metrics same-key pin preserved and TLS reloaded
+PASS egress renewal lifecycle complete: subscription_rev 9 -> 10
+```
+
+The run exercised staging, real child reload, old-pair liveness before switch,
+retirement of the old pin after switch, same-key metrics certificate re-sign
+with pin preservation and TLS reload, and monotonic subscription revision
+advance.
+
+A separate extended live failure drill stopped the proxy and injected a reload
+failure:
+
+```text
+FAIL-DRILL PASS failed reload restored old pair, compensated/retired candidate, old pin active, fresh retry staged
+```
+
+This rollback drill is a live extended exercise, not an automatic step of the
+smoke script.
+
+## 4. Product and tool fixes from this round (`de6b63c`)
+
+- **Firewall verifier equivalence only:** on Linux `6.8.0-149-generic` with
+  nftables 1.0.6, real `nft` output printed the final interval of constant sets
+  as an explicit range (`224.0.0.0-255.255.255.255` and
+  `ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff`) instead of the merged prefix
+  emitted in the canonical plan. `--attest-firewall` failed
+  `canonicalNFT`. `services/egress-agent/internal/firewall/verify.go` now
+  normalizes only these two exact equivalent spellings to `224.0.0.0/3` and
+  `ff00::/8`. Added the captured kernel fixture
+  `services/egress-agent/internal/firewall/testdata/nft-1.0.6-interval-single-host.nft`
+  and `TestFirewallKernelIntervalListing`: the equivalent output is accepted
+  and any rule drift (action, UID or range end) is rejected.
+- **Renewal smoke certificate time:** re-signed certificates truncate the
+  issue time to whole seconds so the certificate matches X.509 `notAfter`
+  exactly.
+- **Renewal smoke subscription revision:** the baseline/pre-switch checks now
+  use a monotonic interval rather than one exact global revision, because
+  independent control-plane updates (for example traffic health) may bump the
+  global `subscription_rev`; loss of a previously persisted revision is still
+  rejected.
+- **Tool contract regressions:** added
+  `tools/tests/test_smoke_runtime_contract.py` (7 tests) covering the locator
+  helper stdin handling and host-config shadow export, and extended
+  `tools/tests/test_smoke_egress_renewal.py` (12 tests total in that suite).
+- **Verification:** egress-agent `go vet ./...` and `go test ./... -count=1`
+  passed; tools full tests 143 passed and ruff passed.
+
+## 5. Locator acceptance fixes in the same commit
+
+The same commit fixes the live locator smoke:
+`tools/smoke_locator.py` helper containers now pass `-i` so stdin stays open
+instead of hitting EOF/`invalid_payload`. `tools/smoke_compose.py` exports a
+one-time disposable `work/host-config` shadow readable by the non-root host for
+Compose/YAML reads after bootstrap hardens the original config tree; the
+prepared state permissions are not weakened. The live isolated locator result
+is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
+[m0.5-evidence-index.md](m0.5-evidence-index.md).
+
+## 6. Remaining gaps (not claimed)
+
+- No real systemd socket-activation startup/restart verification; the root
+  accept-loop only simulates socket activation.
+- No public external network path: public external HY2 auth, public DNS/ACME
+  and real external reachability are unverified; only the private `--internal`
+  bridge was present.
+- Default host nftables 1.0.2 was not retested after the equivalence fix.
+- No split production host-network run; only the single-host host-network
+  environment was exercised.
+- Complete proxy destination deny matrix (loopback/private/control
+  8002/8003/overlay/metadata/link-local/CGNAT/multicast), narrow ctl allowlist,
+  `gost-auth.sock` peer-UID, cross-secret isolation and backup signing key not
+  in the API process in this real run are not recorded.
+- G2-02 (Caddy admin read/write/load/stop denied from actual host-network
+  Headscale/egress containers with independent health), G2-05 (public `hs`
+  full 404 denylist and real pinned client join/DERP) and G3-06 (host-network
+  `ss`/process UDP 443 ownership, Caddy HTTPS `h1 h2` + public HY2 coexistence,
+  external HY2 auth, overlay-only SOCKS/traffic/metrics in single/split) remain
+  unclosed.
+- The failure rollback drill was run manually as an extended live exercise, not
+  as an automated smoke step.
+
+These gaps keep M0.5 #6 / #8.4 / G2-09 / G3-04 PARTIAL/BLOCKED and do not
+promote the M0.5 gate.

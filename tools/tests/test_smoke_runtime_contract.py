@@ -17,6 +17,7 @@ if str(TOOLS_ROOT) not in sys.path:
 
 smoke_compose = importlib.import_module("smoke_compose")
 smoke_locator = importlib.import_module("smoke_locator")
+smoke_egress = importlib.import_module("smoke_egress")
 
 MODE_KEYS = (
     "OWNMESH_SMOKE_LOCATOR",
@@ -148,3 +149,40 @@ def test_smoke_host_config_shadow_is_exported_and_read(
         "--profile" in cmd and str(host_config / "compose" / "compose.single-host.yml") in cmd
         for cmd, _opts in calls
     )
+
+
+def test_doctor_uses_readonly_shadow_egress_configs_without_touching_state(
+    tmp_path: Path,
+) -> None:
+    calls: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+
+    def fake_run(*cmd: Any, **opts: Any) -> subprocess.CompletedProcess:
+        calls.append((cmd, opts))
+        return subprocess.CompletedProcess(cmd, 0, b"", b"")
+
+    plane = smoke_egress.DataPlane.__new__(smoke_egress.DataPlane)
+    plane.work = tmp_path
+    plane.run = fake_run
+    plane.ns = "namespace-id"
+    plane.guard = f"{tmp_path}/run/firewall:/run/ownmesh/firewall"
+    plane.check_doctor("ownmesh-ci/control-plane:test", "ok")
+
+    assert len(calls) == 2
+    export_cmd, _ = calls[0]
+    export_text = " ".join(str(part) for part in export_cmd)
+    assert "--network=none" in export_cmd
+    assert "--user=0:0" in export_cmd
+    assert f"{tmp_path}:/work" in export_cmd
+    assert "doctor-config" in export_text
+    assert "egress-ctl.toml" in export_text and "egress-proxy.toml" in export_text
+    assert "chmod(0o644)" in export_text
+    assert "chmod(0o640)" not in export_text
+
+    doctor_cmd, _ = calls[1]
+    doctor_text = " ".join(str(part) for part in doctor_cmd)
+    assert f"{tmp_path}/doctor-config/egress:/state/config/egress:ro" in doctor_cmd
+    assert f"{tmp_path}/state/config/egress:/state/config/egress:ro" not in doctor_cmd
+    assert "--user=10003:10003" in doctor_cmd and "--group-add=21002" in doctor_cmd
+    assert "--network=container:namespace-id" in doctor_cmd
+    assert doctor_cmd[-1] == "ok"
+    assert doctor_text.count("/state/config/egress") == 1

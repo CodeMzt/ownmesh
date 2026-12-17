@@ -3,9 +3,27 @@
 import json
 import os
 import re
-from pathlib import Path
 import subprocess
 import time
+from pathlib import Path
+
+DOCTOR_CONFIG_EXPORT = """
+from pathlib import Path
+import os, shutil
+os.umask(0o022)
+src = Path('/work/state/config/egress')
+dst = Path('/work/doctor-config')
+if dst.exists():
+    shutil.rmtree(dst)
+(dst / 'egress').mkdir(parents=True)
+for name in ('egress-ctl.toml', 'egress-proxy.toml'):
+    content = (src / name).read_bytes()
+    target = dst / 'egress' / name
+    target.write_bytes(content)
+    target.chmod(0o644)
+dst.chmod(0o755)
+(dst / 'egress').chmod(0o755)
+"""
 
 
 def container_network(run, container):
@@ -77,12 +95,17 @@ class DataPlane:
         raise RuntimeError("isolated nftables checker did not start")
 
     def check_doctor(self, python_image, expected):
+        # The doctor fixture runs as UID 10003 with the egress GID, while the
+        # rendered tree keeps egress-proxy.toml at root:10002 0640. Export
+        # only the two non-secret config files to a readable disposable
+        # shadow; never relax the real rendered state permissions.
+        self.export_doctor_config(python_image)
         root = Path(__file__).resolve().parents[1]
         self.run("docker", "run", "--rm", "--pull=never", "--cap-drop=ALL", "--read-only",
                  "--security-opt=no-new-privileges", "--network=container:" + self.ns,
                  "--user=10003:10003", "--group-add=21002",
                  "-v", f"{root}/tools/meshctl:/module:ro", "-e", "PYTHONPATH=/module",
-                 "-v", f"{self.work}/state/config/egress:/state/config/egress:ro",
+                 "-v", f"{self.work}/doctor-config/egress:/state/config/egress:ro",
                  "-v", self.guard + ":ro", "--entrypoint=python", python_image, "-B", "-c", """
 from pathlib import Path
 from meshctl.firewall_check import verify
@@ -90,6 +113,13 @@ import sys
 status, _ = verify(Path("/state"), Path("/run/ownmesh"), "egress")
 assert status == sys.argv[1], "unexpected doctor verdict"
 """, expected)
+
+    def export_doctor_config(self, python_image):
+        self.run("docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
+                 "--security-opt=no-new-privileges", "--user=0:0",
+                 "--cap-drop=ALL", "--cap-add=DAC_OVERRIDE", "--tmpfs=/tmp",
+                 "-v", f"{self.work}:/work", "--entrypoint=python", python_image,
+                 "-B", "-c", DOCTOR_CONFIG_EXPORT)
 
     def install(self, python_image):
         # The netfilter helpers have no access to host networking or to test credentials.
