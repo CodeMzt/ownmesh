@@ -3,9 +3,9 @@
 **Scope: isolated single-host Compose host-network live acceptance for G2-02,
 G2-05, G2-09, G3-04 and G3-06.** This record adds the live security-matrix run on
 public baseline `bd83d34` (no repository source changes during the run). It does
-not promote M0.5: the gate remains OPEN. G2-02 and G2-09 are marked CLOSED for
-this isolated single-host scope; G2-05, G3-04 and G3-06 remain PARTIAL/BLOCKED
-for the gaps in §8. M1 is unchanged. No machine names, local paths or task/agent
+not promote M0.5: the gate remains OPEN. G2-02 and G2-09 are CLOSED for
+this isolated single-host scope; a later `8691750` rerun closes G2-05 here.
+G3-04 and G3-06 remain PARTIAL/BLOCKED. M1 is unchanged. No machine names, local paths or task/agent
 identifiers are recorded here. The detailed evidence JSON artifacts are retained
 locally outside the repository; this document records the asserted matrix
 results.
@@ -74,12 +74,78 @@ From an independent bridge-netns container through the Caddy public
 - After restarting Caddy, the HTTP/1.1 and HTTP/2 checks, the 404 matrix and
   DERP continued to hold.
 
-Boundary: only the Headscale embedded DERP through Caddy `/derp` was exercised;
-with no external network, an external internet DERP was not verified. The cached
-Tailscale client is 1.88.1 while `contracts/version.json` records 1.88.4, so the
-version drift remains recorded and the client is not the contract-pinned
-version. G2-05 therefore stays PARTIAL/BLOCKED for the contract-pinned client
-join/use and external internet DERP.
+This first run used 1.88.1. It is not evidence for the contract pin.
+
+### Contract-pinned rerun (source `8691750`, 2026-12-17 UTC)
+
+Fresh isolated single-host base stack (no egress phase), same kernel, Docker,
+Compose, Headscale and Caddy versions as §1. The public probe and TUN client
+ran in independent network namespaces on a private Docker bridge. No host
+ports were published. Both overlay nodes used the official Linux amd64
+[Tailscale 1.88.4 archive](https://pkgs.tailscale.com/stable/tailscale_1.88.4_amd64.tgz).
+Its SHA-256 matched the [upstream checksum](https://pkgs.tailscale.com/stable/tailscale_1.88.4_amd64.tgz.sha256):
+`aab73c3dc6ded7b34b6aeb01e80ef99ce506bb525d6f7bf699b8bcf5972b4c8b`.
+`tailscale version` and `tailscaled --version` both started with `1.88.4`
+(commit `c18ddfa3d6f35e1f4fb5bbe9612dffacd73e30ee`). This verifies upstream
+binaries, not a cold start from an OwnMesh release image digest.
+
+After a client-address assertion error in the first attempt, the external
+harness was corrected and the stack recreated. `python3 g2_05_check.py`
+reported `G2_05_MATRIX passes=18 failures=0`, `G2_05_EXIT=0`. The retained
+JSON has SHA-256 `2ad5ad91dabf57a6961d5c81584bfb0d250010127a6eea5b36e639999e515a10`.
+
+- Before and after a real Caddy container restart, `curl --http1.1` and
+  `curl --http2` with the test CA reproduced the eight 404s above and `/key`
+  200. Recorded HTTP versions were `1.1` and `2` respectively, including `2`
+  on the gRPC management POST (404). The four allowed-path results matched §3.
+- The TUN client joined via the public `hs` vhost with a single-use preauth
+  key and was adopted as active. Repeated `tailscale status --json` snapshots
+  contained the same two nodes, `100.64.0.1` and `.2`, with IPv6 addresses
+  `fd7a:115c:a1e0::1` and `::2` in the same prefix.
+- `tailscale netcheck` reported `home` (embedded DERP, 100 µs) both times.
+  `tailscale ping --c 2 100.64.0.1` used a **direct** bridge address. Neither
+  the latency nor that pong proves relayed peer traffic. The contract version
+  mismatch is resolved; actual relay use remains separate from this result.
+- Cleanup reported no test containers, networks, temporary images, helper
+  scripts or workspace; the verified release cache and pre-existing images
+  were retained. The test had no access to an external internet DERP.
+
+### Relay-only verification
+
+A second isolated `8691750` stack reused a checksum-verified copy of the
+archive above. This time the external `g2_05_check.py` also required the
+negotiated protocol for each denial and tested actual peer traffic. Only the
+disposable TUN client's network namespace suppressed direct UDP to the peer's
+bridge address. No system firewall changes were made. The client ran:
+
+```sh
+tailscale --socket=/tmp/ts.sock up --auth-key=file:/auth --login-server=https://hs.example.test \
+  --accept-dns=false --timeout=40s --hostname=om-public-client --netfilter-mode=off
+tailscale --socket=/tmp/ts.sock ping --until-direct=false --c 3 --timeout=15s 100.64.0.1
+tailscale --socket=/tmp/ts.sock status --json
+```
+
+| Observation | Before Caddy restart | After restart |
+|---|---|---|
+| `/key?v=100` | 200 on 1.1 and 2 | 200 on 1.1 and 2 |
+| Eight denied paths plus management POST | 8×404/1.1, 8×404/2, POST 404/2 | Same, no protocol fallback |
+| Forced peer probes | One initial timeout, two `via DERP(home)` pongs | Three `via DERP(home)` pongs |
+| Peer status | Online and active, `Relay=home`, `CurAddr` empty | Same |
+
+The raw pong lines, not the nearest-DERP field, establish relay use. Both
+commands returned 0; **five replies out of six attempts** used the embedded
+relay, none were direct during the forced probes. `G2_05_MATRIX passes=26
+failures=0`, `G2_05_EXIT=0`, `ORCHESTRATE_DONE rc=0`. Cleanup confirmed no
+test containers, images, networks, route or working directory, and unchanged
+shared cache hashes. Retained outside the repository (SHA-256):
+
+- Source snapshot: `8582a8f42d5f588dc5d71798572d8548b299f891c4a6b5b7dacaddd68de1723e`.
+- `g2_05_check.py`: `f226578a51b5c4d71b691892db06acdd78fc9eca778c9539c6b37d310fb02fc7`.
+- Result JSON: `22cac1574b86cb18b887bc2445deca11a275073908de5a58f884bf772c8749e5`.
+
+This meets [design 14 §1.4 G2-05](../design/14-delivery-roadmap.md) for the
+isolated public vhost, real pinned client and embedded relay. It does not
+establish internet reachability, external HY2, split startup or all of #6.
 
 ## 4. G3-06 — Caddy+HY2 coexistence, socket ownership and clients
 
@@ -190,7 +256,7 @@ claimed as passing, and the subsequent `bd83d34` run is all green.
 | Item | Status | Remaining |
 |---|---|---|
 | G2-02 Caddy admin off | CLOSED (isolated single-host scope) | None for the authority clause; scope is isolated single-host host-network, not split/external network |
-| G2-05 public hs allowlist | PARTIAL/BLOCKED | Contract-pinned Tailscale version (cached 1.88.1 vs contract 1.88.4) and real external internet DERP over a real external network; public 404 denylist and embedded DERP verified |
+| G2-05 public hs allowlist | CLOSED (isolated single-host scope) | Real 1.88.4 join, h1/h2 denials and embedded DERP peer traffic verified; not internet reachability |
 | G2-09 per-service UID/mounts/TLS | CLOSED (isolated single-host scope) | None for the authority clause (no split-specific clause); split production host-network live run not done and remains tracked under G3-04/G3-06/#6/#1 |
 | G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run); real external network/systemd/host-firewall/IPv6 data-forwarding/24 h soak/mobile/pinned-release-digest boundaries |
 | G3-06 Caddy+HY2 coexistence | PARTIAL/BLOCKED | Split deploy and real external network/ACME/DERP (public inbound HY2 over real external network) |
@@ -198,8 +264,8 @@ claimed as passing, and the subsequent `bd83d34` run is all green.
 | M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, pinned release empty-host image, real systemd, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence |
 | M0.5 #8.4 / #8.6 | PARTIAL/BLOCKED | Only split live run and real external network boundaries remain as listed for G3-04/G3-06 |
 | M0.5 #8.5 / G2-12 / G3-05 | PARTIAL/BLOCKED | Mobile decoder/first-frame evidence remains BLOCKED (desktop trace passed in CI); release source-bundle/installer packaging remains |
-| M0.5 #8.7 | PARTIAL/BLOCKED | Real Windows suspend/resume-close runtime remains BLOCKED; consolidated release-check records incomplete |
-| G2-14 / G3-09 | BLOCKED | Self-hosted 24 h soak runner/VM and self-hosted Windows HAP tag runner evidence remain missing |
+| M0.5 #8.7 | PARTIAL/BLOCKED | Real Windows suspend/resume-close runtime remains BLOCKED; see [release checks](release-readiness-m0.5.md#release-checks-required-by-m05-87) |
+| Later release gates | BLOCKED | Self-hosted 24 h soak and mandatory Windows HAP release-tag build lack runner evidence; distinct from G3-09 wording |
 | M1 | E1–E11 evidence recorded | Maintainer review/sign-off pending; unchanged |
 
 Explicit boundaries for this run, not claimed as closed:

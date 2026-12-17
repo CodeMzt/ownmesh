@@ -7,6 +7,23 @@ environment and revision described in the linked evidence. Snapshot test totals 
 record and [client-integration.md](client-integration.md) are point-in-time values taken
 while tests are still being added; they are not final counts or release criteria.
 
+### Release checks required by M0.5 #8.7
+
+- **G3-09 — mandatory tag gate.** Every release tag requires an unsigned HarmonyOS
+  HAP build on the self-hosted Windows runner or designated build machine. Record
+  the tag, matching `VERSION`, runner, build result and artifact checksum. A
+  missing runner or toolchain is **BLOCKED**, not a waiver. The
+  [tag workflow](../../.github/workflows/harmony-hap.yml) uses `[self-hosted,
+  windows, harmony]`. PRs run only [static and logic checks](../../.github/workflows/ci.yml)
+  (`harmony-static`). Optional nightly smoke builds are separate and never
+  replace the tag gate. Neither the PR results nor a local unsigned build are
+  tag evidence. No tag execution is claimed here.
+- **Patched noVNC.** Verify the archive, pristine and patched source, deterministic
+  patch application, distributed tree, MPL-2.0 notices and source locations per
+  the [distribution audit](m0.5-distribution-checks.md). Check the actual installer
+  and corresponding-source bundle separately before release. Neither is proven
+  by a successful local rebuild or WebView test.
+
 | Area | Current evidence | Outstanding |
 |---|---|---|
 | Design | Bilingual 00–15 and 11 ADRs. Four review rounds and the G4-01 socket-ownership correction support a conditional freeze. | Revisit material implementation deviations with the same review discipline. |
