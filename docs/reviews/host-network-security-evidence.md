@@ -214,8 +214,8 @@ Socket/directory ownership:
 
 Boundary: this is the complete deny matrix/narrow allowlist/UDS/socket evidence
 for the isolated **single-host** Compose host-network deployment. Split
-production host-network (including the split overlay 443/DNS 53 narrow allowlist
-and clean split pending→register→active live run) and real external network
+production host-network (including the split overlay 443/DNS 53 narrow allowlist)
+and real external network
 boundaries remain unverified; G3-04 stays PARTIAL/BLOCKED for those clauses.
 
 ## 6. G2-09 — Per-service UID/mount, secret isolation and TLS lifecycle
@@ -271,8 +271,8 @@ claimed as passing, and the subsequent `bd83d34` run is all green.
 Explicit boundaries for this run, not claimed as closed:
 
 - Only isolated single-host Compose host-network was exercised; split production
-  host-network was not run. Split overlay 443/DNS 53 narrow allowlist and clean
-  split pending→register→active live run are still missing.
+  host-network was not run. A [separate isolated split run](m0.5-split-startup-evidence.md)
+  verified registration and recovery but not the full split deny matrix.
 - No external internet: external DERP, public inbound HY2 and public DNS/ACME
   were not verified. The public side was simulated by an independent netns
   container on the same private `--internal` bridge, and HY2/GOST public targets
