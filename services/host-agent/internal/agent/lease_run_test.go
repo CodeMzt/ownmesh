@@ -180,6 +180,53 @@ func TestManagerRunDeadlineClosesOpenSSHChannel(t *testing.T) {
 	}
 }
 
+func TestManagerRunClosesIdleChannelDuringBlockedRefresh(t *testing.T) {
+	for _, tc := range []struct {
+		name      string
+		inclusive bool
+		elapsed   time.Duration
+		reason    string
+	}{
+		{"deadline", true, 121 * time.Second, "lease_expired"},
+		{"fallback_resume", false, time.Second, "resume_requires_refresh"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWithOptions(t, nil, "", harnessOptions{
+				pollInterval: 30 * time.Second, watchdog: 50 * time.Millisecond, suspendInclusive: tc.inclusive,
+			})
+			h.fetch()
+			client, sc := openLiveSFTP(t, h, h.devA)
+			release := make(chan struct{})
+			h.grantsMu.Lock()
+			h.hold = release
+			h.grantsMu.Unlock()
+			runManagerLifecycle(t, h)
+			// Advance wall time within verification skew, with the fetch still
+			// outstanding. No Current(), new I/O or test-driven deadline checks.
+			h.advanceWall(121 * time.Second)
+			h.clock.Add(tc.elapsed)
+			waitUntil(t, 2*time.Second, "idle SFTP close before the 5s HTTP timeout", func() bool {
+				for _, ev := range h.audit.Events() {
+					if ev.Event == "channel_close" && ev.Detail == "sftp" && ev.Reason == tc.reason {
+						return true
+					}
+				}
+				return false
+			})
+			close(release)
+			waitUntil(t, 2*time.Second, "pre-expiry request rejected", func() bool {
+				if tc.inclusive {
+					return h.audit.HasMatch("lease_expired", "lease_already_expired")
+				}
+				return h.audit.HasMatch("policy_fetch_failed", "resume_requires_refresh")
+			})
+			assertChannelAndAuthDenied(t, h, client, sc)
+			h.fetch()
+			openLiveSFTP(t, h, h.devA)
+		})
+	}
+}
+
 func TestManagerRunFallbackResumeClosesOpenSSHChannelUntilRefresh(t *testing.T) {
 	h := newHarnessWithOptions(t, nil, "", harnessOptions{
 		policyTTL: 120 * time.Second, pollInterval: 150 * time.Millisecond, watchdog: 100 * time.Millisecond,

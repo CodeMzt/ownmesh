@@ -68,6 +68,7 @@ type Manager struct {
 	lastWall         time.Time
 	lastMono         time.Duration
 	haveObservation  bool
+	resumeEpoch      uint64 // invalidates requests started before a fallback resume
 	revoker          Revoker
 	nonceFn          func() (string, error)
 	nowFn            func() time.Time
@@ -164,54 +165,26 @@ func (m *Manager) SuspendInclusive() bool { return m.clock.SuspendInclusive() }
 // its monotonic deadline has passed. Expiry clears the lease and closes all
 // channels/relays before returning.
 func (m *Manager) Current() *Lease {
-	m.mu.Lock()
-	if m.lease == nil {
-		m.mu.Unlock()
-		return nil
-	}
-	elapsed, err := m.clock.Elapsed()
-	if err != nil {
-		m.lease = nil
-		m.mu.Unlock()
-		m.audit.Log(audit.Event{Event: "lease_expired", Code: "clock_error", Reason: err.Error()})
-		if r := m.revokerRef(); r != nil {
-			r.CloseAll("clock_error")
-		}
-		return nil
-	}
-	if elapsed < m.lease.FetchStart {
-		m.lease = nil
-		m.mu.Unlock()
-		m.audit.Log(audit.Event{Event: "lease_expired", Code: "clock_anomaly", Reason: "monotonic clock moved backwards"})
-		if r := m.revokerRef(); r != nil {
-			r.CloseAll("clock_anomaly")
-		}
-		return nil
-	}
-	if elapsed >= m.lease.Deadline {
-		rev := m.lease.PolicyRevision
-		m.lease = nil
-		m.mu.Unlock()
-		m.audit.Log(audit.Event{Event: "lease_expired", Code: "lease_expired", Reason: "monotonic deadline reached", Revision: rev})
-		if r := m.revokerRef(); r != nil {
-			r.CloseAll("lease_expired")
-		}
-		return nil
-	}
-	l := m.lease
-	m.mu.Unlock()
-	return l
+	// Fallback platforms must check for resume before I/O, not just on ticks.
+	return m.checkedLease(!m.clock.SuspendInclusive())
 }
 
 // CheckDeadline evaluates the monotonic deadline and wall/monotonic step
 // detection. It closes all channels if the lease is no longer valid.
 func (m *Manager) CheckDeadline() {
-	now := m.nowFn()
+	m.checkedLease(true)
+}
+
+func (m *Manager) checkedLease(observeWall bool) *Lease {
+	// Serialize sampling with lease installation. An older sample must never
+	// be compared with the start of a newer lease as a clock reversal.
+	m.mu.Lock()
 	elapsed, cerr := m.clock.Elapsed()
 
-	m.mu.Lock()
 	stepDetected := false
-	if cerr == nil {
+	if observeWall && cerr == nil {
+		// time.Now carries a monotonic reading; strip it for the wall comparison.
+		now := m.nowFn().Round(0)
 		if m.haveObservation {
 			wallDelta := now.Sub(m.lastWall)
 			monoDelta := elapsed - m.lastMono
@@ -234,6 +207,9 @@ func (m *Manager) CheckDeadline() {
 		m.lastMono = elapsed
 		m.haveObservation = true
 	}
+	if !m.clock.SuspendInclusive() && (stepDetected || cerr != nil) {
+		m.resumeEpoch++
+	}
 	reason, code := "", ""
 	if m.lease != nil {
 		switch {
@@ -252,17 +228,17 @@ func (m *Manager) CheckDeadline() {
 		if reason != "" {
 			rev := m.lease.PolicyRevision
 			m.lease = nil
-			deadlineReason := reason
-			deadlineCode := code
 			m.mu.Unlock()
-			m.audit.Log(audit.Event{Event: "lease_expired", Code: deadlineCode, Reason: "deadline evaluation: " + deadlineReason, Revision: rev})
+			m.audit.Log(audit.Event{Event: "lease_expired", Code: code, Reason: "deadline evaluation: " + reason, Revision: rev})
 			if r := m.revokerRef(); r != nil {
-				r.CloseAll(deadlineReason)
+				r.CloseAll(reason)
 			}
-			return
+			return nil
 		}
 	}
+	lease := m.lease
 	m.mu.Unlock()
+	return lease
 }
 
 func (m *Manager) failFetch(code string, err error) {
@@ -287,7 +263,13 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 	}
 	// fetch_start is recorded BEFORE sending the request on a
 	// suspend-inclusive monotonic clock.
+	if !m.clock.SuspendInclusive() {
+		m.CheckDeadline()
+	}
+	m.mu.Lock()
+	epoch := m.resumeEpoch
 	fetchStart, err := m.clock.Elapsed()
+	m.mu.Unlock()
 	if err != nil {
 		m.failFetch("clock_error", err)
 		return fmt.Errorf("policy: monotonic clock: %w", err)
@@ -357,19 +339,30 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 			return fmt.Errorf("policy: persist pins: %w", err)
 		}
 	}
+	// A response that raced a fallback resume cannot count as a post-resume
+	// refresh, even if its signature, wall-clock skew and duration still pass.
+	// Do not bridge a gap in authorization with a later, otherwise valid lease.
+	m.CheckDeadline()
+	m.mu.Lock()
+	if epoch != m.resumeEpoch {
+		m.mu.Unlock()
+		m.failFetch("resume_requires_refresh", ErrLeaseExpired)
+		return ErrLeaseExpired
+	}
 	fetchDone, err := m.clock.Elapsed()
 	if err != nil {
+		m.mu.Unlock()
 		m.failFetch("clock_error", err)
 		return fmt.Errorf("policy: monotonic clock: %w", err)
 	}
 	deadline := fetchStart + res.SignedDuration
 	if fetchDone < fetchStart {
+		m.mu.Unlock()
 		m.failFetch("clock_anomaly", fmt.Errorf("monotonic clock moved backwards"))
 		return fmt.Errorf("policy: monotonic clock anomaly")
 	}
 	// A delayed response cannot extend the lease past fetch_start + duration.
 	if fetchDone >= deadline {
-		m.mu.Lock()
 		had := m.lease != nil
 		m.lease = nil
 		m.mu.Unlock()
@@ -393,12 +386,11 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 		PolicyRevision:     res.Payload.PolicyRevision,
 		FetchedAtWall:      m.nowFn(),
 	}
-	m.mu.Lock()
 	old := m.lease
 	m.lease = lease
 	// Re-baseline wall/monotonic observation at each completed fetch so step
 	// detection compares against the freshest paired observation.
-	m.lastWall = lease.FetchedAtWall
+	m.lastWall = lease.FetchedAtWall.Round(0)
 	m.lastMono = fetchDone
 	m.haveObservation = true
 	m.mu.Unlock()
@@ -424,19 +416,31 @@ func (m *Manager) FetchOnce(ctx context.Context) error {
 // Run fetches immediately, then polls every PollInterval and watches the
 // monotonic deadline continuously. It returns when ctx is cancelled.
 func (m *Manager) Run(ctx context.Context) {
+	// Keep a single fetcher, but never let HTTP, verification or pin I/O
+	// delay expiry of an existing lease (including during the first fetch).
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		watch := time.NewTicker(m.watchdogInterval)
+		defer watch.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case <-watch.C:
+				m.CheckDeadline()
+			}
+		}
+	}()
 	_ = m.FetchOnce(ctx)
 	poll := time.NewTicker(m.cfg.PollInterval)
 	defer poll.Stop()
-	watch := time.NewTicker(m.watchdogInterval)
-	defer watch.Stop()
 	for {
 		select {
-		case <-ctx.Done():
+		case <-done:
 			return
 		case <-poll.C:
 			_ = m.FetchOnce(ctx)
-		case <-watch.C:
-			m.CheckDeadline()
 		}
 	}
 }

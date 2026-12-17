@@ -182,6 +182,7 @@ type harness struct {
 	grants    []grant
 	revision  int64
 	failCode  int
+	hold      <-chan struct{}
 	policyTTL time.Duration
 	policySrv *httptest.Server
 	hpKey     testSigningKey
@@ -380,6 +381,7 @@ func (h *harness) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	h.fetches.Add(1)
 	h.grantsMu.Lock()
 	fail := h.failCode
+	hold := h.hold
 	grants := append([]grant(nil), h.grants...)
 	rev := h.revision
 	h.grantsMu.Unlock()
@@ -418,6 +420,13 @@ func (h *harness) handlePolicy(w http.ResponseWriter, r *http.Request) {
 		"payload":    json.RawMessage(canon),
 		"signatures": []map[string]any{{"kid": h.hpKey.kid, "signature": base64.RawURLEncoding.EncodeToString(sig)}},
 	})
+	if hold != nil {
+		select {
+		case <-hold:
+		case <-r.Context().Done():
+			return
+		}
+	}
 	w.Header().Set("Content-Type", "application/json")
 	_, _ = w.Write(env)
 }
