@@ -61,6 +61,13 @@ KID_PREFIX = {
 # at most 60 s and is comfortably covered by 7 days.
 HOST_KEY_ANNOUNCE_S = 7 * 86400
 HOST_KEY_OVERLAP_S = 7 * 86400
+# G2-01/G2-03: the previous active target-authority key stays in the
+# mandatory signing overlap for at least 30 days, during which the active key
+# and every retiring key sign inventory.  Before it leaves signing for
+# verify_only, every active target certificate it signed must be reissued
+# under the new active authority (old rows revoked in the same transaction);
+# verify_only is retained until every certificate it signed has expired.
+AUTHORITY_OVERLAP_S = 30 * 86400
 
 
 def _key_obj(row: Any, *, with_status: bool) -> dict[str, Any]:
@@ -334,11 +341,27 @@ def promote_authority(db: Database, secrets_store: SecretStore, kid: str, now: i
 def transition_authority(
     db: Database, secrets_store: SecretStore, kid: str, to_status: str, now: int | None = None
 ) -> None:
-    """Move an authority key forward: retiring|active -> verify_only -> retired (or any -> retired)."""
+    """Move an authority key forward: retiring -> verify_only -> retired.
+
+    ``next -> active`` is exclusively :func:`promote_authority`, and an active
+    key is demoted only by promoting a successor.  A retiring key must wait the
+    full 30-day overlap and have no active target certificates referencing it
+    before moving to verify_only; it cannot jump directly to retired.  A
+    verify_only key can only be retired once every certificate it signed has
+    expired (revoked rows included; maximum certificate validity is 180 days).
+    All checks run before any mutation so failures leave status, revisions and
+    the audit log untouched.  Client verifiers keep their forward-only
+    transition rules without these server-side timing/certificate gates.
+    """
 
     ts = now_s() if now is None else now
     if to_status not in AUTHORITY_STATUSES:
         raise ValueError("invalid authority status")
+    if to_status not in ("verify_only", "retired"):
+        raise ValueError(
+            "transition-authority only supports verify_only or retired; "
+            "use promote-authority to move a next authority key to active"
+        )
     with db.write() as conn:
         row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).first()
         if row is None or row._mapping["purpose"] != "target_certificate":
@@ -346,10 +369,57 @@ def transition_authority(
         from_status = row._mapping["status"]
         if from_status == to_status:
             return
+        if from_status == "active":
+            raise ValueError(
+                "the active authority key cannot transition directly; "
+                "promote a successor first to move it to retiring"
+            )
         if to_status not in FORWARD_TRANSITIONS.get(from_status, set()):
             raise ValueError(f"forbidden authority transition {from_status} -> {to_status}")
-        if from_status == "active":
-            raise ValueError("the active authority key cannot be retired directly; promote a successor first")
+        if from_status == "retiring" and to_status == "retired":
+            raise ValueError(
+                f"retiring authority key {kid} cannot move directly to retired; "
+                "wait out the 30-day overlap, reissue/revoke its active target certificates, "
+                "and transition it to verify_only first"
+            )
+        if from_status == "retiring" and to_status == "verify_only":
+            retiring_since = row._mapping["retiring_since"]
+            if retiring_since is None:
+                raise ValueError(
+                    f"retiring authority key {kid} has no recorded retirement-start time; "
+                    f"it must complete a fresh 30-day ({AUTHORITY_OVERLAP_S}s) overlap before verify_only"
+                )
+            overlap_age = ts - int(retiring_since)
+            if overlap_age < AUTHORITY_OVERLAP_S:
+                raise ValueError(
+                    f"authority key {kid} has been retiring for {overlap_age}s; verify_only requires at least "
+                    f"30 days ({AUTHORITY_OVERLAP_S}s) of overlap since it became retiring"
+                )
+            active_certs = conn.execute(
+                select(schema.target_certificates.c.id).where(
+                    schema.target_certificates.c.kid == kid,
+                    schema.target_certificates.c.revoked_at.is_(None),
+                )
+            ).all()
+            if active_certs:
+                raise ValueError(
+                    f"authority key {kid} still signs {len(active_certs)} active target certificate(s); "
+                    "reissue every active target certificate under the active authority and revoke the old "
+                    "rows before moving it to verify_only"
+                )
+        if from_status == "verify_only" and to_status == "retired":
+            unexpired_certs = conn.execute(
+                select(schema.target_certificates.c.id).where(
+                    schema.target_certificates.c.kid == kid,
+                    schema.target_certificates.c.not_after > ts,
+                )
+            ).all()
+            if unexpired_certs:
+                raise ValueError(
+                    f"authority key {kid} still has {len(unexpired_certs)} unexpired target certificate(s) "
+                    "(revoked certificates included); keep it verify_only until every certificate it signed "
+                    "has expired"
+                )
         values: dict[str, Any] = {"status": to_status}
         if to_status == "retired":
             values["retired_at"] = ts

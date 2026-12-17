@@ -74,7 +74,12 @@ BACKUP_FORMAT_VERSION = 1
 # shipped by the control plane. Legacy numeric v1 manifests remain readable.
 # Keep in sync with the shipped control-plane Alembic heads so backup/restore
 # schema-version checks can validate the current database revision.
-CONTROL_REVISIONS = {1: "0001_initial", 2: "0002_traffic", 3: "0003_host_key_overlap"}
+CONTROL_REVISIONS = {
+    1: "0001_initial",
+    2: "0002_traffic",
+    3: "0003_host_key_overlap",
+    4: "0004_authority_overlap",
+}
 CURRENT_SCHEMA_VERSION = max(CONTROL_REVISIONS)
 DEFAULT_OPS_URL = "http://127.0.0.1:8003"
 BACKUP_LOCK_NAME = ".backup.lock"

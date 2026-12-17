@@ -79,7 +79,7 @@ def _make_restored(root: Path, *, backup_id: str = BACKUP_ID) -> dict:
         )
         conn.execute(
             "INSERT INTO restore_state VALUES (1,?,?,?,?,?,?,NULL)",
-            (CONTROL_RESTORE_ID, backup_id, 1, "0003_host_key_overlap", 7, "2026-01-01T00:00:00Z"),
+            (CONTROL_RESTORE_ID, backup_id, 1, "0004_authority_overlap", 7, "2026-01-01T00:00:00Z"),
         )
         conn.execute("INSERT INTO settings VALUES ('master_key_epoch','1')")
         conn.commit()
@@ -609,10 +609,10 @@ def _fake_snapshot_functions(tmp_path, *, mutate_control=None, mutate_egress=Non
     (keys / "backup-encryption.key").write_text("synthetic", encoding="utf-8")
     calls = []
     shared = "d" * 32
-    freeze = {"freeze_id": "f" * 32, "schema_version": "0003_host_key_overlap", "inventory_rev": 7,
+    freeze = {"freeze_id": "f" * 32, "schema_version": "0004_authority_overlap", "inventory_rev": 7,
               "high_water": {"subjects": {}, "targets": {}}}
     control_manifest = {
-        "kind": "node", "node": "control", "backup_id": shared, "schema_version": "0003_host_key_overlap",
+        "kind": "node", "node": "control", "backup_id": shared, "schema_version": "0004_authority_overlap",
         "inventory_rev": 7, "high_water": {"subjects": {}, "targets": {}},
         "headscale_snapshot": {
             "format": "sqlite-backup-api", "schema_version": None, "node_count": 2,
@@ -622,7 +622,7 @@ def _fake_snapshot_functions(tmp_path, *, mutate_control=None, mutate_egress=Non
         "logical_inputs": [{"name": "control-data/control.db"}],
     }
     egress_manifest = {
-        "kind": "node", "node": "egress", "backup_id": shared, "schema_version": "0003_host_key_overlap",
+        "kind": "node", "node": "egress", "backup_id": shared, "schema_version": "0004_authority_overlap",
         "inventory_rev": 7, "high_water": {"subjects": {}, "targets": {}},
         "headscale_snapshot": {"format": "none", "schema_version": None, "node_count": None, "quiesced": False},
         "logical_inputs": [{"name": "egress-tls/hy2/cert.pem"}],

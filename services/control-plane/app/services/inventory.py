@@ -79,7 +79,13 @@ def build_inventory_payload(
         .join(
             schema.target_certificates,
             (schema.target_certificates.c.target_id == schema.devices.c.id)
-            & (schema.target_certificates.c.revoked_at.is_(None)),
+            & (schema.target_certificates.c.revoked_at.is_(None))
+            # Publish only the target's active certificate while it is valid at
+            # issuance time.  An unrevoked but expired (or not-yet-valid) row is
+            # not an active certificate: clients reject certificates outside
+            # their validity window and the whole inventory would fail closed.
+            & (schema.target_certificates.c.not_before <= issued_at)
+            & (schema.target_certificates.c.not_after > issued_at),
         )
         .where(
             schema.devices.c.status == "active",

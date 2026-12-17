@@ -57,8 +57,35 @@ def test_cli_db_init_keys_and_restore(tmp_path, capsys, monkeypatch):
     new_kid = out["kid"]
     code, out = _run(capsys, ["--config", str(cfg), "key", "promote-authority", new_kid])
     assert code == 0 and out["status"] == "active"
+    # Direct retiring -> retired and a <30-day retiring -> verify_only are
+    # refused by the CLI with a non-zero exit code.
+    code, _ = _run(capsys, ["--config", str(cfg), "key", "transition-authority", "ta_a1", "retired"])
+    assert code == 2
+    code, _ = _run(capsys, ["--config", str(cfg), "key", "transition-authority", "ta_a1", "verify_only"])
+    assert code == 2
+    # Advance the recorded overlap start past 30 days; no target certificates
+    # reference ta_a1 in this CLI smoke test, so verify_only/retired succeed.
+    import time
+
+    from sqlalchemy import update
+
+    from app.db import schema
+    from app.db.database import Database
+
+    db = Database(tmp_path / "cfg" / "data" / "control.db")
+    try:
+        with db.write() as conn:
+            conn.execute(
+                update(schema.signing_keys)
+                .where(schema.signing_keys.c.kid == "ta_a1")
+                .values(retiring_since=int(time.time()) - 30 * 86400 - 10)
+            )
+    finally:
+        db.dispose()
     code, out = _run(capsys, ["--config", str(cfg), "key", "transition-authority", "ta_a1", "verify_only"])
     assert code == 0 and out["status"] == "verify_only"
+    code, out = _run(capsys, ["--config", str(cfg), "key", "transition-authority", "ta_a1", "retired"])
+    assert code == 0 and out["status"] == "retired"
     code, out = _run(capsys, ["--config", str(cfg), "key", "add-host-key", "host_policy"])
     assert code == 0 and out["status"] == "pending"
     # restore quarantine helpers

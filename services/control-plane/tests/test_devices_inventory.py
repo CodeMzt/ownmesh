@@ -16,7 +16,7 @@ from app.services.keys import (
     promote_authority,
     transition_authority,
 )
-from app.services.store import get_rev, verify_audit_chain
+from app.services.store import bump_rev, get_rev, iso, verify_audit_chain
 
 XFF_A = "100.64.0.10"
 XFF_B = "100.64.0.11"
@@ -550,7 +550,8 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     assert {k["kid"]: k["status"] for k in chain_state["keys"]} == {"ta_a1": "active"}
 
     # Announce next (not a signer) then promote to active, demoting ta_a1 to retiring.
-    next_kid = announce_next_authority(h.db, h.runtime.secrets)
+    t_promote = h.now
+    next_kid = announce_next_authority(h.db, h.runtime.secrets, now=t_promote)
     env_next, _ = get_inv()
     assert env_next["payload"]["sequence"] == 2
     assert [s["kid"] for s in env_next["signatures"]] == ["ta_a1"]  # next never signs
@@ -561,7 +562,7 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     chain_state = res_next["trust_state"]
     assert {k["kid"]: k["status"] for k in chain_state["keys"]} == {"ta_a1": "active", next_kid: "next"}
 
-    promote_authority(h.db, h.runtime.secrets, next_kid)
+    promote_authority(h.db, h.runtime.secrets, next_kid, now=t_promote)
     env2, etag2 = get_inv()
     assert env2["payload"]["sequence"] == 3
     statuses = {k["kid"]: k["status"] for k in env2["payload"]["authority_keys"]}
@@ -602,8 +603,14 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     assert res3["certificate_verified"] == {"kid": next_kid, "revision": 2, "target_id": target["id"]}
     chain_state = res3["trust_state"]
 
-    # ta_a1 retiring -> verify_only; it stops signing inventory and is no longer a signer.
-    transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only")
+    # ta_a1 retiring -> verify_only: direct retiring -> retired is refused and
+    # verify_only requires the full 30-day overlap (and all active certificates
+    # reissued/revoked, which happened above).
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=t_promote + 30 * 86400)
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400 - 1)
+    transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400)
     env4, _ = get_inv()
     statuses = {k["kid"]: k["status"] for k in env4["payload"]["authority_keys"]}
     assert statuses == {"ta_a1": "verify_only", next_kid: "active"}
@@ -620,7 +627,23 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     assert not stale["accepted"] and stale["reason"] == "no_pre_existing_eligible_signer"
 
     # verify_only -> retired is terminal; it can never sign or come back.
-    transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired")
+    # Every certificate signed by ta_a1 (including the revoked revision 1)
+    # must expire first.
+    with h.db.read() as conn:
+        k0_not_afters = [
+            int(row[0])
+            for row in conn.execute(
+                select(schema.target_certificates.c.not_after).where(
+                    schema.target_certificates.c.kid == "ta_a1"
+                )
+            ).all()
+        ]
+    assert k0_not_afters
+    k0_expiry = max(k0_not_afters)
+    assert k0_expiry > t_promote + 30 * 86400
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=k0_expiry - 1)
+    transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=k0_expiry)
     env5, _ = get_inv()
     statuses = {k["kid"]: k["status"] for k in env5["payload"]["authority_keys"]}
     assert statuses["ta_a1"] == "retired" and statuses[next_kid] == "active"
@@ -634,9 +657,14 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     with pytest.raises(ValueError):
         transition_authority(h.db, h.runtime.secrets, next_kid, "verify_only")
     with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next_kid, "retired")
+    with pytest.raises(ValueError):
         promote_authority(h.db, h.runtime.secrets, "ta_a1")
     # Another successor cycle proves the active key cannot jump directly to retired.
-    announce_next_authority(h.db, h.runtime.secrets)
+    next2 = announce_next_authority(h.db, h.runtime.secrets)
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next2, "verify_only")
+    transition_authority(h.db, h.runtime.secrets, next2, "retired")
 
     # Signing keys in the DB are public-only (32 bytes), private seeds live in 0400 files.
     rows = _rows(h, schema.signing_keys)
@@ -644,7 +672,302 @@ def test_authority_overlap_dual_sign_catch_up_and_tombstones(tmp_path):
     for r in rows:
         path = h.runtime.secrets.signing_key_path(r["purpose"], r["kid"])
         assert path.exists()
-        assert len(path.read_text(encoding="utf-8").strip()) == 43
+    assert len(path.read_text(encoding="utf-8").strip()) == 43
+
+
+# ---------------------------------------------------------------------------
+# Authority transition gates, atomic failures, inventory certificate validity
+# ---------------------------------------------------------------------------
+
+
+def test_authority_transition_gates_time_certificates_and_atomic_failure(tmp_path):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    target1 = _setup_target(h, client, csrf, name="work-pc", ipv4="100.64.0.20")
+    target2 = _setup_target(h, client, csrf, name="work-pc2", ipv4="100.64.0.21")
+    t_promote = h.now
+    next_kid = announce_next_authority(h.db, h.runtime.secrets, now=t_promote)
+    promote_authority(h.db, h.runtime.secrets, next_kid, now=t_promote)
+
+    def snapshot():
+        with h.db.read() as conn:
+            rows = {
+                row._mapping["kid"]: dict(row._mapping)
+                for row in conn.execute(select(schema.signing_keys)).all()
+            }
+            return (
+                rows,
+                get_rev(conn, "inventory_rev"),
+                get_rev(conn, "policy_rev"),
+                [
+                    row[0]
+                    for row in conn.execute(
+                        select(schema.audit_log.c.seq).order_by(schema.audit_log.c.seq)
+                    ).all()
+                ],
+            )
+
+    # 29d23h59m59s and 30d-1 both fail without revision/state/audit changes.
+    before = snapshot()
+    for now in (t_promote + 2591999, t_promote + 30 * 86400 - 1):
+        with pytest.raises(ValueError, match="30 days"):
+            transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=now)
+        assert snapshot() == before
+    # At exactly 30 days the two active K0-signed certificates still block.
+    with pytest.raises(ValueError, match="active target certificate"):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400)
+    with pytest.raises(ValueError, match="directly to retired"):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=t_promote + 30 * 86400)
+    assert snapshot() == before
+
+    # Reissue target1 under the active successor: old K0 cert is revoked.
+    r = _action(h, client, csrf, target1["id"], "issue-certificate")
+    assert r.status_code == 200 and r.json()["certificate"]["kid"] == next_kid
+    # target2 still has an active K0 certificate -> refused at 30 days.
+    after_reissue1 = snapshot()
+    with pytest.raises(ValueError, match="active target certificate"):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400)
+    assert snapshot() == after_reissue1
+
+    # A conservatively "active" (revoked_at NULL) but expired old certificate
+    # still blocks leaving signing until it is actually replaced/revoked.
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.target_certificates)
+            .where(
+                schema.target_certificates.c.target_id == target2["id"],
+                schema.target_certificates.c.revoked_at.is_(None),
+            )
+            .values(not_before=t_promote - 200, not_after=t_promote + 30 * 86400 - 1)
+        )
+    after_expire_unreplaced = snapshot()
+    with pytest.raises(ValueError, match="active target certificate"):
+        transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400)
+    assert snapshot() == after_expire_unreplaced
+
+    # Reissue/revoke the remaining active K0 certificate -> accepted at 30d.
+    r = _action(h, client, csrf, target2["id"], "issue-certificate")
+    assert r.status_code == 200 and r.json()["certificate"]["kid"] == next_kid
+    before_transition = snapshot()
+    transition_authority(h.db, h.runtime.secrets, "ta_a1", "verify_only", now=t_promote + 30 * 86400)
+    rows, rev, policy, audits = snapshot()
+    assert rows["ta_a1"]["status"] == "verify_only"
+    assert rev == before_transition[1] + 1
+    assert policy == before_transition[2]
+    assert audits == [*before_transition[3], audits[-1]]
+
+    # verify_only -> retired: even revoked K0 certificates block while
+    # unexpired; all must be expired (not_after <= now).
+    with h.db.read() as conn:
+        k0_not_afters = [
+            int(row[0])
+            for row in conn.execute(
+                select(schema.target_certificates.c.not_after).where(
+                    schema.target_certificates.c.kid == "ta_a1"
+                )
+            ).all()
+        ]
+        revoked_unexpired = conn.execute(
+            select(schema.target_certificates.c.id).where(
+                schema.target_certificates.c.kid == "ta_a1",
+                schema.target_certificates.c.revoked_at.is_not(None),
+                schema.target_certificates.c.not_after > t_promote + 30 * 86400,
+            )
+        ).all()
+    assert revoked_unexpired
+    k0_expiry = max(k0_not_afters)
+    assert k0_expiry > t_promote + 30 * 86400
+    before_retire = snapshot()
+    for now in (t_promote + 30 * 86400, k0_expiry - 1):
+        with pytest.raises(ValueError, match="unexpired target certificate"):
+            transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=now)
+        assert snapshot() == before_retire
+    transition_authority(h.db, h.runtime.secrets, "ta_a1", "retired", now=k0_expiry)
+    rows, rev2, policy2, audits2 = snapshot()
+    assert rows["ta_a1"]["status"] == "retired" and rows["ta_a1"]["retired_at"] == k0_expiry
+    assert rev2 == before_retire[1] + 1 and policy2 == before_retire[2]
+    assert audits2 == [*before_retire[3], audits2[-1]]
+
+    # Active cannot jump; next -> active only through promote_authority;
+    # next -> retired stays a legal terminal transition.
+    before_fail = snapshot()
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next_kid, "verify_only", now=k0_expiry)
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next_kid, "retired", now=k0_expiry)
+    assert snapshot() == before_fail
+    next2 = announce_next_authority(h.db, h.runtime.secrets, now=k0_expiry)
+    before_next_fail = snapshot()
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next2, "active", now=k0_expiry)
+    with pytest.raises(ValueError):
+        transition_authority(h.db, h.runtime.secrets, next2, "verify_only", now=k0_expiry)
+    assert snapshot() == before_next_fail
+    transition_authority(h.db, h.runtime.secrets, next2, "retired", now=k0_expiry)
+    rows, rev3, _, _ = snapshot()
+    assert rows[next2]["status"] == "retired" and rows[next2]["retired_at"] == k0_expiry
+    assert rev3 == before_next_fail[1] + 1
+
+
+def test_inventory_omits_expired_or_not_yet_valid_target_certificates(tmp_path):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    target = _setup_target(h, client, csrf)
+    subject_id = _rows(h, schema.devices, schema.devices.c.name == "phone-a")[0]["id"]
+    with h.db.read() as conn:
+        cert = dict(
+            conn.execute(
+                select(schema.target_certificates).where(schema.target_certificates.c.target_id == target["id"])
+            ).one()._mapping
+        )
+    not_before = int(cert["not_before"])
+    not_after = int(cert["not_after"])
+
+    def payload_at(t: int) -> dict:
+        with h.db.read() as conn:
+            subject = dict(conn.execute(select(schema.devices).where(schema.devices.c.id == subject_id)).one()._mapping)
+            return inventory_service.build_inventory_payload(
+                h.runtime, conn, subject, revision=1, sequence=1, issued_at=t, expires_at=t + 900
+            )
+
+    active = payload_at(not_before + 1)
+    assert [t["target_id"] for t in active["targets"]] == [target["id"]]
+    assert active["targets"][0]["certificate"]["document"]["revision"] == 1
+    # Validity window is half-open [not_before, not_after) at issuance time.
+    assert payload_at(not_before - 1)["targets"] == []
+    assert [t["target_id"] for t in payload_at(not_after - 1)["targets"]] == [target["id"]]
+    assert payload_at(not_after)["targets"] == []
+    # Revoked certificates are never published even while unexpired.
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.target_certificates)
+            .where(schema.target_certificates.c.target_id == target["id"])
+            .values(revoked_at=not_before + 1)
+        )
+    assert payload_at(not_before + 1)["targets"] == []
+    # The inventory service itself omits an expired target instead of
+    # publishing a certificate clients would reject.
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.target_certificates)
+            .where(schema.target_certificates.c.target_id == target["id"])
+            .values(revoked_at=None, not_before=not_before - 200, not_after=not_before - 100)
+        )
+    issued = inventory_service.get_inventory(h.runtime, subject_id, now=not_before)
+    assert issued["status"] == 200
+    assert issued["envelope"]["payload"]["targets"] == []
+
+
+def test_client_verify_inventory_accepts_legal_forward_jumps(tmp_path):
+    """Client verifier forward transitions stay unchanged (no server timing gate)."""
+
+    h = make_harness(tmp_path)
+    subject = h.seed_device("phone-a", kind="client", status="active", ipv4=XFF_A)
+    subject_id = subject["id"]
+    t0 = h.now
+    seq = 0
+
+    def envelope():
+        nonlocal seq
+        seq += 1
+        ts = t0 + seq
+        with h.db.read() as conn:
+            payload = {
+                "v": 1,
+                "revision": get_rev(conn, "inventory_rev"),
+                "sequence": seq,
+                "issued_at": iso(ts),
+                "expires": iso(ts + 900),
+                "subject_device_id": subject_id,
+                "targets": [],
+                "revoked_targets": [],
+                "authority_keys": h.runtime.keys.authority_key_objects(conn),
+                "host_policy_keys": h.runtime.keys.host_policy_key_objects(conn),
+                "password_ticket_keys": h.runtime.keys.password_ticket_key_objects(conn),
+            }
+            signatures = h.runtime.keys.sign_inventory(conn, payload)
+        return {"payload": payload, "signatures": signatures}, ts
+
+    def set_status(kid: str, status: str, ts: int) -> None:
+        with h.db.write() as conn:
+            conn.execute(
+                update(schema.signing_keys).where(schema.signing_keys.c.kid == kid).values(status=status)
+            )
+            bump_rev(conn, "inventory_rev", ts)
+
+    env, now = envelope()
+    state = _trust_state_from(env["payload"]["authority_keys"], statuses=("active",))
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    state = res["trust_state"]
+
+    kid1 = announce_next_authority(h.db, h.runtime.secrets, now=t0 + 1)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    state = res["trust_state"]
+    promote_authority(h.db, h.runtime.secrets, kid1, now=t0 + 2)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    assert {t["kid"]: (t["from"], t["to"]) for t in res["key_transitions"]} == {
+        "ta_a1": ("active", "retiring"),
+        kid1: ("next", "active"),
+    }
+    state = res["trust_state"]
+
+    # retiring -> verify_only
+    set_status("ta_a1", "verify_only", t0 + 3)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    assert {t["kid"]: (t["from"], t["to"]) for t in res["key_transitions"]} == {
+        "ta_a1": ("retiring", "verify_only")
+    }
+    state = res["trust_state"]
+
+    # verify_only -> retired
+    set_status("ta_a1", "retired", t0 + 4)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    assert {t["kid"]: (t["from"], t["to"]) for t in res["key_transitions"]} == {
+        "ta_a1": ("verify_only", "retired")
+    }
+    state = res["trust_state"]
+
+    # Direct retiring -> retired remains a legal forward client transition.
+    kid2 = announce_next_authority(h.db, h.runtime.secrets, now=t0 + 5)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    state = res["trust_state"]
+    promote_authority(h.db, h.runtime.secrets, kid2, now=t0 + 6)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    assert {t["kid"]: (t["from"], t["to"]) for t in res["key_transitions"]} == {
+        kid1: ("active", "retiring"),
+        kid2: ("next", "active"),
+    }
+    state = res["trust_state"]
+    assert {k["kid"]: k["status"] for k in state["keys"]} == {
+        "ta_a1": "retired",
+        kid1: "retiring",
+        kid2: "active",
+    }
+    set_status(kid1, "retired", t0 + 7)
+    env, now = envelope()
+    res = verify_inventory(env, state, subject_device_id=subject_id, now=now)
+    assert res["accepted"], res
+    assert {t["kid"]: (t["from"], t["to"]) for t in res["key_transitions"]} == {
+        kid1: ("retiring", "retired")
+    }
+    assert {k["kid"]: k["status"] for k in res["trust_state"]["keys"]} == {
+        "ta_a1": "retired",
+        kid1: "retired",
+        kid2: "active",
+    }
 
 
 # ---------------------------------------------------------------------------

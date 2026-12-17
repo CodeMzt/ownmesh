@@ -74,7 +74,7 @@ def _snapshot() -> None:
     assert report["steps"]["freeze"] == report["steps"]["thaw"] == "ok"
     assert report["thaw"]["was_frozen"] and report["freeze"]["freeze_id"] == report["thaw"]["freeze_id"]
     assert report["steps"]["headscale_db"]["integrity"] == report["steps"]["control_db"]["integrity"] == "ok"
-    assert report["manifest_doc"]["schema_version"] == report["freeze"]["schema_version"] == "0003_host_key_overlap"
+    assert report["manifest_doc"]["schema_version"] == report["freeze"]["schema_version"] == "0004_authority_overlap"
     assert report["manifest_doc"]["high_water"] == report["freeze"]["high_water"]
     assert report["manifest_doc"]["inventory_rev"] == report["freeze"]["inventory_rev"]
     manifest = Path(report["manifest"])
@@ -137,7 +137,7 @@ from app.services.secrets import SecretStore
 cfg = load_config('/etc/ownmesh/control.toml')
 db = Database(cfg.db.path)
 state = restore_status(db)
-assert state['schema_version'] == '0003_host_key_overlap' and state['restored_at']
+assert state['schema_version'] == '0004_authority_overlap' and state['restored_at']
 assert state['quarantined'] is blocked
 with db.read() as conn:
     assert KeyService(SecretStore(cfg)).sign_inventory(conn, {'smoke': True})

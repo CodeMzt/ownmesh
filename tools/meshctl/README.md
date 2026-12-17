@@ -142,7 +142,7 @@ key             : 32 bytes from <backup_key_dir>/backup-encryption.key (43-char 
 ### Restoring the current control schema
 
 The helper accepts the exact Alembic revision strings `0001_initial`,
-`0002_traffic`, and `0003_host_key_overlap` and legacy numeric manifests for
+`0002_traffic`, `0003_host_key_overlap`, and `0004_authority_overlap` and legacy numeric manifests for
 those revisions. It checks
 the revision in the restored SQLite file, both high-water maps and the
 inventory revision. A control database is marked quarantined in private

@@ -360,10 +360,11 @@ signing_keys = Table(
     Column("status", Text, nullable=False),
     Column("not_before", Integer, nullable=False),
     Column("not_after", Integer, nullable=False),
-    # Host-policy/password-ticket rotation timing (G1-11). Pending keys are
-    # announced at creation; a legacy pending row's clock starts at migration
-    # time, never from created_at. retiring_since is set when an active key is
-    # demoted to retiring and anchors the mandatory 7-day overlap.
+    # Key rotation timing (G1-11, G2-01/G2-03). Pending host-policy/password-
+    # ticket keys are announced at creation; a legacy pending row's clock
+    # starts at migration time, never from created_at. retiring_since is set
+    # when an active key is demoted to retiring and anchors the mandatory
+    # 7-day host overlap or 30-day target-authority overlap.
     Column("pending_announced_at", Integer),
     Column("retiring_since", Integer),
     Column("retired_at", Integer),

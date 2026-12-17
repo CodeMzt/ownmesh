@@ -770,8 +770,9 @@ def _rotation_plan(
         plan["required_steps"] = [
             "Insert new authority key in control-plane signing_keys as 'next' and announce it in signed inventory/bundles (not yet a signer)",
             "Promote: new key active, old key retiring; inventory envelopes MUST be dual/multi-signed by active + every retiring authority key for >=30 days",
-            "Reissue ALL active target certificates under the new authority (higher revision, fresh certificate_id)",
-            "Move old key to verify_only until every certificate it signed expires (<=180 days), then retired and delete old private key",
+            "Reissue ALL active target certificates under the new authority (higher revision, fresh certificate_id, old rows revoked); the control plane refuses retiring -> verify_only until retiring_since + 30d and no active certificate references the old kid",
+            "Move old key to verify_only only after the >=30d overlap and all active certificates are reissued; retiring cannot jump directly to retired",
+            "Move verify_only to retired only after every certificate it signed (including revoked rows) has expired (<=180 days), then delete old private key",
             "Clients accept unseen successor only when introduced by a payload verified under a pre-existing eligible signer",
         ]
         plan["public_key_object"] = {"kid": kid, "purpose": "target-authority", "public_key": None, "status": "next"}

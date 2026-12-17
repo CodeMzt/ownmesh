@@ -18,7 +18,7 @@ from app.services.store import append_audit, get_rev, now_s, set_setting, verify
 def test_alembic_upgrade_head_and_downgrade(tmp_path):
     db_path = tmp_path / "control.db"
     head = migrate.head_revision()
-    assert head == "0003_host_key_overlap"
+    assert head == "0004_authority_overlap"
     assert migrate.current_revision(db_path) is None
     migrate.upgrade(db_path)
     assert migrate.current_revision(db_path) == head
@@ -135,7 +135,7 @@ def test_host_key_overlap_migration_backfills_legacy_rows_conservatively(tmp_pat
         conn.commit()
     assert current_revision(db_path) == "0002_traffic"
     before = int(time.time())
-    migrate.upgrade(db_path)
+    migrate.upgrade(db_path, "0003_host_key_overlap")
     after = int(time.time())
     assert current_revision(db_path) == "0003_host_key_overlap"
 
@@ -160,6 +160,14 @@ def test_host_key_overlap_migration_backfills_legacy_rows_conservatively(tmp_pat
         assert rows["hp_legacy_active"]["retiring_since"] is None
         assert json.loads(settings["inventory_rev"]) == 8
         assert json.loads(settings["policy_rev"]) == 3
+        # Upgrading to the current head (0004) has no legacy retiring
+        # authority rows to backfill here, so it must not bump revisions.
+        migrate.upgrade(db_path)
+        assert current_revision(db_path) == "0004_authority_overlap"
+        with db.read() as conn:
+            settings = dict(conn.execute(select(schema.settings.c.key, schema.settings.c.value)).all())
+        assert json.loads(settings["inventory_rev"]) == 8
+        assert json.loads(settings["policy_rev"]) == 3
 
         # Using created_at + 7d must not activate/retire the legacy rows.
         with pytest.raises(ValueError):
@@ -180,6 +188,121 @@ def test_host_key_overlap_migration_backfills_legacy_rows_conservatively(tmp_pat
             assert conn.scalar(
                 select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == "hp_legacy_active")
             ) == "retiring"
+    finally:
+        db.dispose()
+
+
+def test_authority_overlap_migration_backfills_legacy_retiring_authority_rows(tmp_path):
+    """A retiring target-authority row with NULL retiring_since waits a full 30 days."""
+
+    import sqlite3
+    import time
+
+    from app.db.migrate import current_revision
+    from app.services.keys import transition_authority
+
+    db_path = tmp_path / "legacy-authority.db"
+    migrate.upgrade(db_path, "0003_host_key_overlap")
+    assert current_revision(db_path) == "0003_host_key_overlap"
+    old_created = int(time.time()) - 60 * 86400
+    kid = "ta_legacy_retiring"
+    cert_id = "a" * 32
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("UPDATE settings SET value = '7' WHERE key = 'inventory_rev'")
+        conn.execute("UPDATE settings SET value = '3' WHERE key = 'policy_rev'")
+        conn.execute(
+            """
+            INSERT INTO signing_keys
+                (kid, purpose, public_key, status, not_before, not_after,
+                 pending_announced_at, retiring_since, retired_at, created_at)
+            VALUES (?, 'target_certificate', ?, 'retiring', ?, ?, NULL, NULL, NULL, ?)
+            """,
+            (kid, b"\x01" * 32, old_created - 300, old_created + 400 * 86400, old_created),
+        )
+        conn.execute(
+            """
+            INSERT INTO devices
+                (id, name, kind, platform, status, egress_pref, display_order, created_at, updated_at)
+            VALUES ('dev_legacy_target', 'work-pc', 'target', 'test', 'active', 'hy2', 0, ?, ?)
+            """,
+            (old_created, old_created),
+        )
+        conn.execute(
+            """
+            INSERT INTO targets
+                (device_id, transport, ssh_host_fingerprint, certificate_revision, updated_at)
+            VALUES ('dev_legacy_target', 'exchange', ?, 1, ?)
+            """,
+            ("SHA256:" + "A" * 43 + "=", old_created),
+        )
+        conn.execute(
+            """
+            INSERT INTO target_certificates
+                (id, target_id, revision, certificate_id, descriptor_json, signature, kid,
+                 not_before, not_after, revoked_at, created_at)
+            VALUES ('tc_legacy', 'dev_legacy_target', 1, ?, '{}', ?, ?, ?, ?, NULL, ?)
+            """,
+            (cert_id, b"\x02" * 64, kid, old_created - 300, old_created + 180 * 86400, old_created),
+        )
+        conn.commit()
+
+    before = int(time.time())
+    migrate.upgrade(db_path)
+    after = int(time.time())
+    assert current_revision(db_path) == "0004_authority_overlap"
+
+    db = Database(db_path)
+    try:
+        with db.read() as conn:
+            row = dict(
+                conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).one()._mapping
+            )
+            settings = dict(conn.execute(select(schema.settings.c.key, schema.settings.c.value)).all())
+            cert_not_after = conn.scalar(
+                select(schema.target_certificates.c.not_after).where(
+                    schema.target_certificates.c.id == "tc_legacy"
+                )
+            )
+        stamp = int(row["retiring_since"])
+        assert before <= stamp <= after
+        assert stamp != old_created
+        assert json.loads(settings["inventory_rev"]) == 8
+        assert json.loads(settings["policy_rev"]) == 3
+        assert cert_not_after > stamp + 30 * 86400
+
+        # The legacy row cannot skip the 30-day overlap or the active
+        # certificate precondition, and it cannot jump directly to retired.
+        with pytest.raises(ValueError, match="30 days"):
+            transition_authority(db, None, kid, "verify_only", now=stamp + 30 * 86400 - 1)
+        with pytest.raises(ValueError, match="active target certificate"):
+            transition_authority(db, None, kid, "verify_only", now=stamp + 30 * 86400)
+        with pytest.raises(ValueError, match="directly to retired"):
+            transition_authority(db, None, kid, "retired", now=stamp + 30 * 86400)
+        with db.read() as conn:
+            assert conn.scalar(select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == kid)) == "retiring"
+            assert get_rev(conn, "inventory_rev") == 8
+
+        with db.write() as conn:
+            conn.execute(
+                update(schema.target_certificates)
+                .where(schema.target_certificates.c.id == "tc_legacy")
+                .values(revoked_at=stamp + 30 * 86400)
+            )
+        transition_authority(db, None, kid, "verify_only", now=stamp + 30 * 86400)
+        with db.read() as conn:
+            assert conn.scalar(select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == kid)) == "verify_only"
+            assert get_rev(conn, "inventory_rev") == 9
+
+        # Retiring/verify_only: every certificate signed by the key (including
+        # the revoked one) must expire before retired is accepted.
+        with pytest.raises(ValueError, match="unexpired target certificate"):
+            transition_authority(db, None, kid, "retired", now=int(cert_not_after) - 1)
+        transition_authority(db, None, kid, "retired", now=int(cert_not_after))
+        with db.read() as conn:
+            retired = dict(
+                conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).one()._mapping
+            )
+        assert retired["status"] == "retired" and retired["retired_at"] == int(cert_not_after)
     finally:
         db.dispose()
 
