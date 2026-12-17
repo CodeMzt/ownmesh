@@ -16,13 +16,15 @@
   信任接入尚未完成。新增 `trustEnvelopeVectors.test.mjs` 覆盖 host-policy 8 项与
   desktop-password ticket 5 项精确向量、篡改与跨域拒绝，按客户端角色核验，不声明移动端
   host policy/pin 状态机。
-* TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网最新 `80901e8`）：
+* TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
 * `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
   已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
-* 公开 CI `49569782713`：12/13，仅新增真实 WebKitGTK 步骤 `driver_targets` 仍失败；作为
-  桌面/WebKitGTK 后续跟踪，不改写已验收的客户端 #7 等通过项。
+* 公开 CI `50071404176`（基线 `2342551`）：**13/13 全部成功**；历史 `50066592088` 的
+  `driver_pacing_window` 与更早 `driver_frame` 均已解决，Linux desktop GUI E2E 通过
+  （`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`），不改写
+  已验收的客户端 #7 等通过项。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
