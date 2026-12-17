@@ -1,7 +1,8 @@
 # G3-03 host rotation: process and OS restart evidence
 
-**Scope:** the [full Linux two-boot run](#full-binary-linux-guest-restart)
-and Windows process test establish M0.5 #8.3's focused rotation and restart
+**Scope:** the [full Linux two-boot run](#full-binary-linux-guest-restart),
+the [clean 14a9d5c re-verification](#clean-14a9d5c-independent-kvm-re-verification)
+and the Windows process test establish M0.5 #8.3's focused rotation and restart
 case for the tested builds. Full G3-03 remains partial. Do not infer a Windows
 OS restart, Windows service ACL enforcement or a real suspend/resume.
 
@@ -76,7 +77,9 @@ with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off` reproduced the ELF
 `.text`, `.rodata`, `.typelink` and `.itablink` sections byte for byte for
 each file. Whole binaries were not byte-identical. This provenance check
 alone is not a boot result, release artifact verification or a run of the
-later `be16c69` watchdog change.
+later `be16c69` watchdog change. The clean `14a9d5c` re-verification below
+supplements/supersedes this `37648b1`+dirty provenance for the focused #8.3
+case; this earlier record is retained as historical.
 
 ## Full binary: Linux guest restart
 
@@ -120,6 +123,55 @@ External evidence SHA-256: sanitized run log
 manifest `abd270c43cb3e451037cec559c641fe22c6cec3cd94f4210d39aea29eb49f6ec`,
 `guest-init.sh` `4551e38ae4850a34a057478ed8761f4b2fe4eb250f70b593a6f37ec9c3bd0dc3`,
 `run_reboot.py` `1df79c419c58e8fc409199b3016514cce256b92c46da344a4546d42068a40332`.
+
+## Clean 14a9d5c independent KVM re-verification
+
+To replace the earlier `37648b1`+dirty provenance for the focused full-binary
+restart case, two independent sparse checkouts of
+`14a9d5c71831d3f84453cea0afdf2f596e2839f5` (including `be16c69` and `f30a512`)
+were built and booted. `git status` was empty before and after both builds.
+Both used Go 1.24.5 windows/amd64 with
+`GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off GOWORK=off GOTOOLCHAIN=local`.
+From `services/host-agent`:
+
+```sh
+go build -buildvcs=true -trimpath -o host-agent ./cmd/host-agent
+go test -c -trimpath -o policy.test ./internal/policy
+go test -c -trimpath -o store.test ./internal/store
+go test -c -trimpath -o agent.test ./internal/agent
+```
+
+`go version -m` on the service reports `vcs.modified=false`. Two rebuilds
+produced byte-identical output for all four artifacts (4/4). SHA-256:
+
+| Artifact | SHA-256 |
+|---|---|
+| `host-agent` | `125b350eabe5000914b3649a58981d5d80a9e5cd84178bdab784482bd13a7138` |
+| `policy.test` | `5169553d80cac5a13c4ee6012a96d80387c07103f7c7584f57189ecad5d87747` |
+| `build.log` | `f7beb98ee67dfce97eae7d2048735c5df4765d8f4dbb8971e756463edced1213` |
+| `boot.log` | `122bfc63f90cc44997ad7f8531c1c98a9d970efbb99acd8ef63c9d421f8e366b` |
+| 16-file `SHA256SUMS` digest | `0c04b8cb4c17e92a5c071d852eb1404b6c055a06617908761dabe16a3fe63cdd` |
+
+The runner was non-root QEMU 6.2.0 (`1:6.2+dfsg-2ubuntu6.32`) with real KVM,
+host kernel `6.8.0-149-generic`, no guest NIC and the same 32 MiB ext4
+file-backed state disk across the two boots. Inputs were verified
+(17 DEBs + kernel) and `offline-selfcheck` printed `OK (6 groups)`. Each phase
+emitted `OM_REBOOT GATE OK`, `SETUP OK`, `DISK OK`, `MOUNT OK`, `TEST_COUNT 1`,
+`TEST_EXIT 0`, `GOTEST PASS`, `TEST PASS`, `SYNC OK`, `RESULT PASS`,
+`EXIT_CODE 0`; the run finished with `BOOT_ID DIFFERENT`, `OVERALL PASS`,
+`HOST_CODE 0` and `GUEST_TMP_EMPTY`.
+
+In a host-private temporary directory, the separately built test binaries also
+passed: `store.test -test.v -test.count=10` (two cases, 10/10 each) and
+`agent.test -test.run '^TestManagerRun(DeadlineClosesOpenSSHChannel|ClosesIdleChannelDuringBlockedRefresh|FallbackResumeClosesOpenSSHChannelUntilRefresh)$' -test.count=5`
+(three named cases, 5/5 each, no skips).
+
+**Boundary:** this is a clean source build and two isolated Linux KVM boots of
+the complete service, not a Windows service ACL/power-loss test, Windows
+suspend/resume test or a formal release package. The earlier policy-only and
+`37648b1`+dirty boot records remain historical; this clean re-verification
+supplements/supersedes their provenance for the focused #8.3 restart case.
+Full G3-03 remains PARTIAL.
 
 ## Pin storage and verification checks
 
@@ -264,6 +316,29 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
 - **完整 Linux 重启：** 两次独立 KVM 启动中，`policy.test` 分别调用完整 `host-agent`，
   各运行一次 `TestHostBinaryRestart`，均无跳过且退出码为 0，启动 ID 不同。第二次启动
   仅 K1 签名，刷新前拒绝两个身份，刷新后只接受新身份。#8.3 聚焦用例通过，非发布包验证。
+  这是早期基于 `37648b1+dirty` 的记录；其构建来源由下方 clean `14a9d5c` 复验补齐/取代，
+  原始记录保留为历史。
+- **clean `14a9d5c` 独立 KVM 复验：** 两个独立稀疏 checkout
+  `14a9d5c71831d3f84453cea0afdf2f596e2839f5`（含 `be16c69`/`f30a512`），构建前后
+  `git status` 均为空；Go 1.24.5 windows/amd64 交叉编译
+  `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off GOWORK=off GOTOOLCHAIN=local`；
+  `services/host-agent` 执行 `go build -buildvcs=true -trimpath -o host-agent
+  ./cmd/host-agent` 与 `go test -c -trimpath -o policy.test ./internal/policy`（另
+  `store.test`/`agent.test`）；服务 `go version -m` 显示 `vcs.modified=false`，两次重建
+  4/4 工件字节一致。哈希：`host-agent`
+  `125b350eabe5000914b3649a58981d5d80a9e5cd84178bdab784482bd13a7138`、`policy.test`
+  `5169553d80cac5a13c4ee6012a96d80387c07103f7c7584f57189ecad5d87747`、`build.log`
+  `f7beb98ee67dfce97eae7d2048735c5df4765d8f4dbb8971e756463edced1213`、`boot.log`
+  `122bfc63f90cc44997ad7f8531c1c98a9d970efbb99acd8ef63c9d421f8e366b`、16 件
+  SHA256SUMS 摘要 `0c04b8cb4c17e92a5c071d852eb1404b6c055a06617908761dabe16a3fe63cdd`。
+  非 root QEMU 6.2.0 (`1:6.2+dfsg-2ubuntu6.32`) KVM、Linux `6.8.0-149-generic`、无 NIC、
+  同一 32 MiB ext4 文件盘；输入 17 DEB+kernel 校验；`offline-selfcheck OK (6 groups)`；
+  learn/resume 每阶段 `OM_REBOOT GATE/SETUP/DISK/MOUNT OK`、`TEST_COUNT 1`、`TEST_EXIT 0`、
+  `GOTEST PASS`、`TEST PASS`、`SYNC OK`、`RESULT PASS`、`EXIT_CODE 0`；最终
+  `BOOT_ID DIFFERENT`、`OVERALL PASS`、`HOST_CODE 0`、`GUEST_TMP_EMPTY`。宿主私有临时
+  目录 `store.test -test.v -test.count=10` 两用例各 10 PASS；`agent.test` 三项定向用例
+  各 5 PASS 无 skip。边界：非 Windows ACL/断电/挂起/正式发布包；#8.3 聚焦重启仍关闭，
+  完整 G3-03 仍为 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
   系列 deb 解包到用户目录；无系统修改/网络/loop 设备/host mount；

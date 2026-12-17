@@ -7,7 +7,7 @@
   "upstream_url": "https://github.com/novnc/noVNC",
   "source_archive_sha256": "b1003a11b6e6e8d8f7f5e5586daae7f8ca651d8aee0aa155ff9ac841c48f52c6",
   "patch": "patches/0001-ownmesh-strict-rfb.patch",
-  "patch_sha256": "3ebf90ed9a036a45216dbb37154ad50330fbdb63fc4b93edb9577bc472173e16",
+  "patch_sha256": "478614f0ca2b0d28c330fd75f22cde1403e54aa7def17913bb1c3478bb23490c",
   "patched_source": "apps/desktop/third_party/novnc/patched/noVNC-1.7.0",
   "notice": "Modified by OwnMesh under MPL-2.0. Patched noVNC only; unmodified upstream is never shipped."
 }

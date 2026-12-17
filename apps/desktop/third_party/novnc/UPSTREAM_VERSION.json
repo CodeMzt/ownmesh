@@ -19,16 +19,16 @@
   "patched_source_dir": "patched/noVNC-1.7.0",
   "dist_dir": "dist/novnc",
   "upstream_tree_sha256": "a3a2b7023352babf72cb4fd1c0552e835cc2e22897f38a617cab42ccd3dc97ca",
-  "patched_tree_sha256": "467379b551862d0eb0b12209ce6339f52e75818d5810b70db4a8579793386847",
-  "patch_sha256": "3ebf90ed9a036a45216dbb37154ad50330fbdb63fc4b93edb9577bc472173e16",
-  "dist_tree_sha256": "5db173585f6ed8d173d441a36e4bcf2f3f93b71ce81f1b6069fb7ecad799f2fc",
+  "patched_tree_sha256": "940a409c0411c64a489a72fd33154aac52fef50030fbbcfc3dcebcebd287c2cd",
+  "patch_sha256": "478614f0ca2b0d28c330fd75f22cde1403e54aa7def17913bb1c3478bb23490c",
+  "dist_tree_sha256": "794ec18cd69a4a6d64d51fd71b41a9ccbc6ef7bd28140b9ca5a93abf130094d2",
   "patch_scope": [
     "SetPixelFormat: fixed canonical 32bpp/depth24/little-endian/true-colour/maxima 255/shifts 16,8,0 with zero padding",
     "Display decoding: red/blue swap for canonical shifts 16/8/0 at blitImage and _setFillColor choke points",
     "Tight decoding: normalize Tight RGB TPIXEL colors (fill/copy/gradient/palette incl. mono) to canonical wire BGRX before Display rendering",
     "SetEncodings: Raw(0), CopyRect(1), Hextile(5), Tight(7), DesktopSize(-223), ExtendedDesktopSize(-308), Fence(-312); clipboard text extension only when granted",
     "Continuous Updates (-313 / EnableContinuousUpdates): never offered, never sent, EndOfContinuousUpdates ignored",
-    "Request pacing: incremental FramebufferUpdateRequest cadence 60/30/15 for smooth/balanced/low",
+    "Request pacing: incremental FramebufferUpdateRequest cadence 60/30/15 for smooth/balanced/low; single pending timer coalesces schedules; preset changes cancel and re-anchor to last send + new interval",
     "Session defaults: shared=0; bridge URL token redacted from logs; clipboard gated by signed grant"
   ],
   "modifications_notice": "Dec 2026, OwnMesh: narrow RFB pixel-format/color, encoding allowlist, Continuous Updates suppression, request pacing, clipboard gating, token redaction. Licensed under MPL-2.0. Source available in this directory and the release source bundle."

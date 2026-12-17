@@ -32,9 +32,19 @@
 * TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
+* 修补版 noVNC 当前本地（未提交）新增请求节奏修复：`core/rfb.js` 跟踪 last-sent；
+  pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
+  返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
+  先 normalize（非法值不改状态），preset 变化取消 pending timer 并按 `lastSent + 新
+  interval` 重算 nextAllowed，原本 pending timer 且 connected 时用新延迟重新调度；
+  connect/disconnect/ServerInit 清理 timer 与 lastSent/nextAllowed；60/30/15、
+  allowlist、Continuous Updates、clipboard 语义未改。patch/patched tree/dist 新哈希见
+  [distribution checks](m0.5-distribution-checks.md)；本地 `node build.mjs --check` 通过，
+  行为测试 **24/24**（原 18 + 3 Tight 颜色/renderQ + 3 pacing 回归）。该修复尚未提交，
+  新 CI 待验证；先前公开 CI 只验证先前版本。
 * `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
   已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
-* 公开 CI 记录：当前公开代码/文档基线 `bd83d34`，公开 CI run `50087291693` 为
+* 公开 CI 记录：历史公开代码/文档基线 `bd83d34`，公开 CI run `50087291693` 为
   **13/13 全部成功**；此前 run `50075497044`（基线 `4bc7240`）与 `50071404176`
   （基线 `2342551`）均为 **13/13 全部成功**，历史 `50066592088` 的
   `driver_pacing_window` 与更早 `driver_frame` 均已解决，该 run 的 Linux desktop GUI
@@ -42,6 +52,11 @@
   不改写已验收的客户端 #7 等通过项。`de6b63c` 的 run 因桌面 job 外部步骤卡住被取消，
   不宣称通过；后续 `bd83d34` run 全绿。`bd83d34` 含 live locator、host-network egress
   与安全矩阵/证据更新（含 doctor 配置影子修复与 tools 144 passed）。
+  较新公开 CI：run `50096036906`（`37648b1`）与 `50097542676`（`7a4404d`）均为
+  **13/13**；run `50100614277`（`84ff5ef`）为 **12/13**，唯一失败是 desktop GUI E2E
+  `pacing_rate_exceeded`（Linux `TestOnlineTargetDrain` PASS，15002/15005 ms）；该 pacing
+  竞态已由当前本地 noVNC 修复，待新提交 CI 验证。`14a9d5c` 的 CI 仍 in_progress、尚未判定，
+  不宣称通过。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

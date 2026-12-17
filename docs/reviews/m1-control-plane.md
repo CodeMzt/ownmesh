@@ -6,12 +6,17 @@ pending. M0.5 gate remains OPEN — not passed.** The authority is
 criteria in order (referred to below as E1–E11). Conditions are unchanged. Each row names one
 accountable workstream from design 14 §1 and an executable verification command; existing
 evidence and remaining work are separated. Recorded historical CI baseline: `3d8fef1`
-passed all 13 job instances. Public repository baseline is `bd83d34`; public CI run
+passed all 13 job instances. Historical public repository baseline is `bd83d34`; public CI run
 `50087291693` on `bd83d34` completed **13/13 all jobs successful**. Earlier public CI
 runs `50075497044` on `4bc7240` and `50071404176` on `2342551` completed **13/13 all
 jobs successful**, resolving the earlier `50066592088` `driver_pacing_window` and prior
 `driver_frame` failures; the run for `de6b63c` was cancelled because a desktop job
-external step was stuck and is not claimed as passing. In run
+external step was stuck and is not claimed as passing. Newer CI facts: run
+`50100614277` on `84ff5ef` is **12/13** with the sole desktop GUI E2E failure
+`pacing_rate_exceeded` (its Linux `TestOnlineTargetDrain` passed, 15002/15005 ms); the
+pacing race is fixed by the current local (uncommitted) noVNC change, pending a new
+commit CI run. Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/13;
+the `14a9d5c` run is in progress and not yet judged. In run
 `50071404176` the desktop GUI E2E step passed with
 `PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`: packaged patched
 noVNC → Rust loopback WebSocket bridge → real Go host-agent RFB guard → real
@@ -20,8 +25,14 @@ SetEncodings list, no Continuous Updates/EnableContinuousUpdates, clipboard mess
 first-frame RGB `#102030`, request-based pacing 60/30/15 per-tier request-window evidence,
 and revocation cleanup in the same session. Host-agent Tight parsing/Fill/persistent zlib
 streams are in pushed `9dd049c`; noVNC Tight RGB→canonical color and renderQ
-double-canonicalize fixes are in pushed `2342551` with regenerated patch/patched tree/dist
-hashes and 21/21 behavior tests (`node build.mjs --check` passed). All jobs passed in
+double-canonicalize fixes are in pushed `2342551`; the current local (uncommitted)
+`core/rfb.js` pacing fix adds last-sent tracking, makes the pending timer the sole
+scheduler, re-anchors/reschedules on `setRequestPacing` changes and resets pacing state on
+connect/disconnect/ServerInit without changing 60/30/15, allowlist, Continuous Updates or
+clipboard semantics; it regenerated patch/patched tree/dist hashes and the local suite is
+24/24 with 3 pacing regressions (`node build.mjs --check` passed). Public CI run
+`50071404176` validated the earlier noVNC revision only; new CI verification is pending.
+All jobs passed in
 both completed runs, including Egress agent, host-agent Ubuntu/Windows, control-plane,
 meshctl/Caddy loopback, Android, Web, HarmonyOS and Contracts. This round adds the live
 isolated locator run (#8.1 closed with isolated shared-netns/internal-CA/offline-image
@@ -78,10 +89,15 @@ No machine names or local paths are recorded here.
   `test_caddy_runtime.py::test_caddy_loopback_tls_and_routing`; CI fails if the binary is
   missing). In run `50071404176` the desktop GUI E2E step also passed with first-frame
   RGB/wire trace assertions after host-agent Tight fixes in pushed `9dd049c` and noVNC
-  RGB/renderQ fixes in pushed `2342551` (21/21 noVNC behavior tests). Public CI runs
+  RGB/renderQ fixes in pushed `2342551` (local noVNC suite now 24/24 after the uncommitted
+  pacing fix; that CI run validated the earlier version). Public CI runs
   `50087291693` on `bd83d34`, `50075497044` on `4bc7240` and `50071404176` on
   `2342551` are 13/13 all jobs successful; the `de6b63c` run was cancelled because a
-  desktop job external step was stuck and is not claimed.
+  desktop job external step was stuck and is not claimed. Newer runs `50096036906` on
+  `37648b1` and `50097542676` on `7a4404d` are 13/13; run `50100614277` on `84ff5ef` is
+  12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux
+  `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed by the current local (uncommitted)
+  noVNC pacing change pending new CI; the `14a9d5c` run is in progress/not judged.
 - Live isolated Linux Docker locator run (M0.5 #8.1): HEAD `4bc7240` snapshot in a
   disposable private Compose project; offline layered rebuild (cached base + current app;
   container Python 3.12); Compose 5.8.1, Docker 29.1.3, Headscale 0.27.0, Caddy 2.10.2
@@ -174,8 +190,10 @@ No machine names or local paths are recorded here.
   `go test ./... -count=1`, and `cargo test --locked -p ownmesh-trust` passed) strengthen
   lease deadline/partition/fallback-resume enforcement, wall-clock skew non-extension,
   persisted-pin/fresh-lease/no-stale-grant reboot proof, and production-source rejection of
-  `QueryUnbiasedInterruptTime` (comments excluded). Real Windows suspend/resume-close and
-  complete host-agent binary OS restart remain M0.5 #3/#8.3 items, not M1 exit evidence.
+  `QueryUnbiasedInterruptTime` (comments excluded). Real Windows suspend/resume-close
+  remains a G3-07/#8.7 item; the clean `14a9d5c` full-binary Linux KVM re-verification is
+  recorded in [g3-03-reboot-evidence.md](g3-03-reboot-evidence.md), and full G3-03 remains
+  PARTIAL for Windows service ACL/durability. These are M0.5 items, not M1 exit evidence.
 - Structured logging is implemented in `app/logging.py` with safe JSON/text access logs and
   real dynamic route templates; raw paths/queries/headers/bodies/exception text are excluded,
   covered by canary tests in `test_structured_logs.py`. The latest local Windows M1 run at
@@ -218,15 +236,22 @@ No machine names or local paths are recorded here.
   Ubuntu/Windows, Egress agent, Android, Web, HarmonyOS, Contracts and Linux desktop GUI
   E2E with first-frame RGB/wire trace assertions; public CI run `50087291693` on `bd83d34`
   and earlier runs `50075497044` on `4bc7240` and `50071404176` on `2342551` passed all
-  **13/13** jobs; the `de6b63c` run was cancelled and is not claimed. The live isolated
+  **13/13** jobs; the `de6b63c` run was cancelled and is not claimed. Runs `50096036906` on
+  `37648b1` and `50097542676` on `7a4404d` are 13/13; run `50100614277` on `84ff5ef` is
+  12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux
+  `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed by the current local (uncommitted)
+  noVNC pacing change pending a new CI run; the `14a9d5c` run is in progress/not judged.
+  The live isolated
   locator run (master=1 and master=0 exit 0) was also
   recorded under E6 with an isolated shared-netns/Caddy internal-CA/offline-layered-image
   boundary; E6 has no remaining exit-criterion gap. Mobile RFB guard/rule tests and the
   decoder audit (no in-app decoder/first-frame evidence) do not change M1 vector coverage.
   M0.5 gate remains OPEN and is not promoted by these CI runs or evidence.
 - **WS2/WS4/WS5/WS6/WS7:** no M1 exit-criterion gap remains; keep frozen vectors and
-  evidence current. Real Windows suspend/resume-close, complete host-agent binary OS restart,
-  and split fresh-machine deployment remain M0.5/later gates, not M1 exit evidence.
+  evidence current. Complete host-agent binary Windows OS restart, real Windows
+  suspend/resume-close, and split fresh-machine deployment remain M0.5/later gates, not M1
+  exit evidence; the clean `14a9d5c` Linux KVM full-binary re-verification is recorded in
+  [g3-03-reboot-evidence.md](g3-03-reboot-evidence.md).
 - **WS8:** maintain this evidence index and the M0.5 review; do not promote M0.5. Formal
   release signing, SBOM/provenance, 24 h soak and mobile hardware are later gates, not M1
   exit conditions.

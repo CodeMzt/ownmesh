@@ -281,7 +281,7 @@ index 0000000..2046763
 +    return url.replace(/([?&]token=)[^&#\s]*/g, "$1[REDACTED]");
 +}
 diff --git a/core/rfb.js b/core/rfb.js
-index 80011e4..871fe45 100644
+index 80011e4..5aac209 100644
 --- a/core/rfb.js
 +++ b/core/rfb.js
 @@ -1,3 +1,6 @@
@@ -313,16 +313,17 @@ index 80011e4..871fe45 100644
          this._repeaterID = options.repeaterID || '';
          this._wsProtocols = options.wsProtocols || [];
  
-@@ -172,6 +181,8 @@ export default class RFB extends EventTargetMixin {
+@@ -172,6 +181,9 @@ export default class RFB extends EventTargetMixin {
          this._disconnTimer = null;      // disconnection timer
          this._resizeTimeout = null;     // resize rate limiting
          this._mouseMoveTimer = null;
 +        this._ownmeshPacingTimer = null;       // OwnMesh request pacing timer
-+        this._ownmeshNextFburAllowed = 0;      // OwnMesh monotonic-ish next send time (ms)
++        this._ownmeshNextFburAllowed = 0;      // OwnMesh earliest next FBUR send time (ms)
++        this._ownmeshLastFburSentAt = null;    // OwnMesh Date.now() of last FBUR send
  
          // Decoder states
          this._decoders = {};
-@@ -497,8 +508,41 @@ export default class RFB extends EventTargetMixin {
+@@ -497,8 +509,58 @@ export default class RFB extends EventTargetMixin {
          this._canvas.blur();
      }
  
@@ -346,7 +347,24 @@ index 80011e4..871fe45 100644
 +
 +    /** OwnMesh: request cadence preset ('smooth'=60/s, 'balanced'=30/s, 'low'=15/s). */
 +    setRequestPacing(preset) {
-+        this._ownmeshPacingPreset = OwnMesh.normalizePacingPreset(preset);
++        const nextPreset = OwnMesh.normalizePacingPreset(preset);
++        if (nextPreset === this._ownmeshPacingPreset) { return; }
++        this._ownmeshPacingPreset = nextPreset;
++        // OwnMesh patch: re-anchor pacing to last actual send + new interval. Cancel any
++        // pending timer; if a request was already pending while connected, reschedule it
++        // with the new delay, otherwise let the next server update drive scheduling.
++        const hadPendingTimer = this._ownmeshPacingTimer !== null;
++        if (hadPendingTimer) {
++            clearTimeout(this._ownmeshPacingTimer);
++            this._ownmeshPacingTimer = null;
++        }
++        if (this._ownmeshLastFburSentAt !== null) {
++            this._ownmeshNextFburAllowed = this._ownmeshLastFburSentAt +
++                OwnMesh.pacingIntervalMs(this._ownmeshPacingPreset);
++        }
++        if (hadPendingTimer && this._rfbConnectionState === 'connected') {
++            this._scheduleIncrementalUpdateRequest();
++        }
 +    }
 +
 +    get requestPacingPreset() {
@@ -364,31 +382,38 @@ index 80011e4..871fe45 100644
  
          if (this._clipboardServerCapabilitiesFormats[extendedClipboardFormatText] &&
              this._clipboardServerCapabilitiesActions[extendedClipboardActionNotify]) {
-@@ -551,8 +595,12 @@ export default class RFB extends EventTargetMixin {
+@@ -549,9 +611,16 @@ export default class RFB extends EventTargetMixin {
+ 
+     _connect() {
          Log.Debug(">> RFB.connect");
++        // OwnMesh patch: reset request pacing for the new connection (both URL and
++        // raw-channel paths): cancel any stale timer and clear last-send/next-allowed.
++        this._ownmeshNextFburAllowed = 0;
++        this._ownmeshLastFburSentAt = null;
++        clearTimeout(this._ownmeshPacingTimer);
++        this._ownmeshPacingTimer = null;
  
          if (this._url) {
 -            Log.Info(`connecting to ${this._url}`);
 +            // OwnMesh patch: never log the single-use bridge token.
 +            Log.Info(`connecting to ${OwnMesh.redactUrl(this._url)}`);
              this._sock.open(this._url, this._wsProtocols);
-+            this._ownmeshNextFburAllowed = 0;
-+            clearTimeout(this._ownmeshPacingTimer);
-+            this._ownmeshPacingTimer = null;
          } else {
              Log.Info(`attaching ${this._rawChannel} to Websock`);
-             this._sock.attach(this._rawChannel);
-@@ -635,6 +683,9 @@ export default class RFB extends EventTargetMixin {
+@@ -635,6 +704,12 @@ export default class RFB extends EventTargetMixin {
          }
          clearTimeout(this._resizeTimeout);
          clearTimeout(this._mouseMoveTimer);
-+        // OwnMesh patch: cancel any pending incremental-update timer on disconnect.
++        // OwnMesh patch: cancel any pending incremental-update timer and reset pacing
++        // state on disconnect.
 +        clearTimeout(this._ownmeshPacingTimer);
 +        this._ownmeshPacingTimer = null;
++        this._ownmeshNextFburAllowed = 0;
++        this._ownmeshLastFburSentAt = null;
          Log.Debug("<< RFB.disconnect");
      }
  
-@@ -2210,63 +2261,55 @@ export default class RFB extends EventTargetMixin {
+@@ -2210,63 +2285,62 @@ export default class RFB extends EventTargetMixin {
  
          if (!this._viewOnly) { this._keyboard.grab(); }
  
@@ -407,9 +432,11 @@ index 80011e4..871fe45 100644
          this._sendEncodings();
 -        RFB.messages.fbUpdateRequest(this._sock, false, 0, 0, this._fbWidth, this._fbHeight);
 -
-+        this._ownmeshNextFburAllowed = 0;
++        // OwnMesh patch: clear pacing state before the first full request.
 +        clearTimeout(this._ownmeshPacingTimer);
 +        this._ownmeshPacingTimer = null;
++        this._ownmeshNextFburAllowed = 0;
++        this._ownmeshLastFburSentAt = null;
          this._updateConnectionState('connected');
 +        this._sendFramebufferUpdateRequest(false);
          return true;
@@ -462,7 +489,9 @@ index 80011e4..871fe45 100644
 +        if (this._rfbConnectionState !== 'connected') { return; }
 +        RFB.messages.fbUpdateRequest(this._sock, !!incremental, 0, 0,
 +                                     this._fbWidth, this._fbHeight);
-+        this._ownmeshNextFburAllowed = Date.now() +
++        const now = Date.now();
++        this._ownmeshLastFburSentAt = now;
++        this._ownmeshNextFburAllowed = now +
 +            OwnMesh.pacingIntervalMs(this._ownmeshPacingPreset);
 +    }
  
@@ -473,6 +502,10 @@ index 80011e4..871fe45 100644
 +        // OwnMesh patch: request-based pacing at 60/30/15 requested updates/s. 1.x never
 +        // negotiates Continuous Updates; every update is pulled by an incremental request.
 +        if (this._rfbConnectionState !== 'connected') { return; }
++        // OwnMesh patch: a pending timer is the sole scheduler for the next incremental
++        // request; never send immediately while one is pending (would duplicate a send
++        // once the old timer fires, producing a too-short gap).
++        if (this._ownmeshPacingTimer !== null) { return; }
 +        const now = Date.now();
 +        const delay = Math.max(0, this._ownmeshNextFburAllowed - now);
 +        if (delay === 0) {
@@ -481,17 +514,16 @@ index 80011e4..871fe45 100644
          }
 -
 -        RFB.messages.clientEncodings(this._sock, encs);
-+        if (this._ownmeshPacingTimer !== null) { return; }
 +        this._ownmeshPacingTimer = setTimeout(() => {
 +            this._ownmeshPacingTimer = null;
-+            if (this._rfbConnectionState === 'connected') {
-+                this._sendFramebufferUpdateRequest(true);
-+            }
++            // Re-evaluate against the current anchor/preset so a timer that fires after
++            // a preset change or an explicit send cannot send early.
++            this._scheduleIncrementalUpdateRequest();
 +        }, delay);
      }
  
      /* RFB protocol initialization states:
-@@ -2564,13 +2607,13 @@ export default class RFB extends EventTargetMixin {
+@@ -2564,13 +2638,13 @@ export default class RFB extends EventTargetMixin {
              msgType = this._sock.rQshift8();
          }
  
@@ -509,7 +541,7 @@ index 80011e4..871fe45 100644
                  }
                  return ret;
  
-@@ -2588,17 +2631,8 @@ export default class RFB extends EventTargetMixin {
+@@ -2588,17 +2662,8 @@ export default class RFB extends EventTargetMixin {
                  return this._handleServerCutText();
  
              case 150: // EndOfContinuousUpdates
@@ -529,7 +561,7 @@ index 80011e4..871fe45 100644
                  return true;
  
              case 248: // ServerFence
-@@ -2992,13 +3026,6 @@ export default class RFB extends EventTargetMixin {
+@@ -2992,13 +3057,6 @@ export default class RFB extends EventTargetMixin {
          }
      }
  
@@ -543,7 +575,7 @@ index 80011e4..871fe45 100644
      // Handle resize-messages from the server
      _resize(width, height) {
          this._fbWidth = width;
-@@ -3010,8 +3037,6 @@ export default class RFB extends EventTargetMixin {
+@@ -3010,8 +3068,6 @@ export default class RFB extends EventTargetMixin {
          this._updateClip();
          this._updateScale();
  
@@ -552,7 +584,7 @@ index 80011e4..871fe45 100644
          // Keep this size until browser client size changes
          this._saveExpectedClientSize();
      }
-@@ -3297,56 +3322,10 @@ RFB.messages = {
+@@ -3297,56 +3353,10 @@ RFB.messages = {
          sock.flush();
      },
  

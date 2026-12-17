@@ -134,6 +134,8 @@ test("static patch scope assertions on patched source", () => {
         "setClipboardGranted(granted)",
         "setRequestPacing(preset)",
         "clearTimeout(this._ownmeshPacingTimer);",
+        "this._ownmeshLastFburSentAt = now;",
+        "if (this._ownmeshPacingTimer !== null) { return; }",
     ]) {
         assert.ok(rfb.includes(required), `patched rfb.js missing ${required}`);
     }
@@ -621,6 +623,86 @@ function newPatchedRfb({ makeEl }, options = {}) {
     return { rfb, sock };
 }
 
+function installFakeClock() {
+    const realNow = Date.now;
+    const realSetTimeout = globalThis.setTimeout;
+    const realClearTimeout = globalThis.clearTimeout;
+    const realWindowSetTimeout = globalThis.window.setTimeout;
+    const realWindowClearTimeout = globalThis.window.clearTimeout;
+    let now = 0;
+    let nextId = 1;
+    let timers = new Map();
+    const history = [];
+    const fakeSetTimeout = (fn, delay) => {
+        const ms = Math.max(0, Number(delay) || 0);
+        const id = nextId++;
+        const timer = { id, fn, delay: ms, at: now + ms, cleared: false };
+        timers.set(id, timer);
+        history.push(timer);
+        return id;
+    };
+    const fakeClearTimeout = (id) => {
+        const timer = timers.get(id);
+        if (timer) {
+            timer.cleared = true;
+            timers.delete(id);
+        }
+    };
+    Date.now = () => now;
+    globalThis.setTimeout = fakeSetTimeout;
+    globalThis.clearTimeout = fakeClearTimeout;
+    globalThis.window.setTimeout = fakeSetTimeout;
+    globalThis.window.clearTimeout = fakeClearTimeout;
+    const pending = () => [...timers.values()]
+        .sort((a, b) => (a.at - b.at) || (a.id - b.id));
+    const api = {
+        get now() { return now; },
+        set now(value) { now = value; },
+        get pending() { return pending(); },
+        get scheduled() { return history.slice(); },
+        fire(timer) {
+            if (!timers.has(timer.id)) {
+                throw new Error(`timer ${timer.id} is not pending`);
+            }
+            timers.delete(timer.id);
+            if (now < timer.at) {
+                now = timer.at;
+            }
+            timer.fn();
+        },
+        advanceTo(target) {
+            if (target < now) {
+                throw new Error(`fake clock moved backwards (${target} < ${now})`);
+            }
+            for (;;) {
+                const due = pending().find((timer) => timer.at <= target);
+                if (!due) {
+                    break;
+                }
+                api.fire(due);
+            }
+            now = target;
+        },
+        advanceBy(ms) {
+            api.advanceTo(now + ms);
+        },
+        reset() {
+            now = 0;
+            nextId = 1;
+            timers = new Map();
+            history.length = 0;
+        },
+        restore() {
+            Date.now = realNow;
+            globalThis.setTimeout = realSetTimeout;
+            globalThis.clearTimeout = realClearTimeout;
+            globalThis.window.setTimeout = realWindowSetTimeout;
+            globalThis.window.clearTimeout = realWindowClearTimeout;
+        },
+    };
+    return api;
+}
+
 test("patched RFB defaults: shared=0, clipboard off, smooth 60/s, no continuous updates", (ctx) => {
     const { makeEl } = globalThis.__ownmeshTestDom || {};
     void makeEl;
@@ -735,23 +817,10 @@ test("patched RFB never enables Continuous Updates on EndOfContinuousUpdates (15
 });
 
 test("patched RFB paces incremental requests at 60/30/15 per second (fake clock)", () => {
-    const realNow = Date.now;
-    const realSetTimeout = globalThis.setTimeout;
-    const realClearTimeout = globalThis.clearTimeout;
-    const realWindowSetTimeout = globalThis.window.setTimeout;
-    const realWindowClearTimeout = globalThis.window.clearTimeout;
-    let clock = 0;
-    let timers = [];
+    const fake = installFakeClock();
     try {
-        globalThis.setTimeout = (fn, delay) => { timers.push({ fn, delay, at: clock + delay }); return timers.length; };
-        globalThis.clearTimeout = () => {};
-        globalThis.window.setTimeout = globalThis.setTimeout;
-        globalThis.window.clearTimeout = globalThis.clearTimeout;
-        Date.now = () => clock;
-
         for (const [preset, rate] of [["smooth", 60], ["balanced", 30], ["low", 15]]) {
-            clock = 0;
-            timers = [];
+            fake.reset();
             const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: preset });
             assert.equal(rfb.requestedUpdatesPerSecond, rate);
             sock.calls.length = 0;
@@ -762,12 +831,11 @@ test("patched RFB paces incremental requests at 60/30/15 per second (fake clock)
             sock.calls.length = 0;
             rfb._scheduleIncrementalUpdateRequest();
             assert.deepEqual(sock.calls, [], "request must wait for the pacing interval");
-            assert.equal(timers.length, 1);
+            assert.equal(fake.pending.length, 1);
             const interval = 1000 / rate;
-            assert.ok(Math.abs(timers[0].delay - interval) < 1e-6, `${preset}: delay ${timers[0].delay} != ${interval}`);
+            assert.ok(Math.abs(fake.pending[0].delay - interval) < 1e-6, `${preset}: delay ${fake.pending[0].delay} != ${interval}`);
             // Timer fires: exactly one incremental FBUR is sent.
-            clock = timers[0].at;
-            timers[0].fn();
+            fake.advanceTo(fake.pending[0].at);
             assert.equal(sock.calls.length, 10);
             assert.equal(sock.calls[0], 3);
             assert.equal(sock.calls[1], 1, "incremental flag");
@@ -775,19 +843,236 @@ test("patched RFB paces incremental requests at 60/30/15 per second (fake clock)
             sock.calls.length = 0;
             rfb._scheduleIncrementalUpdateRequest();
             assert.deepEqual(sock.calls, []);
-            assert.ok(timers.length >= 2);
-            assert.ok(Math.abs(timers[timers.length - 1].delay - interval) < 1e-6);
+            assert.equal(fake.pending.length, 1);
+            assert.ok(Math.abs(fake.pending[0].delay - interval) < 1e-6);
             // Changing the preset changes the pacing interval.
-            clock += 5;
+            fake.now += 5;
             rfb.setRequestPacing(preset === "smooth" ? "low" : "balanced");
             assert.equal(rfb.requestedUpdatesPerSecond, preset === "smooth" ? 15 : 30);
         }
     } finally {
-        Date.now = realNow;
-        globalThis.setTimeout = realSetTimeout;
-        globalThis.clearTimeout = realClearTimeout;
-        globalThis.window.setTimeout = realWindowSetTimeout;
-        globalThis.window.clearTimeout = realWindowClearTimeout;
+        fake.restore();
+    }
+});
+
+test("patched RFB pending pacing timer coalesces schedules even past nextAllowed (no duplicate send)", () => {
+    const fake = installFakeClock();
+    try {
+        const interval = 1000 / 60;
+        const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: "smooth" });
+        sock.calls.length = 0;
+        rfb._sendFramebufferUpdateRequest(false);
+        assert.equal(sock.calls.length, 10);
+        sock.calls.length = 0;
+        rfb._scheduleIncrementalUpdateRequest();
+        assert.deepEqual(sock.calls, [], "incremental request waits for the timer");
+        assert.equal(fake.pending.length, 1);
+        const timer = fake.pending[0];
+        assert.ok(Math.abs(timer.at - interval) < 1e-9);
+
+        // Repeated schedules before the due time keep the single pending timer.
+        fake.now = 5;
+        rfb._scheduleIncrementalUpdateRequest();
+        rfb._scheduleIncrementalUpdateRequest();
+        assert.deepEqual(sock.calls, []);
+        assert.equal(fake.pending.length, 1);
+        assert.equal(fake.pending[0].id, timer.id);
+
+        // Event-loop delay: the clock is already past nextAllowed while the timer has not
+        // fired yet. Scheduling must wait for the pending timer instead of sending now.
+        fake.now = rfb._ownmeshNextFburAllowed + 7;
+        rfb._scheduleIncrementalUpdateRequest();
+        rfb._scheduleIncrementalUpdateRequest();
+        assert.deepEqual(sock.calls, [], "pending timer is the sole scheduler");
+        assert.equal(fake.pending.length, 1);
+        assert.equal(fake.pending[0].id, timer.id);
+
+        // The delayed timer eventually fires once: exactly one incremental FBUR.
+        fake.fire(timer);
+        assert.equal(sock.calls.length, 10);
+        assert.equal(sock.calls[0], 3);
+        assert.equal(sock.calls[1], 1, "incremental flag");
+        assert.equal(fake.pending.length, 0);
+        const sentAt = fake.now;
+        assert.equal(rfb._ownmeshLastFburSentAt, sentAt);
+        assert.ok(Math.abs(rfb._ownmeshNextFburAllowed - (sentAt + interval)) < 1e-9);
+
+        // The cadence is not lost: the next response schedules the following request.
+        sock.calls.length = 0;
+        rfb._scheduleIncrementalUpdateRequest();
+        assert.deepEqual(sock.calls, []);
+        assert.equal(fake.pending.length, 1);
+        const nextTimer = fake.pending[0];
+        assert.ok(Math.abs(nextTimer.delay - interval) < 1e-9);
+        fake.advanceTo(nextTimer.at);
+        assert.equal(sock.calls.length, 10);
+        assert.equal(sock.calls[1], 1);
+        assert.ok((fake.now - sentAt) + 1e-9 >= interval);
+    } finally {
+        fake.restore();
+    }
+});
+
+test("patched RFB setRequestPacing cancels/re-anchors pending timer on slowdown and follows new interval on speedup", () => {
+    const fake = installFakeClock();
+    try {
+        // 60 -> 15 / 30: cancel the old fast timer, anchor to lastSent + new interval, no early send.
+        for (const [nextPreset, rate] of [["low", 15], ["balanced", 30]]) {
+            fake.reset();
+            const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: "smooth" });
+            sock.calls.length = 0;
+            rfb._sendFramebufferUpdateRequest(false); // lastSent = 0
+            sock.calls.length = 0;
+            rfb._scheduleIncrementalUpdateRequest();
+            assert.equal(fake.pending.length, 1);
+            const oldTimer = fake.pending[0];
+            fake.now = 5;
+            rfb.setRequestPacing(nextPreset);
+            assert.equal(rfb.requestedUpdatesPerSecond, rate);
+            assert.equal(oldTimer.cleared, true, "old fast timer cancelled");
+            assert.equal(fake.pending.length, 1, "pending request intent rescheduled");
+            const newTimer = fake.pending[0];
+            assert.notEqual(newTimer.id, oldTimer.id);
+            const interval = 1000 / rate;
+            assert.ok(Math.abs(rfb._ownmeshNextFburAllowed - interval) < 1e-9, "nextAllowed = lastSent + new interval");
+            assert.ok(Math.abs(newTimer.at - interval) < 1e-9);
+            assert.ok(Math.abs(newTimer.delay - (interval - 5)) < 1e-9);
+            assert.deepEqual(sock.calls, [], "no early send on slowdown");
+
+            // Passing the old fast timer's due time must not trigger a request.
+            fake.advanceTo(oldTimer.at);
+            assert.deepEqual(sock.calls, [], "cancelled fast timer did not send early");
+            assert.equal(fake.pending.length, 1);
+
+            // The new timer fires at lastSent + newInterval: one request, not dropped.
+            fake.advanceTo(newTimer.at);
+            assert.equal(sock.calls.length, 10);
+            assert.equal(sock.calls[0], 3);
+            assert.equal(sock.calls[1], 1);
+            assert.ok(fake.now + 1e-9 >= interval);
+        }
+
+        // Without a pending timer, a preset change only re-anchors; the next response schedules.
+        fake.reset();
+        {
+            const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: "smooth" });
+            sock.calls.length = 0;
+            rfb._sendFramebufferUpdateRequest(false);
+            sock.calls.length = 0;
+            fake.now = 10;
+            rfb.setRequestPacing("low");
+            assert.equal(fake.pending.length, 0, "no timer is created without a pending request");
+            assert.deepEqual(sock.calls, []);
+            assert.ok(Math.abs(rfb._ownmeshNextFburAllowed - 1000 / 15) < 1e-9);
+            fake.now = 20;
+            rfb._scheduleIncrementalUpdateRequest();
+            assert.equal(fake.pending.length, 1);
+            const timer = fake.pending[0];
+            assert.ok(Math.abs(timer.at - 1000 / 15) < 1e-9);
+            assert.ok(Math.abs(timer.delay - (1000 / 15 - 20)) < 1e-9);
+            fake.advanceTo(timer.at);
+            assert.equal(sock.calls.length, 10);
+            assert.equal(sock.calls[1], 1);
+        }
+
+        // 30 -> 60: cancel the old timer, re-anchor to lastSent + 16.67ms, then run at 60/s.
+        fake.reset();
+        {
+            const interval = 1000 / 60;
+            const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: "balanced" });
+            sock.calls.length = 0;
+            rfb._sendFramebufferUpdateRequest(false);
+            sock.calls.length = 0;
+            rfb._scheduleIncrementalUpdateRequest();
+            assert.equal(fake.pending.length, 1);
+            const oldSlow = fake.pending[0];
+            fake.now = 10;
+            rfb.setRequestPacing("smooth");
+            assert.equal(rfb.requestedUpdatesPerSecond, 60);
+            assert.equal(oldSlow.cleared, true);
+            assert.equal(fake.pending.length, 1);
+            const fastTimer = fake.pending[0];
+            assert.ok(Math.abs(rfb._ownmeshNextFburAllowed - interval) < 1e-9);
+            assert.ok(Math.abs(fastTimer.at - interval) < 1e-9);
+            assert.ok(Math.abs(fastTimer.delay - (interval - 10)) < 1e-9);
+            assert.deepEqual(sock.calls, []);
+            fake.advanceTo(fastTimer.at);
+            assert.equal(sock.calls.length, 10);
+            assert.equal(sock.calls[1], 1);
+            const firstFastAt = fake.now;
+            assert.ok(firstFastAt + 1e-9 >= interval);
+            sock.calls.length = 0;
+            rfb._scheduleIncrementalUpdateRequest();
+            assert.equal(fake.pending.length, 1);
+            const nextFast = fake.pending[0];
+            assert.ok(Math.abs(nextFast.delay - interval) < 1e-9);
+            fake.advanceTo(nextFast.at);
+            assert.equal(sock.calls.length, 10);
+            assert.ok((fake.now - firstFastAt) + 1e-9 >= interval);
+        }
+
+        // Switching to a faster preset when its interval has already elapsed sends the
+        // pending request once immediately (still not before lastSent + new interval).
+        fake.reset();
+        {
+            const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: "low" });
+            sock.calls.length = 0;
+            rfb._sendFramebufferUpdateRequest(false);
+            sock.calls.length = 0;
+            rfb._scheduleIncrementalUpdateRequest();
+            const lowTimer = fake.pending[0];
+            fake.now = 20;
+            rfb.setRequestPacing("smooth");
+            assert.equal(lowTimer.cleared, true);
+            assert.equal(fake.pending.length, 0);
+            assert.equal(sock.calls.length, 10);
+            assert.equal(sock.calls[1], 1);
+            assert.ok(fake.now + 1e-9 >= 1000 / 60);
+        }
+    } finally {
+        fake.restore();
+    }
+});
+
+test("patched RFB fake-clock timer cadence never has a gap below the nominal interval", () => {
+    const fake = installFakeClock();
+    try {
+        for (const [preset, rate] of [["smooth", 60], ["balanced", 30], ["low", 15]]) {
+            fake.reset();
+            const interval = 1000 / rate;
+            const { rfb, sock } = newPatchedRfb({ makeEl: document.createElement }, { ownmeshPacingPreset: preset });
+            sock.calls.length = 0;
+            const sendTimes = [];
+            rfb._sendFramebufferUpdateRequest(false);
+            sendTimes.push(fake.now);
+            sock.calls.length = 0;
+            const cycles = 40;
+            for (let i = 0; i < cycles; i++) {
+                // Server FramebufferUpdate arrived: schedule (possibly called repeatedly).
+                rfb._scheduleIncrementalUpdateRequest();
+                rfb._scheduleIncrementalUpdateRequest();
+                assert.equal(fake.pending.length, 1, `${preset}: exactly one pending timer`);
+                const timer = fake.pending[0];
+                fake.now = Math.max(fake.now, timer.at - interval / 2);
+                rfb._scheduleIncrementalUpdateRequest();
+                assert.deepEqual(sock.calls, [], `${preset}: no early send`);
+                assert.equal(fake.pending[0].id, timer.id);
+                // Timer fires: exactly one incremental request at/after the due time.
+                fake.advanceTo(timer.at);
+                assert.equal(sock.calls.length, 10, `${preset}: one request per timer fire`);
+                assert.equal(sock.calls[0], 3);
+                assert.equal(sock.calls[1], 1);
+                sendTimes.push(fake.now);
+                sock.calls.length = 0;
+            }
+            assert.equal(sendTimes.length, cycles + 1);
+            for (let i = 1; i < sendTimes.length; i++) {
+                const gap = sendTimes[i] - sendTimes[i - 1];
+                assert.ok(gap + 1e-9 >= interval, `${preset}: gap ${gap} < nominal ${interval}`);
+            }
+        }
+    } finally {
+        fake.restore();
     }
 });
 

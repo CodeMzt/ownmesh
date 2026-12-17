@@ -132,7 +132,8 @@ License: MPL-2.0 (see LICENSE.txt and AUTHORS from upstream; vendor/pako retains
 license in vendor/pako/LICENSE). Modifications by OwnMesh, Dec 2026:
   * core/ownmesh.js (new first-party helper module)
   * core/rfb.js (canonical SetPixelFormat, allowlisted SetEncodings, Continuous Updates
-    suppression, request pacing, shared=0 default, clipboard gating, token redaction)
+    suppression, request pacing timer coalescing/preset re-anchor, shared=0 default,
+    clipboard gating, token redaction)
   * core/display.js (canonical wire pixel decoding: red/blue swap for shifts 16/8/0)
   * core/decoders/tight.js (normalize Tight RGB TPIXEL colors to canonical BGRX wire
     order before the Display choke points; fill/copy/gradient/palette incl. mono)

@@ -86,7 +86,8 @@ rfb = replaceOnce(
         this._resizeTimeout = null;     // resize rate limiting
         this._mouseMoveTimer = null;
         this._ownmeshPacingTimer = null;       // OwnMesh request pacing timer
-        this._ownmeshNextFburAllowed = 0;      // OwnMesh monotonic-ish next send time (ms)
+        this._ownmeshNextFburAllowed = 0;      // OwnMesh earliest next FBUR send time (ms)
+        this._ownmeshLastFburSentAt = null;    // OwnMesh Date.now() of last FBUR send
 
         // Decoder states
 `,
@@ -118,7 +119,24 @@ rfb = replaceOnce(
 
     /** OwnMesh: request cadence preset ('smooth'=60/s, 'balanced'=30/s, 'low'=15/s). */
     setRequestPacing(preset) {
-        this._ownmeshPacingPreset = OwnMesh.normalizePacingPreset(preset);
+        const nextPreset = OwnMesh.normalizePacingPreset(preset);
+        if (nextPreset === this._ownmeshPacingPreset) { return; }
+        this._ownmeshPacingPreset = nextPreset;
+        // OwnMesh patch: re-anchor pacing to last actual send + new interval. Cancel any
+        // pending timer; if a request was already pending while connected, reschedule it
+        // with the new delay, otherwise let the next server update drive scheduling.
+        const hadPendingTimer = this._ownmeshPacingTimer !== null;
+        if (hadPendingTimer) {
+            clearTimeout(this._ownmeshPacingTimer);
+            this._ownmeshPacingTimer = null;
+        }
+        if (this._ownmeshLastFburSentAt !== null) {
+            this._ownmeshNextFburAllowed = this._ownmeshLastFburSentAt +
+                OwnMesh.pacingIntervalMs(this._ownmeshPacingPreset);
+        }
+        if (hadPendingTimer && this._rfbConnectionState === 'connected') {
+            this._scheduleIncrementalUpdateRequest();
+        }
     }
 
     get requestPacingPreset() {
@@ -147,11 +165,29 @@ rfb = replaceOnce(
             // OwnMesh patch: never log the single-use bridge token.
             Log.Info(\`connecting to \${OwnMesh.redactUrl(this._url)}\`);
             this._sock.open(this._url, this._wsProtocols);
-            this._ownmeshNextFburAllowed = 0;
-            clearTimeout(this._ownmeshPacingTimer);
-            this._ownmeshPacingTimer = null;
 `,
     "redacted url logging",
+);
+
+rfb = replaceOnce(
+    rfb,
+    `    _connect() {
+        Log.Debug(">> RFB.connect");
+
+        if (this._url) {
+`,
+    `    _connect() {
+        Log.Debug(">> RFB.connect");
+        // OwnMesh patch: reset request pacing for the new connection (both URL and
+        // raw-channel paths): cancel any stale timer and clear last-send/next-allowed.
+        this._ownmeshNextFburAllowed = 0;
+        this._ownmeshLastFburSentAt = null;
+        clearTimeout(this._ownmeshPacingTimer);
+        this._ownmeshPacingTimer = null;
+
+        if (this._url) {
+`,
+    "connect pacing reset",
 );
 
 rfb = replaceOnce(
@@ -162,9 +198,12 @@ rfb = replaceOnce(
 `,
     `        clearTimeout(this._resizeTimeout);
         clearTimeout(this._mouseMoveTimer);
-        // OwnMesh patch: cancel any pending incremental-update timer on disconnect.
+        // OwnMesh patch: cancel any pending incremental-update timer and reset pacing
+        // state on disconnect.
         clearTimeout(this._ownmeshPacingTimer);
         this._ownmeshPacingTimer = null;
+        this._ownmeshNextFburAllowed = 0;
+        this._ownmeshLastFburSentAt = null;
         Log.Debug("<< RFB.disconnect");
 `,
     "disconnect cleanup",
@@ -191,9 +230,11 @@ rfb = replaceOnce(
         this._fbDepth = 24;
         OwnMesh.sendSetPixelFormat(this._sock);
         this._sendEncodings();
-        this._ownmeshNextFburAllowed = 0;
+        // OwnMesh patch: clear pacing state before the first full request.
         clearTimeout(this._ownmeshPacingTimer);
         this._ownmeshPacingTimer = null;
+        this._ownmeshNextFburAllowed = 0;
+        this._ownmeshLastFburSentAt = null;
         this._updateConnectionState('connected');
         this._sendFramebufferUpdateRequest(false);
 `,
@@ -260,7 +301,9 @@ rfb = replaceOnce(
         if (this._rfbConnectionState !== 'connected') { return; }
         RFB.messages.fbUpdateRequest(this._sock, !!incremental, 0, 0,
                                      this._fbWidth, this._fbHeight);
-        this._ownmeshNextFburAllowed = Date.now() +
+        const now = Date.now();
+        this._ownmeshLastFburSentAt = now;
+        this._ownmeshNextFburAllowed = now +
             OwnMesh.pacingIntervalMs(this._ownmeshPacingPreset);
     }
 
@@ -268,18 +311,21 @@ rfb = replaceOnce(
         // OwnMesh patch: request-based pacing at 60/30/15 requested updates/s. 1.x never
         // negotiates Continuous Updates; every update is pulled by an incremental request.
         if (this._rfbConnectionState !== 'connected') { return; }
+        // OwnMesh patch: a pending timer is the sole scheduler for the next incremental
+        // request; never send immediately while one is pending (would duplicate a send
+        // once the old timer fires, producing a too-short gap).
+        if (this._ownmeshPacingTimer !== null) { return; }
         const now = Date.now();
         const delay = Math.max(0, this._ownmeshNextFburAllowed - now);
         if (delay === 0) {
             this._sendFramebufferUpdateRequest(true);
             return;
         }
-        if (this._ownmeshPacingTimer !== null) { return; }
         this._ownmeshPacingTimer = setTimeout(() => {
             this._ownmeshPacingTimer = null;
-            if (this._rfbConnectionState === 'connected') {
-                this._sendFramebufferUpdateRequest(true);
-            }
+            // Re-evaluate against the current anchor/preset so a timer that fires after
+            // a preset change or an explicit send cannot send early.
+            this._scheduleIncrementalUpdateRequest();
         }, delay);
     }
 `,

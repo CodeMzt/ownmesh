@@ -48,8 +48,13 @@ Only the following files differ from upstream v1.7.0 (`git apply --stat`):
      `FramebufferUpdateRequest`.
   4. Request pacing: after each `FramebufferUpdate`, the next incremental request is paced
      at **60 / 30 / 15 requested updates/s** for `smooth` / `balanced` / `low`
-     (`setRequestPacing()`, `options.ownmeshPacingPreset`). Achieved FPS is a separate
-     measurement and is never guaranteed.
+     (`setRequestPacing()`, `options.ownmeshPacingPreset`). At most one pacing timer is
+     pending at a time; further `FramebufferUpdate` completions coalesce into it and the
+     timer is the sole sender (no immediate duplicate when the clock has reached the
+     next-allowed time). Changing the preset cancels the pending timer, re-anchors the
+     next allowed send to last-sent + new interval, and reschedules only if a request was
+     already pending while connected. Achieved FPS is a separate measurement and is never
+     guaranteed.
   5. Session defaults / gating: `shared` defaults to **false** (`ClientInit shared=0` for
      the Rust bridge); `setClipboardGranted()` gates `clipboardPasteFrom()` and re-offers
      encodings; `_connect()` logs the redacted bridge URL (token never logged).
@@ -115,7 +120,7 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
 
 ## Tests: what is and is not covered here
 
-`tests/novnc-rfb.test.mjs` (21 tests, real Node execution) covers:
+`tests/novnc-rfb.test.mjs` (24 tests, real Node execution) covers:
 
 * archive SHA-256, deterministic `git apply`, patched-tree and dist-tree hashes (spawns
   `build.mjs --check`), `SHA256SUMS` consistency, MPL notice/files;
@@ -132,7 +137,10 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
   non-incremental request passes the request-pacing guard,
 * request pacing with a fake clock: real `_sendFramebufferUpdateRequest()` /
   `_scheduleIncrementalUpdateRequest()` produce delays of 1000/60, 1000/30, 1000/15 ms and
-  send exactly one incremental request per timer fire;
+  send exactly one incremental request per timer fire; pending timers coalesce repeated
+  schedules (including after `nextAllowed`) without duplicate sends; preset changes
+  60→30/15 cancel and re-anchor to `lastSent + newInterval`, 30→60 follows the new
+  interval; continuous timer cadence gaps never drop below the nominal interval;
 * RGB decoding through the **real patched `Display.prototype.blitImage`** (immediate and
   queued paths, offsets) and `_setFillColor`, plus the real upstream `RawDecoder` wired to
   the patched Display: canonical wire bytes for red/blue pixels arrive as correct RGBA;
