@@ -3,8 +3,10 @@
 **Scope: isolated Linux host-network acceptance for M0.5 #6 / G2-09 / G3-04.**
 This record adds the live host-network egress/TLS lifecycle run and the
 locator/host-network acceptance fixes from public commit `de6b63c`. It does not
-promote M0.5: the gate remains OPEN, and #6, #8.4, G2-09 and G3-04 remain
-PARTIAL/BLOCKED for the specific gaps listed below. No machine names or local
+promote M0.5: the gate remains OPEN. At the time of this egress/TLS run #6, #8.4,
+G2-09 and G3-04 were PARTIAL/BLOCKED for the specific gaps listed below; the
+follow-up `bd83d34` security-matrix run later closed G2-09 for isolated single-host
+scope while #6/#8.4/G3-04 remain PARTIAL/BLOCKED. No machine names or local
 paths are recorded here.
 
 ## 1. Environment and isolation boundary
@@ -135,10 +137,16 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   Headscale/egress containers with independent health), G2-05 (public `hs`
   full 404 denylist and real pinned client join/DERP) and G3-06 (host-network
   `ss`/process UDP 443 ownership, Caddy HTTPS `h1 h2` + public HY2 coexistence,
-  external HY2 auth, overlay-only SOCKS/traffic/metrics in single/split) remain
-  unclosed.
+  external HY2 auth, overlay-only SOCKS/traffic/metrics in single/split) were
+  unclosed by this run; the later security-matrix run closed G2-02 and G2-09 for
+  isolated single-host scope, while G2-05/G3-04/G3-06 remain partial.
 - The failure rollback drill was run manually as an extended live exercise, not
   as an automated smoke step.
 
-These gaps keep M0.5 #6 / #8.4 / G2-09 / G3-04 PARTIAL/BLOCKED and do not
-promote the M0.5 gate.
+Follow-up live isolated single-host host-network security-matrix evidence on
+`bd83d34` (G2-02, G2-05, G2-09, G3-04, G3-06) is recorded in
+[host-network-security-evidence.md](host-network-security-evidence.md). It closes
+G2-02 and G2-09 for the isolated single-host scope, while G2-05, G3-04 and G3-06
+remain PARTIAL/BLOCKED for split production host-network and real external
+network boundaries; M0.5 #6 stays PARTIAL/BLOCKED and the M0.5 gate remains OPEN.
+The earlier gaps listed above remain the scope limits of this egress/TLS run.

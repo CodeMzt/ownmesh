@@ -34,13 +34,14 @@
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
 * `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
   已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
-* 公开 CI 记录：当前公开代码基线 `de6b63c` 的公开 CI 结果 pending/未知，不宣称通过；
-  最近完成 run `50075497044`（基线 `4bc7240`）为 **13/13 全部成功**；此前 run
-  `50071404176`（基线 `2342551`）为 **13/13 全部成功**，历史 `50066592088` 的
+* 公开 CI 记录：当前公开代码/文档基线 `bd83d34`，公开 CI run `50087291693` 为
+  **13/13 全部成功**；此前 run `50075497044`（基线 `4bc7240`）与 `50071404176`
+  （基线 `2342551`）均为 **13/13 全部成功**，历史 `50066592088` 的
   `driver_pacing_window` 与更早 `driver_frame` 均已解决，该 run 的 Linux desktop GUI
   E2E 通过（`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`），
-  不改写已验收的客户端 #7 等通过项。当前代码提交 `de6b63c` 含 live locator 与
-  host-network egress 验收修复，待新 CI 结果补记。
+  不改写已验收的客户端 #7 等通过项。`de6b63c` 的 run 因桌面 job 外部步骤卡住被取消，
+  不宣称通过；后续 `bd83d34` run 全绿。`bd83d34` 含 live locator、host-network egress
+  与安全矩阵/证据更新（含 doctor 配置影子修复与 tools 144 passed）。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
