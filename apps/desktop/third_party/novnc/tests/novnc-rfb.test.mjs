@@ -10,6 +10,7 @@ import fs from "node:fs";
 import path from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import zlib from "node:zlib";
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 const ROOT = path.resolve(HERE, "..");
@@ -81,7 +82,7 @@ test("pinned upstream archive, patch application, patched tree, and dist are det
     assert.ok(coreRfb.includes("OwnMesh.sendSetPixelFormat(this._sock)"));
     // Patched source in repo equals dist core file.
     const same = (rel) => fs.readFileSync(path.join(PATCHED, rel)).equals(fs.readFileSync(path.join(DIST, rel)));
-    for (const rel of ["core/rfb.js", "core/display.js", "core/ownmesh.js", "core/encodings.js"]) {
+    for (const rel of ["core/rfb.js", "core/display.js", "core/ownmesh.js", "core/encodings.js", "core/decoders/tight.js"]) {
         assert.ok(same(rel), `${rel} differs between patched/ and dist/`);
     }
 });
@@ -89,6 +90,7 @@ test("pinned upstream archive, patch application, patched tree, and dist are det
 test("static patch scope assertions on patched source", () => {
     const rfb = fs.readFileSync(path.join(PATCHED, "core", "rfb.js"), "utf8");
     const display = fs.readFileSync(path.join(PATCHED, "core", "display.js"), "utf8");
+    const tight = fs.readFileSync(path.join(PATCHED, "core", "decoders", "tight.js"), "utf8");
     const upstreamRfb = fs.readFileSync(path.join(ROOT, "upstream", "noVNC-1.7.0", "core", "rfb.js"), "utf8");
 
     // Upstream is confirmed to have the incompatible behaviors the patch removes.
@@ -145,8 +147,13 @@ test("static patch scope assertions on patched source", () => {
     assert.ok(display.includes('import * as OwnMesh from "./ownmesh.js";'));
     assert.ok(display.includes("OwnMesh.canonicalizePixelBytesInPlace(newArr, 0, width * height);"));
     assert.ok(display.includes("OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);"));
+    assert.ok(display.includes("            if (!fromQueue) {\n                OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);\n            }"));
     assert.ok(display.includes("'rgb(' + color[2] + ',' + color[1] + ',' + color[0] + ')'"));
     assert.ok(!display.includes("'rgb(' + color[0] + ',' + color[1] + ',' + color[2] + ')'"));
+    assert.ok(tight.startsWith("// Modified by OwnMesh (Tight TPIXEL colors are RGB;"));
+    assert.ok(tight.includes("new Uint8Array([pixel[2], pixel[1], pixel[0], 255])"));
+    assert.equal((tight.match(/this\._toCanonicalWireOrder\(/g) || []).length, 4);
+    assert.ok(tight.includes("    _toCanonicalWireOrder(data, pixelCount) {"));
 });
 
 // ---------------------------------------------------------------------------------------
@@ -351,6 +358,7 @@ function installDomStubs() {
 installDomStubs();
 const { default: Display } = await import("../patched/noVNC-1.7.0/core/display.js");
 const { default: RawDecoder } = await import("../patched/noVNC-1.7.0/core/decoders/raw.js");
+const { default: TightDecoder } = await import("../patched/noVNC-1.7.0/core/decoders/tight.js");
 const { default: RFB } = await import("../patched/noVNC-1.7.0/core/rfb.js");
 
 function fakeDisplay() {
@@ -367,6 +375,59 @@ function fakeDisplay() {
         _renderQPush(action) { state.actions.push(action); display._renderQ.push(action); },
     };
     return { display, state };
+}
+
+function wiredDisplay({ queue = false } = {}) {
+    const { display, state } = fakeDisplay();
+    display._setFillColor = Display.prototype._setFillColor;
+    display.fillRect = (...args) => Display.prototype.fillRect.call(display, ...args);
+    display.blitImage = (...args) => Display.prototype.blitImage.call(display, ...args);
+    if (queue) {
+        display._renderQ.push({ type: "pending" });
+    }
+    return { display, state };
+}
+
+function tightQueue(bytes) {
+    let q = Uint8Array.from(bytes);
+    const need = (n) => {
+        if (q.length < n) { throw new Error("short Tight test queue"); }
+    };
+    return {
+        rQwait(_name, n) { return q.length < n; },
+        rQshift8() { need(1); const v = q[0]; q = q.subarray(1); return v; },
+        rQshiftBytes(n) { need(n); const out = q.slice(0, n); q = q.subarray(n); return out; },
+        rQpeek8() { need(1); return q[0]; },
+        rQskipBytes(n) { need(n); q = q.subarray(n); },
+        rQshiftTo(dest, n) { need(n); dest.set(q.subarray(0, n)); q = q.subarray(n); },
+    };
+}
+
+function tightBytes(...parts) {
+    const out = [];
+    for (const part of parts) {
+        if (typeof part === "number") {
+            out.push(part & 0xff);
+        } else {
+            for (const b of part) { out.push(b & 0xff); }
+        }
+    }
+    return Uint8Array.from(out);
+}
+
+function tightCompactLength(n) {
+    if (n <= 0x7f) {
+        return [n];
+    }
+    if (n <= 0x3fff) {
+        return [0x80 | (n & 0x7f), (n >>> 7) & 0x7f];
+    }
+    return [0x80 | (n & 0x7f), 0x80 | ((n >>> 7) & 0x7f), (n >>> 14) & 0xff];
+}
+
+function tightCompressed(raw) {
+    const comp = zlib.deflateSync(Buffer.from(raw), { finishFlush: zlib.constants.Z_SYNC_FLUSH });
+    return tightBytes(tightCompactLength(comp.length), comp);
 }
 
 // ---------------------------------------------------------------------------------------
@@ -438,6 +499,108 @@ test("patched RawDecoder + patched Display produce RGB-correct pixels from a can
     assert.equal(done, true);
     assert.equal(state.images.length, 1);
     assert.deepEqual(state.images[0].data, [255, 0, 0, 255, 0, 0, 255, 255]);
+});
+
+test("patched TightDecoder Fill RGB TPIXEL renders #102030 (immediate and renderQ)", () => {
+    // Real TigerVNC Tight Fill compression control 0x80 + RGB TPIXEL 0x10 0x20 0x30.
+    const fill = tightBytes(0x80, 0x10, 0x20, 0x30);
+    const { display, state } = wiredDisplay();
+    assert.equal(new TightDecoder().decodeRect(0, 0, 2, 2, tightQueue(fill), display, 24), true);
+    assert.equal(state.fills.length, 1);
+    assert.equal(state.fills[0].style, "rgb(16,32,48)");
+
+    // With a non-empty render queue, Display.fillRect stores the canonical color
+    // and replay must still emit RGB #102030 without swapping a second time.
+    const { display: qdisplay, state: qstate } = wiredDisplay({ queue: true });
+    assert.equal(new TightDecoder().decodeRect(0, 0, 2, 2, tightQueue(fill), qdisplay, 24), true);
+    assert.equal(qstate.fills.length, 0);
+    const action = qstate.actions[0];
+    assert.equal(action.type, "fill");
+    Display.prototype.fillRect.call(qdisplay, action.x, action.y, action.width, action.height, action.color, true);
+    assert.equal(qstate.fills.length, 1);
+    assert.equal(qstate.fills[0].style, "rgb(16,32,48)");
+});
+
+test("patched TightDecoder Copy and Gradient RGB output (immediate and renderQ)", () => {
+    const copyRaw = tightBytes(
+        0x10, 0x20, 0x30,
+        0xff, 0x00, 0x00,
+        0x00, 0xff, 0x00,
+        0x00, 0x00, 0xff,
+    );
+    const copyFrame = tightBytes(0x00, tightCompressed(copyRaw));
+    const expectedCopy = [
+        0x10, 0x20, 0x30, 255,
+        0xff, 0x00, 0x00, 255,
+        0x00, 0xff, 0x00, 255,
+        0x00, 0x00, 0xff, 255,
+    ];
+    const { display, state } = wiredDisplay();
+    assert.equal(new TightDecoder().decodeRect(0, 0, 2, 2, tightQueue(copyFrame), display, 24), true);
+    assert.deepEqual(state.images[0].data, expectedCopy);
+
+    const { display: qdisplay, state: qstate } = wiredDisplay({ queue: true });
+    assert.equal(new TightDecoder().decodeRect(0, 0, 2, 2, tightQueue(copyFrame), qdisplay, 24), true);
+    assert.equal(qstate.images.length, 0);
+    const action = qstate.actions[0];
+    assert.equal(action.type, "blit");
+    assert.deepEqual(Array.from(action.data), expectedCopy);
+    Display.prototype.blitImage.call(qdisplay, action.x, action.y, action.width, action.height, action.data, 0, true);
+    assert.deepEqual(qstate.images[0].data, expectedCopy);
+
+    // Gradient filter (explicit filter id 2, stream 2): first RGB pixel plus
+    // per-channel deltas, width 4 height 1.
+    const gradientRaw = tightBytes(
+        0x10, 0x20, 0x30,
+        0x01, 0x02, 0x03,
+        0x01, 0x01, 0x01,
+        0x0d, 0x0d, 0x0d,
+    );
+    const gradientFrame = tightBytes(0x60, 0x02, tightCompressed(gradientRaw));
+    const expectedGradient = [
+        0x10, 0x20, 0x30, 255,
+        0x11, 0x22, 0x33, 255,
+        0x12, 0x23, 0x34, 255,
+        0x1f, 0x30, 0x41, 255,
+    ];
+    const { display: gdisplay, state: gstate } = wiredDisplay();
+    assert.equal(new TightDecoder().decodeRect(0, 0, 4, 1, tightQueue(gradientFrame), gdisplay, 24), true);
+    assert.deepEqual(gstate.images[0].data, expectedGradient);
+});
+
+test("patched TightDecoder Palette mono/2-colour and 256-colour output correct RGB", () => {
+    const palette2 = tightBytes(
+        0x10, 0x20, 0x30,
+        0x40, 0x50, 0x60,
+    );
+    // 8x1 mono bit-packed (1-byte index data < 12): bits 0xAA -> 1,0,1,0,1,0,1,0.
+    const monoFrame = tightBytes(0x50, 0x01, 0x01, palette2, 0xaa);
+    const expectedMono = [];
+    for (let x = 0; x < 8; x++) {
+        const bit = (0xaa >> (7 - x)) & 1;
+        expectedMono.push(...(bit ? [0x40, 0x50, 0x60, 255] : [0x10, 0x20, 0x30, 255]));
+    }
+    const { display, state } = wiredDisplay();
+    assert.equal(new TightDecoder().decodeRect(0, 0, 8, 1, tightQueue(monoFrame), display, 24), true);
+    assert.deepEqual(state.images[0].data, expectedMono);
+
+    // 256-colour indexed palette (palette size byte 0xFF => 256 colors), 3x3 raw
+    // indices (9 bytes < 12).
+    const palette256 = new Uint8Array(256 * 3);
+    for (let i = 0; i < 256; i++) {
+        palette256[i * 3] = i;
+        palette256[i * 3 + 1] = (i * 3) & 0xff;
+        palette256[i * 3 + 2] = (i * 7) & 0xff;
+    }
+    const indices = tightBytes(0, 1, 2, 3, 4, 5, 6, 7, 255);
+    const indexedFrame = tightBytes(0x60, 0x01, 0xff, palette256, indices);
+    const expectedIndexed = [];
+    for (const idx of indices) {
+        expectedIndexed.push(palette256[idx * 3], palette256[idx * 3 + 1], palette256[idx * 3 + 2], 255);
+    }
+    const { display: idisplay, state: istate } = wiredDisplay();
+    assert.equal(new TightDecoder().decodeRect(0, 0, 3, 3, tightQueue(indexedFrame), idisplay, 24), true);
+    assert.deepEqual(istate.images[0].data, expectedIndexed);
 });
 
 // ---------------------------------------------------------------------------------------

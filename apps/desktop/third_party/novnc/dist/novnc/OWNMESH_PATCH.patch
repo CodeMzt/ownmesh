@@ -1,5 +1,81 @@
+diff --git a/core/decoders/tight.js b/core/decoders/tight.js
+index 1a145d4..ad373c4 100644
+--- a/core/decoders/tight.js
++++ b/core/decoders/tight.js
+@@ -1,3 +1,6 @@
++// Modified by OwnMesh (Tight TPIXEL colors are RGB; convert them to the canonical
++// wire pixel order [B, G, R, X] expected by the patched Display before rendering;
++// see apps/desktop/third_party/novnc/README.md).
+ /*
+  * noVNC: HTML5 VNC client
+  * Copyright (C) 2019 The noVNC authors
+@@ -77,7 +80,10 @@ export default class TightDecoder {
+         }
+ 
+         let pixel = sock.rQshiftBytes(3);
+-        display.fillRect(x, y, width, height, pixel, false);
++        // Tight TPIXEL is [R, G, B]; the patched Display expects canonical
++        // wire-order [B, G, R, X] at its _setFillColor/fillRect choke point.
++        let canonical = new Uint8Array([pixel[2], pixel[1], pixel[0], 255]);
++        display.fillRect(x, y, width, height, canonical, false);
+ 
+         return true;
+     }
+@@ -173,6 +179,7 @@ export default class TightDecoder {
+             rgbx[i + 3] = 255;  // Alpha
+         }
+ 
++        this._toCanonicalWireOrder(rgbx, width * height);
+         display.blitImage(x, y, width, height, rgbx, 0, false);
+ 
+         return true;
+@@ -266,6 +273,7 @@ export default class TightDecoder {
+             }
+         }
+ 
++        this._toCanonicalWireOrder(dest, width * height);
+         display.blitImage(x, y, width, height, dest, 0, false);
+     }
+ 
+@@ -281,6 +289,7 @@ export default class TightDecoder {
+             dest[i + 3] = 255;
+         }
+ 
++        this._toCanonicalWireOrder(dest, width * height);
+         display.blitImage(x, y, width, height, dest, 0, false);
+     }
+ 
+@@ -349,6 +358,7 @@ export default class TightDecoder {
+             }
+         }
+ 
++        this._toCanonicalWireOrder(rgbx, width * height);
+         display.blitImage(x, y, width, height, rgbx, 0, false);
+ 
+         return true;
+@@ -384,6 +394,20 @@ export default class TightDecoder {
+         return data;
+     }
+ 
++    _toCanonicalWireOrder(data, pixelCount) {
++        // Tight filters decode to RGB(A) in a 4-byte-per-pixel scratch buffer.
++        // OwnMesh's patched Display applies the canonical BGRX -> RGB swap at
++        // blitImage; swap R/B here first so Tight is not swapped twice.
++        for (let i = 0; i < pixelCount; i++) {
++            const p = i * 4;
++            const r = data[p];
++            data[p] = data[p + 2];
++            data[p + 2] = r;
++            data[p + 3] = 255;
++        }
++        return data;
++    }
++
+     _getScratchBuffer(size) {
+         if (!this._scratchBuffer || (this._scratchBuffer.length < size)) {
+             this._scratchBuffer = new Uint8Array(size);
 diff --git a/core/display.js b/core/display.js
-index 4efd6f4..f82278e 100644
+index 4efd6f4..1a73f52 100644
 --- a/core/display.js
 +++ b/core/display.js
 @@ -1,3 +1,5 @@
@@ -36,15 +112,17 @@ index 4efd6f4..f82278e 100644
              this._renderQPush({
                  'type': 'blit',
                  'data': newArr,
-@@ -411,6 +416,7 @@ export default class Display {
+@@ -411,6 +416,9 @@ export default class Display {
              let data = new Uint8ClampedArray(arr.buffer,
                                               arr.byteOffset + offset,
                                               width * height * 4);
-+            OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
++            if (!fromQueue) {
++                OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
++            }
              let img = new ImageData(data, width, height);
              this._drawCtx.putImageData(img, x, y);
              this._damage(x, y, width, height);
-@@ -472,7 +478,9 @@ export default class Display {
+@@ -472,7 +480,9 @@ export default class Display {
      }
  
      _setFillColor(color) {

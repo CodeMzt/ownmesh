@@ -1,3 +1,6 @@
+// Modified by OwnMesh (Tight TPIXEL colors are RGB; convert them to the canonical
+// wire pixel order [B, G, R, X] expected by the patched Display before rendering;
+// see apps/desktop/third_party/novnc/README.md).
 /*
  * noVNC: HTML5 VNC client
  * Copyright (C) 2019 The noVNC authors
@@ -77,7 +80,10 @@ export default class TightDecoder {
         }
 
         let pixel = sock.rQshiftBytes(3);
-        display.fillRect(x, y, width, height, pixel, false);
+        // Tight TPIXEL is [R, G, B]; the patched Display expects canonical
+        // wire-order [B, G, R, X] at its _setFillColor/fillRect choke point.
+        let canonical = new Uint8Array([pixel[2], pixel[1], pixel[0], 255]);
+        display.fillRect(x, y, width, height, canonical, false);
 
         return true;
     }
@@ -173,6 +179,7 @@ export default class TightDecoder {
             rgbx[i + 3] = 255;  // Alpha
         }
 
+        this._toCanonicalWireOrder(rgbx, width * height);
         display.blitImage(x, y, width, height, rgbx, 0, false);
 
         return true;
@@ -266,6 +273,7 @@ export default class TightDecoder {
             }
         }
 
+        this._toCanonicalWireOrder(dest, width * height);
         display.blitImage(x, y, width, height, dest, 0, false);
     }
 
@@ -281,6 +289,7 @@ export default class TightDecoder {
             dest[i + 3] = 255;
         }
 
+        this._toCanonicalWireOrder(dest, width * height);
         display.blitImage(x, y, width, height, dest, 0, false);
     }
 
@@ -349,6 +358,7 @@ export default class TightDecoder {
             }
         }
 
+        this._toCanonicalWireOrder(rgbx, width * height);
         display.blitImage(x, y, width, height, rgbx, 0, false);
 
         return true;
@@ -381,6 +391,20 @@ export default class TightDecoder {
         let data = sock.rQshiftBytes(this._len, false);
         this._len = 0;
 
+        return data;
+    }
+
+    _toCanonicalWireOrder(data, pixelCount) {
+        // Tight filters decode to RGB(A) in a 4-byte-per-pixel scratch buffer.
+        // OwnMesh's patched Display applies the canonical BGRX -> RGB swap at
+        // blitImage; swap R/B here first so Tight is not swapped twice.
+        for (let i = 0; i < pixelCount; i++) {
+            const p = i * 4;
+            const r = data[p];
+            data[p] = data[p + 2];
+            data[p + 2] = r;
+            data[p + 3] = 255;
+        }
         return data;
     }
 

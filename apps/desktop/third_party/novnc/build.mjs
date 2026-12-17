@@ -134,6 +134,8 @@ license in vendor/pako/LICENSE). Modifications by OwnMesh, Dec 2026:
   * core/rfb.js (canonical SetPixelFormat, allowlisted SetEncodings, Continuous Updates
     suppression, request pacing, shared=0 default, clipboard gating, token redaction)
   * core/display.js (canonical wire pixel decoding: red/blue swap for shifts 16/8/0)
+  * core/decoders/tight.js (normalize Tight RGB TPIXEL colors to canonical BGRX wire
+    order before the Display choke points; fill/copy/gradient/palette incl. mono)
 
 Source for these modifications: apps/desktop/third_party/novnc/patched/noVNC-1.7.0 and
 patches/0001-ownmesh-strict-rfb.patch in the OwnMesh repository / release source bundle.
@@ -190,7 +192,15 @@ function main() {
         const tmpDistParent = fs.mkdtempSync(path.join(os.tmpdir(), "ownmesh-novnc-dist-"));
         try {
             const freshDistDir = path.join(tmpDistParent, "novnc");
-            const freshDistHash = buildDist(fresh.work, freshDistDir, pin);
+            const freshPin = MODE_UPDATE
+                ? {
+                    ...pin,
+                    upstream_tree_sha256: fresh.upstreamHash,
+                    patched_tree_sha256: fresh.patchedHash,
+                    patch_sha256: fresh.patchSha,
+                }
+                : pin;
+            const freshDistHash = buildDist(fresh.work, freshDistDir, freshPin);
             if (MODE_CHECK) {
                 verifyCommittedDist(pin, freshDistHash);
                 if (pin.dist_tree_sha256 === "PENDING" || freshDistHash !== pin.dist_tree_sha256) {
@@ -206,10 +216,7 @@ function main() {
             }
             if (MODE_UPDATE) {
                 const updated = {
-                    ...pin,
-                    upstream_tree_sha256: fresh.upstreamHash,
-                    patched_tree_sha256: fresh.patchedHash,
-                    patch_sha256: fresh.patchSha,
+                    ...freshPin,
                     dist_tree_sha256: freshDistHash,
                 };
                 fs.writeFileSync(PIN_PATH, JSON.stringify(updated, null, 2) + "\n");

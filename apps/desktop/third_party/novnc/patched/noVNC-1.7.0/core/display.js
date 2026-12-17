@@ -416,7 +416,9 @@ export default class Display {
             let data = new Uint8ClampedArray(arr.buffer,
                                              arr.byteOffset + offset,
                                              width * height * 4);
-            OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
+            if (!fromQueue) {
+                OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
+            }
             let img = new ImageData(data, width, height);
             this._drawCtx.putImageData(img, x, y);
             this._damage(x, y, width, height);

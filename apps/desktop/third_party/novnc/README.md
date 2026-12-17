@@ -56,9 +56,16 @@ Only the following files differ from upstream v1.7.0 (`git apply --stat`):
 * **`core/display.js`**
   * Because the canonical format puts red at shift 16 and blue at shift 0, wire pixels are
     little-endian `[B,G,R,X]`. `Display.blitImage()` and `_setFillColor()` swap red/blue
-    (and force opaque alpha) at the two rendering choke points so Raw, Hextile, Tight
-    (copy/palette/gradient filters), Zlib and ZRLE decode to correct RGB. The render-queue
-    copy now honors `byteOffset + offset`.
+    (and force opaque alpha) at the two rendering choke points so Raw, Hextile, Zlib and
+    ZRLE decode to correct RGB. The render-queue copy now honors `byteOffset + offset`.
+* **`core/decoders/tight.js`**
+  * Tight TPIXEL data is RGB (`TigerVNC TightEncoder::writePixels` emits RGB 3-byte
+    pixels), unlike the canonical `[B,G,R,X]` wire order. The patched decoder converts
+    Tight Fill, Copy/Gradient and Palette (mono/2-colour bit-packed and 256-colour
+    indexed) output to canonical `[B,G,R,X]` before calling `Display.fillRect()` /
+    `Display.blitImage()`, so the global display red/blue swap produces correct RGB
+    without double-swapping. Conversion happens before the call, so queued render-queue
+    fill/blit actions carry the correct canonical order as well.
 
 VncAuth is intentionally **not** handled by noVNC: the Rust core terminates VncAuth with
 the real VNC server through the host-agent `ownmesh-rfb` relay and exposes the loopback
@@ -108,7 +115,7 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
 
 ## Tests: what is and is not covered here
 
-`tests/novnc-rfb.test.mjs` (18 tests, real Node execution) covers:
+`tests/novnc-rfb.test.mjs` (21 tests, real Node execution) covers:
 
 * archive SHA-256, deterministic `git apply`, patched-tree and dist-tree hashes (spawns
   `build.mjs --check`), `SHA256SUMS` consistency, MPL notice/files;
@@ -129,6 +136,9 @@ update `UPSTREAM_VERSION.json` version/commit/archive hash, re-run `regenerate-p
 * RGB decoding through the **real patched `Display.prototype.blitImage`** (immediate and
   queued paths, offsets) and `_setFillColor`, plus the real upstream `RawDecoder` wired to
   the patched Display: canonical wire bytes for red/blue pixels arrive as correct RGBA;
+* a real `TightDecoder` wired to the patched Display: Tight Fill (`#102030`), Copy,
+  Gradient, 2-colour/256-colour Palette RGB output, including render-queue fill/blit
+  paths, plus static assertions that Tight output is normalized to canonical wire order;
 * bridge token redaction helper and the patched log statement.
 
 The desktop package also includes `npm run check:webview`. The production
@@ -149,8 +159,9 @@ noVNC core files are MPL-2.0 (`LICENSE.txt`, `AUTHORS`; full text also in
 `patched/noVNC-1.7.0/docs/LICENSE.MPL-2.0`). Modifications are made by OwnMesh and the
 modified source files remain under MPL-2.0; the complete patched source is committed in
 `patched/noVNC-1.7.0/` and shipped in the release source bundle, satisfying MPL-2.0 source
-availability. File-level modification notices are included at the top of `core/rfb.js` and
-`core/display.js`, and `core/ownmesh.js` carries the OwnMesh/MPL-2.0 header.
+availability. File-level modification notices are included at the top of `core/rfb.js`,
+`core/display.js` and `core/decoders/tight.js`, and `core/ownmesh.js` carries the
+OwnMesh/MPL-2.0 header.
 `dist/novnc/OWNMESH_NOTICE.txt`, `OWNMESH_PATCH.patch`, `UPSTREAM_VERSION.json` and
 `SHA256SUMS` ship with the bundle. Repository-level `THIRD_PARTY_NOTICES.md` is maintained
 outside this directory (not modified by this component).

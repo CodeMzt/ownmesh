@@ -31,6 +31,14 @@ function removeOnce(source, needle, label) {
     return replaceOnce(source, needle, "", label);
 }
 
+function replaceEvery(source, needle, replacement, expectedCount, label) {
+    const parts = source.split(needle);
+    if (parts.length - 1 !== expectedCount) {
+        fail("expected " + expectedCount + " occurrences for " + label + ", found " + (parts.length - 1));
+    }
+    return parts.join(replacement);
+}
+
 // 1. Fresh copy of upstream, keeping the pristine tree intact.
 fs.rmSync(patched, { recursive: true, force: true });
 fs.cpSync(upstream, patched, { recursive: true });
@@ -508,7 +516,9 @@ display = replaceOnce(
             let data = new Uint8ClampedArray(arr.buffer,
                                              arr.byteOffset + offset,
                                              width * height * 4);
-            OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
+            if (!fromQueue) {
+                OwnMesh.canonicalizePixelBytesInPlace(data, 0, width * height);
+            }
             let img = new ImageData(data, width, height);
             this._drawCtx.putImageData(img, x, y);
             this._damage(x, y, width, height);
@@ -519,5 +529,72 @@ display = replaceOnce(
 );
 
 fs.writeFileSync(path.join(patched, "core", "display.js"), display);
+
+// 5. core/decoders/tight.js narrow patch: Tight TPIXEL data is RGB, while the
+// canonical Display choke points take wire-order [B, G, R, X] pixels.
+let tight = fs.readFileSync(path.join(upstream, "core", "decoders", "tight.js"), "utf8");
+
+tight = `// Modified by OwnMesh (Tight TPIXEL colors are RGB; convert them to the canonical\n// wire pixel order [B, G, R, X] expected by the patched Display before rendering;\n// see apps/desktop/third_party/novnc/README.md).\n` + tight;
+
+tight = replaceOnce(
+    tight,
+    `        let pixel = sock.rQshiftBytes(3);
+        display.fillRect(x, y, width, height, pixel, false);
+`,
+    `        let pixel = sock.rQshiftBytes(3);
+        // Tight TPIXEL is [R, G, B]; the patched Display expects canonical
+        // wire-order [B, G, R, X] at its _setFillColor/fillRect choke point.
+        let canonical = new Uint8Array([pixel[2], pixel[1], pixel[0], 255]);
+        display.fillRect(x, y, width, height, canonical, false);
+`,
+    "tight fill color order",
+);
+
+tight = replaceEvery(
+    tight,
+    `        display.blitImage(x, y, width, height, rgbx, 0, false);
+`,
+    `        this._toCanonicalWireOrder(rgbx, width * height);
+        display.blitImage(x, y, width, height, rgbx, 0, false);
+`,
+    2,
+    "tight rgbx blit conversion",
+);
+
+tight = replaceEvery(
+    tight,
+    `        display.blitImage(x, y, width, height, dest, 0, false);
+`,
+    `        this._toCanonicalWireOrder(dest, width * height);
+        display.blitImage(x, y, width, height, dest, 0, false);
+`,
+    2,
+    "tight dest blit conversion",
+);
+
+tight = replaceOnce(
+    tight,
+    `    _getScratchBuffer(size) {
+`,
+    `    _toCanonicalWireOrder(data, pixelCount) {
+        // Tight filters decode to RGB(A) in a 4-byte-per-pixel scratch buffer.
+        // OwnMesh's patched Display applies the canonical BGRX -> RGB swap at
+        // blitImage; swap R/B here first so Tight is not swapped twice.
+        for (let i = 0; i < pixelCount; i++) {
+            const p = i * 4;
+            const r = data[p];
+            data[p] = data[p + 2];
+            data[p + 2] = r;
+            data[p + 3] = 255;
+        }
+        return data;
+    }
+
+    _getScratchBuffer(size) {
+`,
+    "tight canonical wire-order helper",
+);
+
+fs.writeFileSync(path.join(patched, "core", "decoders", "tight.js"), tight);
 
 console.log("regenerate-patched: wrote patched tree at " + patched);
