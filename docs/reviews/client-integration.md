@@ -81,8 +81,8 @@
   `1080dc4`，并由公开 CI run `50115584042` **13/13 全部成功**验证（含 G1-11 key
   预公告修复、`7574d3c` 的 noVNC pacing 修复代码以及真实 Xvfb/WebKitGTK 桌面 GUI E2E）。
   `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
-  `50120661070` 为 in_progress，`fab61c2` 的 run `50122989248` 为 pending/未判定，
-  二者均不宣称通过；`fab61c2` 的目标权威前置条件修复见
+  `50120661070` 与 `fab61c2` 的 run `50122989248` 均已 **13/13 全部成功**；
+  `fab61c2` 的目标权威前置条件修复见
   [authority overlap evidence](authority-overlap-evidence.md)。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
@@ -115,8 +115,8 @@
   网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与签名 pinned
   release digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
-  已完成 **13/13**；`05e32e7` run `50120661070` in_progress、`fab61c2` run
-  `50122989248` pending/未判定，均不宣称通过。
+  已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
+  `50122989248` 均已完成 **13/13 全部成功**。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

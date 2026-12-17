@@ -16,8 +16,8 @@ logical time rather than waiting seven real days. The `6092a8e` CI run
 not claimed as passing; its code is included in `1080dc4`, whose public CI run
 `50115584042` completed **13/13 all jobs successful** (including the seven-day
 host-key pre-announcement/overlap fix and the desktop GUI E2E). Later CI facts:
-`e8430d4` run `50119068907` completed **13/13**, `05e32e7` run `50120661070` was
-`in_progress`, and `fab61c2` run `50122989248` was pending/not judged. M0.5 remains
+`e8430d4` run `50119068907`, `05e32e7` run `50120661070` and `fab61c2` run
+`50122989248` all completed **13/13 all jobs successful**. M0.5 remains
 OPEN; the focused #8.3 restart case remains CLOSED and full G3-03 remains PARTIAL;
 #3 remains PARTIAL. The target-authority precondition fix in `fab61c2` is recorded
 in [authority overlap evidence](authority-overlap-evidence.md); its clean external
@@ -147,8 +147,8 @@ run `50115584042` completed **13/13 all jobs successful**.
   退役与旧版迁移，但仍以逻辑时间推进而非真实等待 7 天；`6092a8e` 的 run `50111738052`
   因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在 `1080dc4`，公开 CI
   run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run `50119068907` 为
-  **13/13**，`05e32e7` run `50120661070` in_progress、`fab61c2` run `50122989248`
-  pending/未判定。目标权威前置条件修复见
+  **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均已完成
+  **13/13 全部成功**。目标权威前置条件修复见
   [authority overlap evidence](authority-overlap-evidence.md)，其 clean 外部复验 pending/未交付。
 - **真实窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
   P-256 证明、fake Headscale、临时 DB/SFTP；3/3 固定结果一致。激活后 +604799 s

@@ -266,9 +266,8 @@ by `50108850756`. The run for `de6b63c` was cancelled because a desktop job
 external step was stuck; it is not claimed as passing, and the subsequent
 `bd83d34` run is all green. The recorded code CI baseline remains
 `1080dc4` with public CI run `50115584042` (**13/13 all jobs successful**);
-`e8430d4` run `50119068907` completed **13/13**; `05e32e7` run `50120661070` was
-`in_progress` and `fab61c2` run `50122989248` was pending/not judged (neither
-later run is claimed as passing).
+`e8430d4` run `50119068907`, `05e32e7` run `50120661070` and `fab61c2` run
+`50122989248` all completed **13/13 all jobs successful**.
 
 ## 8. Status mapping and remaining boundaries
 

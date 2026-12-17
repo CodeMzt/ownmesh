@@ -108,8 +108,8 @@ clause changed.
 ## CI facts
 
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
-- `05e32e7` run `50120661070` was `in_progress` and is not claimed as passing.
-- `fab61c2` run `50122989248` was pending/not judged and is not claimed as passing.
+- `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
+- `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13**; `6092a8e` run `50111738052` was cancelled and is not claimed.
 

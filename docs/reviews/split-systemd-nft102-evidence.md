@@ -105,9 +105,9 @@ drop-counter cases behave as designed.
   This document does not claim a whole-gate pass.
 
 The recorded code CI baseline remains `1080dc4` with public CI run
-`50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`
-completed **13/13**; `05e32e7` run `50120661070` was `in_progress` and `fab61c2`
-run `50122989248` was pending/not judged (neither later run is claimed as passing).
+`50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`,
+`05e32e7` run `50120661070` and `fab61c2` run `50122989248` all completed
+**13/13 all jobs successful**.
 
 ## 简短中文索引
 
@@ -147,5 +147,5 @@ run `50122989248` was pending/not judged (neither later run is claimed as passin
   聚焦补证；不是完整两主机 clean split、Compose 排序、真实联网/服务/reboot，不报整
   门禁通过；不覆盖外部互联网 DERP/ACME/公网 HY2、真实 systemd 全栈部署、pinned
   release digest 冷启动。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
-  run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` in_progress、
-  `fab61c2` run `50122989248` pending/未判定，均不宣称通过。
+  run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
+  `50122989248` 均已完成 **13/13 全部成功**。

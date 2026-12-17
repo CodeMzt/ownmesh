@@ -92,8 +92,8 @@ The clean `7574d3c` old-version migration upgraded two databases from
 ## CI facts
 
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
-- `05e32e7` run `50120661070` was `in_progress` and is not claimed as passing.
-- `fab61c2` run `50122989248` was pending/not judged and is not claimed as passing.
+- `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
+- `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13** and are preserved; `14a9d5c` run `50104012070` is **13/13**.
 - `6092a8e` run `50111738052` was cancelled and is not claimed; `de6b63c` run is
@@ -128,6 +128,6 @@ The clean `7574d3c` old-version migration upgraded two databases from
   改密码；`retire_host_key` 不删除旧私钥文件（需运维销毁）；`meshctl keys rotate`
   不改 `control.db`。
 - **CI：** `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run
-  `50120661070` in_progress、`fab61c2` run `50122989248` pending/未判定，均不宣称
-  通过；保留 `1080dc4`/`50115584042`、`7574d3c`/`50108850756`、`14a9d5c`/
+  `50120661070` 与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；
+  保留 `1080dc4`/`50115584042`、`7574d3c`/`50108850756`、`14a9d5c`/
   `50104012070` 13/13 与 `6092a8e`/`50111738052` 取消不宣称等历史事实。

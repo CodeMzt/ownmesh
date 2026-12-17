@@ -7,9 +7,9 @@ environment and revision described in the linked evidence. Snapshot test totals 
 record and [client-integration.md](client-integration.md) are point-in-time values taken
 while tests are still being added; they are not final counts or release criteria.
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
-(**13/13 all jobs successful**); `e8430d4` run `50119068907` completed **13/13**,
-while `05e32e7` run `50120661070` was `in_progress` and `fab61c2` run `50122989248`
-was pending/not judged (neither later run is claimed as passing).
+(**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
+`50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
+successful**.
 
 ### Release checks required by M0.5 #8.7
 
@@ -171,9 +171,8 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   cancelled and is not claimed; its code is included in `1080dc4`, whose public CI
   run `50115584042` completed **13/13 all jobs successful** including G1-11 key
   pre-announcement, `7574d3c` noVNC pacing fix code and the real Xvfb/WebKitGTK
-  desktop GUI E2E; `e8430d4` run `50119068907` completed **13/13**; `05e32e7`
-  run `50120661070` was `in_progress` and `fab61c2` run `50122989248` was
-  pending/not judged (not claimed as passing). The committed noVNC pacing fix passes 24/24 local
+  desktop GUI E2E; `e8430d4` run `50119068907`, `05e32e7` run `50120661070` and
+  `fab61c2` run `50122989248` all completed **13/13 all jobs successful**. The committed noVNC pacing fix passes 24/24 local
   tests; installed desktop builds, mobile decoder/hardware and release packaging remain
   open. Mobile RFB
   decoder audit: Android/HarmonyOS currently have no in-app RFB decoder or first-frame
@@ -219,8 +218,8 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   `1080dc4`, and public CI run `50115584042` completed **13/13 all jobs
   successful**; the `6092a8e` run `50111738052` was cancelled and is not claimed.
   Later CI: `e8430d4` run `50119068907` completed **13/13**; `05e32e7` run
-  `50120661070` was `in_progress`; `fab61c2` run `50122989248` was pending/not
-  judged. Boundaries: the R7 window uses logical time rather than a real seven-day
+  `50120661070` and `fab61c2` run `50122989248` both completed **13/13 all
+  jobs successful**. Boundaries: the R7 window uses logical time rather than a real seven-day
   elapsed wait; it is not a system reboot, Windows ACL/durability test, installer
   in-place re-registration or real password change; the clean external
   target-authority re-verification is pending/not delivered. `retire_host_key`
@@ -267,7 +266,7 @@ production-network or release-signing gates.
   真实 Xvfb/WebKitGTK 桌面 GUI E2E）。`6092a8e` 的 run `50111738052` 因 desktop job
   外部步骤卡住被取消，不宣称通过；其代码包含在 `1080dc4` 并由 `50115584042` 验证。
   `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run `50120661070`
-  in_progress、`fab61c2` run `50122989248` pending/未判定，均不宣称通过。历史
+  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**。历史
   `14a9d5c`/`50104012070` 13/13、`7574d3c`/`50108850756` 13/13、`84ff5ef`/
   `50100614277` 12/13（desktop pacing，已由 `7574d3c` 修复验证）、`bd83d34`/
   `50087291693` 13/13、`37648b1`/`50096036906` 13/13、`7a4404d`/`50097542676` 13/13、
