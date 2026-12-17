@@ -318,7 +318,7 @@ def test_maintenance_freeze_and_restore_quarantine_block_activity_persist(tmp_pa
                 restore_id="restore-test",
                 backup_id="b" * 32,
                 manifest_json="{}",
-                schema_version="0002_traffic",
+                schema_version="0003_host_key_overlap",
                 inventory_rev=0,
                 quarantined=1,
                 restored_at=START,

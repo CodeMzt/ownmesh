@@ -16,6 +16,7 @@ from sqlalchemy import select, update
 from support import Harness, make_harness, mutation_headers, reopen_harness
 
 from app.db import schema
+from app.db.migrate import head_revision
 from app.domain.crypto import b64url_encode, derive_egress_credential, iso_ts_to_epoch
 from app.services import ops as ops_service
 from app.services.reaper import reap_once
@@ -572,7 +573,7 @@ def test_ops_health_ready_metrics_and_listener_isolation(tmp_path):
     assert r.status_code == 200
     body = r.json()
     assert body["status"] == "ok" and body["mode"] == "normal"
-    assert body["schema_version"] == "0002_traffic"
+    assert body["schema_version"] == head_revision()
     deps = body["dependencies"]
     assert deps["database"] == "ok" and deps["signing"] == "ok"
     assert deps["egress"] == {"phase": "pending"}
@@ -665,7 +666,7 @@ def test_maintenance_freeze_blocks_mutations_while_reads_and_ops_continue(tmp_pa
     fz = r.json()
     assert fz["freeze_id"] == fid
     assert iso_ts_to_epoch(fz["expires_at"]) - h.now <= 60
-    assert fz["schema_version"] == "0002_traffic"
+    assert fz["schema_version"] == head_revision()
     assert "inventory" in fz["high_water"]["targets"] or fz["high_water"]["targets"] == {}
     assert isinstance(fz["high_water"]["subjects"], dict)
     assert h.runtime.hub.suspended is True

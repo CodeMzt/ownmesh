@@ -54,6 +54,13 @@ KID_PREFIX = {
     "password_ticket": "pt_",
     "audit_archive": "aa_",
 }
+# G1-11: a pending host-policy/password-ticket key must be announced for at
+# least 7 days before activation, and a retiring key must stay in the overlap
+# for at least 7 days before retirement.  The supported host-policy poll
+# interval is at most 30 s, so the design's ">= 2 poll intervals" requirement is
+# at most 60 s and is comfortably covered by 7 days.
+HOST_KEY_ANNOUNCE_S = 7 * 86400
+HOST_KEY_OVERLAP_S = 7 * 86400
 
 
 def _key_obj(row: Any, *, with_status: bool) -> dict[str, Any]:
@@ -91,14 +98,18 @@ class KeyService:
         return [_key_obj(r, with_status=True) for r in rows]
 
     def host_policy_key_objects(self, conn: Connection) -> list[dict[str, Any]]:
-        rows = self.rows(conn, "host_policy", ("active", "retiring"))
-        order = {"active": 0, "retiring": 1}
+        """Announced host-policy key objects (pending, active and retiring; no signer status)."""
+
+        rows = self.rows(conn, "host_policy", ("pending", "active", "retiring"))
+        order = {"active": 0, "retiring": 1, "pending": 2}
         rows.sort(key=lambda r: (order.get(r["status"], 9), r["kid"]))
         return [_key_obj(r, with_status=False) for r in rows]
 
     def password_ticket_key_objects(self, conn: Connection) -> list[dict[str, Any]]:
-        rows = self.rows(conn, "password_ticket", ("active", "retiring"))
-        order = {"active": 0, "retiring": 1}
+        """Announced password-ticket key objects (pending, active and retiring; no signer status)."""
+
+        rows = self.rows(conn, "password_ticket", ("pending", "active", "retiring"))
+        order = {"active": 0, "retiring": 1, "pending": 2}
         rows.sort(key=lambda r: (order.get(r["status"], 9), r["kid"]))
         return [_key_obj(r, with_status=False) for r in rows]
 
@@ -192,6 +203,8 @@ def _insert_key(
                 status=status,
                 not_before=nb,
                 not_after=na,
+                pending_announced_at=now if status == "pending" else None,
+                retiring_since=now if status == "retiring" else None,
                 retired_at=None,
                 created_at=now,
             )
@@ -258,6 +271,8 @@ def announce_next_authority(db: Database, secrets_store: SecretStore, now: int |
                 status="next",
                 not_before=ts - 300,
                 not_after=ts + 730 * 86400,
+                pending_announced_at=None,
+                retiring_since=None,
                 retired_at=None,
                 created_at=ts,
             )
@@ -296,9 +311,13 @@ def promote_authority(db: Database, secrets_store: SecretStore, kid: str, now: i
             conn.execute(
                 update(schema.signing_keys)
                 .where(schema.signing_keys.c.kid == old_row._mapping["kid"])
-                .values(status="retiring")
+                .values(status="retiring", retiring_since=ts)
             )
-        conn.execute(update(schema.signing_keys).where(schema.signing_keys.c.kid == kid).values(status="active"))
+        conn.execute(
+            update(schema.signing_keys)
+            .where(schema.signing_keys.c.kid == kid)
+            .values(status="active", retiring_since=None)
+        )
         bump_rev(conn, "inventory_rev", ts)
         append_audit(
             conn,
@@ -351,7 +370,13 @@ def transition_authority(
 def add_host_key(
     db: Database, secrets_store: SecretStore, purpose: str, now: int | None = None, kid: str | None = None
 ) -> str:
-    """Create a pending host-policy or password-ticket key (announced after activation)."""
+    """Create a pending host-policy or password-ticket key and start its announcement clock.
+
+    The key is immediately included in host-policy/inventory/bundle
+    announcement arrays, but never signs until activation.  Key-set changes
+    bump ``inventory_rev`` (never ``policy_rev``) so cached signed inventory
+    documents cannot hide the announcement.
+    """
 
     if purpose not in ("host_policy", "password_ticket"):
         raise ValueError("purpose must be host_policy or password_ticket")
@@ -368,10 +393,13 @@ def add_host_key(
                 status="pending",
                 not_before=ts - 300,
                 not_after=ts + 400 * 86400,
+                pending_announced_at=ts,
+                retiring_since=None,
                 retired_at=None,
                 created_at=ts,
             )
         )
+        bump_rev(conn, "inventory_rev", ts)
         append_audit(
             conn,
             actor_type="admin",
@@ -388,7 +416,11 @@ def add_host_key(
 def activate_host_key(
     db: Database, secrets_store: SecretStore, purpose: str, kid: str, now: int | None = None
 ) -> None:
-    """Activate a pending host key; the previous active key becomes ``retiring``."""
+    """Activate a pending host key after its >=7-day announcement window.
+
+    The previous active key becomes ``retiring`` and records ``retiring_since``
+    so the >=7-day retirement overlap is enforced separately.
+    """
 
     if purpose not in ("host_policy", "password_ticket"):
         raise ValueError("purpose must be host_policy or password_ticket")
@@ -397,8 +429,22 @@ def activate_host_key(
         row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).first()
         if row is None or row._mapping["purpose"] != purpose:
             raise ValueError("unknown key")
-        if row._mapping["status"] not in ("pending", "next"):
-            raise ValueError("key must be pending or next before activation")
+        current = row._mapping["status"]
+        if current != "pending":
+            raise ValueError(f"key must be pending before activation (current status: {current})")
+        announced_at = row._mapping["pending_announced_at"]
+        if announced_at is None:
+            raise ValueError(
+                f"pending key {kid} has no recorded announcement time; announce it and wait at least "
+                f"7 days ({HOST_KEY_ANNOUNCE_S}s) before activation"
+            )
+        announced_age = ts - int(announced_at)
+        if announced_age < HOST_KEY_ANNOUNCE_S:
+            raise ValueError(
+                f"key {kid} has been announced for {announced_age}s; activation requires at least "
+                f"7 days ({HOST_KEY_ANNOUNCE_S}s) of pre-announcement (host poll interval max 30s; "
+                "2 poll intervals <=60s are covered by the 7-day window)"
+            )
         old = conn.execute(
             select(schema.signing_keys).where(
                 schema.signing_keys.c.purpose == purpose, schema.signing_keys.c.status == "active"
@@ -408,9 +454,13 @@ def activate_host_key(
             conn.execute(
                 update(schema.signing_keys)
                 .where(schema.signing_keys.c.kid == old_row._mapping["kid"])
-                .values(status="retiring")
+                .values(status="retiring", retiring_since=ts)
             )
-        conn.execute(update(schema.signing_keys).where(schema.signing_keys.c.kid == kid).values(status="active"))
+        conn.execute(
+            update(schema.signing_keys)
+            .where(schema.signing_keys.c.kid == kid)
+            .values(status="active", retiring_since=None)
+        )
         bump_rev(conn, "inventory_rev", ts)
         append_audit(
             conn,
@@ -425,6 +475,8 @@ def activate_host_key(
 
 
 def retire_host_key(db: Database, secrets_store: SecretStore, purpose: str, kid: str, now: int | None = None) -> None:
+    """Retire a retiring host key after its >=7-day overlap starting at retiring_since."""
+
     if purpose not in ("host_policy", "password_ticket"):
         raise ValueError("purpose must be host_policy or password_ticket")
     ts = now_s() if now is None else now
@@ -432,8 +484,27 @@ def retire_host_key(db: Database, secrets_store: SecretStore, purpose: str, kid:
         row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).first()
         if row is None or row._mapping["purpose"] != purpose:
             raise ValueError("unknown key")
-        if row._mapping["status"] == "active":
+        current = row._mapping["status"]
+        if current == "active":
             raise ValueError("active key cannot be retired directly; activate a successor first")
+        if current == "pending":
+            raise ValueError("pending key cannot be retired directly; only a retiring key can be retired")
+        if current == "retired":
+            raise ValueError("retired key cannot be retired again; retirement is terminal")
+        if current != "retiring":
+            raise ValueError(f"key must be retiring before retirement (current status: {current})")
+        retiring_since = row._mapping["retiring_since"]
+        if retiring_since is None:
+            raise ValueError(
+                f"retiring key {kid} has no recorded retirement-start time; it must complete a fresh "
+                f"7-day ({HOST_KEY_OVERLAP_S}s) overlap before retirement"
+            )
+        overlap_age = ts - int(retiring_since)
+        if overlap_age < HOST_KEY_OVERLAP_S:
+            raise ValueError(
+                f"key {kid} has been retiring for {overlap_age}s; retirement requires at least "
+                f"7 days ({HOST_KEY_OVERLAP_S}s) of overlap since it became retiring"
+            )
         conn.execute(
             update(schema.signing_keys)
             .where(schema.signing_keys.c.kid == kid)

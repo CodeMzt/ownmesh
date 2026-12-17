@@ -24,7 +24,7 @@ app/
   db/
     schema.py          SQLAlchemy Core tables/CHECKs/partial unique indexes + audit triggers (02 §5.3)
     database.py        PRAGMAs, single-writer BEGIN IMMEDIATE transactions, read-only snapshot connections
-    migrate.py         programmatic Alembic runner (head `0002_traffic`)
+    migrate.py         programmatic Alembic runner (head `0003_host_key_overlap`)
     migrations/        env.py, script.py.mako, versioned upgrades
   services/
     store.py           settings/revisions, audit hash chain, outbox, egress credential helpers
@@ -161,7 +161,7 @@ split deployment and public DNS validation remain separate gates.
 
 ## Egress traffic collection
 
-Upgrade existing databases to `0002_traffic` before serving. The collector uses the
+Upgrade existing databases to `0003_host_key_overlap` before serving. The collector uses the
 authenticated registration's literal mesh IPv4 address, metrics port and dedicated
 `metrics_spki_sha256`. On an older database the migration can recover this pin from a
 matching registration audit record. If it cannot, repeat authenticated registration.
@@ -235,7 +235,7 @@ unimplemented, so audit storage needs independent capacity monitoring.
   `egress_auth_bind`/`ops_bind` (8002/8003 distinct), IPv4 inside `100.64.0.0/10` with
   `/16`–`/24`, optional IPv6 inside `fd7a:115c:a1e0::/48` with `/48`–`/64`, TTL/rate/retention
   bounds, and `test_config_dict`/`make_test_config`/`write_test_config` helpers.
-- **Database**: Alembic head `0002_traffic` includes all core tables (`devices`, `targets`,
+- **Database**: Alembic head `0003_host_key_overlap` includes all core tables (`devices`, `targets`,
   `access_rules`, `device_keys`, `pairing_challenges`, `sessions`, `subscription_tokens`,
   `bootstrap_bundles` with G3-01 sealed columns and CHECKs, `egress_credentials`,
   `egress_registration`, `egress_join_tokens`, `egress_tls_pins`, `maintenance`,

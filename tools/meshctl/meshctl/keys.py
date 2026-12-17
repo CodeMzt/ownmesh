@@ -72,6 +72,18 @@ DEFAULT_OVERLAP = {
     "audit-archive": "7d",
     "backup-signing": "7d",
 }
+# Design 02 §7.5/§7.7 mandatory minimums. audit-archive/backup-signing have no
+# numeric minimum in the design; their defaults above remain 7d.
+MIN_OVERLAP = {
+    "host-policy": 7 * 86400,
+    "password-ticket": 7 * 86400,
+    "target-authority": 30 * 86400,
+}
+MIN_OVERLAP_LABEL = {
+    "host-policy": "7d",
+    "password-ticket": "7d",
+    "target-authority": "30d",
+}
 CONTROL_UID = 10001
 CONTROL_GID = 10001
 BACKUP_KEY_DIR_DEFAULT = "/etc/ownmesh"
@@ -487,6 +499,7 @@ def rotate_key(
             overlap_s = parse_duration(overlap or DEFAULT_OVERLAP[purpose])
         except ValueError as exc:
             raise MeshctlError(f"invalid --overlap value: {exc}", code="KEY201", hint="use a duration such as 7d, 12h, or 30d", exit_code=2) from exc
+        _validate_overlap(purpose, overlap_s)
         return _rotate_signing_key(
             purpose,
             key_dir=key_dir,
@@ -502,6 +515,7 @@ def rotate_key(
         overlap_s = parse_duration(overlap or DEFAULT_OVERLAP[purpose])
     except ValueError as exc:
         raise MeshctlError(f"invalid --overlap value: {exc}", code="KEY201", hint="use a duration such as 7d, 12h, or 30d", exit_code=2) from exc
+    _validate_overlap(purpose, overlap_s)
     return _rotate_signing_key(
         purpose,
         key_dir=secrets_dir / "signing",
@@ -512,6 +526,21 @@ def rotate_key(
         uid=uid,
         gid=gid,
     )
+
+
+def _validate_overlap(purpose: str, overlap_s: int) -> None:
+    minimum = MIN_OVERLAP.get(purpose)
+    if minimum is not None and overlap_s < minimum:
+        raise MeshctlError(
+            f"--overlap for {purpose} must be at least {MIN_OVERLAP_LABEL.get(purpose, format_duration(minimum))} "
+            f"({minimum}s), got {overlap_s}s",
+            code="KEY202",
+            hint=(
+                "host-policy and password-ticket require >= 7d; "
+                "target-authority requires >= 30d"
+            ),
+            exit_code=2,
+        )
 
 
 def _rotate_instance_master(
@@ -710,22 +739,34 @@ def _rotation_plan(
         "honesty_note": "Key file and file manifest are updated. Control-plane signing_keys rows / announcements are owned by the control-plane workstream and are NOT modified by this helper.",
     }
     if purpose == "host-policy":
+        plan["overlap_until_basis"] = (
+            "computed from file rotation time; control-plane pending_announced_at + 7d and "
+            "retiring_since + 7d are authoritative"
+        )
         plan["required_steps"] = [
-            "Insert/announce the new public key via control-plane signing_keys (host_policy, active) and old key retiring",
-            "Host-policy responses must be multi-signed by active + every retiring key during overlap (>=7d and >=2 host poll intervals)",
+            "Add the new public key as pending via control-plane signing_keys (host_policy) and announce it in host-policy/inventory/bundle key arrays for at least 7 days (>=2 host poll intervals); pending keys never sign",
+            "Only after the 7-day pre-announcement, activate: new key active, old key retiring; every host-policy response must be multi-signed by the active key and every retiring key during the >=7-day overlap",
             "Hosts verify under persisted pre-existing pins and persist new bindings atomically to policy-keys.json",
-            f"After {overlap_until}, remove old private key {old_kid}.key from secrets/signing and mark retired in control DB (requires overlap elapsed + verified backup)",
+            f"After retiring_since + 7d (file-plan reference {overlap_until}; actual activation/retiring_since in control DB is authoritative), mark the old key retired in the control DB and have the operator destroy old private key {old_kid}.key from the read-only secrets/signing root",
         ]
         plan["public_key_object"] = {"kid": kid, "purpose": "host-policy", "public_key": None}
     elif purpose == "password-ticket":
+        plan["overlap_until_basis"] = (
+            "computed from file rotation time; control-plane pending_announced_at + 7d and "
+            "retiring_since + 7d are authoritative"
+        )
         plan["required_steps"] = [
-            "Insert/announce the new public key via control-plane signing_keys (password_ticket, active) and old key retiring",
-            "Tickets and host-policy responses must carry the active key and every retiring password-ticket key during overlap",
+            "Add the new public key as pending via control-plane signing_keys (password_ticket) and announce it in host-policy/inventory/bundle key arrays for at least 7 days (>=2 host poll intervals); pending keys never sign",
+            "Only after the 7-day pre-announcement, activate: new key active, old key retiring; tickets and host-policy responses must carry the active key and every retiring password_ticket key during the >=7-day overlap",
             "Hosts persist new ticket key pins from verified host-policy responses",
-            f"After {overlap_until}, remove old private key {old_kid}.key and mark retired in control DB",
+            f"After retiring_since + 7d (file-plan reference {overlap_until}; actual activation/retiring_since in control DB is authoritative), mark the old key retired in the control DB and have the operator destroy old private key {old_kid}.key from the read-only secrets/signing root",
         ]
         plan["public_key_object"] = {"kid": kid, "purpose": "password-ticket", "public_key": None}
     elif purpose == "target-authority":
+        plan["overlap_until_basis"] = (
+            "computed from file rotation time; control-plane promotion time and the >=30-day "
+            "retiring overlap are authoritative"
+        )
         plan["required_steps"] = [
             "Insert new authority key in control-plane signing_keys as 'next' and announce it in signed inventory/bundles (not yet a signer)",
             "Promote: new key active, old key retiring; inventory envelopes MUST be dual/multi-signed by active + every retiring authority key for >=30 days",

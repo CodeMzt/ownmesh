@@ -18,7 +18,7 @@ from app.services.store import append_audit, get_rev, now_s, set_setting, verify
 def test_alembic_upgrade_head_and_downgrade(tmp_path):
     db_path = tmp_path / "control.db"
     head = migrate.head_revision()
-    assert head == "0002_traffic"
+    assert head == "0003_host_key_overlap"
     assert migrate.current_revision(db_path) is None
     migrate.upgrade(db_path)
     assert migrate.current_revision(db_path) == head
@@ -84,6 +84,8 @@ def test_alembic_upgrade_head_and_downgrade(tmp_path):
             rows = dict(conn.execute(select(schema.settings.c.key, schema.settings.c.value)).all())
             assert json.loads(rows["master_key_epoch"]) == 1
             assert json.loads(rows["inventory_rev"]) == 0
+            key_cols = {r[1] for r in conn.execute(text("PRAGMA table_info(signing_keys)")).all()}
+            assert {"pending_announced_at", "retiring_since"} <= key_cols
             eg = conn.execute(select(schema.egress_registration)).first()._mapping
             assert eg["phase"] == "pending"
             assert json.loads(eg["pin_set_json"]) == []
@@ -95,6 +97,91 @@ def test_alembic_upgrade_head_and_downgrade(tmp_path):
     assert migrate.current_revision(db_path) is None
     migrate.upgrade(db_path)
     assert migrate.current_revision(db_path) == head
+
+
+def test_host_key_overlap_migration_backfills_legacy_rows_conservatively(tmp_path):
+    """Legacy pending/retiring rows cannot bypass the 7-day gates via created_at."""
+
+    import time
+
+    db_path = tmp_path / "legacy-keys.db"
+    migrate.upgrade(db_path, "head")
+    from app.db.migrate import current_revision
+    from app.services.keys import activate_host_key, retire_host_key
+
+    old_created = int(time.time()) - 30 * 86400
+    # Simulate a pre-0003 database: remove the new columns and move the
+    # Alembic head marker back to 0002 while keeping a legacy-shaped row set.
+    import sqlite3
+
+    with sqlite3.connect(db_path) as conn:
+        conn.execute("ALTER TABLE signing_keys DROP COLUMN pending_announced_at")
+        conn.execute("ALTER TABLE signing_keys DROP COLUMN retiring_since")
+        conn.execute("UPDATE alembic_version SET version_num = '0002_traffic'")
+        conn.execute("UPDATE settings SET value = '7' WHERE key = 'inventory_rev'")
+        conn.execute("UPDATE settings SET value = '3' WHERE key = 'policy_rev'")
+        conn.executemany(
+            """
+            INSERT INTO signing_keys
+                (kid, purpose, public_key, status, not_before, not_after, retired_at, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, NULL, ?)
+            """,
+            [
+                ("hp_legacy_active", "host_policy", b"\x01" * 32, "active", old_created - 300, old_created + 400 * 86400, old_created),
+                ("hp_legacy_pending", "host_policy", b"\x02" * 32, "pending", old_created - 300, old_created + 400 * 86400, old_created),
+                ("pt_legacy_retiring", "password_ticket", b"\x03" * 32, "retiring", old_created - 300, old_created + 400 * 86400, old_created),
+            ],
+        )
+        conn.commit()
+    assert current_revision(db_path) == "0002_traffic"
+    before = int(time.time())
+    migrate.upgrade(db_path)
+    after = int(time.time())
+    assert current_revision(db_path) == "0003_host_key_overlap"
+
+    db = Database(db_path)
+    try:
+        with db.read() as conn:
+            rows = {
+                row._mapping["kid"]: dict(row._mapping)
+                for row in conn.execute(select(schema.signing_keys)).all()
+            }
+            settings = dict(conn.execute(select(schema.settings.c.key, schema.settings.c.value)).all())
+        pending_stamp = int(rows["hp_legacy_pending"]["pending_announced_at"])
+        retiring_stamp = int(rows["pt_legacy_retiring"]["retiring_since"])
+        assert before <= pending_stamp <= after
+        assert before <= retiring_stamp <= after
+        # Never inferred from the 30-day-old created_at.
+        assert pending_stamp != old_created and retiring_stamp != old_created
+        assert pending_stamp >= old_created + 20 * 86400
+        # Active rows have no rotation window start; key-set announcement change
+        # bumps inventory_rev but never policy_rev.
+        assert rows["hp_legacy_active"]["pending_announced_at"] is None
+        assert rows["hp_legacy_active"]["retiring_since"] is None
+        assert json.loads(settings["inventory_rev"]) == 8
+        assert json.loads(settings["policy_rev"]) == 3
+
+        # Using created_at + 7d must not activate/retire the legacy rows.
+        with pytest.raises(ValueError):
+            activate_host_key(db, None, "host_policy", "hp_legacy_pending", now=old_created + 7 * 86400)
+        with pytest.raises(ValueError):
+            activate_host_key(db, None, "host_policy", "hp_legacy_pending", now=pending_stamp + 7 * 86400 - 1)
+        activate_host_key(db, None, "host_policy", "hp_legacy_pending", now=pending_stamp + 7 * 86400)
+
+        with pytest.raises(ValueError):
+            retire_host_key(db, None, "password_ticket", "pt_legacy_retiring", now=old_created + 7 * 86400)
+        with pytest.raises(ValueError):
+            retire_host_key(db, None, "password_ticket", "pt_legacy_retiring", now=retiring_stamp + 7 * 86400 - 1)
+        retire_host_key(db, None, "password_ticket", "pt_legacy_retiring", now=retiring_stamp + 7 * 86400)
+        with db.read() as conn:
+            assert conn.scalar(
+                select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == "pt_legacy_retiring")
+            ) == "retired"
+            assert conn.scalar(
+                select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == "hp_legacy_active")
+            ) == "retiring"
+    finally:
+        db.dispose()
 
 
 def test_sqlite_operating_pragmas(tmp_path):

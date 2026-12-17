@@ -19,9 +19,17 @@ from meshctl.keys import (
     rotate_key,
     scan_keys,
 )
-from meshctl.util import b64u_decode
+from meshctl.util import MeshctlError, b64u_decode
 
 runner = CliRunner()
+
+
+def _secrets_snapshot(secrets_dir: Path) -> dict[str, bytes]:
+    return {
+        p.relative_to(secrets_dir).as_posix(): p.read_bytes()
+        for p in sorted(secrets_dir.rglob("*"))
+        if p.is_file()
+    }
 
 
 def test_status_reports_all_keys_and_fingerprints(state_env):
@@ -147,8 +155,8 @@ def test_rotate_host_policy_creates_new_key_overlap_manifest_and_plan(state_env)
 
 
 def test_rotate_password_ticket_audit_archive_and_target_authority(state_env):
-    pt = rotate_key("password-ticket", secrets_dir=state_env.secrets, overlap="12h")
-    assert pt["old_status"] == "retiring" and pt["overlap_seconds"] == 12 * 3600
+    pt = rotate_key("password-ticket", secrets_dir=state_env.secrets, overlap="7d")
+    assert pt["old_status"] == "retiring" and pt["overlap_seconds"] == 7 * 86400
     assert "password_ticket" in json.dumps(pt["plan"]["required_steps"])
     aa = rotate_key("audit-archive", secrets_dir=state_env.secrets)
     assert aa["old_status"] == "retiring"
@@ -242,6 +250,84 @@ def test_rotate_unknown_purpose_and_bad_overlap(state_env):
     with pytest.raises(Exception) as exc2:
         rotate_key("host-policy", secrets_dir=state_env.secrets, overlap="soon")
     assert getattr(exc2.value, "code", "") == "KEY201"
+    with pytest.raises(Exception) as exc3:
+        rotate_key("host-policy", secrets_dir=state_env.secrets, overlap="6d")
+    assert getattr(exc3.value, "code", "") == "KEY202"
+
+
+@pytest.mark.parametrize(
+    ("purpose", "overlap"),
+    [
+        ("host-policy", "6d"),
+        ("host_policy", "6d"),
+        ("password-ticket", "12h"),
+        ("password_ticket", "604799s"),
+        ("target-authority", "29d"),
+        ("target-authority", "2591999s"),
+    ],
+)
+@pytest.mark.parametrize("apply", [True, False])
+def test_rotate_rejects_overlap_below_minimum_without_side_effects(state_env, purpose, overlap, apply):
+    before = _secrets_snapshot(state_env.secrets)
+    with pytest.raises(MeshctlError) as exc:
+        rotate_key(
+            purpose,
+            secrets_dir=state_env.secrets,
+            backup_key_dir=state_env.backup_key_dir,
+            overlap=overlap,
+            apply=apply,
+        )
+    assert exc.value.code == "KEY202" and exc.value.exit_code == 2
+    assert "at least" in exc.value.message
+    assert _secrets_snapshot(state_env.secrets) == before
+
+
+def test_rotate_overlap_exact_minimums_and_plan_only_no_side_effects(state_env):
+    before = _secrets_snapshot(state_env.secrets)
+    hp = rotate_key("host_policy", secrets_dir=state_env.secrets, overlap="604800s", apply=False)
+    assert hp["performed"] is False and hp["plan_path"] is None and hp["overlap_seconds"] == 7 * 86400
+    pt = rotate_key("password_ticket", secrets_dir=state_env.secrets, overlap="7d", apply=False)
+    assert pt["performed"] is False and pt["plan_path"] is None and pt["overlap_seconds"] == 7 * 86400
+    ta = rotate_key("target-authority", secrets_dir=state_env.secrets, overlap="30d", apply=False)
+    assert ta["performed"] is False and ta["plan_path"] is None and ta["overlap_seconds"] == 30 * 86400
+    assert _secrets_snapshot(state_env.secrets) == before
+    # Required steps are honest about pending pre-announcement, overlap and
+    # operator destruction of read-only private key files.
+    hp_steps = " ".join(hp["plan"]["required_steps"])
+    assert "pending" in hp_steps and "7 days" in hp_steps and "retiring" in hp_steps
+    assert "destroy" in hp_steps and "pending_announced_at" in hp["plan"]["overlap_until_basis"]
+    pt_steps = " ".join(pt["plan"]["required_steps"])
+    assert "pending" in pt_steps and "7 days" in pt_steps and "retiring" in pt_steps
+    assert "destroy" in pt_steps and "pending_announced_at" in pt["plan"]["overlap_until_basis"]
+    assert "30 days" in " ".join(ta["plan"]["required_steps"])
+    assert "promotion time" in ta["plan"]["overlap_until_basis"]
+
+
+def test_cli_rotate_rejects_short_overlap_without_side_effects(state_env):
+    before = _secrets_snapshot(state_env.secrets)
+    res = runner.invoke(
+        app,
+        [
+            "keys", "rotate", "host_policy",
+            "--secrets-dir", str(state_env.secrets),
+            "--backup-key-dir", str(state_env.backup_key_dir),
+            "--overlap", "6d", "--json",
+        ],
+    )
+    assert res.exit_code == 2, res.output
+    assert "KEY202" in res.output and "at least 7d" in res.output
+    assert _secrets_snapshot(state_env.secrets) == before
+    res_plan = runner.invoke(
+        app,
+        [
+            "keys", "rotate", "password-ticket",
+            "--secrets-dir", str(state_env.secrets),
+            "--overlap", "12h", "--plan-only", "--json",
+        ],
+    )
+    assert res_plan.exit_code == 2, res_plan.output
+    assert "KEY202" in res_plan.output
+    assert _secrets_snapshot(state_env.secrets) == before
 
 
 def test_cli_keys_status_rotate_and_pins(state_env):

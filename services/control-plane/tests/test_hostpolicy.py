@@ -6,6 +6,7 @@ import copy
 import hashlib
 import secrets
 
+import pytest
 from sqlalchemy import select, update
 from support import Harness, make_harness, make_p256, mutation_headers
 
@@ -19,7 +20,7 @@ from app.domain.crypto import (
     iso_ts_to_epoch,
     sign_payload,
 )
-from app.domain.trust import verify_host_policy, verify_ticket_response
+from app.domain.trust import verify_bootstrap_bundle, verify_host_policy, verify_ticket_response
 from app.services import ops as ops_service
 from app.services.keys import activate_host_key, add_host_key, retire_host_key
 from app.services.store import get_rev
@@ -267,21 +268,56 @@ def test_host_policy_dual_sign_overlap_and_old_host_learns_new_keys(tmp_path):
     r, _ = _policy(h)
     assert r.status_code == 200
     pins_before = _pins(h)
+    t0 = h.now
     with h.db.read() as conn:
         rev_before = get_rev(conn, "policy_rev")
-    # Add pending keys: they are neither announced nor signers yet.
-    new_hp = add_host_key(h.db, h.runtime.secrets, "host_policy")
-    new_pt = add_host_key(h.db, h.runtime.secrets, "password_ticket")
+    # Add pending keys: they are announced (without status) but are not signers yet.
+    new_hp = add_host_key(h.db, h.runtime.secrets, "host_policy", now=t0)
+    new_pt = add_host_key(h.db, h.runtime.secrets, "password_ticket", now=t0)
+    with h.db.read() as conn:
+        hp_row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == new_hp)).one()._mapping
+        pt_row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == new_pt)).one()._mapping
+        assert hp_row["status"] == "pending" and hp_row["pending_announced_at"] == t0
+        assert pt_row["status"] == "pending" and pt_row["pending_announced_at"] == t0
+        assert hp_row["retiring_since"] is None and pt_row["retiring_since"] is None
+        assert [s.kid for s in h.runtime.keys._signers(conn, "host_policy")] == ["hp_a1"]
+        assert [s.kid for s in h.runtime.keys._signers(conn, "password_ticket")] == ["pt_a1"]
     r, _ = _policy(h)
     env_pending = r.json()
     assert [s["kid"] for s in env_pending["signatures"]] == ["hp_a1"]
-    assert [k["kid"] for k in env_pending["payload"]["host_policy_keys"]] == ["hp_a1"]
-    assert [k["kid"] for k in env_pending["payload"]["password_ticket_keys"]] == ["pt_a1"]
-    # Activate: previous active keys become retiring; both active + retiring sign and are announced.
-    activate_host_key(h.db, h.runtime.secrets, "host_policy", new_hp)
-    activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt)
+    assert {k["kid"] for k in env_pending["payload"]["host_policy_keys"]} == {"hp_a1", new_hp}
+    assert {k["kid"] for k in env_pending["payload"]["password_ticket_keys"]} == {"pt_a1", new_pt}
+    for key in env_pending["payload"]["host_policy_keys"] + env_pending["payload"]["password_ticket_keys"]:
+        assert set(key) == {"kid", "purpose", "public_key", "not_before", "not_after"}
+    # A host pinned only to pre-existing keys verifies with its old pin, learns the
+    # pending announcement keys, and does not accept a pending key as authenticator yet.
+    now_pending = iso_ts_to_epoch(env_pending["payload"]["issued_at"])
+    res_pending = verify_host_policy(env_pending, pins_before, now=now_pending)
+    assert res_pending["accepted"], res_pending
+    assert res_pending["authenticated_kids"] == ["hp_a1"]
+    assert res_pending["learned_announced_host_policy_keys"] == [new_hp]
+    assert res_pending["learned_announced_password_ticket_keys"] == [new_pt]
+    pending_sig = b64url_encode(
+        sign_payload(HOST_POLICY_PREFIX, env_pending["payload"], h.runtime.keys.private_key("host_policy", new_hp))
+    )
+    forged = {"payload": env_pending["payload"], "signatures": [{"kid": new_hp, "signature": pending_sig}]}
+    res_forged = verify_host_policy(forged, pins_before, now=now_pending)
+    assert not res_forged["accepted"] and res_forged["reason"] == "no_pinned_signature"
+    # Activation is refused until pending_announced_at + 7 days.
+    t_act = t0 + 7 * 86400
+    with pytest.raises(ValueError):
+        activate_host_key(h.db, h.runtime.secrets, "host_policy", new_hp, now=t_act - 1)
+    with pytest.raises(ValueError):
+        activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt, now=t_act - 1)
+    # Activate at exactly 7 days: previous active keys become retiring; both active +
+    # retiring sign and are announced.
+    activate_host_key(h.db, h.runtime.secrets, "host_policy", new_hp, now=t_act)
+    activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt, now=t_act)
     with h.db.read() as conn:
         assert get_rev(conn, "policy_rev") == rev_before  # key-set changes never bump policy_rev
+        for kid in ("hp_a1", "pt_a1"):
+            row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).one()._mapping
+            assert row["status"] == "retiring" and row["retiring_since"] == t_act
     r, _ = _policy(h)
     assert r.status_code == 200
     env = r.json()
@@ -298,7 +334,6 @@ def test_host_policy_dual_sign_overlap_and_old_host_learns_new_keys(tmp_path):
     assert res["accepted"], res
     assert set(res["authenticated_kids"]) == {"hp_a1", new_hp}
     assert set(res["announced_host_policy_keys"]) == {"hp_a1", new_hp}
-    assert res["learned_announced_host_policy_keys"] == [] and res["learned_announced_password_ticket_keys"] == []
     assert res["learned_announced_host_policy_keys"] == [] and res["learned_announced_password_ticket_keys"] == []
     # A host pinned only to the old retiring key verifies with its pre-existing pin and
     # learns the new keys from the signed announcement arrays.
@@ -332,9 +367,19 @@ def test_host_policy_dual_sign_overlap_and_old_host_learns_new_keys(tmp_path):
     unk["payload"]["kid"] = new_hp
     res_unk = verify_host_policy(unk, pins_after, now=now)
     assert not res_unk["accepted"] and res_unk["reason"] == "unknown_field" and res_unk["field"] == "kid"
-    # An old-only pinned host fails closed once hp_a1 is retired (payload signed only by the new key).
-    retire_host_key(h.db, h.runtime.secrets, "host_policy", "hp_a1")
-    retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1")
+    # Retirement is refused until retiring_since + 7 days, then old-only pins fail closed.
+    t_ret = t_act + 7 * 86400
+    with pytest.raises(ValueError):
+        retire_host_key(h.db, h.runtime.secrets, "host_policy", "hp_a1", now=t_ret - 1)
+    with pytest.raises(ValueError):
+        retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1", now=t_ret - 1)
+    retire_host_key(h.db, h.runtime.secrets, "host_policy", "hp_a1", now=t_ret)
+    retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1", now=t_ret)
+    with h.db.read() as conn:
+        for kid in ("hp_a1", "pt_a1"):
+            row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == kid)).one()._mapping
+            assert row["status"] == "retired" and row["retired_at"] == t_ret
+        assert get_rev(conn, "policy_rev") == rev_before
     r, _ = _policy(h)
     env_after = r.json()
     assert [s["kid"] for s in env_after["signatures"]] == [new_hp]
@@ -351,6 +396,110 @@ def test_host_policy_dual_sign_overlap_and_old_host_learns_new_keys(tmp_path):
     assert [k["kid"] for k in inv_env["payload"]["password_ticket_keys"]] == [new_pt]
     with h.db.read() as conn:
         assert get_rev(conn, "policy_rev") == rev_before
+
+
+@pytest.mark.parametrize(
+    ("purpose", "active_kid"),
+    [("host_policy", "hp_a1"), ("password_ticket", "pt_a1")],
+)
+def test_host_key_activation_retirement_boundaries_and_irreversible(tmp_path, purpose, active_kid):
+    h = make_harness(tmp_path / purpose)
+    t0 = h.now
+    with h.db.read() as conn:
+        inv_before = get_rev(conn, "inventory_rev")
+        policy_before = get_rev(conn, "policy_rev")
+    new_kid = add_host_key(h.db, h.runtime.secrets, purpose, now=t0)
+    with h.db.read() as conn:
+        row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == new_kid)).one()._mapping
+        assert row["status"] == "pending" and row["pending_announced_at"] == t0 and row["retiring_since"] is None
+        assert get_rev(conn, "inventory_rev") == inv_before + 1
+        assert get_rev(conn, "policy_rev") == policy_before
+    # 6d23h59m59s (7d - 1s) is rejected; exactly 7d is accepted.
+    almost_seven_days = t0 + 6 * 86400 + 23 * 3600 + 59 * 60 + 59
+    with pytest.raises(ValueError, match="7 days"):
+        activate_host_key(h.db, h.runtime.secrets, purpose, new_kid, now=almost_seven_days)
+    with h.db.read() as conn:
+        assert conn.scalar(
+            select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == new_kid)
+        ) == "pending"
+        assert conn.scalar(
+            select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == active_kid)
+        ) == "active"
+        assert get_rev(conn, "inventory_rev") == inv_before + 1
+    t_act = t0 + 7 * 86400
+    activate_host_key(h.db, h.runtime.secrets, purpose, new_kid, now=t_act)
+    with h.db.read() as conn:
+        assert conn.scalar(
+            select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == new_kid)
+        ) == "active"
+        old = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == active_kid)).one()._mapping
+        assert old["status"] == "retiring" and old["retiring_since"] == t_act
+        assert get_rev(conn, "inventory_rev") == inv_before + 2
+        assert get_rev(conn, "policy_rev") == policy_before
+        assert [s.kid for s in h.runtime.keys._signers(conn, purpose)] == [new_kid, active_kid]
+    # Pending/retired are irreversible: active cannot be activated/retired, pending
+    # cannot be retired directly, and retired cannot be activated/retired again.
+    with pytest.raises(ValueError, match="pending"):
+        activate_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_act)
+    with pytest.raises(ValueError, match="retiring"):
+        activate_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_act + 7 * 86400)
+    with pytest.raises(ValueError, match="active"):
+        retire_host_key(h.db, h.runtime.secrets, purpose, new_kid, now=t_act + 7 * 86400)
+    pending_extra = add_host_key(h.db, h.runtime.secrets, purpose, now=t_act)
+    with h.db.read() as conn:
+        assert get_rev(conn, "inventory_rev") == inv_before + 3
+        assert get_rev(conn, "policy_rev") == policy_before
+    with pytest.raises(ValueError, match="pending"):
+        retire_host_key(h.db, h.runtime.secrets, purpose, pending_extra, now=t_act + 7 * 86400)
+    # A row without explicit timing metadata is rejected (defensive; migration
+    # backfills legacy rows conservatively instead of using created_at).
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.signing_keys)
+            .where(schema.signing_keys.c.kid == pending_extra)
+            .values(pending_announced_at=None)
+        )
+    with pytest.raises(ValueError, match="no recorded announcement time"):
+        activate_host_key(h.db, h.runtime.secrets, purpose, pending_extra, now=t_act + 7 * 86400)
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.signing_keys)
+            .where(schema.signing_keys.c.kid == active_kid)
+            .values(retiring_since=None)
+        )
+    with pytest.raises(ValueError, match="no recorded retirement-start time"):
+        retire_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_act + 7 * 86400)
+    with h.db.write() as conn:
+        conn.execute(
+            update(schema.signing_keys)
+            .where(schema.signing_keys.c.kid == active_kid)
+            .values(retiring_since=t_act)
+        )
+    # Overlap 6d23h59m59s is rejected; exactly 7d is accepted.
+    t_ret = t_act + 7 * 86400
+    with pytest.raises(ValueError, match="7 days"):
+        retire_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_ret - 1)
+    with h.db.read() as conn:
+        assert conn.scalar(
+            select(schema.signing_keys.c.status).where(schema.signing_keys.c.kid == active_kid)
+        ) == "retiring"
+    retire_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_ret)
+    with h.db.read() as conn:
+        retired = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == active_kid)).one()._mapping
+        assert retired["status"] == "retired" and retired["retired_at"] == t_ret
+        assert get_rev(conn, "inventory_rev") == inv_before + 4
+        assert get_rev(conn, "policy_rev") == policy_before
+        assert [s.kid for s in h.runtime.keys._signers(conn, purpose)] == [new_kid]
+        announced = (
+            h.runtime.keys.host_policy_key_objects(conn)
+            if purpose == "host_policy"
+            else h.runtime.keys.password_ticket_key_objects(conn)
+        )
+        assert {k["kid"] for k in announced} == {new_kid, pending_extra}
+    with pytest.raises(ValueError, match="pending"):
+        activate_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_ret)
+    with pytest.raises(ValueError, match="terminal"):
+        retire_host_key(h.db, h.runtime.secrets, purpose, active_kid, now=t_ret)
 
 
 # ---------------------------------------------------------------------------
@@ -444,6 +593,94 @@ def _challenge(h: Harness, client, csrf: str, *, purpose: str, target: str | Non
     if challenge is not None:
         body["challenge"] = challenge
     return client.post("/api/v1/pairing/challenge", json=body, headers=headers or h.admin_headers(csrf, ipv4=ipv4))
+
+
+def test_pending_host_keys_announced_everywhere_but_not_signers(tmp_path):
+    h = make_harness(tmp_path)
+    ctx = _setup(h)
+    client, csrf = ctx["client"], ctx["csrf"]
+    pins_before = _pins(h)
+    t0 = h.now
+    with h.db.read() as conn:
+        inv_before = get_rev(conn, "inventory_rev")
+        policy_before = get_rev(conn, "policy_rev")
+    new_hp = add_host_key(h.db, h.runtime.secrets, "host_policy", now=t0)
+    new_pt = add_host_key(h.db, h.runtime.secrets, "password_ticket", now=t0)
+    with h.db.read() as conn:
+        assert get_rev(conn, "inventory_rev") == inv_before + 2
+        assert get_rev(conn, "policy_rev") == policy_before
+    expected_hp = {"hp_a1", new_hp}
+    expected_pt = {"pt_a1", new_pt}
+
+    def assert_announced(hp_keys, pt_keys, label):
+        assert {k["kid"] for k in hp_keys} == expected_hp, label
+        assert {k["kid"] for k in pt_keys} == expected_pt, label
+        for key in hp_keys + pt_keys:
+            assert set(key) == {"kid", "purpose", "public_key", "not_before", "not_after"}, label
+            assert "status" not in key, label
+
+    # Host-policy response announces pending keys but only active keys sign.
+    r, _ = _policy(h)
+    assert r.status_code == 200, r.text
+    env = r.json()
+    assert [s["kid"] for s in env["signatures"]] == ["hp_a1"]
+    assert_announced(env["payload"]["host_policy_keys"], env["payload"]["password_ticket_keys"], "host-policy")
+    res = verify_host_policy(env, pins_before, now=iso_ts_to_epoch(env["payload"]["issued_at"]))
+    assert res["accepted"] and res["authenticated_kids"] == ["hp_a1"]
+    assert res["learned_announced_host_policy_keys"] == [new_hp]
+    assert res["learned_announced_password_ticket_keys"] == [new_pt]
+
+    # Password ticket envelope: pending ticket key is not a signer.
+    challenge = secrets.token_hex(32)
+    ch = _challenge(h, client, csrf, purpose="desktop-password", target="work-pc", challenge=challenge).json()
+    r = client.post(
+        "/api/v1/desktop-password/authorize",
+        json={
+            "target": "work-pc",
+            "challenge": challenge,
+            "proof": {"nonce": ch["nonce"], "public": ctx["admin_pub"], "signature": ctx["sign"](ch["message"])},
+        },
+        headers=h.admin_headers(csrf),
+    )
+    assert r.status_code == 200, r.text
+    assert [s["kid"] for s in r.json()["ticket"]["signatures"]] == ["pt_a1"]
+
+    # Signed inventory announces pending keys.
+    r = client.get("/api/v1/inventory", headers={"X-Forwarded-For": XFF_ADMIN})
+    assert r.status_code == 200, r.text
+    inv_env = r.json()
+    assert_announced(
+        inv_env["payload"]["host_policy_keys"],
+        inv_env["payload"]["password_ticket_keys"],
+        "inventory",
+    )
+
+    # Enrollment and reauth bundles share the same announcement arrays.
+    r = client.post(
+        "/api/v1/devices",
+        json={"name": "proxy-ann", "kind": "proxy_only", "platform": "linux"},
+        headers=mutation_headers(h.admin_headers(csrf)),
+    )
+    assert r.status_code == 201, r.text
+    dev = r.json()
+    r = _action(h, client, csrf, dev["id"], "enroll")
+    assert r.status_code == 200, r.text
+    enroll_out = r.json()
+    enroll_bundle = enroll_out["bundle"]
+    assert enroll_bundle["purpose"] == "enroll"
+    assert_announced(enroll_bundle["host_policy_keys"], enroll_bundle["password_ticket_keys"], "enroll")
+    assert verify_bootstrap_bundle(enroll_bundle, now=h.now)["valid"]
+    consumed = h.portal.get(
+        f"/sub/{enroll_bundle['token']}",
+        headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": enroll_out["bootstrap_id"]},
+    )
+    assert consumed.status_code == 200, consumed.text
+    r = _action(h, client, csrf, dev["id"], "rotate-token")
+    assert r.status_code == 200, r.text
+    reauth_bundle = r.json()["bundle"]
+    assert reauth_bundle["purpose"] == "reauth"
+    assert_announced(reauth_bundle["host_policy_keys"], reauth_bundle["password_ticket_keys"], "reauth")
+    assert verify_bootstrap_bundle(reauth_bundle, now=h.now)["valid"]
 
 
 def test_desktop_password_ticket_authorize_and_verify(tmp_path):
@@ -591,11 +828,9 @@ def test_ticket_dual_sign_overlap_and_ticket_ttl_config(tmp_path):
     ctx = _setup(h)
     client, csrf = ctx["client"], ctx["csrf"]
     admin_pub, sign = ctx["admin_pub"], ctx["sign"]
+    t0 = h.now
     pins_before = _pins(h)
-    new_pt = add_host_key(h.db, h.runtime.secrets, "password_ticket")
-    activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt)
-    pins_after = _pins(h)
-    assert {k["kid"] for k in pins_after["password_ticket_keys"]} == {"pt_a1", new_pt}
+    new_pt = add_host_key(h.db, h.runtime.secrets, "password_ticket", now=t0)
 
     def get_ticket(challenge: str) -> dict:
         ch = _challenge(h, client, csrf, purpose="desktop-password", target="work-pc", challenge=challenge).json()
@@ -606,6 +841,21 @@ def test_ticket_dual_sign_overlap_and_ticket_ttl_config(tmp_path):
         )
         assert r.status_code == 200, r.text
         return r.json()
+
+    # Pending ticket key is announced in the host-policy key arrays but does not sign tickets yet.
+    r, _ = _policy(h)
+    assert {k["kid"] for k in r.json()["payload"]["password_ticket_keys"]} == {"pt_a1", new_pt}
+    pending_ticket = get_ticket(secrets.token_hex(32))
+    assert [s["kid"] for s in pending_ticket["ticket"]["signatures"]] == ["pt_a1"]
+    t_act = t0 + 7 * 86400
+    with pytest.raises(ValueError):
+        activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt, now=t_act - 1)
+    activate_host_key(h.db, h.runtime.secrets, "password_ticket", new_pt, now=t_act)
+    with h.db.read() as conn:
+        row = conn.execute(select(schema.signing_keys).where(schema.signing_keys.c.kid == "pt_a1")).one()._mapping
+        assert row["status"] == "retiring" and row["retiring_since"] == t_act
+    pins_after = _pins(h)
+    assert {k["kid"] for k in pins_after["password_ticket_keys"]} == {"pt_a1", new_pt}
 
     ticket = get_ticket(secrets.token_hex(32))
     payload = ticket["ticket"]["payload"]
@@ -641,7 +891,10 @@ def test_ticket_dual_sign_overlap_and_ticket_ttl_config(tmp_path):
     res_t = verify_ticket_response(tampered, pins_after, now=now)
     assert not res_t["accepted"] and res_t["reason"] == "signature_verification_failed"
     # After the old key retires, only the new active key signs; old-only pins fail closed.
-    retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1")
+    t_ret = t_act + 7 * 86400
+    with pytest.raises(ValueError):
+        retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1", now=t_ret - 1)
+    retire_host_key(h.db, h.runtime.secrets, "password_ticket", "pt_a1", now=t_ret)
     ticket2 = get_ticket(secrets.token_hex(32))
     assert [s["kid"] for s in ticket2["ticket"]["signatures"]] == [new_pt]
     assert not verify_ticket_response(ticket2, old_only, now=iso_ts_to_epoch(ticket2["ticket"]["payload"]["issued_at"]))["accepted"]

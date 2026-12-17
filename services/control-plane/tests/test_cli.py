@@ -29,7 +29,7 @@ def test_cli_db_init_keys_and_restore(tmp_path, capsys, monkeypatch):
     code, out = _run(capsys, ["--config", str(cfg), "db", "upgrade"])
     assert code == 0 and out["ok"] is True and out["revision"] == migrate.head_revision()
     code, out = _run(capsys, ["--config", str(cfg), "db", "current"])
-    assert code == 0 and out["revision"] == out["head"] == "0002_traffic"
+    assert code == 0 and out["revision"] == out["head"] == migrate.head_revision()
     # init with password + TOTP seed from the environment
     code, out = _run(
         capsys,
