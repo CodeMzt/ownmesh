@@ -8,9 +8,13 @@ The accepted host-side run is repository-external read-only evidence produced on
 a clean `14a9d5c71831d3f84453cea0afdf2f596e2839f5` independent copy; the
 acceptance exposed an issuer-side design gap that is fixed in pushed
 `6092a8ec40578a0bfaed8d24b1899abd8f29edcf` and covered by automated tests. The
-post-fix live window has not been rerun, and the `6092a8e` CI run is
-pending/in progress and not judged. M0.5 remains OPEN; the focused #8.3 restart
-case remains CLOSED and full G3-03 remains PARTIAL; #3 remains PARTIAL.
+post-fix live window has not been rerun. The `6092a8e` CI run `50111738052` was
+cancelled because a desktop job external step was stuck and is not claimed as
+passing; its code is included in `1080dc4`, whose public CI run `50115584042`
+completed **13/13 all jobs successful** (including the seven-day host-key
+pre-announcement/overlap fix and the desktop GUI E2E). M0.5 remains OPEN; the
+focused #8.3 restart case remains CLOSED and full G3-03 remains PARTIAL; #3
+remains PARTIAL.
 The clean `14a9d5c` CI run `50104012070` completed **13/13**; the noVNC pacing
 fix commit `7574d3c` CI run `50108850756` also completed **13/13**.
 
@@ -101,8 +105,10 @@ passed**; `tools/check_repo.py` reported **23477 checks OK**;
 `tools/vectors/build_vectors.py --check` was up to date (contracts/vectors
 unchanged). After adding this review record, the final run reported
 `check_repo` **23485 checks OK** and `check_contracts` **5972 checks OK**.
-These counts are point-in-time verification records. The CI run for `6092a8e`
-is pending/in progress and not judged, so it is not claimed as passing.
+These counts are point-in-time verification records. The `6092a8e` CI run
+`50111738052` was cancelled because a desktop job external step was stuck and
+is not claimed as passing; its code is included in `1080dc4`, whose public CI
+run `50115584042` completed **13/13 all jobs successful**.
 
 ## Remaining boundaries and status
 
@@ -127,8 +133,9 @@ is pending/in progress and not judged, so it is not claimed as passing.
 
 - **状态：** M0.5 保持 OPEN；#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3 保持
   PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，真实窗口验收在修复前 clean
-  `14a9d5c` 独立副本上完成，修复后 live 窗口复跑未做；`6092a8e` 的 CI 当前
-  pending/in_progress、尚未判定，不宣称通过。
+  `14a9d5c` 独立副本上完成，修复后 live 窗口复跑未做；`6092a8e` 的 run `50111738052`
+  因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在 `1080dc4`，公开 CI
+  run `50115584042` 为 **13/13 全部成功**验证。
 - **真实窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
   P-256 证明、fake Headscale、临时 DB/SFTP；3/3 固定结果一致。激活后 +604799 s
   旧主机用 K0 验双签并学习 K1；+604800 s 人工退役；+604801 s 重启用只读 K1 验签

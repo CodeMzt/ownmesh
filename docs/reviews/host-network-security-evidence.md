@@ -245,11 +245,20 @@ tracked under G3-04/G3-06 and M0.5 #6/#1, not as a G2-09 gap.
 
 ## 7. Final CI baseline
 
-Public baseline `bd83d34` is pushed. Public CI run `50087291693` completed
-**13/13 all jobs successful**. Earlier public baselines also completed 13/13:
-run `50075497044` on `4bc7240` and run `50071404176` on `2342551`. The run for
-`de6b63c` was cancelled because a desktop job external step was stuck; it is not
-claimed as passing, and the subsequent `bd83d34` run is all green.
+Latest pushed baseline `1080dc4` completed public CI run `50115584042` with
+**13/13 all jobs successful** (including G1-11 key pre-announcement, the
+`7574d3c` noVNC pacing fix code and the real Xvfb/WebKitGTK desktop GUI E2E).
+The `6092a8e` run `50111738052` was cancelled because a desktop job external
+step was stuck and is not claimed as passing; its code is included in `1080dc4`.
+Historical baseline `bd83d34` run `50087291693` completed **13/13 all jobs
+successful**. Earlier public baselines also completed 13/13: run `50075497044`
+on `4bc7240` and run `50071404176` on `2342551`; `14a9d5c` run `50104012070`,
+`7574d3c` run `50108850756`, `37648b1` run `50096036906` and `7a4404d` run
+`50097542676` are also 13/13; `84ff5ef` run `50100614277` is 12/13 with the sole
+desktop GUI E2E failure `pacing_rate_exceeded`, fixed in `7574d3c` and verified
+by `50108850756`. The run for `de6b63c` was cancelled because a desktop job
+external step was stuck; it is not claimed as passing, and the subsequent
+`bd83d34` run is all green.
 
 ## 8. Status mapping and remaining boundaries
 
@@ -261,7 +270,7 @@ claimed as passing, and the subsequent `bd83d34` run is all green.
 | G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run); real external network/systemd/host-firewall/IPv6 data-forwarding/24 h soak/mobile/pinned-release-digest boundaries |
 | G3-06 Caddy+HY2 coexistence | PARTIAL/BLOCKED | Split deploy and real external network/ACME/DERP (public inbound HY2 over real external network) |
 | M0.5 #6 | PARTIAL/BLOCKED | Clean split fresh host-network/systemd, real external network/DERP/ACME, pinned release digest cold start, real systemd startup/restart and remaining clean-host environment boundaries |
-| M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, pinned release empty-host image, real systemd, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence |
+| M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, signed pinned release empty-host image/digest cold start, real systemd, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence; the R4/R5 [original containerboot evidence](m0.5-original-containerboot-evidence.md) eliminates the offline-equivalent `containerboot` wrapper gap at component level, but is not full host-network/systemd/split/external-network acceptance |
 | M0.5 #8.4 / #8.6 | PARTIAL/BLOCKED | Only split live run and real external network boundaries remain as listed for G3-04/G3-06 |
 | M0.5 #8.5 / G2-12 / G3-05 | PARTIAL/BLOCKED | Mobile decoder/first-frame evidence remains BLOCKED (desktop trace passed in CI); release source-bundle/installer packaging remains |
 | M0.5 #8.7 | PARTIAL/BLOCKED | Real Windows suspend/resume-close runtime remains BLOCKED; see [release checks](release-readiness-m0.5.md#release-checks-required-by-m05-87) |
@@ -280,6 +289,9 @@ Explicit boundaries for this run, not claimed as closed:
 - The root accept-loop simulates systemd socket activation; it is not a real
   systemd startup/restart test.
 - Real host external routing/firewall behavior, real IPv6 data forwarding, 24 h
-  soak, real mobile apps and cold start from pinned release image digests were
-  not verified.
+  soak, real mobile apps and signed pinned release image/digest cold start were
+  not verified. The later [R4/R5 record](m0.5-original-containerboot-evidence.md)
+  verifies official pinned OCI inputs and the original `containerboot` component
+  build/cold start/restart in isolated KVM, but not full host-network/systemd/
+  split/external-network acceptance and not a signed release/digest cold start.
 - Detailed result JSON evidence is retained locally outside the repository.

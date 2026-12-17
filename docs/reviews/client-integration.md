@@ -69,8 +69,10 @@
   **13/13**；run `50100614277`（`84ff5ef`）为 **12/13**，唯一失败是 desktop GUI E2E
   `pacing_rate_exceeded`（Linux `TestOnlineTargetDrain` PASS，15002/15005 ms），已由
   `7574d3c` 的 noVNC pacing 修复解决，并由 run `50108850756`（`7574d3c`）**13/13 全部
-  成功**验证；`14a9d5c` 的 run `50104012070` 为 **13/13**。最新 `6092a8e` 已推送，其 CI
-  当前 pending/in_progress、尚未判定，不宣称通过。
+  成功**验证；`14a9d5c` 的 run `50104012070` 为 **13/13**。`6092a8e` 的 run
+  `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
+  `1080dc4`，并由公开 CI run `50115584042` **13/13 全部成功**验证（含 G1-11 key
+  预公告修复、`7574d3c` 的 noVNC pacing 修复代码以及真实 Xvfb/WebKitGTK 桌面 GUI E2E）。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

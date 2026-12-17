@@ -192,7 +192,10 @@ windows, conservatively backfills legacy rows at migration time via
 `0003_host_key_overlap`, and makes `meshctl keys rotate` reject overlaps below
 7 days (host-policy/password-ticket) or 30 days (target-authority) with `KEY202`.
 Boundaries: the window run used the pre-fix code; the post-fix live window rerun
-and a real 7-day wait are not done, and `6092a8e` CI is pending/not judged.
+and a real 7-day wait are not done. The `6092a8e` CI run `50111738052` was
+cancelled because a desktop job external step was stuck and is not claimed as
+passing; `1080dc4` includes the fix and its CI run `50115584042` completed
+**13/13 all jobs successful**.
 `retire_host_key` updates DB state only and does not delete the old
 `secrets/signing/<purpose>-<kid>.key` file; operators must destroy it after
 retirement. #8.3 focused restart remains CLOSED; full G3-03 and #3 remain PARTIAL.
@@ -377,8 +380,10 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   tools 152 passed、repo 23477 checks、contracts 5972 checks、vectors up to date）。
   边界：窗口验收在修复前 `14a9d5c` 完成，修复后 live 窗口复跑未做；非真实 7 天等待、
   非安装器就地重新注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
-  不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` CI 当前
-  pending/in_progress 未判定。#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
+  不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` 的 run
+  `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
+  `1080dc4`，公开 CI run `50115584042` 为 **13/13 全部成功**验证。#8.3 聚焦重启保持
+  CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
   系列 deb 解包到用户目录；无系统修改/网络/loop 设备/host mount；

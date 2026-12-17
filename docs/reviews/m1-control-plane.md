@@ -17,8 +17,10 @@ external step was stuck and is not claimed as passing. Newer CI facts: run
 pacing race is fixed in committed `7574d3c` and verified by public CI run `50108850756`
 on `7574d3c` (**13/13 all jobs successful**, including the real Xvfb/WebKitGTK desktop
 GUI E2E). Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/13;
-run `50104012070` on `14a9d5c` is 13/13; the latest `6092a8e` CI run is pending/in
-progress and not yet judged. In run
+run `50104012070` on `14a9d5c` is 13/13; run `50111738052` on `6092a8e` was
+cancelled because a desktop job external step was stuck and is not claimed as
+passing; its code is included in `1080dc4`, whose public CI run `50115584042`
+completed **13/13 all jobs successful** including the desktop GUI E2E. In run
 `50071404176` the desktop GUI E2E step passed with
 `PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`: packaged patched
 noVNC → Rust loopback WebSocket bridge → real Go host-agent RFB guard → real
@@ -101,8 +103,9 @@ No machine names or local paths are recorded here.
   `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run
   `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure
   `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in
-  `7574d3c` and verified by `50108850756`; the latest `6092a8e` CI run is pending/in
-  progress and not judged.
+  `7574d3c` and verified by `50108850756`; `6092a8e` run `50111738052` was cancelled
+  and is not claimed, while `1080dc4` run `50115584042` completed **13/13 all jobs
+  successful** including the desktop GUI E2E.
 - Live isolated Linux Docker locator run (M0.5 #8.1): HEAD `4bc7240` snapshot in a
   disposable private Compose project; offline layered rebuild (cached base + current app;
   container Python 3.12); Compose 5.8.1, Docker 29.1.3, Headscale 0.27.0, Caddy 2.10.2
@@ -202,8 +205,10 @@ No machine names or local paths are recorded here.
   host-key pre-announcement/retirement overlap enforcement (`pending_announced_at`/
   `retiring_since`, migration `0003_host_key_overlap` with conservative legacy backfill,
   announcement of pending+active+retiring canonical key objects, `meshctl` KEY202 minimum
-  overlap, backup revision 3); real-window host evidence and remaining boundaries are
-  recorded in [g3-03-overlap-window-evidence.md](g3-03-overlap-window-evidence.md).
+  overlap, backup revision 3); its code is included in `1080dc4`, verified by
+  public CI run `50115584042` (13/13 all jobs successful). Real-window host
+  evidence and remaining boundaries are recorded in
+  [g3-03-overlap-window-evidence.md](g3-03-overlap-window-evidence.md).
   These are M0.5 items, not M1 exit evidence.
 - Structured logging is implemented in `app/logging.py` with safe JSON/text access logs and
   real dynamic route templates; raw paths/queries/headers/bodies/exception text are excluded,
@@ -252,7 +257,9 @@ No machine names or local paths are recorded here.
   `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure
   `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in
   `7574d3c` and verified by run `50108850756` at **13/13** including the desktop GUI E2E;
-  the latest `6092a8e` CI run is pending/in progress and not judged.
+  run `50111738052` on `6092a8e` was cancelled and is not claimed; its code is
+  included in `1080dc4`, whose public CI run `50115584042` completed **13/13 all
+  jobs successful** including the desktop GUI E2E.
   The live isolated
   locator run (master=1 and master=0 exit 0) was also
   recorded under E6 with an isolated shared-netns/Caddy internal-CA/offline-layered-image
