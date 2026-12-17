@@ -8,6 +8,7 @@ import (
 // serverLoop parses every server-to-client message, enforcing framebuffer
 // bounds and clipboard gating, before relaying to the client.
 func (g *guard) serverLoop() error {
+	defer g.closeTightStreams()
 	for {
 		if _, v := g.checkAccess(); v != nil {
 			return v

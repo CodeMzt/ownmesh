@@ -96,11 +96,19 @@ func sleepCtx(ctx context.Context, d time.Duration) error {
 // Hooks let the caller persist state transitions. All hooks are optional.
 type Hooks struct {
 	OnStaged           func(pin string) error
+	OnSubscriptionRev  func(rev int64) error
 	OnInstalled        func(pin string, notAfter time.Time) error
 	OnRetirePending    func(oldPin string)
 	OnRetired          func(oldPin string)
 	OnFailed           func(stage string, err error)
 	OnMetricsInstalled func(pin string, notAfter time.Time) error
+}
+
+func (m *RenewalManager) recordSubscriptionRev(rev int64) error {
+	if rev <= 0 || m.Hooks.OnSubscriptionRev == nil {
+		return nil
+	}
+	return m.Hooks.OnSubscriptionRev(rev)
 }
 
 // RenewalResult describes the outcome of a HY2 pair rotation.
@@ -219,8 +227,10 @@ func (m *RenewalManager) RenewHY2(ctx context.Context) (*RenewalResult, error) {
 	retireNewBestEffort := func() {
 		rctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer cancel()
-		if _, _, rerr := m.API.TLSRetire(rctx, newPair.Pin); rerr != nil {
+		if _, retireRev, rerr := m.API.TLSRetire(rctx, newPair.Pin); rerr != nil {
 			log.Warn("compensating pin retire failed", "pin", newPair.Pin, "error", rerr.Error())
+		} else if herr := m.recordSubscriptionRev(retireRev); herr != nil {
+			log.Warn("persist subscription revision after compensating retire failed", "error", herr.Error())
 		}
 	}
 
@@ -236,6 +246,11 @@ func (m *RenewalManager) RenewHY2(ctx context.Context) (*RenewalResult, error) {
 		return nil, err
 	}
 	log.Info("hy2 pin staged", "pin", newPair.Pin, "subscription_rev", rev)
+	if err := m.recordSubscriptionRev(rev); err != nil {
+		retireNewBestEffort()
+		m.failed("persist_stage_rev", err)
+		return nil, fmt.Errorf("renew hy2: persist subscription revision: %w", err)
+	}
 	if m.Hooks.OnStaged != nil {
 		if err := m.Hooks.OnStaged(newPair.Pin); err != nil {
 			retireNewBestEffort()
@@ -279,15 +294,20 @@ func (m *RenewalManager) RenewHY2(ctx context.Context) (*RenewalResult, error) {
 	}
 
 	res := &RenewalResult{Rotated: true, OldPin: oldPair.Pin, NewPin: newPair.Pin, Retired: true}
-	if _, _, rerr := m.API.TLSRetire(ctx, oldPair.Pin); rerr != nil {
+	if _, retireRev, rerr := m.API.TLSRetire(ctx, oldPair.Pin); rerr != nil {
 		res.Retired = false
 		res.PendingRetire = oldPair.Pin
 		log.Warn("old hy2 pin retire failed; will retry", "pin", oldPair.Pin, "error", rerr.Error())
 		if m.Hooks.OnRetirePending != nil {
 			m.Hooks.OnRetirePending(oldPair.Pin)
 		}
-	} else if m.Hooks.OnRetired != nil {
-		m.Hooks.OnRetired(oldPair.Pin)
+	} else {
+		if herr := m.recordSubscriptionRev(retireRev); herr != nil {
+			m.hookError("OnSubscriptionRev", herr)
+		}
+		if m.Hooks.OnRetired != nil {
+			m.Hooks.OnRetired(oldPair.Pin)
+		}
 	}
 	if m.Hooks.OnInstalled != nil {
 		if err := m.Hooks.OnInstalled(newPair.Pin, newPair.NotAfter); err != nil {
@@ -343,10 +363,14 @@ func (m *RenewalManager) RetirePending(ctx context.Context, pins []string) []str
 	}
 	var remaining []string
 	for _, pin := range pins {
-		if _, _, err := m.API.TLSRetire(ctx, pin); err != nil {
+		_, rev, err := m.API.TLSRetire(ctx, pin)
+		if err != nil {
 			m.log().Warn("retiring pending pin failed", "pin", pin, "error", err.Error())
 			remaining = append(remaining, pin)
 			continue
+		}
+		if herr := m.recordSubscriptionRev(rev); herr != nil {
+			m.hookError("OnSubscriptionRev", herr)
 		}
 		if m.Hooks.OnRetired != nil {
 			m.Hooks.OnRetired(pin)

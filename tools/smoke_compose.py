@@ -10,6 +10,12 @@ runs two-client signed-inventory evidence after egress verification.
 OWNMESH_SMOKE_PROFILES=1 opts into the two-client portal join/final profile
 drill; it requires OWNMESH_SMOKE_DATAPLANE=1 and
 OWNMESH_SMOKE_INVENTORY_SECONDS=35.
+OWNMESH_SMOKE_LOCATOR=1 opts into the real-Caddy bootstrap locator drill on
+the base Caddy/control stack (no TUN required); OWNMESH_SMOKE_LOCATOR_MASTER=1
+(default) or 0 controls the global master-key rotation step. Locator mode is
+mutually exclusive with OWNMESH_SMOKE_RESTORE=1 and runs after optional client
+checks; when other client/profile/inventory checks may leave issued bundles
+open, set OWNMESH_SMOKE_LOCATOR_MASTER=0 to skip global master rotation.
 OWNMESH_SMOKE_RESTORE=1 restores a snapshot into another offline project.
 OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_SPLIT_RESTORE=1 opts into the
 control/egress split snapshot-restore drill with a real Headscale stop/start.
@@ -120,6 +126,20 @@ def profiles_mode_from_env(env=None):
     if values.get("OWNMESH_SMOKE_RESTORE") == "1":
         raise RuntimeError("profile smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
     return True
+
+
+def locator_mode_from_env(env=None):
+    """Validate the opt-in locator drill without touching Docker."""
+    from smoke_locator import locator_mode_from_env as parse_locator_mode
+
+    return parse_locator_mode(env)
+
+
+def locator_master_from_env(env=None):
+    """Return the locator global master-rotation switch (default on)."""
+    from smoke_locator import locator_master_from_env as parse_locator_master
+
+    return parse_locator_master(env)
 
 
 def split_restore_mode_from_env(env=None):
@@ -511,19 +531,23 @@ rt.close()""")
 
 
 def smoke(work):
-    import yaml
-
     split_restore = split_restore_mode_from_env(os.environ)
     profiles = profiles_mode_from_env(os.environ)
     inventory_seconds = inventory_mode_from_env(os.environ)
+    locator = locator_mode_from_env(os.environ)
+    locator_master = locator_master_from_env(os.environ) if locator else False
+    import yaml
+
     state = work / "state"
     config = state / "config"
     project = "om-smoke-" + secrets.token_hex(6)
     helper = ["docker", "run", "--rm", "--pull=never", "--network=none", "--read-only",
               "--user=0:0", "--tmpfs=/tmp", "-v", f"{work}:/work", "--entrypoint=python"]
     compose = [*COMPOSE, "--env-file", str(config / ".env"), "-p", project, "-f", str(work / "smoke.yml")]
+    portal_host = "mesh.example.test"
+    https_port = 443
     env = dict(os.environ, **IMAGES, MESH_STATE_ROOT=str(state), MESH_HTTP_GID="21001",
-               MESH_EGRESS_GID="21002", MESH_PORTAL_HOST="mesh.example.test", MESH_HTTPS_PORT="443")
+               MESH_EGRESS_GID="21002", MESH_PORTAL_HOST=portal_host, MESH_HTTPS_PORT=str(https_port))
     def dc(*args, **opts):
         return run(*compose, *args, env=env, **opts)
     try:
@@ -618,6 +642,23 @@ def smoke(work):
                     namespace_service="net-anchor" if split_restore else "headscale",
                     profiles=profiles,
                 )
+            if locator:
+                from smoke_locator import LocatorSmokeError, run_locator_smoke
+
+                try:
+                    run_locator_smoke(
+                        dc,
+                        run=run,
+                        control_image=IMAGES["MESH_IMAGE_CONTROL"],
+                        work=work,
+                        portal_host=portal_host,
+                        https_port=https_port,
+                        master_rotation=locator_master,
+                    )
+                except LocatorSmokeError as error:
+                    raise LocatorSmokeError(str(error)) from None
+                except Exception:  # noqa: BLE001 - never expose an unfixed locator failure
+                    raise LocatorSmokeError("locator smoke failed") from None
             services["control-plane"]["environment"] = {"OWNMESH_RESTORE_QUARANTINE": "1"}
             (work / "smoke.yml").write_text(yaml.safe_dump(doc))
             dc("up", "-d", "--no-deps", "--pull", "never", "--wait", "--wait-timeout", "30", "control-plane")

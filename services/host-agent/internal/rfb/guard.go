@@ -60,6 +60,7 @@ type guard struct {
 	fbW, fbH     int
 	srvPF        pixelFormat
 	maxClipboard int
+	tightStreams [4]*tightZlibStream
 
 	// stateMu protects the server pixel format and framebuffer dimensions,
 	// which are updated by one relay direction and read by the other. Hold it

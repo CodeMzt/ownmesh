@@ -347,8 +347,8 @@ func readBootID() string {
 // setupRenewal builds the proxy control client and the renewal manager.
 func (a *App) setupRenewal() {
 	a.proxyClient = &proxyctl.Client{
-		Socket:  a.cfg.Paths.ControlSocket,
-		Timeout: time.Duration(a.cfg.TLS.ReloadTimeoutMS) * time.Millisecond,
+		Socket:   a.cfg.Paths.ControlSocket,
+		Timeout:  time.Duration(a.cfg.TLS.ReloadTimeoutMS) * time.Millisecond,
 		Provider: a.PeerProvider,
 	}
 	reloader := reloaderFunc(func(ctx context.Context) error {
@@ -370,12 +370,22 @@ func (a *App) setupRenewal() {
 	}
 	rm := &tlsmgr.RenewalManager{
 		HY2Paths: a.hy2Paths, MetricsPaths: a.metricsPaths,
-		CommonName: "ownmesh-egress-hy2",
-		ValidDays:  a.cfg.TLS.CertValidityDays,
+		CommonName:  "ownmesh-egress-hy2",
+		ValidDays:   a.cfg.TLS.CertValidityDays,
 		RenewBefore: time.Duration(a.cfg.TLS.RenewBeforeDays) * 24 * time.Hour,
-		Drain:      drain, API: api, Reloader: reloader, Drainer: drainer,
+		Drain:       drain, API: api, Reloader: reloader, Drainer: drainer,
 		Logger: a.log, Now: a.now,
 		Hooks: tlsmgr.Hooks{
+			OnSubscriptionRev: func(rev int64) error {
+				if rev <= 0 {
+					return nil
+				}
+				return a.updateState(func(st *state.State) {
+					if rev > st.Registration.SubscriptionRev {
+						st.Registration.SubscriptionRev = rev
+					}
+				})
+			},
 			OnStaged: func(pin string) error {
 				return a.updateState(func(st *state.State) { st.TLS.StagedHY2Pin = pin })
 			},
@@ -729,13 +739,13 @@ func (a *App) registrationStep(ctx context.Context) (done bool, progressed bool,
 			return false, false, terr
 		}
 		req := authclient.RegisterRequest{
-			JoinToken: joinToken,
-			NodeID:    a.cfg.Egress.NodeID,
-			Addresses: authclient.Addresses{IPv4: a.cfg.Egress.OverlayIPv4, IPv6: a.cfg.Egress.OverlayIPv6},
-			MetricsPort: a.cfg.Egress.MetricsPort,
-			SPKISHA256: metricsPin,
+			JoinToken:      joinToken,
+			NodeID:         a.cfg.Egress.NodeID,
+			Addresses:      authclient.Addresses{IPv4: a.cfg.Egress.OverlayIPv4, IPv6: a.cfg.Egress.OverlayIPv6},
+			MetricsPort:    a.cfg.Egress.MetricsPort,
+			SPKISHA256:     metricsPin,
 			CertificatePEM: string(a.metricsPair.CertPEM),
-			Transport: a.cfg.Egress.Transport,
+			Transport:      a.cfg.Egress.Transport,
 		}
 		attemptAt := a.now().UTC().Format(time.RFC3339)
 		res, rerr := a.client.Register(ctx, req)

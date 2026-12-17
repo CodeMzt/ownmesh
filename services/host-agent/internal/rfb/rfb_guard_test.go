@@ -2,7 +2,6 @@ package rfb
 
 import (
 	"bytes"
-	"compress/zlib"
 	"encoding/binary"
 	"net"
 	"strings"
@@ -692,32 +691,21 @@ func TestServerMessagePolicy(t *testing.T) {
 	t.Run("tight_copy_filter_forwarded", func(t *testing.T) {
 		h := startGuard(t, defaultVNCOpts(), accessView)
 		h.connectOK()
-		raw := bytes.Repeat([]byte{0x33}, 4*4*4)
-		var zbuf bytes.Buffer
-		zw := zlib.NewWriter(&zbuf)
-		_, _ = zw.Write(raw)
-		_ = zw.Close()
-		comp := zbuf.Bytes()
-		compLen := len(comp)
-		if compLen > 0x7f {
-			t.Fatalf("test compressed length %d too large for 1-byte compact length", compLen)
-		}
-		payload := append([]byte{0x00, byte(compLen)}, comp...)
-		frame := rawRectFrame(0, 0, 4, 4, EncTight, payload)
-		h.backend.send <- frame
-		_ = h.client.conn.SetReadDeadline(time.Now().Add(2 * time.Second))
-		got := make([]byte, len(frame))
-		if _, err := ioReadFull(h.client.br, got); err != nil {
-			t.Fatalf("read tight: %v (audit=%+v)", err, h.audit.Events())
-		}
-		if !bytes.Equal(got, frame) {
-			t.Fatalf("tight frame mismatch")
-		}
+		// Explicit CopyFilter with stream id 0, plus reset flags for streams
+		// 0 and 2 in the low nibble (which must not be interpreted as a filter).
+		raw := bytes.Repeat([]byte{0x33}, 4*4*3)
+		chunk := tightZlibChunk(t, raw)
+		payload := append([]byte{0x45, 0x00}, tightCompactLength(len(chunk))...)
+		payload = append(payload, chunk...)
+		frame := tightRectFrame(0, 0, 4, 4, payload)
+		tightSendAndRead(t, h, frame)
+		tightAssertNoViolation(t, h)
 	})
 	t.Run("tight_bad_filter_rejected", func(t *testing.T) {
 		h := startGuard(t, defaultVNCOpts(), accessView)
 		h.connectOK()
-		frame := rawRectFrame(0, 0, 4, 4, EncTight, []byte{0x05})
+		// Explicit filter bit set, filter id 3 is not allowlisted.
+		frame := tightRectFrame(0, 0, 4, 4, []byte{0x40, 0x03})
 		h.backend.send <- frame
 		h.expectViolation("unsupported_encoding")
 	})

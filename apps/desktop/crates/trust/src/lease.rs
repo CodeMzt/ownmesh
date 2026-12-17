@@ -105,9 +105,12 @@ pub struct ManualClock {
 
 impl ManualClock {
     pub fn new(ms: u64) -> Self {
+        Self::with_suspend_inclusive(ms, true)
+    }
+    pub fn with_suspend_inclusive(ms: u64, suspend_inclusive: bool) -> Self {
         ManualClock {
             ms: AtomicU64::new(ms),
-            suspend_inclusive: true,
+            suspend_inclusive,
         }
     }
     pub fn advance(&self, delta_ms: u64) {
@@ -323,8 +326,13 @@ impl LeaseTracker {
 
     /// Resume-from-suspend / clock-step hook: immediately evaluate the deadline. There is
     /// no other action needed for suspend-inclusive clocks; on platforms whose clock is not
-    /// suspend-inclusive the caller must additionally refresh before accepting I/O.
+    /// suspend-inclusive all active authorization is closed and a fresh verified fetch is
+    /// required before accepting I/O.
     pub fn on_resume(&mut self) -> Result<u64, TrustError> {
+        if self.phase == LeasePhase::Active && !self.clock.suspend_inclusive() {
+            self.mark_expired();
+            return Err(TrustError::LeaseExpired);
+        }
         self.ensure_valid()
     }
 
@@ -515,6 +523,52 @@ mod tests {
         let fs2 = t.begin_fetch();
         let status = t.install_lease(fs2, 120, 7).unwrap();
         assert_eq!(status.deadline_ms, Some(clock.get() + 120_000));
+    }
+
+    #[test]
+    fn suspend_inclusive_resume_only_evaluates_the_deadline() {
+        let clock = Arc::new(ManualClock::new(50_000));
+        let (mut t, expired, _, _) = tracker(&clock);
+        let fs = t.begin_fetch();
+        t.install_lease(fs, 120, 7).unwrap();
+        clock.advance(1_000);
+        assert_eq!(t.on_resume().unwrap(), 119_000);
+        assert_eq!(t.phase(), LeasePhase::Active);
+        assert_eq!(expired.load(Ordering::SeqCst), 0);
+        clock.advance(119_000);
+        assert_eq!(t.on_resume(), Err(TrustError::LeaseExpired));
+        assert_eq!(expired.load(Ordering::SeqCst), 1);
+        assert_eq!(t.phase(), LeasePhase::Expired);
+        // A second resume hook does not fire the expiry callback again.
+        assert_eq!(t.on_resume(), Err(TrustError::LeaseExpired));
+        assert_eq!(expired.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn non_suspend_inclusive_resume_closes_before_deadline_and_requires_refresh() {
+        let clock = Arc::new(ManualClock::with_suspend_inclusive(50_000, false));
+        let (mut t, expired, _, _) = tracker(&clock);
+        let fs = t.begin_fetch();
+        t.install_lease(fs, 120, 7).unwrap();
+        assert!(t.is_valid());
+        // The clock excludes suspend time, so even a one-second advance must
+        // still close on resume because wall time may have advanced externally.
+        clock.advance(1_000);
+        assert_eq!(t.on_resume(), Err(TrustError::LeaseExpired));
+        assert_eq!(expired.load(Ordering::SeqCst), 1);
+        assert_eq!(t.phase(), LeasePhase::Expired);
+        assert!(!t.is_valid());
+        assert_eq!(expired.load(Ordering::SeqCst), 1);
+        // No stale authorization survives: a new verified fetch/lease is
+        // required and starts a fresh deadline.
+        let fs2 = t.begin_fetch();
+        let status = t.install_lease(fs2, 120, 7).unwrap();
+        assert_eq!(status.deadline_ms, Some(clock.get() + 120_000));
+        assert_eq!(status.remaining_ms, 120_000);
+        assert!(t.is_valid());
+        // Another resume closes the new lease again under the fallback rule.
+        assert_eq!(t.on_resume(), Err(TrustError::LeaseExpired));
+        assert_eq!(expired.load(Ordering::SeqCst), 2);
     }
 
     #[test]

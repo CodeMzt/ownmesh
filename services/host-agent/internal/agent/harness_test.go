@@ -39,12 +39,13 @@ import (
 // ---- fake suspend-inclusive clock ----
 
 type fakeClock struct {
-	mu  sync.Mutex
-	now time.Duration
-	err error
+	mu        sync.Mutex
+	now       time.Duration
+	err       error
+	inclusive bool
 }
 
-func newFakeClock() *fakeClock { return &fakeClock{now: time.Second} }
+func newFakeClock() *fakeClock { return &fakeClock{now: time.Second, inclusive: true} }
 func (c *fakeClock) Elapsed() (time.Duration, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -55,8 +56,17 @@ func (c *fakeClock) Add(d time.Duration) {
 	c.now += d
 	c.mu.Unlock()
 }
-func (c *fakeClock) SuspendInclusive() bool { return true }
-func (c *fakeClock) Name() string           { return "fake-clock" }
+func (c *fakeClock) setInclusive(inclusive bool) {
+	c.mu.Lock()
+	c.inclusive = inclusive
+	c.mu.Unlock()
+}
+func (c *fakeClock) SuspendInclusive() bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	return c.inclusive
+}
+func (c *fakeClock) Name() string { return "fake-clock" }
 
 // ---- keys ----
 
@@ -172,6 +182,7 @@ type harness struct {
 	grants    []grant
 	revision  int64
 	failCode  int
+	policyTTL time.Duration
 	policySrv *httptest.Server
 	hpKey     testSigningKey
 	ptKey     testSigningKey
@@ -192,6 +203,13 @@ type harness struct {
 
 var noncePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
+type harnessOptions struct {
+	policyTTL        time.Duration
+	pollInterval     time.Duration
+	watchdog         time.Duration
+	suspendInclusive bool
+}
+
 func newHarness(t *testing.T, opts *vncOpts) *harness {
 	t.Helper()
 	return newHarnessWithBackend(t, opts, "")
@@ -199,6 +217,19 @@ func newHarness(t *testing.T, opts *vncOpts) *harness {
 
 func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness {
 	t.Helper()
+	return newHarnessWithOptions(t, opts, backend, harnessOptions{
+		policyTTL: 120 * time.Second, pollInterval: 200 * time.Millisecond, suspendInclusive: true,
+	})
+}
+
+func newHarnessWithOptions(t *testing.T, opts *vncOpts, backend string, ho harnessOptions) *harness {
+	t.Helper()
+	if ho.policyTTL <= 0 {
+		ho.policyTTL = 120 * time.Second
+	}
+	if ho.pollInterval <= 0 {
+		ho.pollInterval = 200 * time.Millisecond
+	}
 	dir := t.TempDir()
 	stateDir := filepath.Join(dir, "state")
 	rootDir := filepath.Join(dir, "root")
@@ -229,12 +260,14 @@ func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness
 	h := &harness{
 		t: t, dir: dir, stateDir: stateDir, rootDir: rootDir,
 		clock: newFakeClock(), wallT: time.Date(2026, 6, 1, 12, 0, 0, 0, time.UTC),
-		revision: 1, hpKey: newTestSigningKey(0x20, "hp_k0", policy.PurposeHostPolicy),
+		policyTTL: ho.policyTTL,
+		revision:  1, hpKey: newTestSigningKey(0x20, "hp_k0", policy.PurposeHostPolicy),
 		ptKey:     newTestSigningKey(0x30, "pt_k0", policy.PurposePasswordTicket),
 		clipboard: &memClipboard{}, rotator: &fakeRotator{},
 		devA: newEdDevice("dev_phone_a", "phone-a"), devB: newEdDevice("dev_phone_b", "phone-b"),
 		devC: newP256Device("dev_tablet_c", "tablet-c"), devEvil: newEdDevice("dev_evil", "evil"),
 	}
+	h.clock.setInclusive(ho.suspendInclusive)
 	if backend == "" {
 		h.vnc = startFakeVNC(t, v)
 		backend = "tcp://" + h.vnc.addr
@@ -264,7 +297,7 @@ func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness
 			HostPolicyKeys:     []config.KeyObject{{Kid: h.hpKey.kid, Purpose: policy.PurposeHostPolicy, PublicKey: h.hpKey.pub, NotBefore: h.hpKey.obj.NotBefore, NotAfter: h.hpKey.obj.NotAfter}},
 			PasswordTicketKeys: []config.KeyObject{{Kid: h.ptKey.kid, Purpose: policy.PurposePasswordTicket, PublicKey: h.ptKey.pub, NotBefore: h.ptKey.obj.NotBefore, NotAfter: h.ptKey.obj.NotAfter}},
 		},
-		PollInterval: "200ms", MaxPolicyTTL: "120s", WallSkew: "5m", MaxConnections: 8,
+		PollInterval: ho.pollInterval.String(), MaxPolicyTTL: ho.policyTTL.String(), WallSkew: "5m", MaxConnections: 8,
 		HandshakeTimeout: "5s", IdleTimeout: "2m", MaxSessionDuration: "1h", TransferTTL: "1h",
 		MaxActiveTransfers: 2, MaxClipboardBytes: 65536, MaxSFTPReadBytes: 1 << 20, PolicyHTTPTimeout: "5s",
 	}
@@ -282,7 +315,7 @@ func newHarnessWithBackend(t *testing.T, opts *vncOpts, backend string) *harness
 	pm, err := policy.NewManager(policy.ManagerConfig{
 		Origin: cfg.InternalOrigin, TargetID: cfg.TargetID, TargetName: cfg.TargetName,
 		MaxTTL: cfg.PolicyTTL, Skew: cfg.Skew, PollInterval: cfg.Poll, HTTPTimeout: cfg.PolicyHTTPDeadline,
-		MaxBodyBytes: cfg.MaxPolicyBodyBytes, Clock: h.clock, Now: h.now, Audit: h.audit,
+		MaxBodyBytes: cfg.MaxPolicyBodyBytes, Watchdog: ho.watchdog, Clock: h.clock, Now: h.now, Audit: h.audit,
 	}, store)
 	if err != nil {
 		t.Fatalf("policy manager: %v", err)
@@ -370,7 +403,7 @@ func (h *harness) handlePolicy(w http.ResponseWriter, r *http.Request) {
 	}
 	payload := map[string]any{
 		"v": 1, "target_id": "dev_work_pc", "target": "work-pc", "nonce": nonce,
-		"issued_at": issued.Format(time.RFC3339), "expires_at": issued.Add(120 * time.Second).Format(time.RFC3339),
+		"issued_at": issued.Format(time.RFC3339), "expires_at": issued.Add(h.policyTTL).Format(time.RFC3339),
 		"policy_revision": rev, "peers": peers, "grants": grantsOut,
 		"host_policy_keys":     []any{h.hpKey.obj},
 		"password_ticket_keys": []any{h.ptKey.obj},

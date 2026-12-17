@@ -585,6 +585,26 @@ func rebootResumePhase(t *testing.T) {
 		map[string]string{rebootTicketK0.kid: StatusRetired, rebootTicketK1.kid: StatusPinned})
 	rebootAssertStateDirLayout(t, dir)
 	rebootAssertNoAuthorizationPersisted(t, statePath)
+	retiredState, err := os.ReadFile(statePath)
+	if err != nil {
+		t.Fatal("read persisted retired pin state failed")
+	}
+
+	// Reload the persisted state from disk as another manager/process would:
+	// the retired K0 tombstone must be durable, old-K0-only payloads must stay
+	// rejected, and a K1-only fresh fetch must recover a lease without old
+	// grants or any new bundle.
+	reloaded, err := OpenStateStore(statePath, hostInstall, ticketInstall)
+	if err != nil {
+		t.Fatal("reloaded persisted reboot state failed to open")
+	}
+	rebootAssertPinState(t, reloaded.State(), 2,
+		map[string]string{rebootHostK0.kid: StatusRetired, rebootHostK1.kid: StatusPinned},
+		map[string]string{rebootTicketK0.kid: StatusRetired, rebootTicketK1.kid: StatusPinned})
+	reloadedBytes, err := os.ReadFile(statePath)
+	if err != nil || !bytes.Equal(retiredState, reloadedBytes) {
+		t.Fatal("reloading persisted reboot state changed the pin state file")
+	}
 
 	// After K0 is retired/tombstoned, a fresh process/manager must reject an
 	// old-K0-signed policy even over the real loopback transport.
@@ -597,16 +617,37 @@ func rebootResumePhase(t *testing.T) {
 			[]rebootTestKey{rebootTicketK0},
 		)
 	})
-	oldMgr := rebootNewManager(t, oldServer.srv.URL, store, &rebootRevoker{})
+	oldMgr := rebootNewManager(t, oldServer.srv.URL, reloaded, &rebootRevoker{})
 	if err := oldMgr.FetchOnce(t.Context()); err == nil {
 		t.Fatal("retired K0-only policy must be rejected after reboot")
 	}
 	if oldServer.calls.Load() != 1 || oldMgr.Current() != nil {
 		t.Fatal("retired K0-only policy must not install a lease")
 	}
-	rebootAssertPinState(t, store.State(), 2,
+	rebootAssertPinState(t, reloaded.State(), 2,
 		map[string]string{rebootHostK0.kid: StatusRetired, rebootHostK1.kid: StatusPinned},
 		map[string]string{rebootTicketK0.kid: StatusRetired, rebootTicketK1.kid: StatusPinned})
+	rebootAssertNoAuthorizationPersisted(t, statePath)
+
+	// A persistent tombstone still permits a fresh nonce-bearing K1-only lease
+	// from the still-running new signer; no stale old grant or bundle appears.
+	freshMgr := rebootNewManager(t, server.srv.URL, reloaded, &rebootRevoker{})
+	if err := freshMgr.FetchOnce(t.Context()); err != nil {
+		t.Fatal("fresh K1 lease after persisted reload failed over real transport")
+	}
+	freshLease := freshMgr.Current()
+	if freshLease == nil || freshLease.Policy == nil || freshLease.PolicyRevision != 2 ||
+		freshLease.Policy.GrantForSource(rebootOldPeerID) != nil ||
+		freshLease.Policy.GrantForSource(rebootNewPeerID) == nil ||
+		len(freshLease.Policy.Grants) != 1 ||
+		!rebootGrantMatches(freshLease.Policy.GrantForSource(rebootNewPeerID),
+			rebootNewPeerID, rebootNewName, newDeviceKey, "view", "read", false) {
+		t.Fatal("fresh K1 lease after persisted reload exposed stale or missing grants")
+	}
+	rebootAssertPinState(t, reloaded.State(), 2,
+		map[string]string{rebootHostK0.kid: StatusRetired, rebootHostK1.kid: StatusPinned},
+		map[string]string{rebootTicketK0.kid: StatusRetired, rebootTicketK1.kid: StatusPinned})
+	rebootAssertStateDirLayout(t, dir)
 	rebootAssertNoAuthorizationPersisted(t, statePath)
 	fmt.Println(rebootPassResume)
 }

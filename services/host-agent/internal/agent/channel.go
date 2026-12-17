@@ -192,7 +192,7 @@ func (a *Agent) runSubsystem(ch ssh.Channel, sessID, principal, pub, name string
 		}
 		rfb.RunGuard(ch, cfg)
 	}
-	a.audit.Log(audit.Event{Event: "channel_close", Code: "closed", Principal: principal, Session: sessID, Channel: h.ID, Detail: name, Bytes: int64(time.Since(start) / time.Second)})
+	a.audit.Log(audit.Event{Event: "channel_close", Code: "closed", Reason: h.RevokeReason(), Principal: principal, Session: sessID, Channel: h.ID, Detail: name, Bytes: int64(time.Since(start) / time.Second)})
 }
 
 func (a *Agent) runExec(ch ssh.Channel, sessID, principal, pub, cmd string) {
