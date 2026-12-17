@@ -32,7 +32,18 @@
 * TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
-* 修补版 noVNC 当前本地（未提交）新增请求节奏修复：`core/rfb.js` 跟踪 last-sent；
+* 主机密钥 7 天预公告/重叠期（G1-11/G3-03）：真实窗口验收在 clean `14a9d5c` 独立副本上
+  完成（3/3 固定结果一致：旧主机在双签重叠期用 K0 验签并学习 K1、退役后 K1-only 重启、
+  错过窗口 pin K0 主机返回 `no_pinned_signature` 且状态字节不变/SSH 拒绝、真实
+  `rotate-token` reauth bundle/变造拒绝/新状态目录提取 pins、Go 落盘 ticket/挑战检查、
+  Go+Windows 进程测试）；签发端旧实现只公告 active/retiring、可立即激活/退役且
+  `meshctl` 可设 1s overlap 的缺口已在 `6092a8e` 修复（pending 公告 ≥7 天、retiring
+  重叠 ≥7 天、迁移 `0003_host_key_overlap` 保守回填、meshctl KEY202 最小窗口），
+  修复后 live 窗口复跑未做；详见
+  [overlap window evidence](g3-03-overlap-window-evidence.md)。#8.3 聚焦重启保持关闭，
+  完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（非真实 7 天等待、未证明 Windows ACL/OS
+  suspend/真实密码修改等边界）。
+* 修补版 noVNC 的请求节奏修复已在 `7574d3c` 提交：`core/rfb.js` 跟踪 last-sent；
   pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
   返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
   先 normalize（非法值不改状态），preset 变化取消 pending timer 并按 `lastSent + 新
@@ -40,8 +51,10 @@
   connect/disconnect/ServerInit 清理 timer 与 lastSent/nextAllowed；60/30/15、
   allowlist、Continuous Updates、clipboard 语义未改。patch/patched tree/dist 新哈希见
   [distribution checks](m0.5-distribution-checks.md)；本地 `node build.mjs --check` 通过，
-  行为测试 **24/24**（原 18 + 3 Tight 颜色/renderQ + 3 pacing 回归）。该修复尚未提交，
-  新 CI 待验证；先前公开 CI 只验证先前版本。
+  行为测试 **24/24**（原 18 + 3 Tight 颜色/renderQ + 3 pacing 回归）。公开 CI run
+  `50108850756`（`7574d3c`）为 **13/13 全部成功**，含真实 Xvfb/WebKitGTK 桌面 GUI E2E
+  （包装 patched noVNC → Rust bridge → Go host guard → Xtigervnc 通过）；先前公开 CI
+  只验证先前版本。
 * `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
   已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
 * 公开 CI 记录：历史公开代码/文档基线 `bd83d34`，公开 CI run `50087291693` 为
@@ -54,9 +67,10 @@
   与安全矩阵/证据更新（含 doctor 配置影子修复与 tools 144 passed）。
   较新公开 CI：run `50096036906`（`37648b1`）与 `50097542676`（`7a4404d`）均为
   **13/13**；run `50100614277`（`84ff5ef`）为 **12/13**，唯一失败是 desktop GUI E2E
-  `pacing_rate_exceeded`（Linux `TestOnlineTargetDrain` PASS，15002/15005 ms）；该 pacing
-  竞态已由当前本地 noVNC 修复，待新提交 CI 验证。`14a9d5c` 的 CI 仍 in_progress、尚未判定，
-  不宣称通过。
+  `pacing_rate_exceeded`（Linux `TestOnlineTargetDrain` PASS，15002/15005 ms），已由
+  `7574d3c` 的 noVNC pacing 修复解决，并由 run `50108850756`（`7574d3c`）**13/13 全部
+  成功**验证；`14a9d5c` 的 run `50104012070` 为 **13/13**。最新 `6092a8e` 已推送，其 CI
+  当前 pending/in_progress、尚未判定，不宣称通过。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

@@ -3,8 +3,11 @@
 **Scope:** the [full Linux two-boot run](#full-binary-linux-guest-restart),
 the [clean 14a9d5c re-verification](#clean-14a9d5c-independent-kvm-re-verification)
 and the Windows process test establish M0.5 #8.3's focused rotation and restart
-case for the tested builds. Full G3-03 remains partial. Do not infer a Windows
-OS restart, Windows service ACL enforcement or a real suspend/resume.
+case for the tested builds. The [host-key overlap window evidence](g3-03-overlap-window-evidence.md)
+adds real-window host-side acceptance on a clean `14a9d5c` copy and the issuer-side
+7-day pre-announcement/retirement fix in `6092a8e`. Full G3-03 remains partial. Do
+not infer a Windows OS restart, Windows service ACL enforcement, a real
+suspend/resume, a real 7-day elapsed wait or a post-fix live window rerun.
 
 ## Authority standard
 
@@ -173,6 +176,27 @@ suspend/resume test or a formal release package. The earlier policy-only and
 supplements/supersedes their provenance for the focused #8.3 restart case.
 Full G3-03 remains PARTIAL.
 
+## Host-key 7-day pre-announcement and overlap window
+
+The [overlap window evidence](g3-03-overlap-window-evidence.md) records the
+real-window host-side acceptance on a clean pre-fix `14a9d5c` independent copy
+(3/3 fixed results) and the issuer-side gap fixed in `6092a8e`. Host-side checks
+covered old-K0 verification/learning of K1 during dual-sign overlap, restart with
+read-only K1 pins after manual retirement, missed-window rejection
+(`no_pinned_signature`, unchanged state bytes, SSH denied), real `rotate-token`
+reauth bundle verification/tamper rejection/new-state-dir pin extraction, Go
+persisted-state ticket/challenge checks and Go+Windows process tests. The
+issuer-side fix announces pending+active+retiring canonical key objects (pending
+never signs), enforces 7-day `pending_announced_at` and `retiring_since`
+windows, conservatively backfills legacy rows at migration time via
+`0003_host_key_overlap`, and makes `meshctl keys rotate` reject overlaps below
+7 days (host-policy/password-ticket) or 30 days (target-authority) with `KEY202`.
+Boundaries: the window run used the pre-fix code; the post-fix live window rerun
+and a real 7-day wait are not done, and `6092a8e` CI is pending/not judged.
+`retire_host_key` updates DB state only and does not delete the old
+`secrets/signing/<purpose>-<kid>.key` file; operators must destroy it after
+retirement. #8.3 focused restart remains CLOSED; full G3-03 and #3 remain PARTIAL.
+
 ## Pin storage and verification checks
 
 Windows amd64, Go 1.24.5; from `services/host-agent`:
@@ -339,6 +363,22 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   目录 `store.test -test.v -test.count=10` 两用例各 10 PASS；`agent.test` 三项定向用例
   各 5 PASS 无 skip。边界：非 Windows ACL/断电/挂起/正式发布包；#8.3 聚焦重启仍关闭，
   完整 G3-03 仍为 PARTIAL。
+- **host-key 7 天预公告/重叠期（G1-11/G3-03）：** 真实窗口验收在 clean `14a9d5c`
+  独立副本上（仓库外只读证据）3/3 固定结果一致：K0 主机在双签重叠期验签并学习 K1、
+  退役后 K1-only 重启成功、错过窗口 pin K0 主机返回 `no_pinned_signature` 且状态字节
+  不变/SSH 拒绝、真实 rotate-token reauth bundle/变造拒绝/新状态目录提取 pins、
+  Go 持久状态 ticket/挑战检查及 Go+Windows 进程测试。摘要：verification.log
+  `5954adbe…`、build.log `dfbe8733…`、清单 `d6e67c26…`、`host-agent.exe` SHA-256
+  `35a66425…`。签发端旧实现只公告 active/retiring、可立即激活/退役、meshctl 可设 1s
+  overlap 的缺口已在 `6092a8e` 修复（pending+active+retiring 公告无 status；pending
+  永不签名；`pending_announced_at`/`retiring_since` 7 天强制；迁移
+  `0003_host_key_overlap` 保守按迁移时刻回填；meshctl KEY202 最小 7d/30d；backup
+  revision 3），自动化测试通过（control-plane ruff+pytest 2 skipped、meshctl pytest、
+  tools 152 passed、repo 23477 checks、contracts 5972 checks、vectors up to date）。
+  边界：窗口验收在修复前 `14a9d5c` 完成，修复后 live 窗口复跑未做；非真实 7 天等待、
+  非安装器就地重新注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
+  不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` CI 当前
+  pending/in_progress 未判定。#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
   系列 deb 解包到用户目录；无系统修改/网络/loop 设备/host mount；

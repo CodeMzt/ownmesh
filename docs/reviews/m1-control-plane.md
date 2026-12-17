@@ -14,9 +14,11 @@ jobs successful**, resolving the earlier `50066592088` `driver_pacing_window` an
 external step was stuck and is not claimed as passing. Newer CI facts: run
 `50100614277` on `84ff5ef` is **12/13** with the sole desktop GUI E2E failure
 `pacing_rate_exceeded` (its Linux `TestOnlineTargetDrain` passed, 15002/15005 ms); the
-pacing race is fixed by the current local (uncommitted) noVNC change, pending a new
-commit CI run. Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/13;
-the `14a9d5c` run is in progress and not yet judged. In run
+pacing race is fixed in committed `7574d3c` and verified by public CI run `50108850756`
+on `7574d3c` (**13/13 all jobs successful**, including the real Xvfb/WebKitGTK desktop
+GUI E2E). Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/13;
+run `50104012070` on `14a9d5c` is 13/13; the latest `6092a8e` CI run is pending/in
+progress and not yet judged. In run
 `50071404176` the desktop GUI E2E step passed with
 `PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`: packaged patched
 noVNC → Rust loopback WebSocket bridge → real Go host-agent RFB guard → real
@@ -25,13 +27,14 @@ SetEncodings list, no Continuous Updates/EnableContinuousUpdates, clipboard mess
 first-frame RGB `#102030`, request-based pacing 60/30/15 per-tier request-window evidence,
 and revocation cleanup in the same session. Host-agent Tight parsing/Fill/persistent zlib
 streams are in pushed `9dd049c`; noVNC Tight RGB→canonical color and renderQ
-double-canonicalize fixes are in pushed `2342551`; the current local (uncommitted)
-`core/rfb.js` pacing fix adds last-sent tracking, makes the pending timer the sole
+double-canonicalize fixes are in pushed `2342551`; the `core/rfb.js` pacing fix
+committed in `7574d3c` adds last-sent tracking, makes the pending timer the sole
 scheduler, re-anchors/reschedules on `setRequestPacing` changes and resets pacing state on
 connect/disconnect/ServerInit without changing 60/30/15, allowlist, Continuous Updates or
 clipboard semantics; it regenerated patch/patched tree/dist hashes and the local suite is
 24/24 with 3 pacing regressions (`node build.mjs --check` passed). Public CI run
-`50071404176` validated the earlier noVNC revision only; new CI verification is pending.
+`50071404176` validated the earlier noVNC revision; run `50108850756` on `7574d3c`
+validated the committed pacing fix (13/13 including the desktop GUI E2E).
 All jobs passed in
 both completed runs, including Egress agent, host-agent Ubuntu/Windows, control-plane,
 meshctl/Caddy loopback, Android, Web, HarmonyOS and Contracts. This round adds the live
@@ -89,15 +92,17 @@ No machine names or local paths are recorded here.
   `test_caddy_runtime.py::test_caddy_loopback_tls_and_routing`; CI fails if the binary is
   missing). In run `50071404176` the desktop GUI E2E step also passed with first-frame
   RGB/wire trace assertions after host-agent Tight fixes in pushed `9dd049c` and noVNC
-  RGB/renderQ fixes in pushed `2342551` (local noVNC suite now 24/24 after the uncommitted
-  pacing fix; that CI run validated the earlier version). Public CI runs
+  RGB/renderQ fixes in pushed `2342551` (local noVNC suite now 24/24 with the pacing fix
+  committed in `7574d3c`; that run validated the earlier version, while run `50108850756`
+  on `7574d3c` validated the committed version). Public CI runs
   `50087291693` on `bd83d34`, `50075497044` on `4bc7240` and `50071404176` on
   `2342551` are 13/13 all jobs successful; the `de6b63c` run was cancelled because a
   desktop job external step was stuck and is not claimed. Newer runs `50096036906` on
-  `37648b1` and `50097542676` on `7a4404d` are 13/13; run `50100614277` on `84ff5ef` is
-  12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux
-  `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed by the current local (uncommitted)
-  noVNC pacing change pending new CI; the `14a9d5c` run is in progress/not judged.
+  `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run
+  `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure
+  `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in
+  `7574d3c` and verified by `50108850756`; the latest `6092a8e` CI run is pending/in
+  progress and not judged.
 - Live isolated Linux Docker locator run (M0.5 #8.1): HEAD `4bc7240` snapshot in a
   disposable private Compose project; offline layered rebuild (cached base + current app;
   container Python 3.12); Compose 5.8.1, Docker 29.1.3, Headscale 0.27.0, Caddy 2.10.2
@@ -193,7 +198,13 @@ No machine names or local paths are recorded here.
   `QueryUnbiasedInterruptTime` (comments excluded). Real Windows suspend/resume-close
   remains a G3-07/#8.7 item; the clean `14a9d5c` full-binary Linux KVM re-verification is
   recorded in [g3-03-reboot-evidence.md](g3-03-reboot-evidence.md), and full G3-03 remains
-  PARTIAL for Windows service ACL/durability. These are M0.5 items, not M1 exit evidence.
+  PARTIAL for Windows service ACL/durability. Pushed `6092a8e` adds issuer-side 7-day
+  host-key pre-announcement/retirement overlap enforcement (`pending_announced_at`/
+  `retiring_since`, migration `0003_host_key_overlap` with conservative legacy backfill,
+  announcement of pending+active+retiring canonical key objects, `meshctl` KEY202 minimum
+  overlap, backup revision 3); real-window host evidence and remaining boundaries are
+  recorded in [g3-03-overlap-window-evidence.md](g3-03-overlap-window-evidence.md).
+  These are M0.5 items, not M1 exit evidence.
 - Structured logging is implemented in `app/logging.py` with safe JSON/text access logs and
   real dynamic route templates; raw paths/queries/headers/bodies/exception text are excluded,
   covered by canary tests in `test_structured_logs.py`. The latest local Windows M1 run at
@@ -221,7 +232,7 @@ No machine names or local paths are recorded here.
 | E8 | Subscription tests: uniform 404 for unknown/revoked/disabled/expired tokens on `/sub/*` and `/usage/*` (never 401/403/410); immediate invalidation of old tokens on rotation; no token in logs; `private, no-cache` + ETag/304 vs `no-store`; bundle lifecycle; pending-egress profile/`egress_available`/`subscription_rev`. | WS1 | `cd services/control-plane && python -m pytest tests/test_usage_parity.py tests/test_traffic_api.py tests/test_bootstrap_portal.py tests/test_egress_ops.py tests/test_routing_quarantine.py -q` | `services/control-plane/tests/test_usage_parity.py` adds 5 tests (no production app changes): uniform 404 with no token leak across unknown, revoked token, revoked device, disabled, expired, rotated-old and unactivated tokens; `private, no-cache` + strong ETag/304/HEAD vs secret-bearing `no-store`; immediate old-token invalidation on rotation; real structured logging with no token/query/header/exception text; error cache semantics and quarantine/rate-limit behavior. Local `ruff` passed; full control-plane pytest passed with 2 skipped; public CI runs `50087291693` on `bd83d34`, `50075497044` on `4bc7240` and `50071404176` on `2342551` are 13/13 all jobs successful; the `de6b63c` run was cancelled and is not claimed. Live host-network egress/TLS run on `4bc7240` with `de6b63c` fixes also recorded monotonic `subscription_rev 9 -> 10` with the smoke's interval validation; see [egress-host-network-renewal-evidence.md](egress-host-network-renewal-evidence.md). `/sub/*` existing lifecycle/header tests remain. | None known for E8; `/usage/*` parity gaps are closed by `test_usage_parity.py`. |
 | E9 | Traffic API/SSE tests: canonical query names, `range=live` shape, events `traffic`/`invalidate`/`reset`, heartbeat 15 s, `retry: 3000`, `traffic.max_streams=12`, queue depth 4, slow-consumer disconnect with final error event, `covered_ms` completeness with null partial buckets, non-shared cross-source/device coverage, restart/retention gaps preserved, exact totals. | WS1 | `cd services/control-plane && python -m pytest tests/test_traffic.py tests/test_traffic_api.py tests/test_traffic_transport.py -q` | Existing traffic/SSE/transport tests cover query/response shapes, events, heartbeat/retry, stream limits/queue/slow consumer, covered/null gaps, restart/retention and exact totals; TLS pin/framing/timeout tests pass against local TLS sockets. | None known for this exit criterion (legacy fixture replay is E3). |
 | E10 | Restore/quarantine tests pass: pre-revocation backup restored into quarantine leaves clients/hosts failing closed on unknown keys, does not revive revoked access, restores sealed issued-bundle blobs under new master epoch and erases all during `meshctl restore --quarantine` (fresh enrollment), requires reconciliation/re-enrollment before lifting; power-loss fixture preserves acknowledged security mutations/issued sequences with `synchronous=FULL`. | WS1 | `cd services/control-plane && python -m pytest tests/test_power_loss.py tests/test_routing_quarantine.py -q`; `cd tools/meshctl && OWNMESH_CONTROL_PYTHON="$(command -v python)" python -m pytest tests/test_restore_quarantine.py tests/test_backup.py -q` | Restore/quarantine tests cover pre-revocation restore, unknown-key/revoked fail-closed, sealed-blob restore/erase under new epoch, reconciliation/re-enrollment; isolated Linux restore drill recorded in `docs/reviews/restore-drill.md`; `test_power_loss.py` uses a real child process `os._exit` and reopen to verify committed revocation + inventory sequence, no rollback/resurrection, `synchronous=FULL` on real write connection, and uncommitted rollback. Real split restore passed with Headscale stop/restart, composite verification, clone restart, fault re-entry retaining both markers locked, single release clearing both markers, and token/registration quarantine rejection. | No remaining process-crash fixture gap; explicitly **not** physical power-loss/hardware-failure evidence. Do not describe it as a physical power-cut test. Split backup/restore is not split fresh-machine deployment. |
-| E11 | Defaults verified against decisions: inventory refresh 15 s / stale 45 s; server live snapshot stale after 8 s; subscription refresh default 1 h (15 min–24 h); host-policy/password-ticket overlap ≥7 d; target-authority overlap 30 d; inventory TTL 15 min; host-policy lease 120 s default/300 s max, poll 15 s/max 30 s, monotonic deadline `fetch_start + (expires_at - issued_at)` not wall-clock expiry. | WS1 | `cd services/control-plane && python -m pytest tests/test_config.py tests/test_inventory_continuity.py -q`; `cd services/host-agent && go test ./... -count=1`; `cd packages/remote-go && go test ./... -count=1`; `cd apps/desktop && cargo test --locked -p ownmesh-trust` | Config tests, inventory TTL/continuity tests, key overlap tests, host-agent/remote-go lease/clock tests cover the decision defaults; `GetTickCount64`/resume-close code rejects `QueryUnbiasedInterruptTime`. In the pushed change set, `lease_run_test.go`, `clock_contract_test.go`, `clock_source_test.go` and Rust `source_scan.rs`/`lease.rs` add deadline/partition/fallback-resume channel closure, wall-skew non-extension, and production-source rejection of `QueryUnbiasedInterruptTime` (comments excluded); local Windows Go vet/test and Rust trust tests passed. | None known for this exit criterion; real Windows suspend/resume-close runtime and complete host-agent binary OS restart evidence remain tracked under M0.5 criterion 8/G3-07/G3-03, not a new M1 default value. |
+| E11 | Defaults verified against decisions: inventory refresh 15 s / stale 45 s; server live snapshot stale after 8 s; subscription refresh default 1 h (15 min–24 h); host-policy/password-ticket overlap ≥7 d; target-authority overlap 30 d; inventory TTL 15 min; host-policy lease 120 s default/300 s max, poll 15 s/max 30 s, monotonic deadline `fetch_start + (expires_at - issued_at)` not wall-clock expiry. | WS1 | `cd services/control-plane && python -m pytest tests/test_config.py tests/test_inventory_continuity.py -q`; `cd services/host-agent && go test ./... -count=1`; `cd packages/remote-go && go test ./... -count=1`; `cd apps/desktop && cargo test --locked -p ownmesh-trust` | Config tests, inventory TTL/continuity tests, key overlap tests, host-agent/remote-go lease/clock tests cover the decision defaults; `GetTickCount64`/resume-close code rejects `QueryUnbiasedInterruptTime`. In the pushed change set, `lease_run_test.go`, `clock_contract_test.go`, `clock_source_test.go` and Rust `source_scan.rs`/`lease.rs` add deadline/partition/fallback-resume channel closure, wall-skew non-extension, and production-source rejection of `QueryUnbiasedInterruptTime` (comments excluded); local Windows Go vet/test and Rust trust tests passed. Pushed `6092a8e` enforces the >=7d host-policy/password-ticket pending announcement and >=7d retirement overlap (plus >=30d target-authority meshctl minimum) with tests and conservative migration backfill; see [overlap window evidence](g3-03-overlap-window-evidence.md). | None known for this exit criterion; real Windows suspend/resume-close runtime and complete host-agent binary OS restart evidence remain tracked under M0.5 criterion 8/G3-07/G3-03, not a new M1 default value. |
 
 ## Open work summary (by owner)
 
@@ -237,10 +248,11 @@ No machine names or local paths are recorded here.
   E2E with first-frame RGB/wire trace assertions; public CI run `50087291693` on `bd83d34`
   and earlier runs `50075497044` on `4bc7240` and `50071404176` on `2342551` passed all
   **13/13** jobs; the `de6b63c` run was cancelled and is not claimed. Runs `50096036906` on
-  `37648b1` and `50097542676` on `7a4404d` are 13/13; run `50100614277` on `84ff5ef` is
-  12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux
-  `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed by the current local (uncommitted)
-  noVNC pacing change pending a new CI run; the `14a9d5c` run is in progress/not judged.
+  `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run
+  `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure
+  `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in
+  `7574d3c` and verified by run `50108850756` at **13/13** including the desktop GUI E2E;
+  the latest `6092a8e` CI run is pending/in progress and not judged.
   The live isolated
   locator run (master=1 and master=0 exit 0) was also
   recorded under E6 with an isolated shared-netns/Caddy internal-CA/offline-layered-image
