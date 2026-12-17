@@ -963,6 +963,7 @@ def _helper_command(
         "docker",
         "run",
         "--rm",
+        "-i",
         "--pull=never",
         "--read-only",
         "--user=10001:10001",

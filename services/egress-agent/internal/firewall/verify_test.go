@@ -49,6 +49,38 @@ func TestFirewallLinuxListings(t *testing.T) {
 	}
 }
 
+// Captured on Linux 6.8.0-149-generic with nftables 1.0.6 in a disposable
+// user+network namespace: install the generated single-host plan with nft -f,
+// then nft -s -n list table inet ownmesh_egress. This kernel prints the final
+// IPv4/IPv6 intervals as explicit ranges instead of merged prefixes.
+func TestFirewallKernelIntervalListing(t *testing.T) {
+	ctl, _, err := config.LoadCtlWithDigest("../../deploy/egress-ctl.example.toml")
+	if err != nil {
+		t.Fatal(err)
+	}
+	plan, err := BuildPlan(ctl, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	live, err := os.ReadFile("testdata/nft-1.0.6-interval-single-host.nft")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := checkTable(plan, live); err != nil {
+		t.Fatal(err)
+	}
+	for _, change := range [][2]string{
+		{"counter drop", "counter accept"},
+		{"224.0.0.0-255.255.255.255", "224.0.0.0-255.255.255.254"},
+		{"ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:fffe"},
+		{"meta skuid 10002", "meta skuid 10001"},
+	} {
+		if checkTable(plan, bytes.Replace(live, []byte(change[0]), []byte(change[1]), 1)) == nil {
+			t.Fatalf("modified kernel output accepted: %s", change[0])
+		}
+	}
+}
+
 func TestFirewallRejectsPolicyDrift(t *testing.T) {
 	plan, err := BuildPlan(testCtl("single-host"), nil)
 	if err != nil {

@@ -74,7 +74,15 @@ func checkTable(plan *Plan, live []byte) error {
 	if err != nil {
 		return err
 	}
-	if len(live) > maxTable || layout(string(live)) != want {
+	// The kernel/libnftables may print the final interval of a constant
+	// anonymous set as an explicit range instead of a merged prefix
+	// (observed with nftables 1.0.6 on Linux 6.8). Both spellings denote
+	// exactly the same address set, so normalize only these known pairs.
+	liveReplacer := strings.NewReplacer(
+		"224.0.0.0-255.255.255.255", "224.0.0.0/3",
+		"ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff", "ff00::/8",
+	)
+	if len(live) > maxTable || layout(liveReplacer.Replace(string(live))) != want {
 		return errors.New("firewall: installed inet ownmesh_egress differs from the expected UID policy")
 	}
 	return nil

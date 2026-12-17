@@ -52,6 +52,20 @@ bootstrap(deployment=dep, state_root=root/'state', runtime_root=root/'run',
           admin_password=sys.stdin.read(), with_egress=True,
           image_lock_path=Path('/repo/deploy/images.lock.example.toml'))
 """
+EXPORT_HOST_CONFIG = """
+import os, pathlib, shutil
+os.umask(0o022)
+src = pathlib.Path('/work/state/config')
+dst = pathlib.Path('/work/host-config')
+if dst.exists():
+    shutil.rmtree(dst)
+shutil.copytree(src, dst)
+for path in [dst, *dst.rglob('*')]:
+    if path.is_dir():
+        path.chmod(0o755)
+    elif path.is_file():
+        path.chmod(0o644)
+"""
 VERIFY = """
 import asyncio, os, stat, urllib.request
 from app.adapters.headscale import HeadscaleClient
@@ -554,13 +568,21 @@ def smoke(work):
         admin = secrets.token_urlsafe(32)
         run(*helper, "-i", "-v", f"{ROOT}:/repo:ro", "-e", "PYTHONPATH=/repo/tools/meshctl", PYTHON, "-c", PREP,
             input=admin.encode())
+        # bootstrap hardens the rendered config tree to root:control-service;
+        # copy it to a disposable host-readable shadow for the non-root Compose
+        # CLI and YAML reads without weakening the prepared state permissions.
+        run(*helper, PYTHON, "-c", EXPORT_HOST_CONFIG)
+        host_config = work / "host-config"
+        if not (host_config / "compose").is_dir():
+            host_config = config
+        compose[:] = [*COMPOSE, "--env-file", str(host_config / ".env"), "-p", project, "-f", str(work / "smoke.yml")]
         run("docker", "run", "--rm", "--pull=never", "--network=none", "--read-only", "--tmpfs=/tmp",
             "-v", f"{work}/acme.json:/etc/caddy/acme.json:ro", IMAGES["MESH_IMAGE_CADDY"],
             "validate", "--config", "/etc/caddy/acme.json")
-        for path in sorted((config / "compose").glob("*.yml")):
-            run(*COMPOSE, "--env-file", str(config / ".env"), "-f", str(path), "--profile", "egress",
+        for path in sorted((host_config / "compose").glob("*.yml")):
+            run(*COMPOSE, "--env-file", str(host_config / ".env"), "-f", str(path), "--profile", "egress",
                 "config", "-q", env=env)
-        doc = yaml.safe_load((config / "compose/compose.single-host.yml").read_text())
+        doc = yaml.safe_load((host_config / "compose/compose.single-host.yml").read_text())
         services = doc["services"]
         for name in ("overlay-client", "egress-proxy", "egress-ctl"):
             if (name == "egress-ctl" and WITH_EGRESS) or (name == "egress-proxy" and WITH_DATA):

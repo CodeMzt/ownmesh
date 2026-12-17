@@ -335,6 +335,9 @@ def reissue_short_lived_cert(
     instant = now or datetime.now(UTC)
     if instant.tzinfo is None:
         instant = instant.replace(tzinfo=UTC)
+    # X.509 validity is encoded at whole-second precision; truncate the clock so
+    # the stored certificate always matches the requested window.
+    instant = instant.astimezone(UTC).replace(microsecond=0)
     not_before = instant - timedelta(minutes=5)
     not_after = instant + timedelta(seconds=lifetime_seconds)
     builder = (
@@ -487,6 +490,16 @@ def _require(condition: bool, message: str) -> None:
         raise RenewalSmokeError(message)
 
 
+def validate_baseline_revision(control: Mapping[str, Any], ctl_state: Mapping[str, Any]) -> None:
+    """The ctl persists the last revision it saw; control may legitimately bump past it."""
+    control_rev = control.get("subscription_rev", 0)
+    state_rev = ctl_state.get("registration", {}).get("subscription_rev")
+    _require(
+        isinstance(state_rev, int) and not isinstance(state_rev, bool) and 0 < state_rev <= control_rev,
+        "baseline ctl subscription_rev is not a prior control revision",
+    )
+
+
 def validate_pre_switch(
     control: Mapping[str, Any],
     ctl_state: Mapping[str, Any],
@@ -512,7 +525,15 @@ def validate_pre_switch(
     _require(tls.get("staged_hy2_pin") == new_pin, "ctl staged_hy2_pin missing candidate")
     _require(tls.get("metrics_pin") == old_metrics_pin, "ctl metrics pin changed unexpectedly")
     _require(reg.get("active") is True and reg.get("hy2_pin_staged") is True, "ctl registration not active/staged")
-    _require(reg.get("subscription_rev") == control.get("subscription_rev"), "ctl lost control subscription_rev")
+    # The stage response must have advanced the persisted revision past the
+    # baseline. Control's global revision may be higher due to unrelated bumps
+    # (device changes, traffic health transitions), so only bound it above.
+    staged_rev = reg.get("subscription_rev")
+    _require(
+        isinstance(staged_rev, int) and not isinstance(staged_rev, bool)
+        and baseline_rev < staged_rev <= control.get("subscription_rev", 0),
+        "ctl lost control subscription_rev after stage",
+    )
     _require(host_hy2_pin == old_pin, "host HY2 certificate changed before confirmation")
     _require(proxy_status.get("ok") is True, "proxy status not OK before switch")
     _require(proxy_status.get("tls_pin") == old_pin, "proxy active TLS pin changed before confirmation")
@@ -575,9 +596,14 @@ def validate_post_switch(
     _require(tls.get("metrics_pin") == old_metrics_pin, "ctl metrics pin changed during same-key renewal")
     _require(host_hy2_pin == new_pin, "host HY2 certificate pin is not the new pin")
     _require(host_metrics_pin == old_metrics_pin, "host metrics certificate pin changed")
-    _require(reg.get("subscription_rev") == control.get("subscription_rev"), "ctl lost latest control subscription_rev")
+    retired_rev = reg.get("subscription_rev")
+    _require(
+        isinstance(retired_rev, int) and not isinstance(retired_rev, bool)
+        and pre_switch_rev < retired_rev <= control.get("subscription_rev", 0),
+        "ctl lost latest control subscription_rev after retire",
+    )
     try:
-        new_metrics_not_after = datetime.fromisoformat(str(tls.get("metrics_not_after", "")).replace("Z", "+00:00"))
+        new_metrics_not_after = datetime.fromisoformat(str(tls.get("metrics_not_after", "")))
     except ValueError as exc:
         raise RenewalSmokeError("ctl metrics_not_after is malformed") from exc
     _require(new_metrics_not_after > old_metrics_not_after, "metrics certificate validity was not extended")
@@ -784,8 +810,7 @@ def run_renewal_smoke(ctx: RenewalContext, *, lifetime_seconds: int = _SHORT_LIV
     _require(baseline_control["active_pin"] == old_pin, "baseline active pin mismatch")
     _require(baseline_state["registration"].get("active") is True and
              baseline_state["registration"].get("hy2_pin_staged") is True, "baseline registration is not active")
-    _require(baseline_state["registration"].get("subscription_rev") == baseline_control["subscription_rev"],
-             "baseline ctl subscription_rev mismatch")
+    validate_baseline_revision(baseline_control, baseline_state)
     baseline_proxy = _proxy_status(ctx)
     _require(baseline_proxy.get("ok") is True and baseline_proxy.get("tls_pin") == old_pin,
              "baseline proxy control.sock is not serving the old pin")
@@ -912,17 +937,25 @@ def _post_switch_snapshot(
 
 def _proxy_old_ready(ctx: RenewalContext, old_pin: str) -> dict[str, Any] | None:
     status = _proxy_status(ctx)
-    if status.get("ok") is True and status.get("tls_pin") == old_pin and status.get("children"):
-        if all(isinstance(child, dict) and child.get("running") is True for child in status["children"]):
-            return status
+    if (
+        status.get("ok") is True
+        and status.get("tls_pin") == old_pin
+        and status.get("children")
+        and all(isinstance(child, dict) and child.get("running") is True for child in status["children"])
+    ):
+        return status
     return None
 
 
 def _proxy_new_ready(ctx: RenewalContext, new_pin: str) -> dict[str, Any] | None:
     status = _proxy_status(ctx)
-    if status.get("ok") is True and status.get("tls_pin") == new_pin and status.get("mode") == "restart":
-        if all(isinstance(child, dict) and child.get("running") is True for child in status.get("children", [])):
-            return status
+    if (
+        status.get("ok") is True
+        and status.get("tls_pin") == new_pin
+        and status.get("mode") == "restart"
+        and all(isinstance(child, dict) and child.get("running") is True for child in status.get("children", []))
+    ):
+        return status
     return None
 
 

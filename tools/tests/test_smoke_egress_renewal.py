@@ -237,6 +237,13 @@ def test_reissue_short_lived_cert_preserves_key_pin_and_sans() -> None:
     assert pin == renewal.spki_pin(old) == renewal.spki_pin(new)
     assert new.not_valid_before_utc == instant - timedelta(minutes=5)
     assert new.not_valid_after_utc == instant + timedelta(seconds=600)
+    fractional_pem, _, fractional_pin = renewal.reissue_short_lived_cert(
+        cert_pem, key_pem, lifetime_seconds=600, now=instant.replace(microsecond=654321)
+    )
+    fractional = x509.load_pem_x509_certificate(fractional_pem)
+    assert fractional_pin == pin
+    assert fractional.not_valid_before_utc == instant - timedelta(minutes=5)
+    assert fractional.not_valid_after_utc == instant + timedelta(seconds=600)
     old_san = old.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     new_san = new.extensions.get_extension_for_class(x509.SubjectAlternativeName).value
     assert new_san == old_san
@@ -366,9 +373,43 @@ def _pre_snapshots():
     return control, ctl_state, proxy
 
 
+def test_validate_baseline_revision_allows_independent_control_bumps() -> None:
+    control = renewal.normalize_control_snapshot(
+        {
+            "phase": "active",
+            "metrics_url": "https://100.64.0.5:9100/traffic",
+            "metrics_spki_sha256": METRICS_PIN,
+            "spki_sha256": OLD_PIN,
+            "pin_set": [OLD_PIN],
+            "subscription_rev": 6,
+            "tls_pins": [{"spki_sha256": OLD_PIN, "status": "active"}],
+            "audit": [{"seq": 7, "action": "egress-tls-stage", "target": OLD_PIN, "result": "ok"}],
+        }
+    )
+    state = {"registration": {"active": True, "hy2_pin_staged": True, "subscription_rev": 4}}
+    renewal.validate_baseline_revision(control, state)
+    state["registration"]["subscription_rev"] = 6
+    renewal.validate_baseline_revision(control, state)
+    for bad_rev in (0, 7, None, True):
+        bad_state = {"registration": {"subscription_rev": bad_rev}}
+        with pytest.raises(renewal.RenewalSmokeError, match="baseline ctl subscription_rev"):
+            renewal.validate_baseline_revision(control, bad_state)
+    with pytest.raises(renewal.RenewalSmokeError, match="baseline ctl subscription_rev"):
+        renewal.validate_baseline_revision(control, {})
+
+
 def test_validate_pre_switch_enforces_pin_window_and_live_old_pair() -> None:
     control, state, proxy = _pre_snapshots()
     renewal.validate_pre_switch(control, state, proxy, OLD_PIN, OLD_PIN, NEW_PIN, METRICS_PIN, 13)
+    # Unrelated control-plane bumps (device or traffic-health revisions) may
+    # advance control past the revision the ctl last persisted.
+    bumped_control = copy.deepcopy(control)
+    bumped_control["subscription_rev"] = 17
+    renewal.validate_pre_switch(bumped_control, state, proxy, OLD_PIN, OLD_PIN, NEW_PIN, METRICS_PIN, 13)
+    ahead_state = copy.deepcopy(state)
+    ahead_state["registration"]["subscription_rev"] = 18
+    with pytest.raises(renewal.RenewalSmokeError, match="lost control subscription_rev"):
+        renewal.validate_pre_switch(bumped_control, ahead_state, proxy, OLD_PIN, OLD_PIN, NEW_PIN, METRICS_PIN, 13)
 
     bad = copy.deepcopy(control)
     bad["pin_set"] = [OLD_PIN]
@@ -454,6 +495,21 @@ def test_validate_post_switch_enforces_ordering_metrics_pin_and_child_restart() 
         NEW_PIN, METRICS_PIN, OLD_PIN, NEW_PIN, METRICS_PIN,
         OLD_METRICS_NOT_AFTER, 14,
     )
+    bumped_control = copy.deepcopy(control)
+    bumped_control["subscription_rev"] = 18
+    renewal.validate_post_switch(
+        bumped_control, state, proxy_pre, proxy_after,
+        NEW_PIN, METRICS_PIN, OLD_PIN, NEW_PIN, METRICS_PIN,
+        OLD_METRICS_NOT_AFTER, 14,
+    )
+    ahead_state = copy.deepcopy(state)
+    ahead_state["registration"]["subscription_rev"] = 19
+    with pytest.raises(renewal.RenewalSmokeError, match="latest control subscription_rev"):
+        renewal.validate_post_switch(
+            bumped_control, ahead_state, proxy_pre, proxy_after,
+            NEW_PIN, METRICS_PIN, OLD_PIN, NEW_PIN, METRICS_PIN,
+            OLD_METRICS_NOT_AFTER, 14,
+        )
     bad = copy.deepcopy(control)
     bad["pin_set"] = [OLD_PIN, NEW_PIN]
     with pytest.raises(renewal.RenewalSmokeError, match="only the new"):
@@ -502,7 +558,7 @@ def test_validate_post_switch_enforces_ordering_metrics_pin_and_child_restart() 
 
 
 def test_validate_old_pair_preserved_after_failure() -> None:
-    _, _, proxy, _, _, _ = _post_snapshots()
+    _, _, _proxy, _, _, _ = _post_snapshots()
     control = renewal.normalize_control_snapshot(
         {
             "phase": "active",
