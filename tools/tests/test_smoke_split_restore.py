@@ -255,6 +255,33 @@ def _wait_until(predicate, timeout: float = 3.0) -> None:
     raise AssertionError("condition was not reached")
 
 
+@pytest.mark.parametrize("action", ["stop", "start"])
+def test_hook_request_published_only_after_sync_and_never_replaced(tmp_path, monkeypatch, action):
+    directory = tmp_path / ".quiesce-hooks-publish"
+    directory.mkdir(mode=0o700)
+    monkeypatch.setenv(smoke_restore.QUIESCE_DIR_ENV, str(directory))
+    nonce_file = directory / smoke_restore.QUIESCE_NONCE_FILE
+    smoke_restore._write_exclusive_json(nonce_file, {"nonce": NONCE})
+    request = directory / f"{action}.request"
+    sync = smoke_restore.os.fsync
+    observations = []
+
+    def observe_sync(fd):
+        observations.append(request.exists())
+        sync(fd)
+
+    monkeypatch.setattr(smoke_restore.os, "fsync", observe_sync)
+    with pytest.raises(TimeoutError):  # no controller to acknowledge the published message
+        smoke_restore._hook_request(action, timeout=0, work=tmp_path)
+    assert observations == [False]
+    smoke_restore._validate_quiesce_request(request, action=action, nonce=NONCE)
+    request.write_bytes(b"prior request")
+    with pytest.raises(RuntimeError, match="cannot create quiesce message"):
+        smoke_restore._hook_request(action, timeout=0, work=tmp_path)
+    assert request.read_bytes() == b"prior request"
+    assert set(directory.iterdir()) == {nonce_file, request}
+
+
 def test_hook_handshake_files_actions_nonce_timeout_and_links(tmp_path, monkeypatch):
     directory = tmp_path / ".quiesce-hooks-test"
     directory.mkdir(mode=0o700)

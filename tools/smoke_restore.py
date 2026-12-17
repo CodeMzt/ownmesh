@@ -326,7 +326,16 @@ def _hook_request(action: str, *, timeout: float = QUIESCE_HOOK_TIMEOUT_S,
     request_name, ack_name = QUIESCE_ACTION_FILES[action]
     request_path = directory / request_name
     ack_path = directory / ack_name
-    _write_exclusive_json(request_path, {"action": action, "nonce": nonce})
+    # The controller treats existence as readiness. Publish the synced file in
+    # one step without replacing an outstanding request (unlike os.replace).
+    staged = directory / f".{request_name}.tmp-{secrets.token_hex(6)}"
+    _write_exclusive_json(staged, {"action": action, "nonce": nonce})
+    try:
+        os.link(staged, request_path)
+    except OSError as exc:
+        raise RuntimeError("cannot create quiesce message") from exc
+    finally:
+        staged.unlink(missing_ok=True)
     deadline = time.monotonic() + float(timeout)
     while True:
         if os.path.lexists(ack_path):
