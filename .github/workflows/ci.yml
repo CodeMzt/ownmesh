@@ -91,6 +91,14 @@ jobs:
         run: python -m pytest
       - name: Run offline inventory smoke tests
         run: python -m pytest -q ../../tools/tests
+      - name: Set up Go for the online target drain check
+        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: services/host-agent/go.sum
+      - name: Verify signed target disable and revoke close live SFTP within 30 seconds
+        working-directory: services/host-agent
+        run: OWNMESH_CONTROL_PYTHON="$(command -v python)" go test -v -count=1 -timeout=3m -run '^TestOnlineTargetDrain$' ./internal/agent
       - name: Run real UID 10001 read-only-rootfs verifier test
         working-directory: ${{ github.workspace }}
         run: |

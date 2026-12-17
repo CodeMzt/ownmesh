@@ -56,9 +56,10 @@ def _policy(h: Harness, *, source_ip: str = XFF_TARGET, nonce: str | None = None
     return r, n
 
 
-def _register_admin_and_ssh(h: Harness, client, csrf: str):
+def _register_admin_and_ssh(h: Harness, client, csrf: str, ssh_pub: str | None = None):
     admin_pub, sign, _ = make_p256()
-    ssh_pub, _, _ = make_p256()
+    if ssh_pub is None:
+        ssh_pub, _, _ = make_p256()
     r = client.post("/api/v1/pairing/challenge", json={"purpose": "register", "sshPublic": ssh_pub}, headers=h.admin_headers(csrf))
     assert r.status_code == 200, r.text
     ch = r.json()
@@ -78,9 +79,9 @@ def _register_admin_and_ssh(h: Harness, client, csrf: str):
     return admin_pub, sign, ssh_pub
 
 
-def _setup(h: Harness, *, grant: bool = True):
+def _setup(h: Harness, *, grant: bool = True, ssh_pub: str | None = None):
     client, csrf = _admin(h)
-    admin_pub, sign, ssh_pub = _register_admin_and_ssh(h, client, csrf)
+    admin_pub, sign, ssh_pub = _register_admin_and_ssh(h, client, csrf, ssh_pub)
     target = h.seed_device("work-pc", kind="target", status="active", ipv4=XFF_TARGET, transport="exchange", fingerprint=FP_B)
     r = _action(h, client, csrf, target["id"], "issue-certificate")
     assert r.status_code == 200, r.text
