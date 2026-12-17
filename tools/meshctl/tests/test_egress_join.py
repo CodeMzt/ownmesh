@@ -274,6 +274,94 @@ def test_split_join_renders_preflights_starts_and_verifies(tmp_path, repo, monke
     assert egress_up[0].index("--wait") >= 0
 
 
+def test_split_join_registration_failure_retries_then_active_restart_keeps_state(
+    tmp_path, repo, monkeypatch
+):
+    root = _make_state(tmp_path, repo, "egress")
+    identity_path = tmp_path / "egress-identity.json"
+    _identity_for("egress", identity_path)
+    runtime = _runtime_dirs(tmp_path, root)
+    calls: list[dict] = []
+    _render_recorder(monkeypatch, calls)
+    pin = _make_metrics_cert(root)
+    binary = tmp_path / "egress-ctl"
+    _write(binary, "fake", mode=0o755)
+
+    pending_state = {
+        "schema": 1,
+        "registration": {
+            "phase": "pending",
+            "active": False,
+            "attempts": 1,
+            "last_error": "control_unavailable",
+            "node_id": EGRESS_NODE["node_id"],
+            "overlay_ipv4": EGRESS_NODE["ipv4"],
+            "overlay_ipv6": EGRESS_NODE["ipv6"],
+        },
+        "tls": {"metrics_pin": pin},
+    }
+    state = root / "volumes" / "egress-state" / "state.json"
+    _write(state, json.dumps(pending_state), mode=0o600)
+    runner = FakeRunner(root, EGRESS_NODE, write_state=False, pin=pin)
+    tick = 0.0
+
+    def fake_sleep(seconds: float) -> None:
+        nonlocal tick
+        tick += seconds
+
+    def attempt():
+        return join.egress_join(
+            state_root=root,
+            identity_file=identity_path,
+            egress_ctl_bin=binary,
+            dns_resolvers=["1.1.1.1:53"],
+            runtime_root=runtime,
+            timeout_s=2,
+            runner=runner,
+            firewall_verifier=lambda *a: ("ok", "synthetic proof"),
+            clock=lambda: tick,
+            sleep=fake_sleep,
+            poll_interval_s=0.5,
+        )
+
+    with pytest.raises(MeshctlError) as exc:
+        attempt()
+    assert exc.value.code == "EGJ019"
+    assert "phase=pending" in exc.value.message
+    assert "attempts=1" in exc.value.message
+    assert "control_unavailable" in exc.value.message
+    assert json.loads(state.read_bytes()) == pending_state
+
+    runner.write_state = True
+    active = attempt()
+    assert active["status"] == "active"
+    assert active["node_id"] == EGRESS_NODE["node_id"]
+    assert active["ipv4"] == EGRESS_NODE["ipv4"]
+    assert active["registration"]["subscription_rev"] == 4
+    assert active["registration"]["metrics_pin"] == pin
+    assert active["registration"]["hy2_pin_staged"] is True
+    assert active["registration"]["metrics_url"] == f"https://{EGRESS_NODE['ipv4']}:9100/traffic"
+    assert len(calls) == 2
+
+    # Restart after activation with the consumed one-time join token absent:
+    # no new token is requested or fabricated and the active subscription stays put.
+    token_path = root / "secrets" / "egress" / "join.token"
+    assert token_path.exists()
+    token_path.unlink()
+    rendered_before = (root / "config" / "egress" / "egress-ctl.toml").read_bytes()
+    # No fresh state from the runner: the existing registration must suffice.
+    runner.write_state = False
+    registered = state.read_bytes()
+    restarted = attempt()
+    assert restarted["status"] == "active"
+    assert restarted["registration"] == active["registration"]
+    assert state.read_bytes() == registered
+    assert restarted["node_id"] == EGRESS_NODE["node_id"]
+    assert not token_path.exists()
+    assert (root / "config" / "egress" / "egress-ctl.toml").read_bytes() == rendered_before
+    assert len([args for args in runner.calls if "up" in args and "egress-ctl" in args]) == 3
+
+
 def test_split_join_rejects_tampered_identity_and_wrong_role(tmp_path, repo):
     root = _make_state(tmp_path, repo, "egress")
     identity_path = tmp_path / "egress-identity.json"

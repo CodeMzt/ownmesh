@@ -356,6 +356,14 @@ def test_split_egress_auth_config(dep_copy):
     dep = dep_copy
     dep["control"]["egress_auth_url"] = "https://internal.example.test/internal/v1/egress/auth"
     res = render_all(dep, profile="control")
+    assert not [issue for issue in res.issues if issue.severity == "error"]
+    # A fresh split control node has no collector endpoint until registration.
+    egress = tomllib.loads(res.files["control.toml"])["egress"]
+    assert egress["enabled"] is True
+    assert egress["metrics_url"] == egress["spki_sha256"] == ""
+    assert "phase" not in egress
+    compose = yaml.safe_load(res.files["compose/compose.split-control.yml"])
+    assert set(compose["services"]) == {"migrate", "headscale", "control-plane", "caddy", "overlay-client"}
     ctl = tomllib.loads(res.files["egress/egress-ctl.toml"])
     assert ctl["control"]["base_url"] == "https://internal.example.test"
     assert ctl["egress"]["profile"] == "split"

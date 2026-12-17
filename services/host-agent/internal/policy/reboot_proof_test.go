@@ -256,6 +256,15 @@ func rebootNewManager(t *testing.T, origin string, store *StateStore, revoker Re
 
 func rebootStateDir(t *testing.T, phase string) string {
 	t.Helper()
+	dir := rebootDedicatedDir(t, phase)
+	if phase == rebootPhaseResume {
+		rebootAssertStateDirLayout(t, dir)
+	}
+	return dir
+}
+
+func rebootDedicatedDir(t *testing.T, phase string) string {
+	t.Helper()
 	raw := os.Getenv(rebootStateEnv)
 	if raw == "" {
 		t.Fatal("OWNMESH_REBOOT_STATE is required for phase execution")
@@ -292,8 +301,6 @@ func rebootStateDir(t *testing.T, phase string) string {
 				t.Fatal("set synthetic reboot state directory permissions failed")
 			}
 		}
-	} else {
-		rebootAssertStateDirLayout(t, raw)
 	}
 	return raw
 }
