@@ -1,8 +1,9 @@
 # G3-03 host rotation: process and OS restart evidence
 
-**Scope:** the full Windows host-agent process restart and the original Linux
-policy-layer two-boot experiment are distinct observations. Neither establishes
-a Windows OS restart or a real Windows suspend/resume. M0.5 #8.3 remains PARTIAL.
+**Scope:** the [full Linux two-boot run](#full-binary-linux-guest-restart)
+and Windows process test establish M0.5 #8.3's focused rotation and restart
+case for the tested builds. Full G3-03 remains partial. Do not infer a Windows
+OS restart, Windows service ACL enforcement or a real suspend/resume.
 
 ## Authority standard
 
@@ -44,6 +45,81 @@ An SSH transport failure does not count as an authentication refusal. The test a
 checks that the pin directory contains only the production marker and state file,
 without persisted grants or leases. These are real SSH authentication checks, not a
 test of SFTP transfer across restart, Windows service installation or OS power events.
+
+At `98bed28` the independent-phase entry point was also rerun on Windows with
+separately built `go build -o <agent> ./cmd/host-agent` and `go test -c -o
+<driver> ./internal/policy`. Two driver invocations with the phase variables
+below passed, the SSH host key was byte-stable and only `policy-keys.json` and
+`policy-keys.initialized` remained in the pin directory. The private temporary
+directory was removed afterwards. This is still a process boundary only.
+
+## Staged Linux binary pair and provenance
+
+The full-binary guest test uses the following interface, once per boot with
+`phase=learn` then `phase=resume` and the same private state disk:
+
+```sh
+OWNMESH_REBOOT_BINARY=/host-agent OWNMESH_REBOOT_PHASE="$phase" \
+  OWNMESH_REBOOT_STATE=/run/om-reboot/state \
+  /policy.test -test.run '^TestHostBinaryRestart$' -test.v
+```
+
+| Linux amd64, Go 1.24.5, `CGO_ENABLED=0` | SHA-256 of staged file |
+|---|---|
+| `host-agent` | `e3875d52871330fe369190688948b2b7c2ccf9c74634ca049b7777ae126a0486` |
+| `policy.test` | `5b6051c8b57be9ff0e3ee936059c6dceb11642568238bd0788cbbf5944552bf1` |
+
+`go version -m` on the service reports `37648b1` **with local modifications**,
+not a clean build of `b4b7839`. In a disposable checkout at `37648b1` with
+the `services/host-agent` tree from `b4b7839`, rebuilding both commands above
+with `GOOS=linux GOARCH=amd64 CGO_ENABLED=0 GOPROXY=off` reproduced the ELF
+`.text`, `.rodata`, `.typelink` and `.itablink` sections byte for byte for
+each file. Whole binaries were not byte-identical. This provenance check
+alone is not a boot result, release artifact verification or a run of the
+later `be16c69` watchdog change.
+
+## Full binary: Linux guest restart
+
+**Observed result: PASS for the focused #8.3 restart case.** On Linux amd64,
+a non-root QEMU 6.2.0 (`1:6.2+dfsg-2ubuntu6.32`) runner used real KVM, guest
+kernel `6.8.0-149-generic`, no guest NIC (`-nic none`), loopback up and a fresh
+32 MiB ext4 state disk. The initramfs held both binaries above. The two separate
+guest boots shared only that state disk for learned state, with sync and
+unmount between boots. No physical host reboot or production installation.
+
+The external harness passed its six offline self-check groups. The first boot
+attempt timed out with missing QEMU firmware files and was discarded. After
+combining SeaBIOS and QEMU data in the private firmware directory, running
+`OM_REBOOT_KERNEL_RELEASE=6.8.0-149-generic python3 -B run_reboot.py` produced:
+
+| Check | Learn | Resume |
+|---|---|---|
+| Gate, setup, disk, mount | All OK | All OK |
+| `TestHostBinaryRestart` run count / exit | 1 / 0 | 1 / 0 |
+| `GOTEST`, `TEST`, `RESULT` | PASS | PASS |
+| `SYNC` / `EXIT_CODE` | OK / 0 | OK / 0 |
+
+```text
+OM_REBOOT BOOT_ID DIFFERENT
+OM_REBOOT OVERALL PASS
+OM_REBOOT HOST_CODE 0
+REMOTE_EXIT=0
+```
+
+The driver launches the **shipping command** on each boot and performs the
+same SSH checks as the Windows table. The guest counted the named test's
+actual `RUN` and `PASS` records, rejected skips and required exit 0. The host
+required one valid boot ID per phase and distinct IDs. In particular, on the
+second boot K0 was no longer signing, both SSH identities were rejected until
+the K1-only response, and only the new identity authenticated thereafter.
+The server and credentials were synthetic. The temporary runner directory
+was independently confirmed absent after cleanup.
+
+External evidence SHA-256: sanitized run log
+`4a0f825a5ee9e901914dfd3212cdd9884964406903f9a1035bed17df654cf261`,
+manifest `abd270c43cb3e451037cec559c641fe22c6cec3cd94f4210d39aea29eb49f6ec`,
+`guest-init.sh` `4551e38ae4850a34a057478ed8761f4b2fe4eb250f70b593a6f37ec9c3bd0dc3`,
+`run_reboot.py` `1df79c419c58e8fc409199b3016514cce256b92c46da344a4546d42068a40332`.
 
 ## Pin storage and verification checks
 
@@ -146,8 +222,8 @@ and closes the isolated Linux policy-layer OS-boot-boundary evidence gap for G3-
 
 - The test binary is the host-agent policy package's `policy.test`, not the
   complete host-agent binary with its SSH/SFTP service, transfer subsystem, and
-  operational lifecycle. A complete host-agent binary process/OS restart test on
-  Linux is still missing.
+  operational lifecycle. The separate full-binary run above supplies that
+  Linux restart evidence.
 - No Windows OS restart or Windows suspend/resume-close is recorded. The real
   Windows suspend/resume-close test remains **BLOCKED** on a
   suitable Windows suspend-capable environment.
@@ -185,7 +261,10 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   pin、新 lease、无新 bundle、无陈旧 grant；缺失/损坏状态 fail-closed）。
 - **Windows 进程：** `b4b7839` 以完整 `host-agent` 两次独立启动验证新策略前两个
   SSH 身份均被拒绝、K1 单签后只允许新身份、主机密钥未变、K0 退役；重复 5 次通过。
-- **实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
+- **完整 Linux 重启：** 两次独立 KVM 启动中，`policy.test` 分别调用完整 `host-agent`，
+  各运行一次 `TestHostBinaryRestart`，均无跳过且退出码为 0，启动 ID 不同。第二次启动
+  仅 K1 签名，刷新前拒绝两个身份，刷新后只接受新身份。#8.3 聚焦用例通过，非发布包验证。
+- **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
   系列 deb 解包到用户目录；无系统修改/网络/loop 设备/host mount；
   `OM_REBOOT_KERNEL_RELEASE` 仅允许 `6.8.0-149-generic` / `6.8.0-155-generic`）。
@@ -193,7 +272,7 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   `DISK OK`、`MOUNT OK`、`TEST_COUNT 1`、`TEST_EXIT 0`、`TEST PASS`、`SYNC OK`、
   `RESULT PASS`、`EXIT_CODE 0`；最终 `BOOT_ID DIFFERENT`、`OVERALL PASS`、
   `HOST_CODE 0`。
-- **边界：** harness 位于仓库外 `.cache`；被测为 host-agent policy 包测试二进制
+- **原策略层边界：** harness 位于仓库外 `.cache`；被测为 host-agent policy 包测试二进制
   `policy.test`，不是完整 host-agent 二进制；只证明 Linux 真实启停边界下的持久 pin/
   新 lease/无新 bundle/无陈旧 grant，**不等于**完整 host-agent SSH 进程重启或 Windows
   OS 重启，也不覆盖真实 Windows suspend/resume-close（G3-07）。
