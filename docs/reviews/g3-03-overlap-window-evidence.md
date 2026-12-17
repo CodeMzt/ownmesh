@@ -4,17 +4,24 @@
 [host rotation process/OS restart evidence](g3-03-reboot-evidence.md) with the
 real-window host-side acceptance run and the issuer-side seven-day
 pre-announcement/retirement-overlap fix required by design 02 §7.5 and G1-11.
-The accepted host-side run is repository-external read-only evidence produced on
+The accepted pre-fix host-side run is repository-external read-only evidence produced on
 a clean `14a9d5c71831d3f84453cea0afdf2f596e2839f5` independent copy; the
 acceptance exposed an issuer-side design gap that is fixed in pushed
-`6092a8ec40578a0bfaed8d24b1899abd8f29edcf` and covered by automated tests. The
-post-fix live window has not been rerun. The `6092a8e` CI run `50111738052` was
-cancelled because a desktop job external step was stuck and is not claimed as
-passing; its code is included in `1080dc4`, whose public CI run `50115584042`
-completed **13/13 all jobs successful** (including the seven-day host-key
-pre-announcement/overlap fix and the desktop GUI E2E). M0.5 remains OPEN; the
-focused #8.3 restart case remains CLOSED and full G3-03 remains PARTIAL; #3
-remains PARTIAL.
+`6092a8ec40578a0bfaed8d24b1899abd8f29edcf`. A post-fix host-side run on clean
+`e8430d4` inputs (no diff against `05e32e7`) with dual-sign, retirement and
+legacy-migration evidence is recorded in
+[host-key window R7 evidence](host-key-window-r7-evidence.md); it still advances
+logical time rather than waiting seven real days. The `6092a8e` CI run
+`50111738052` was cancelled because a desktop job external step was stuck and is
+not claimed as passing; its code is included in `1080dc4`, whose public CI run
+`50115584042` completed **13/13 all jobs successful** (including the seven-day
+host-key pre-announcement/overlap fix and the desktop GUI E2E). Later CI facts:
+`e8430d4` run `50119068907` completed **13/13**, `05e32e7` run `50120661070` was
+`in_progress`, and `fab61c2` run `50122989248` was pending/not judged. M0.5 remains
+OPEN; the focused #8.3 restart case remains CLOSED and full G3-03 remains PARTIAL;
+#3 remains PARTIAL. The target-authority precondition fix in `fab61c2` is recorded
+in [authority overlap evidence](authority-overlap-evidence.md); its clean external
+re-verification is pending/not delivered.
 The clean `14a9d5c` CI run `50104012070` completed **13/13**; the noVNC pacing
 fix commit `7574d3c` CI run `50108850756` also completed **13/13**.
 
@@ -50,10 +57,11 @@ paths are recorded here.
 **Boundaries:** this is repository-external read-only evidence, not an installer
 in-place re-registration. The run did not wait seven real days, and does not
 prove Windows ACL enforcement, OS suspend/resume behavior or a real password
-change. The window run used the pre-fix `14a9d5c` code, so it proves the
-host-side behavior and discovered the issuer-side gap; the issuer-side new
-enforcement is covered by automated tests in `6092a8e`, not by a post-fix live
-window rerun.
+change. The pre-fix `14a9d5c` window run discovered the issuer-side gap; the
+post-fix R7 run on clean `e8430d4` now exercises the issuer-side seven-day
+enforcement from the host side within the same logical-time boundary, while the
+issuer-side automated tests in `6092a8e` remain. A real seven-day elapsed wait is
+still not done.
 
 ## Issuer-side gap found and fixed in 6092a8e
 
@@ -118,9 +126,10 @@ run `50115584042` completed **13/13 all jobs successful**.
   private-key file after retirement.
 - `meshctl keys rotate` still only manages files/manifest/plan and does not
   modify `control.db`.
-- The real-window acceptance ran on the pre-fix `14a9d5c` code; the post-fix
-  live window rerun has not been done. The new issuer-side enforcement is
-  covered by automated tests.
+- The pre-fix real-window acceptance ran on `14a9d5c`; the post-fix R7 host-side
+  run on clean `e8430d4` covers the seven-day pre-announcement/dual-sign/
+  retirement and `0002`→`0003` migration within logical-time boundaries. A real
+  elapsed seven-day wait is still not done.
 - Not proven: a real seven-day elapsed wait, installer in-place
   re-registration, Windows ACL/durability, OS suspend/resume or a real password
   change.
@@ -132,10 +141,15 @@ run `50115584042` completed **13/13 all jobs successful**.
 ## 简短中文索引
 
 - **状态：** M0.5 保持 OPEN；#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3 保持
-  PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，真实窗口验收在修复前 clean
-  `14a9d5c` 独立副本上完成，修复后 live 窗口复跑未做；`6092a8e` 的 run `50111738052`
+  PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，修复前真实窗口验收在 clean
+  `14a9d5c` 独立副本上完成；修复后主机侧 R7 实测在 clean `e8430d4` 输入上记录
+  （[host-key window R7 evidence](host-key-window-r7-evidence.md)），覆盖预公告/双签/
+  退役与旧版迁移，但仍以逻辑时间推进而非真实等待 7 天；`6092a8e` 的 run `50111738052`
   因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在 `1080dc4`，公开 CI
-  run `50115584042` 为 **13/13 全部成功**验证。
+  run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run `50119068907` 为
+  **13/13**，`05e32e7` run `50120661070` in_progress、`fab61c2` run `50122989248`
+  pending/未判定。目标权威前置条件修复见
+  [authority overlap evidence](authority-overlap-evidence.md)，其 clean 外部复验 pending/未交付。
 - **真实窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
   P-256 证明、fake Headscale、临时 DB/SFTP；3/3 固定结果一致。激活后 +604799 s
   旧主机用 K0 验双签并学习 K1；+604800 s 人工退役；+604801 s 重启用只读 K1 验签
@@ -144,7 +158,12 @@ run `50115584042` completed **13/13 all jobs successful**.
   新状态目录提取 pins 后 K1 成功；Go 落盘状态真实 ticket 双签/退役单签/旧
   `key_key_not_eligible`/挑战不符；Go+Windows 进程测试通过。摘要：verification.log
   `5954adbe…`、build.log `dfbe8733…`、清单 `d6e67c26…`、`host-agent.exe` SHA-256
-  `35a66425…`。边界：非安装器就地重新注册、非真实 7 天等待、未证明 Windows ACL/OS
+  `35a66425…`。修复后 R7 主机侧证据：输入 clean `e8430d4`（与 `05e32e7` 无 diff），
+  `host-agent.exe` SHA-256 `e81b0e9c…d8328`、`windows2/exercise.py.log`
+  `a205ac08…d5184`、26 项 SHA256SUMS 自身 `a0ca7f44…2c`、离线 audit 通过；clean
+  `7574d3c` `0002→0003` 两库迁移记录 `migration1/upgrade.py.log`
+  `b0df47ea…b493` 与 CLI 矩阵 `9d4c920a…` 21/21。
+  边界：非安装器就地重新注册、非真实 7 天等待、未证明 Windows ACL/OS
   suspend/真实密码修改。
 - **签发端缺口与修复（`6092a8e`）：** 设计 02 §7.5/G1-11 要求 pending 先公告 ≥7 天且
   ≥2 host poll intervals、retiring 重叠 ≥7 天；旧实现只公告 active/retiring、可立即
@@ -169,7 +188,8 @@ run `50115584042` completed **13/13 all jobs successful**.
   `tools/vectors/build_vectors.py --check` up to date（contracts/vectors 未变）。
 - **剩余边界：** 控制面私有签名区只读 root；`retire_host_key` 只做 DB 状态，不删除
   `secrets/signing/<purpose>-<kid>.key`，退役后仍需运维销毁旧私钥文件；
-  `meshctl keys rotate` 只做文件/manifest/plan，不改 control.db；真实窗口验收在修复前
-  代码上完成，签发端新强制由自动化测试覆盖，修复后 live 窗口复跑未做；#3 7 天重叠
-  条款结合主机侧真实窗口证据与签发端测试，但因上述剩余边界与真实 7 天等待/Windows
-  ACL/suspend 等未证明，仍保持 PARTIAL。
+  `meshctl keys rotate` 只做文件/manifest/plan，不改 control.db；修复前窗口验收在
+  `14a9d5c` 上完成，签发端新强制由自动化测试覆盖，修复后主机侧 R7 实测在 clean
+  `e8430d4` 上记录了预公告/双签/退役与旧版迁移（逻辑时间边界），非真实 7 天等待；
+  #3 7 天重叠条款结合主机侧修复前/后证据与签发端测试，但真实 7 天等待、Windows ACL/
+  suspend 等仍未证明，故保持 PARTIAL。

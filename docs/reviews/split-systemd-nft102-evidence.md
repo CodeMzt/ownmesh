@@ -104,10 +104,10 @@ drop-counter cases behave as designed.
   external-network gaps; G2-09 keeps its existing isolated-scope CLOSED status.
   This document does not claim a whole-gate pass.
 
-The recorded final code CI baseline remains `1080dc4` with public CI run
-`50115584042` (**13/13 all jobs successful**); the documentation baseline is
-`e8430d4`. This new evidence document does not claim CI status for a later
-documentation commit.
+The recorded code CI baseline remains `1080dc4` with public CI run
+`50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`
+completed **13/13**; `05e32e7` run `50120661070` was `in_progress` and `fab61c2`
+run `50122989248` was pending/not judged (neither later run is claimed as passing).
 
 ## 简短中文索引
 
@@ -146,5 +146,6 @@ documentation commit.
 - **边界：** 仅原生 systemd socket activation 与 nftables 1.0.2 firewall verifier
   聚焦补证；不是完整两主机 clean split、Compose 排序、真实联网/服务/reboot，不报整
   门禁通过；不覆盖外部互联网 DERP/ACME/公网 HY2、真实 systemd 全栈部署、pinned
-  release digest 冷启动。最终 CI 基线保留 `1080dc4`/`50115584042` 13/13 与文档提交
-  `e8430d4`，不宣称新文档提交 CI 已通过。
+  release digest 冷启动。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
+  run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` in_progress、
+  `fab61c2` run `50122989248` pending/未判定，均不宣称通过。

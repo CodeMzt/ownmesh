@@ -4,10 +4,15 @@
 the [clean 14a9d5c re-verification](#clean-14a9d5c-independent-kvm-re-verification)
 and the Windows process test establish M0.5 #8.3's focused rotation and restart
 case for the tested builds. The [host-key overlap window evidence](g3-03-overlap-window-evidence.md)
-adds real-window host-side acceptance on a clean `14a9d5c` copy and the issuer-side
-7-day pre-announcement/retirement fix in `6092a8e`. Full G3-03 remains partial. Do
-not infer a Windows OS restart, Windows service ACL enforcement, a real
-suspend/resume, a real 7-day elapsed wait or a post-fix live window rerun.
+adds the pre-fix real-window host-side acceptance on a clean `14a9d5c` copy and the
+issuer-side 7-day pre-announcement/retirement fix in `6092a8e`, while the
+[host-key window R7 evidence](host-key-window-r7-evidence.md) records a post-fix
+host-side run on clean `e8430d4` inputs (logical time, not a real seven-day wait).
+The target-authority precondition fix in `fab61c2` is recorded in
+[authority overlap evidence](authority-overlap-evidence.md) and its clean external
+re-verification is pending. Full G3-03 remains partial. Do not infer a Windows OS
+restart, Windows service ACL enforcement, a real suspend/resume or a real 7-day
+elapsed wait.
 
 ## Authority standard
 
@@ -191,11 +196,28 @@ never signs), enforces 7-day `pending_announced_at` and `retiring_since`
 windows, conservatively backfills legacy rows at migration time via
 `0003_host_key_overlap`, and makes `meshctl keys rotate` reject overlaps below
 7 days (host-policy/password-ticket) or 30 days (target-authority) with `KEY202`.
-Boundaries: the window run used the pre-fix code; the post-fix live window rerun
-and a real 7-day wait are not done. The `6092a8e` CI run `50111738052` was
+Post-fix host-side evidence: the [host-key window R7 evidence](host-key-window-r7-evidence.md)
+runs on clean `e8430d4` inputs (no diff against `05e32e7`; full Windows
+`host-agent.exe` SHA-256 `e81b0e9c…d8328`, `windows2/exercise.py.log` SHA-256
+`a205ac08…d5184`, 26-entry `SHA256SUMS` self `a0ca7f44…2c`, offline audit passed)
+and records pending/active/retiring announcement in host-policy/inventory/
+discovery/signed-enroll/reauth arrays, logical boundary rejects at 0/604799 s and
+accepts at 604800 s for both purposes, 9 Windows service processes denying SSH
+before the first policy, 2 corrupt-state startup refusals, online and returning
+K0-only host learning at the end of pre-announcement/dual-sign, missed-window
+rejection with unchanged state bytes, 5 real SFTP readbacks, 17 nonces, 3/3 stable
+SSH identifiers, Go ticket verification, inventory revisions 2→4→6→8 with
+`policy_rev=2` unchanged, and the clean `7574d3c` `0002`→`0003` two-database
+migration (`migration1/upgrade.py.log` SHA-256 `b0df47ea…b493`, CLI matrix
+`9d4c920a…` 21/21). An isolated `windows1` run aborted on an incorrect
+expectation and is not counted. Boundaries: the R7 window uses logical time, not
+a real 7-day wait; it is not a system reboot, Windows ACL test, in-place installer
+re-registration or real password change. The `6092a8e` CI run `50111738052` was
 cancelled because a desktop job external step was stuck and is not claimed as
 passing; `1080dc4` includes the fix and its CI run `50115584042` completed
-**13/13 all jobs successful**.
+**13/13 all jobs successful**. Later CI facts: `e8430d4` run `50119068907`
+completed **13/13**, `05e32e7` run `50120661070` was `in_progress`, and `fab61c2`
+run `50122989248` was pending/not judged.
 `retire_host_key` updates DB state only and does not delete the old
 `secrets/signing/<purpose>-<kid>.key` file; operators must destroy it after
 retirement. #8.3 focused restart remains CLOSED; full G3-03 and #3 remain PARTIAL.
@@ -378,11 +400,24 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   `0003_host_key_overlap` 保守按迁移时刻回填；meshctl KEY202 最小 7d/30d；backup
   revision 3），自动化测试通过（control-plane ruff+pytest 2 skipped、meshctl pytest、
   tools 152 passed、repo 23477 checks、contracts 5972 checks、vectors up to date）。
-  边界：窗口验收在修复前 `14a9d5c` 完成，修复后 live 窗口复跑未做；非真实 7 天等待、
-  非安装器就地重新注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
+  修复后主机侧 R7 实测在 clean `e8430d4` 输入（输入与 `05e32e7` 无 diff）上记录
+  （[host-key window R7 evidence](host-key-window-r7-evidence.md)）：Windows 完整
+  `host-agent.exe` SHA-256 `e81b0e9c…d8328`、`windows2/exercise.py.log`
+  `a205ac08…d5184`、26 项 SHA256SUMS 自身 `a0ca7f44…2c`、离线 audit 通过；覆盖
+  pending 公告、逻辑时间 0/604799 拒绝与 604800 接受（两用途/两阶段）、9 个 Windows
+  服务进程首次策略前拒绝 SSH、2 处损坏状态拒绝启动、在线/回归主机末秒学习、错过者
+  持久字节不变、5 次真实 SFTP 读回、17 nonce、3/3 SSH 标识稳定、Go 真实票据验签、
+  inventory rev 2→4→6→8 且 `policy_rev=2` 不变，以及 clean `7574d3c` `0002→0003` 两库
+  迁移（`migration1/upgrade.py.log` `b0df47ea…b493`、CLI 矩阵 `9d4c920a…` 21/21）；
+  `windows1` 因设备动作仅变 policy 与错误期望不符而中止，已隔离不计。目标权威前置
+  条件修复见 [authority overlap evidence](authority-overlap-evidence.md)，clean 外部复验
+  pending/未交付。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
+  注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
   不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` 的 run
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
-  `1080dc4`，公开 CI run `50115584042` 为 **13/13 全部成功**验证。#8.3 聚焦重启保持
+  `1080dc4`，公开 CI run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run
+  `50119068907` 为 **13/13**，`05e32e7` run `50120661070` in_progress，`fab61c2` run
+  `50122989248` pending/未判定。#8.3 聚焦重启保持
   CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2

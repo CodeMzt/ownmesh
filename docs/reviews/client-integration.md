@@ -39,10 +39,17 @@
   Go+Windows 进程测试）；签发端旧实现只公告 active/retiring、可立即激活/退役且
   `meshctl` 可设 1s overlap 的缺口已在 `6092a8e` 修复（pending 公告 ≥7 天、retiring
   重叠 ≥7 天、迁移 `0003_host_key_overlap` 保守回填、meshctl KEY202 最小窗口），
-  修复后 live 窗口复跑未做；详见
-  [overlap window evidence](g3-03-overlap-window-evidence.md)。#8.3 聚焦重启保持关闭，
-  完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（非真实 7 天等待、未证明 Windows ACL/OS
-  suspend/真实密码修改等边界）。
+  详见 [overlap window evidence](g3-03-overlap-window-evidence.md)。修复后主机侧 R7
+  实测在 clean `e8430d4` 输入（与 `05e32e7` 无 diff）上完成：两库逻辑边界 pending
+  公告、0/604799 拒绝与 604800 接受、Windows 9 进程首次策略前拒绝 SSH、2 处损坏状态
+  拒绝启动、在线/回归主机末秒学习、错过者持久字节不变、5 次真实 SFTP 读回、17 nonce、
+  3/3 SSH 标识稳定、Go 真实票据验签、inventory rev 2→4→6→8/`policy_rev=2` 不变、
+  旧 ETag 200→新 304，以及 clean `7574d3c` `0002→0003` 两库迁移（4 旧行按迁移时刻
+  起算、rev 4→5、seq 1→2、CLI 21/21），详见
+  [host-key window R7 evidence](host-key-window-r7-evidence.md)。目标权威前置条件修复
+  见 [authority overlap evidence](authority-overlap-evidence.md)。#8.3 聚焦重启保持
+  关闭，完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（逻辑时间推进非真实 7 天等待、未
+  证明 Windows ACL/OS suspend/真实密码修改、clean 外部 authority 复验 pending 等边界）。
 * 修补版 noVNC 的请求节奏修复已在 `7574d3c` 提交：`core/rfb.js` 跟踪 last-sent；
   pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
   返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
@@ -73,6 +80,10 @@
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
   `1080dc4`，并由公开 CI run `50115584042` **13/13 全部成功**验证（含 G1-11 key
   预公告修复、`7574d3c` 的 noVNC pacing 修复代码以及真实 Xvfb/WebKitGTK 桌面 GUI E2E）。
+  `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
+  `50120661070` 为 in_progress，`fab61c2` 的 run `50122989248` 为 pending/未判定，
+  二者均不宣称通过；`fab61c2` 的目标权威前置条件修复见
+  [authority overlap evidence](authority-overlap-evidence.md)。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
   [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
@@ -103,8 +114,9 @@
   已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
   网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与签名 pinned
   release digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
-  CI 基线仍为 `1080dc4`/`50115584042` 13/13，文档提交 `e8430d4`，不宣称新文档提交
-  CI 已通过。
+  CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
+  已完成 **13/13**；`05e32e7` run `50120661070` in_progress、`fab61c2` run
+  `50122989248` pending/未判定，均不宣称通过。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

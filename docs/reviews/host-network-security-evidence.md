@@ -264,10 +264,11 @@ on `4bc7240` and run `50071404176` on `2342551`; `14a9d5c` run `50104012070`,
 desktop GUI E2E failure `pacing_rate_exceeded`, fixed in `7574d3c` and verified
 by `50108850756`. The run for `de6b63c` was cancelled because a desktop job
 external step was stuck; it is not claimed as passing, and the subsequent
-`bd83d34` run is all green. The final recorded code CI baseline remains
-`1080dc4` with public CI run `50115584042` (**13/13 all jobs successful**); the
-documentation baseline is `e8430d4`, and this new evidence document does not
-claim CI status for a later documentation commit.
+`bd83d34` run is all green. The recorded code CI baseline remains
+`1080dc4` with public CI run `50115584042` (**13/13 all jobs successful**);
+`e8430d4` run `50119068907` completed **13/13**; `05e32e7` run `50120661070` was
+`in_progress` and `fab61c2` run `50122989248` was pending/not judged (neither
+later run is claimed as passing).
 
 ## 8. Status mapping and remaining boundaries
 

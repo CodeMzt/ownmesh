@@ -20,9 +20,11 @@ GUI E2E). Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/
 run `50104012070` on `14a9d5c` is 13/13; run `50111738052` on `6092a8e` was
 cancelled because a desktop job external step was stuck and is not claimed as
 passing; its code is included in `1080dc4`, whose public CI run `50115584042`
-completed **13/13 all jobs successful** including the desktop GUI E2E. The
-documentation baseline is `e8430d4`; the new evidence document does not claim CI
-status for a later documentation commit. In run
+completed **13/13 all jobs successful** including the desktop GUI E2E.
+`e8430d4` run `50119068907` completed **13/13**; `05e32e7` run `50120661070` was
+`in_progress` and `fab61c2` run `50122989248` was pending/not judged (neither
+later run is claimed as passing). M1 E1–E11 evidence still awaits maintainer
+review. In run
 `50071404176` the desktop GUI E2E step passed with
 `PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`: packaged patched
 noVNC → Rust loopback WebSocket bridge → real Go host-agent RFB guard → real
