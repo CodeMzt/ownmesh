@@ -28,14 +28,20 @@ for this live acceptance). Inside the isolated host:
 | Tailscale | real client joined and adopted |
 | Service identities | production egress-proxy UID `10002`, egress-ctl UID `10003`, GID `21002` |
 | Container hardening | read-only rootfs, `cap_drop: ALL`, `no-new-privileges` |
-| Socket activation | root accept-loop simulating systemd socket activation, actually executing `egress-ctl --attest-firewall` and `nft -f` |
+| Socket activation | root accept-loop simulating systemd socket activation in this run, actually executing `egress-ctl --attest-firewall` and `nft -f`; the later [R6 evidence](split-systemd-nft102-evidence.md) records native systemd socket activation in isolated KVM |
 | Materialized artifacts | internal CA / TLS pairs bootstrapped; complete nft plan rendered and installed |
 
-The root accept-loop simulates systemd socket activation; it is **not** a real
+This run's root accept-loop simulated systemd socket activation; it was **not** a real
 systemd startup/restart test. The default host nftables 1.0.2 was not retested
-after the fix; the run used nftables 1.0.6. The private internal bridge has no
+in this run; the run used nftables 1.0.6. The private internal bridge has no
 external network path, so public external HY2, public DNS/ACME and real external
-network paths were not exercised.
+network paths were not exercised. The later
+[R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
+records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
+firewall verifier in an isolated KVM guest, replacing this run's accept-loop and
+nftables-1.0.6 boundaries at that focused verifier scope; full two-host clean
+split deployment, Compose ordering, real network/reboot, full systemd stack
+deployment and external-network gaps remain open.
 
 ## 2. Recorded host-network pass checks
 
@@ -121,12 +127,17 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
 
 ## 6. Remaining gaps (not claimed)
 
-- No real systemd socket-activation startup/restart verification; the root
-  accept-loop only simulates socket activation.
+- This run used a root accept-loop in place of systemd socket activation. The
+  later [R6 evidence](split-systemd-nft102-evidence.md) records native systemd
+  socket activation and the Jammy nftables 1.0.2 verifier in isolated KVM; full
+  two-host clean split production deployment and Compose ordering remain open.
 - No public external network path: public external HY2 auth, public DNS/ACME
   and real external reachability are unverified; only the private `--internal`
   bridge was present.
-- Default host nftables 1.0.2 was not retested after the equivalence fix.
+- This run used nftables 1.0.6. The later R6 isolated KVM run exercises Ubuntu
+  Jammy nftables/libnftables1 `1.0.2-1ubuntu3.1` with native `nftables.service`
+  and the same explicit-range equivalence normalization; it is a focused verifier
+  supplement, not full deployment evidence.
 - No split production host-network run; only the single-host host-network
   environment was exercised.
 - Complete proxy destination deny matrix (loopback/private/control
@@ -149,4 +160,9 @@ Follow-up live isolated single-host host-network security-matrix evidence on
 G2-02 and G2-09 for the isolated single-host scope, while G2-05, G3-04 and G3-06
 remain PARTIAL/BLOCKED for split production host-network and real external
 network boundaries; M0.5 #6 stays PARTIAL/BLOCKED and the M0.5 gate remains OPEN.
-The earlier gaps listed above remain the scope limits of this egress/TLS run.
+The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
+supplements the native systemd socket activation and Jammy nftables 1.0.2
+verifier boundaries in isolated KVM; full two-host clean split production
+deployment, Compose ordering, real network/reboot and external-network gaps
+remain open. The earlier gaps listed above remain the scope limits of this
+egress/TLS run.

@@ -31,12 +31,18 @@ source. Inside the isolated host:
 | Service identities | control 10001, egress-proxy 10002, egress-ctl 10003, Caddy 20001, Headscale 20002, GID 21002 |
 | Container hardening | read-only rootfs, `cap_drop: ALL`, `no-new-privileges` |
 | Public-side simulation | independent bridge netns container on the same private `--internal` bridge; HY2/GOST target is synthetic public fixture address `192.31.196.23` |
-| Socket activation | root accept-loop simulating systemd socket activation (not real systemd startup/restart) |
+| Socket activation | root accept-loop simulating systemd socket activation in this run (the later [R6 evidence](split-systemd-nft102-evidence.md) records native systemd socket activation in isolated KVM) |
 | Evidence retention | parsed result JSON retained locally outside the repository |
 
 Because there is no external network, public inbound HY2, public DNS/ACME and
 external internet DERP were not verified. The public-side client was an
-independent bridge-netns container, not an external internet host.
+independent bridge-netns container, not an external internet host. The root
+accept-loop in this run simulated systemd socket activation; the later
+[R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
+records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
+firewall verifier in an isolated KVM guest (focused supplement, not this
+single-host Compose security matrix and not full two-host clean split, Compose
+ordering or real network/reboot acceptance).
 
 ## 2. G2-02 — Caddy admin disabled and health independent
 
@@ -258,7 +264,10 @@ on `4bc7240` and run `50071404176` on `2342551`; `14a9d5c` run `50104012070`,
 desktop GUI E2E failure `pacing_rate_exceeded`, fixed in `7574d3c` and verified
 by `50108850756`. The run for `de6b63c` was cancelled because a desktop job
 external step was stuck; it is not claimed as passing, and the subsequent
-`bd83d34` run is all green.
+`bd83d34` run is all green. The final recorded code CI baseline remains
+`1080dc4` with public CI run `50115584042` (**13/13 all jobs successful**); the
+documentation baseline is `e8430d4`, and this new evidence document does not
+claim CI status for a later documentation commit.
 
 ## 8. Status mapping and remaining boundaries
 
@@ -267,10 +276,10 @@ external step was stuck; it is not claimed as passing, and the subsequent
 | G2-02 Caddy admin off | CLOSED (isolated single-host scope) | None for the authority clause; scope is isolated single-host host-network, not split/external network |
 | G2-05 public hs allowlist | CLOSED (isolated single-host scope) | Real 1.88.4 join, h1/h2 denials and embedded DERP peer traffic verified; not internet reachability |
 | G2-09 per-service UID/mounts/TLS | CLOSED (isolated single-host scope) | None for the authority clause (no split-specific clause); split production host-network live run not done and remains tracked under G3-04/G3-06/#6/#1 |
-| G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run); real external network/systemd/host-firewall/IPv6 data-forwarding/24 h soak/mobile/pinned-release-digest boundaries |
+| G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run); real external network/host-firewall/IPv6 data-forwarding/24 h soak/mobile/pinned-release-digest boundaries; native systemd socket activation and Jammy nftables 1.0.2 verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
 | G3-06 Caddy+HY2 coexistence | PARTIAL/BLOCKED | Split deploy and real external network/ACME/DERP (public inbound HY2 over real external network) |
-| M0.5 #6 | PARTIAL/BLOCKED | Clean split fresh host-network/systemd, real external network/DERP/ACME, pinned release digest cold start, real systemd startup/restart and remaining clean-host environment boundaries |
-| M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, signed pinned release empty-host image/digest cold start, real systemd, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence; the R4/R5 [original containerboot evidence](m0.5-original-containerboot-evidence.md) eliminates the offline-equivalent `containerboot` wrapper gap at component level, but is not full host-network/systemd/split/external-network acceptance |
+| M0.5 #6 | PARTIAL/BLOCKED | Clean split fresh host-network/systemd, real external network/DERP/ACME, pinned release digest cold start and remaining clean-host environment boundaries; native systemd socket activation and Jammy nftables 1.0.2 firewall verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
+| M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, signed pinned release empty-host image/digest cold start, full systemd stack deployment, Compose ordering, real network/reboot, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence; the focused [R6 evidence](split-systemd-nft102-evidence.md) records native systemd socket activation and Jammy nftables 1.0.2 firewall verifier in isolated KVM; the R4/R5 [original containerboot evidence](m0.5-original-containerboot-evidence.md) eliminates the offline-equivalent `containerboot` wrapper gap at component level, but neither is full host-network/split/external-network acceptance |
 | M0.5 #8.4 / #8.6 | PARTIAL/BLOCKED | Only split live run and real external network boundaries remain as listed for G3-04/G3-06 |
 | M0.5 #8.5 / G2-12 / G3-05 | PARTIAL/BLOCKED | Mobile decoder/first-frame evidence remains BLOCKED (desktop trace passed in CI); release source-bundle/installer packaging remains |
 | M0.5 #8.7 | PARTIAL/BLOCKED | Real Windows suspend/resume-close runtime remains BLOCKED; see [release checks](release-readiness-m0.5.md#release-checks-required-by-m05-87) |
@@ -286,8 +295,11 @@ Explicit boundaries for this run, not claimed as closed:
   were not verified. The public side was simulated by an independent netns
   container on the same private `--internal` bridge, and HY2/GOST public targets
   used the synthetic fixture address `192.31.196.23`.
-- The root accept-loop simulates systemd socket activation; it is not a real
-  systemd startup/restart test.
+- This run used a root accept-loop in place of systemd socket activation. The
+  later [R6 evidence](split-systemd-nft102-evidence.md) records native systemd
+  socket activation and the Ubuntu Jammy nftables 1.0.2 firewall verifier in
+  isolated KVM; full two-host clean split, Compose ordering and real
+  network/reboot remain open.
 - Real host external routing/firewall behavior, real IPv6 data forwarding, 24 h
   soak, real mobile apps and signed pinned release image/digest cold start were
   not verified. The later [R4/R5 record](m0.5-original-containerboot-evidence.md)

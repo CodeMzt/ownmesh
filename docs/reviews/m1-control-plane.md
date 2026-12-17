@@ -20,7 +20,9 @@ GUI E2E). Runs `50096036906` on `37648b1` and `50097542676` on `7a4404d` are 13/
 run `50104012070` on `14a9d5c` is 13/13; run `50111738052` on `6092a8e` was
 cancelled because a desktop job external step was stuck and is not claimed as
 passing; its code is included in `1080dc4`, whose public CI run `50115584042`
-completed **13/13 all jobs successful** including the desktop GUI E2E. In run
+completed **13/13 all jobs successful** including the desktop GUI E2E. The
+documentation baseline is `e8430d4`; the new evidence document does not claim CI
+status for a later documentation commit. In run
 `50071404176` the desktop GUI E2E step passed with
 `PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed`: packaged patched
 noVNC → Rust loopback WebSocket bridge → real Go host-agent RFB guard → real
@@ -47,7 +49,11 @@ root accept-loop/systemd simulation/private-bridge/public-external boundaries), 
 isolated single-host host-network security-matrix run
 ([host-network-security-evidence.md](host-network-security-evidence.md): G2-02 closed,
 G2-09 closed per its authority clause, G2-05/G3-04/G3-06 still PARTIAL/BLOCKED for
-pinned-version/external-network/split boundaries) and the mobile RFB decoder audit
+pinned-version/external-network/split boundaries), the focused
+[R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
+(native systemd socket activation and Ubuntu Jammy nftables 1.0.2 firewall verifier in
+isolated KVM; the earlier accept-loop/1.0.6 verifier boundary is superseded at that
+focused scope) and the mobile RFB decoder audit
 (Android/HarmonyOS guard rules only; shared Go decoder not wired via JNI/NAPI). M0.5 gate
 remains OPEN — do not claim M0.5 pass.
 No machine names or local paths are recorded here.
@@ -142,11 +148,16 @@ No machine names or local paths are recorded here.
   explicit ranges normalized to exact equivalents) with captured fixture/test; renewal
   smoke cert seconds truncation and monotonic `subscription_rev` interval, renewal smoke
   tests 12 passed, tools 143 passed, ruff and egress `go vet`/`go test` green; commit
-  `de6b63c`. Boundaries: root accept-loop is not real systemd startup/restart, default
-  nftables 1.0.2 not retested, private bridge only (no public external HY2/DNS/ACME),
-  single-host only, rollback drill not a script step; that run left #6/G2-09/G3-04
-  PARTIAL/BLOCKED, and the follow-up security-matrix run below later closed G2-09 for
-  isolated single-host scope while #6/G3-04 remain PARTIAL/BLOCKED.
+  `de6b63c`. Boundaries of this earlier run: root accept-loop instead of systemd
+  socket activation, nftables 1.0.6 instead of Jammy 1.0.2, private bridge only (no
+  public external HY2/DNS/ACME), single-host only, rollback drill not a script step.
+  The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
+  records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2 firewall
+  verifier in an isolated KVM guest (focused verifier supplement; full two-host clean
+  split, Compose ordering, real network/reboot and full systemd stack deployment remain
+  open). That run left #6/G2-09/G3-04 PARTIAL/BLOCKED, and the follow-up
+  security-matrix run below later closed G2-09 for isolated single-host scope while
+  #6/G3-04 remain PARTIAL/BLOCKED.
 - Live isolated single-host host-network security-matrix run on `bd83d34`
   ([host-network-security-evidence.md](host-network-security-evidence.md)): actual
   Headscale/egress containers failed Caddy admin config read/write/load/stop (6/6
@@ -163,6 +174,40 @@ No machine names or local paths are recorded here.
   1.88.1 cached vs 1.88.4 contract drift and external internet DERP; G3-04/G3-06 stay
   PARTIAL/BLOCKED for split production host-network and real external network/ACME/DERP;
   #6 remains PARTIAL/BLOCKED and M0.5 stays OPEN.
+- Focused [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md):
+  repository-external read-only isolated non-root QEMU 6.2.0 KVM guest (Linux
+  `6.8.0-149-generic`, `-nic none`, only `lo`, no disk/host mounts; minimal root real
+  PID1 systemd `249.11-0ubuntu3.23`; Ubuntu Jammy nftables/libnftables1
+  `1.0.2-1ubuntu3.1` with native `nftables.service`). Clean `1080dc4` Git blobs
+  113/113 (no diff vs `e8430d4`); unmodified `egress-ctl` built with Linux Go 1.24.5
+  SHA-256 `124befcdf3ee85911439de737d43a18a78dd724557752dc4c585958516a21b76`;
+  repository original `ownmesh-firewall.socket`/`@.service` plus README original split
+  drop-in, synthetic dual-stack addresses/IDs, `meshctl` builders and `_egress_firewall`
+  rendering; repository unmodified. Results: socket `root:21002` `0660` `Accept=yes`,
+  `SO_PEERCRED` 1:0:0, verifier proof namespace and both raw config digests;
+  `NAccepted` 0→19, 19 journal starts, four expected exit 1 (three policy drift, one
+  missing split argument); actual `nft -s -n` listing SHA-256
+  `f9254178c72838b5b2ef976f27ebf3f0ad112c1c463098099916e9cb271f0f2a` with
+  explicit-range tail accepts the current equivalence normalization
+  (`224.0.0.0-255.255.255.255`↔`224.0.0.0/3`, `ff00::-...`↔`ff00::/8`); Python
+  3.12.11 + seven direct pins `meshctl doctor --profile egress` `NET003` 7 ok rc0
+  (cold start, socket start/restart, restored rules/drop-in, `nftables.service`
+  restart, counters) and 4 fail rc3 (stopped socket, client digest drift, one extra
+  rule, missing split argument); Go `Require` UID 10002/10003 4 positive/6 negative;
+  loopback TCP `21090`/`8002` root passes both, UID 10002 rejects both, UID 10003
+  passes only `21090`, all rejections drop+1; run1/guest1 not counted (manager logs to
+  console without journal starts), run2 changed log collection and asserted instances,
+  package tests and guest/VM exit 0; cleanup `PRIVATE_RUN_REMOVED`/`RECHECK_ABSENT`;
+  offline `python -I -B audit.py` passed; `run2/boot.log` SHA-256
+  `85901f53feebc81312fbe59025c22cbcc1d09a0d44830079f4f59aa856bc10da`, 56-entry
+  `SHA256SUMS` self-digest
+  `edbd135363db94093b03020acb1ccf8096164f939c883a01472aafca03b5ad3e`. Boundaries:
+  focused native systemd socket activation + nftables 1.0.2 firewall verifier
+  supplement only; not full two-host clean split, Compose ordering, real
+  network/service/reboot, full systemd stack deployment, external internet
+  DERP/ACME/public HY2 or signed pinned-release digest cold start; M0.5 remains OPEN,
+  #1/#6/#8.4/G3-04 remain PARTIAL/BLOCKED, G2-09 keeps its existing isolated-scope
+  CLOSED status, and M1 E1–E11 keep recorded evidence with maintainer review pending.
 - Latest local mobile checks: Android `testDebugUnitTest` 157 tests, 0 failures (1
   expected skip `MobileProfileContractTest`) plus `assembleDebug`; HarmonyOS 59/0 Node
   tests, 13 project checks, i18n 595 strings and tokens checks passed. Kotlin and ArkTS

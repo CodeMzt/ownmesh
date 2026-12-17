@@ -73,6 +73,38 @@
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
   `1080dc4`，并由公开 CI run `50115584042` **13/13 全部成功**验证（含 G1-11 key
   预公告修复、`7574d3c` 的 noVNC pacing 修复代码以及真实 Xvfb/WebKitGTK 桌面 GUI E2E）。
+* 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
+  聚焦补证（R6）：见
+  [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
+  证据为仓库外只读记录：clean `1080dc4` Git blobs 113/113（与 `e8430d4` 无 diff），
+  Linux Go 1.24.5 编译原版 `egress-ctl` SHA-256
+  `124befcdf3ee85911439de737d43a18a78dd724557752dc4c585958516a21b76`；非 root QEMU
+  6.2.0 KVM Linux `6.8.0-149-generic` `-nic none`、仅 `lo`、无磁盘/宿主挂载；最小
+  root 真实 PID1 systemd `249.11-0ubuntu3.23` 与 Ubuntu Jammy
+  nftables/libnftables1 `1.0.2-1ubuntu3.1` 原生 `nftables.service`；使用仓库原版
+  `ownmesh-firewall.socket`/`@.service` 与 README split drop-in、合成双栈地址/ID、
+  `meshctl` builders 与 `_egress_firewall` 生成，未修改仓库。实跑结果：socket
+  `root:21002` 0660 `Accept=yes`、`SO_PEERCRED` 1:0:0、namespace/两份原始配置摘要
+  验证，`NAccepted` 0→19、journal 19 starts、4 次预期 exit 1（策略漂移 3、缺 split
+  参数 1）；实际 `nft -s -n` listing SHA-256
+  `f9254178c72838b5b2ef976f27ebf3f0ad112c1c463098099916e9cb271f0f2a` 与现行显式
+  区间等价归一化通过；Python 3.12.11 + 7 direct pins `meshctl doctor --profile egress`
+  `NET003` 7 ok rc0（冷启、socket start/restart、恢复规则/drop-in、`nftables.service`
+  restart、计数）与 4 fail rc3（停 socket、客户端摘要漂移、多 1 条规则、缺 split
+  参数）；Go `Require` UID 10002/10003 正 4 负 6；TCP loopback `21090`/`8002`
+  实测 root 均通、UID 10002 均拒、UID 10003 仅 `21090` 通且拒绝均 drop+1；run1/guest1
+  因 manager 日志导 console 无 journal starts 不计，run2 改日志采集+实例断言与包测试
+  guest/VM exit 0；清理 `PRIVATE_RUN_REMOVED`/`RECHECK_ABSENT`；离线审计
+  `python -I -B audit.py` 通过；`run2/boot.log` SHA-256
+  `85901f53feebc81312fbe59025c22cbcc1d09a0d44830079f4f59aa856bc10da`，56 项
+  `SHA256SUMS` 自身
+  `edbd135363db94093b03020acb1ccf8096164f939c883a01472aafca03b5ad3e`。旧边界
+  “root accept-loop 模拟 systemd socket activation / 默认 nftables 1.0.2 未重测”
+  已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
+  网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与签名 pinned
+  release digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
+  CI 基线仍为 `1080dc4`/`50115584042` 13/13，文档提交 `e8430d4`，不宣称新文档提交
+  CI 已通过。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
