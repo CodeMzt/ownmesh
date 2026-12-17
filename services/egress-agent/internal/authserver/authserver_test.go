@@ -189,6 +189,19 @@ func TestAuthHTTPAdapterRejectsBadRequests(t *testing.T) {
 	if code != 404 {
 		t.Fatalf("root path = %d, want 404", code)
 	}
+	// A body beyond the bounded drain limit must still fail closed even if the
+	// server closes the connection before the client finishes writing.
+	huge := `{"protocol":"hy2","username":"u","password":"` +
+		strings.Repeat("p", maxRejectBodyDrain+1024) + `"}`
+	req, _ = http.NewRequest(http.MethodPost, "http://unix/auth/hy2", strings.NewReader(huge))
+	req.Header.Set("Content-Type", "application/json")
+	if resp, err := h.client.Do(req); err == nil {
+		data, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || strings.Contains(string(data), `"ok":true`) {
+			t.Fatalf("oversized body beyond drain bound was not rejected: %d %s", resp.StatusCode, data)
+		}
+	}
 	// Chunked request (Transfer-Encoding) is rejected with 400.
 	pr, pw := io.Pipe()
 	go func() {

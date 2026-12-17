@@ -109,6 +109,20 @@ type ServerLimits struct {
 	Timeout time.Duration
 }
 
+// maxRejectBodyDrain bounds how much of a rejected request body the server
+// may discard so a local HTTP client can finish writing a small malformed
+// request and observe the deterministic rejection response. Bodies above this
+// bound are rejected without draining; the connection may close early, which
+// is still fail-closed because authorization is never attempted.
+const maxRejectBodyDrain = 64 << 10
+
+func drainRejectedRequestBody(r *http.Request) {
+	if r.ContentLength <= 0 || r.ContentLength > maxRejectBodyDrain {
+		return
+	}
+	_, _ = io.CopyN(io.Discard, r.Body, r.ContentLength)
+}
+
 // DefaultLimits returns the protocol limits (body 1..4096 bytes).
 func DefaultLimits() ServerLimits {
 	return ServerLimits{MaxBody: 4096, MaxUserLen: MaxUsernameLen, MaxPassLen: MaxPasswordLen, Timeout: 2 * time.Second}
@@ -206,6 +220,7 @@ func (s *AuthHTTPServer) handle(pathProtocol string) http.HandlerFunc {
 		protocol := protocolLabel(pathProtocol)
 
 		reject := func(status int, outcome string) {
+			drainRejectedRequestBody(r)
 			s.record(pathProtocol, outcome, start)
 			writeJSON(w, status, authResponseBody{OK: false})
 		}
