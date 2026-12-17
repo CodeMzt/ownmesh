@@ -98,6 +98,18 @@ def run(*cmd, **opts):
     return subprocess.run(cmd, check=True, **opts)
 
 
+def check_tailscale_pin(name):
+    """Check both mounted tools before handing the client any enrollment material."""
+    contract = json.loads((ROOT / "contracts/version.json").read_text(encoding="utf-8"))
+    expected = contract["upstream"]["tailscale"]["version"]
+    for tool, flag in (("tailscale", "version"), ("tailscaled", "--version")):
+        result = run("docker", "exec", name, f"/ts/{tool}", flag, stdout=subprocess.PIPE, timeout=10)
+        first_line = result.stdout.partition(b"\n")[0].strip()
+        if first_line != expected.encode("ascii"):
+            raise RuntimeError(f"{tool} does not match contracts/version.json (expected {expected})")
+    print("PASS Tailscale CLI and daemon version", expected)
+
+
 WITH_DATA = os.getenv("OWNMESH_SMOKE_DATAPLANE") == "1"
 WITH_EGRESS = WITH_DATA or os.getenv("OWNMESH_SMOKE_TUN") == "1"
 
@@ -412,6 +424,7 @@ rt.close()"""))
                 "--state=mem:",
                 "--statedir=/tmp", "--socket=/tmp/ts.sock", "--port=0", stdout=subprocess.DEVNULL)
             clients.append(name)
+            check_tailscale_pin(name)
             run("docker", "exec", name, "python", "-c", """
 import ssl,urllib.request
 ctx = ssl.create_default_context(cafile='/ca.crt')

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import importlib
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -59,6 +60,22 @@ def test_helper_actor_keeps_stdin_open(task: str, state_mounts: str, tmp_path: P
     assert "-i" in command
     assert command.index("-i") < command.index(image)
     assert command[-4:] == [image, "-B", "/repo/tools/smoke_locator.py", task]
+
+
+@pytest.mark.parametrize("mismatch", ["/ts/tailscale", "/ts/tailscaled"])
+@pytest.mark.parametrize("bad_version", [b"1.88.1", b"", b"1.88.4-dev"])
+def test_rejects_wrong_client_or_daemon_version(monkeypatch, mismatch, bad_version):
+    contract = json.loads((REPO_ROOT / "contracts/version.json").read_text(encoding="utf-8"))
+    expected = contract["upstream"]["tailscale"]["version"].encode()
+
+    def fake_run(*args, **opts):
+        assert args[:3] == ("docker", "exec", "test-client")
+        version = bad_version if args[3] == mismatch else expected
+        return subprocess.CompletedProcess(args, 0, version + b"\n  build info\n")
+
+    monkeypatch.setattr(smoke_compose, "run", fake_run)
+    with pytest.raises(RuntimeError, match=mismatch.removeprefix("/ts/") + " does not match"):
+        smoke_compose.check_tailscale_pin("test-client")
 
 
 class _FakeYaml:

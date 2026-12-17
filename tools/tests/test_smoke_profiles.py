@@ -629,6 +629,10 @@ def test_check_clients_profiles_flow_with_fake_components(monkeypatch, capsys, t
     def fake_run(*args, **kwargs):
         commands.append((args, kwargs))
         events.append("run-" + " ".join(str(a) for a in args[:4]))
+        if args[-2:] in (("/ts/tailscale", "version"), ("/ts/tailscaled", "--version")):
+            contract = json.loads((REPO_ROOT / "contracts/version.json").read_text(encoding="utf-8"))
+            version = contract["upstream"]["tailscale"]["version"]
+            return subprocess.CompletedProcess(args, 0, f"{version}\n  build info\n".encode())
         return b""
 
     monkeypatch.setattr(smoke_compose, "run", fake_run)
@@ -675,6 +679,8 @@ def test_check_clients_profiles_flow_with_fake_components(monkeypatch, capsys, t
     )
 
     assert events.count("join-profile-0") == 1
+    for probe in (("/ts/tailscale", "version"), ("/ts/tailscaled", "--version")):
+        assert len({args[2] for args, _ in commands if args[-2:] == probe}) == 3
     assert events.count("join-profile-2") == 1
     assert events.count("finalize-profile-0-False") == 1
     assert events.count("finalize-profile-2-False") == 1

@@ -43,7 +43,13 @@ issue-template YAML; without it, it falls back to a basic structural check.
 
 ## Recorded Linux smoke evidence
 
-The latest isolated Linux run in [report 4](../docs/reviews/linux-integration-report-4.md)
+For a client run, set `TAILSCALE_BIN_DIR` to the extracted Linux directory containing
+`tailscale` and `tailscaled` from the release pinned in [version.json](../contracts/version.json).
+Before enrollment, `smoke_compose.py` checks both version banners inside each client
+container. This detects version drift, not archive authenticity or release image digests.
+For current coverage and limitations see the [evidence index](../docs/reviews/m0.5-evidence-index.md).
+
+The historical isolated Linux run in [report 4](../docs/reviews/linux-integration-report-4.md)
 used the `3d8fef1` 172-file byte-identical manifest and:
 
 ```sh
@@ -55,8 +61,8 @@ It completed 3601 s, 1802 samples and 325 rounds (2-TUN synthetic experiment; ma
 HY2/SOCKS/UDP p50/p95/max 2.08/5.36/7.99 ms, 4.39/5.11/5.98 ms, 4.90/5.41/6.05 ms), with
 same-round encrypted restore. The run used
 dev-container isolated networking, online SQLite without a Headscale quiesce hook, no real
-host firewall and non-split topology; it does not close M0.5 #4. The separate 3-TUN manifest
-test is still running and is not counted here.
+host firewall and non-split topology; it does not close M0.5 #4. The subsequent 3-TUN
+inventory run and split restore are separate evidence in the index above.
 
 ## Regenerating vectors and examples
 
