@@ -3,6 +3,9 @@
 #   * every service uses network_mode: host; there are no bridge networks and no ports: mappings
 #   * fixed per-service numeric UIDs/GIDs (10001 control-plane, 10002 egress-proxy, 10003 egress-ctl,
 #     20001 caddy, 20002 headscale, 20003 overlay-client); group_add supplies ownmesh-http/ownmesh-egress GIDs
+#     overlay-client uses a fixed static initial launcher that validates its minimal caps, drops
+#     irreversibly to 20003:20003 with only CAP_NET_ADMIN ambient, and execs the fixed entrypoint
+#     plus a fixed health-mode launcher that drops to 20003:20003 with zero capabilities
 #   * read_only rootfs, cap_drop ALL, no-new-privileges, tmpfs /tmp, json-file log rotation
 #   * no Docker socket mount anywhere; no admin API (Caddy config is rendered with admin off)
 #   * Caddy has no TCP-facing control-plane port: upstream is /run/ownmesh/control/app.sock
@@ -14,11 +17,11 @@ name: ownmesh-split-egress
 services:
   overlay-client:
     image: ${MESH_IMAGE_OVERLAY}
-    user: "20003:20003"
+    user: "0:0"
     network_mode: host
     read_only: true
     entrypoint:
-    - /usr/local/bin/ownmesh-overlay-entrypoint
+    - /usr/local/bin/ownmesh-overlay-launcher
     environment:
       TS_STATE_DIR: /var/lib/tailscale
       TS_USERSPACE: 'false'
@@ -26,6 +29,8 @@ services:
     cap_drop:
     - ALL
     cap_add:
+    - SETUID
+    - SETGID
     - NET_ADMIN
     devices:
     - /dev/net/tun:/dev/net/tun
@@ -38,8 +43,8 @@ services:
     - no-new-privileges:true
     healthcheck:
       test:
-      - CMD-SHELL
-      - tailscale status --json >/dev/null 2>&1 || exit 1
+      - CMD
+      - /usr/local/bin/ownmesh-overlay-health
       interval: 10s
       timeout: 3s
       retries: 6

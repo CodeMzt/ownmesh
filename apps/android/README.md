@@ -212,81 +212,28 @@ Real join and routing still need separate tests.
 
 ### Test results (this snapshot)
 
-Windows, JDK 21, SDK 36, NDK r28, Go 1.24.5, Gradle 8.14.3.
+Linux, JDK 21, SDK 36, NDK r28, Go 1.24.5, Gradle 8.14.3.
 
-- `:app:testDebugUnitTest` passed 118 tests including `MobileProfileContractTest` against
-  the live Python renderer. Coverage includes a one-time join, a keyless pending poll,
-  overlay-only and egress profiles, altered DNS rules, invalid TLS pins, identity mismatch
-  and a SOCKS detour outside the overlay. Both IPv4-only and dual-stack test fixtures
-  include a signed bundle and locator. `PortalNetworkTest` covers physical DNS and
-  socket selection, network loss, protection failure and rejection before dialing.
-  - `LocatorTest` (8): 3 valid + 22 invalid frozen locator vectors, canonical rebuild, host
-    display, fingerprint summary, confirm-before-fetch form state, loopback exception.
-  - `BundleTest` (10): both bundle vectors (canonical bytes, signature input SHA-256, bundle
-    SHA-256, fingerprint/display), conditional fields, locator binding mismatches, tamper
-    rejection, next-key/unknown verification fails closed, verifier-unavailable fails closed,
-    injected-clock expiry/lifetime, 8 KiB cap, strict JSON/canonical JSON.
-  - `CryptoPrimitivesTest` (3): strict base64url, JCA Ed25519 over the contract vector, ECDSA
-    DER→P1363 conversion.
-  - `ProfileValidatorTest` (11): join link-local 169.254/16 route-less, overlay/global route
-    rejection, auth key/resolver/egress rules, final adopted IPv4/IPv6 inside
-    100.64.0.0/10 and fd7a:115c:a1e0::/48, mismatch/out-of-prefix rejection, egress pending vs
-    active, DNS/TLS/state-directory/auth-key rules, proxy_only single-phase, DNS rules, IP math.
-  - `BundleLifecycleTest` (11): join→final, 60 s pending activation, overlay-only egress
-    pending acceptance, egress activation refresh/reconnect, proxy_only single phase, 409
-    consumed, 404 purge/stop, invalid final + retry with durable token, engine unavailable,
-    transient backoff, cancel/reauth.
-  - `AuthStepUpTest` (10): 403 fresh_login_required → prompt, step-up 403 inline keep/draft/
-    password clear, 429 inline + retry-after, only 401 session_invalid expires, success retries
-    once, verifier-upgrade/transient inline, cancel semantics, login invalid_credentials
-    inline, Fresh vs ordinary-write classification, freshness clock.
-  - `PermissionPolicyTest` (7): clipboard only with control, edit linkage, default deny/save
-    normalization, 64 KiB/NUL/empty send gates, connection gates, relevant-change
-    disconnect rules, dual-role eligibility.
-  - `DeviceActionsTest` (7): Fresh auth classes checked against `contracts/protocol/actions.json`,
-    allowed-from table, proxy_only enable / overlay-only reset-enrollment, revoked terminal,
-    409 enable recovery never offering enroll, rotate-token vs rotate-credential metadata, idem
-    keys.
-  - `InventoryTrustTest` (7): real Ed25519 keys — initial issuance, pre-existing signer rule,
-    subject/clock/window rules, expiry-only refresh, revision/sequence rules, authenticated
-    catch-up + mandatory dual signing + overlap retirement, verify_only certificate use,
-    tombstone non-resurrection / immutable bindings, retired-key certificate rejection, revoked
-    targets, grant validity.
-  - `RemoteDesktopTest` (9): canonical SetPixelFormat bytes, allowlisted encodings (no
-    Continuous Updates, text extension only when clipboard granted), 60/30/15 presets + achieved
-    FPS, explicit take-control, background release + reconfirm, clipboard gating, grant refresh
-    disconnect/downgrade, error-code mapping, reconnect.
-  - `TransferQueueTest` (9): 32-item bound, per-direction concurrency, monotonic progress, no
-    commit after cancel, host abort requirement, no-overwrite conflicts + rename validation,
-    retryable vs non-retryable, background pause, needs_reselect/reselect outcomes, rate presets.
-  - `ErrorsFormattersTest` (6): problem+json mapping, error catalog, transport errors,
-    freshness/future-dated/clock skew, locale-aware byte/rate formatting and gaps, relative
-    time, semver gate, overview traffic staleness.
-- `ProfileHandoffTest` covers fixed Binder fields and UID rejection along with AES-GCM
-  staging, a body exceeding 1 MiB, concurrent requests, lease expiry, process
-  restart, 404 handling, failed storage and rollback across 16 tests. The control-plane fixture
-  test also stages both address families through the production handoff logic.
-  The updated Android instrumentation APK was compiled. The new Binder path,
-  cross-process Keystore behavior and forced process death await device execution.
-- Before this Binder change, JNI instrumentation ran on a disposable x86_64 API 35 emulator with
-  `debug.checkjni=1`. The real JNI and Go library passed native handle and input bounds,
-  callback reentry/replacement, shutdown during a callback and file descriptor ownership
-  tests. The emulator uses 4096-byte pages. APK/ELF alignment is checked separately.
-  The full build passed eight offline ART tests. The VPN service loaded libbox
-  1.14.3 in its own process and checked eight valid gVisor configurations through
-  the consent boundary. The AIDL client observed rejections for pending polls,
-  malformed DNS or certificate pins, and missing or mixed TUN stack selections.
-  The three source-only ART boundary tests also passed. The Android 15 emulator
-  registered only [AndroidKeyStore for Ed25519 key import](https://android.googlesource.com/platform/frameworks/base/+/refs/tags/android-15.0.0_r1/keystore/java/android/security/keystore2/AndroidKeyStoreKeyFactorySpi.java),
-  which cannot import an external public key. That build reports verifier unavailable.
-- Native debug packages arm64-v8a and x86_64. Release uses R8 and arm64-v8a only.
-  In this local build the debug APK was 150,472,103 bytes. The unsigned release APK
-  was 67,882,151 bytes (64.74 MiB), leaving 275,289 bytes below the 65 MiB limit.
-  Both passed `zipalign -c -P 16 4` and the ELF checks in `tools/native.py`.
-  The release size gate and the rejection of leaked test fixtures also passed
-  deliberate negative tests. These local results exclude production signatures.
-  The production signing key, physical devices, 16 KiB kernel, VPN and remote
-  desktop interoperability still require separate verification.
+- `./gradlew --no-daemon testDebugUnitTest` passed **157 JVM tests with 0 skipped**, and
+  `assembleDebug` passed. Coverage includes the live Python control-plane renderer
+  (`MobileProfileContractTest`), bundle/locator vectors, profile validation, bundle lifecycle,
+  Fresh/step-up and device actions, permissions, signed inventory/history vectors, remote RFB
+  policy, transfer queue and formatters. `ProfileHandoffTest` covers fixed Binder fields and
+  UID checks, AES-GCM staging, lease expiry, process restart, 404, failed storage and rollback;
+  the control-plane fixture also stages both address families through the production handoff
+  logic. `TrustEnvelopeVectorsTest` adds client-role host-policy 8 and desktop-password ticket
+  5 exact-vector/tamper/cross-domain checks; it does not claim a mobile host policy/pin state
+  machine. The updated instrumentation APK was compiled; the Binder path, cross-process
+  Keystore behavior and forced process death await device execution.
+- Earlier disposable x86_64 API 35 emulator runs covered real JNI/Go native handle and input
+  bounds, callback reentry/replacement, shutdown and file-descriptor ownership, full libbox
+  1.14.3 gVisor configuration checks, and TUN establishment/revocation/removal; those are
+  device-specific evidence, not general device/routing acceptance.
+- Native debug packages arm64-v8a and x86_64; release uses R8 and arm64-v8a only. Unsigned
+  debug/release APKs pass ABI/ELF checks, `zipalign -c -P 16 4`, release-size and negative
+  fixture checks. These local results exclude production signatures; physical devices,
+  16 KiB kernel, VPN/routing and remote-desktop interoperability still require separate
+  verification.
 
 ### Test vectors provenance
 

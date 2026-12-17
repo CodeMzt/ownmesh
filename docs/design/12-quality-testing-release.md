@@ -193,13 +193,15 @@ executed by every language binding; adding a vector without updating all consume
 - **Signed inventory (G2-01/G2-03)**: `GET /api/v1/inventory` (Session auth, overlay-only
   admin vhost) returns the canonical signed JSON object envelope; verify signature under
   the pinned authority key, subject binding, expiry, key rollover, and signed
-  `authority_keys[].status`; each subject has an independent content `revision` and
-  issuance `sequence` with ETag `"rev-<revision>-seq-<sequence>"`. Content digest is
+  `authority_keys[].status`; the content `revision` is the global `inventory_rev`, while
+  each subject has an independent issuance `sequence`, with ETag
+  `"rev-<revision>-seq-<sequence>"`. Content digest is
   `content_digest = SHA-256(RFC8785(payload_object minus {sequence, issued_at, expires}))`;
   it covers `v`, `revision`, `subject_device_id`, `targets`, `revoked_targets`,
   `authority_keys`, `host_policy_keys`, and `password_ticket_keys`; equal revision with a
   different digest is rejected. Tests cover: A's refresh/TTL expiry signs a new sequence
-  for A and does not change B's cached bytes, sequence, ETag, or SSE stream; no global
+  for A without changing the global `inventory_rev`, B's cached bytes, sequence, ETag, or
+  SSE stream; no global
   `invalidate` is emitted for issuance; 304 remains stable while unexpired and
   content-unchanged; expiry re-signs with a strictly higher sequence; lower sequence, equal
   sequence with different bytes, or equal revision with different signed content is
@@ -945,7 +947,7 @@ runners. Vectors also cover boundary, tamper, and malformed inputs.
 
 | Job | Runner | Commands (conceptual) |
 |---|---|---|
-| `contracts` | ubuntu-24.04 | OpenAPI export diff, bootstrap/config schema validation (complete signed JSON ≤8 KiB, locator grammar ≤512 bytes and canonical query, sealed bundle store key/AAD fixtures, public bootstrap lookup contract/cache/error semantics, Caddy `protocols h1 h2` fixture, `egress-proxy` 10002/`egress-ctl` 10003 service names), exact-byte protocol vectors (inventory/host-policy/ticket/bundle, full signed-bundle fingerprint including signature, content_digest, authority status, per-subject revision/sequence, dual-signed overlap, G3-02 catch-up/tombstone/MUST dual-sign vectors, G3-03 host verification vectors, certificate revision/certificate_id ordering) run in Python/Rust/Go/Kotlin/ArkTS/TS, version sync (including pinned noVNC version), changelog/version match |
+| `contracts` | ubuntu-24.04 | OpenAPI export diff, bootstrap/config schema validation (complete signed JSON ≤8 KiB, locator grammar ≤512 bytes and canonical query, sealed bundle store key/AAD fixtures, public bootstrap lookup contract/cache/error semantics, Caddy `protocols h1 h2` fixture, `egress-proxy` 10002/`egress-ctl` 10003 service names), exact-byte protocol vectors (inventory/host-policy/ticket/bundle, full signed-bundle fingerprint including signature, content_digest, authority status, global `inventory_rev` and per-subject `sequence`, dual-signed overlap, G3-02 catch-up/tombstone/MUST dual-sign vectors, G3-03 host verification vectors, certificate revision/certificate_id ordering) run in Python/Rust/Go/Kotlin/ArkTS/TS, version sync (including pinned noVNC version), changelog/version match |
 | `python` | ubuntu-24.04 | `ruff check`, `pytest` (unit + integration with fake adapters) including Fresh/step-up 403/429 semantics, bundle/reset-enrollment lifecycle, sealed issued-bundle store (issue→seal→durable commit→lookup→restart identical bytes/fingerprint, reauth/proxy-only, authority rotation while issued, master rotation erase/supersede, consume/expire/supersede/revoke/reset/restore erase→uniform 404, disable 404, AAD/ciphertext tamper fail closed, 8 KiB, real Caddy route/portal allowlist, backup/restore quarantine erasure), public bootstrap lookup/non-consumption/uniform 404/no-store/rate-limit/log redaction and 8 KiB issuance cap, locator parser/validation, G3-02 catch-up vectors, per-subject inventory issuance/content_digest, monotonic lease/clock rules, host-side backup/freeze/helper actual `ops.token` path/sole `maintenance_in_progress` error code, verifier migration, per-service identity (`egress-proxy`/`egress-ctl` UIDs/mounts/UDS), quarantine restore, `covered_ms`; coverage thresholds (≥90% branch for security/protocol critical modules, ≥80% line/branch for other critical packages), migration test |
 | `web` | ubuntu-24.04 | `npm ci`, `lint`, `typecheck`, `vitest`, `build`, `size-limit`, offline Playwright suite including Web-target remote/files/route/chunk assertions, `@tauri-apps` absence, step-up local errors/draft preservation, reset-enrollment UI no dead end, logical-key i18n parity with plural fixtures |
 | `desktop-linux` | ubuntu-24.04 | `cargo fmt --check`, `clippy -D warnings`, `cargo test --locked` (build web dist first for Tauri context); packaged noVNC comes only from `apps/desktop/third_party/novnc/` (pinned upstream + patch, MPL notices) |

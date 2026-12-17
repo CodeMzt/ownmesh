@@ -17,6 +17,7 @@ from support import (
     totp_now,
 )
 
+from app import app as app_module
 from app.db import schema
 from app.domain.crypto import compute_csrf
 from app.domain.password import hash_password, legacy_scrypt_hash
@@ -568,7 +569,9 @@ def test_trusted_key_limit_and_fresh_expiry(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_login_failure_budget_429_persists_across_restart(tmp_path):
+def test_login_failure_budget_429_persists_across_restart(tmp_path, monkeypatch):
+    fixed_now = 1767226050
+    monkeypatch.setattr(app_module, "_now", lambda: fixed_now)
     h = make_harness(tmp_path)
     h.seed_device("phone-a", kind="client", ipv4="100.64.0.10")
     client = h.admin
@@ -592,7 +595,9 @@ def test_login_failure_budget_429_persists_across_restart(tmp_path):
         assert all("wrong" not in (r._mapping["detail_json"] or "") for r in rows)
 
 
-def test_step_up_rate_limit_returns_429_and_keeps_session(tmp_path):
+def test_step_up_rate_limit_returns_429_and_keeps_session(tmp_path, monkeypatch):
+    fixed_now = 1767226050
+    monkeypatch.setattr(app_module, "_now", lambda: fixed_now)
     h = make_harness(tmp_path)
     client, login = h.login_admin_and_get_csrf()
     csrf = login["csrf"]

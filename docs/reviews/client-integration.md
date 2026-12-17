@@ -1,61 +1,104 @@
 # OwnMesh 客户端集成记录
 
-以下是 2026-12-15 UTC 的开发构建实测。构建、包内静态检查、系统运行和设备联网分开记录。
-本记录中的 APK 与 HAP 为本地阶段产物，包大小和摘要只对应各次构建，不代表发布签名。
+以下是 2026-12-15 UTC 的开发构建实测，对应设备写入幂等重试批次（推送至 `fa83d6a`）。
+本页计数均为该批快照：补测仍在加入，不应作为新功能或最终发布的固定计数；APK 与 HAP 为
+本地未签名阶段产物，包大小与摘要只对应各次构建，不代表发布签名。
+
+## 当前补测（在 `fa83d6a` 快照之后）
+
+* Android 最新 Linux 本地结果：157 项 JVM 单元测试通过、0 skipped，`assembleDebug` 通过。
+  新增 `TrustEnvelopeVectorsTest` 覆盖冻结 host-policy 8 项与 desktop-password ticket 5 项
+  精确字节/哈希、篡改与跨域签名拒绝；Android 仅按客户端角色校验，不声明移动端 host
+  policy/pin 状态机。
+* Rust 工作区：128 项通过、1 项忽略（`3ee9a08` 本地复验）。
+* HarmonyOS 最新本地结果：59 项 Node 测试、13 项静态工程检查、i18n 595 逻辑字符串、真实
+  未签名 HAP 构建通过；HAP 仍只证明未签名打包，不等于发布签名，生产 ArkTS/TS 运行时
+  信任接入尚未完成。新增 `trustEnvelopeVectors.test.mjs` 覆盖 host-policy 8 项与
+  desktop-password ticket 5 项精确向量、篡改与跨域拒绝，按客户端角色核验，不声明移动端
+  host policy/pin 状态机。
+* TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网最新 `80901e8`）：
+  7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
+  desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
+* `dc435ce`：真实 HTTP Web + FastAPI 临时 SQLite + FakeHeadscale 的生命周期端到端 #7
+  已验收；Web 156 项测试通过，新增 Fresh 草稿保留测试另计为 160 项。
+* 公开 CI `49569782713`：12/13，仅新增真实 WebKitGTK 步骤 `driver_targets` 仍失败；作为
+  桌面/WebKitGTK 后续跟踪，不改写已验收的客户端 #7 等通过项。
+
+以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
 ## Android
 
-* [应用](../../apps/android/README.md) 的 full 构建链接 sing-box 1.14.3 libbox
-  和 remote-go JNI。两种 ABI 的 ELF 包含 `with_gvisor`。JVM 测试 102 项通过。
-  API 35 x86_64 的 ART 测试覆盖 full 8 项、无原生库 3 项，另有真实 CommandServer
-  启停和模拟无效描述符回滚 1 项。ARM64 和 x86_64 的 ZIP 和 ELF 16 KiB 对齐检查通过。
-* 单独的无外网测试包在新建的 API 35 模拟器中通过一次 Android 系统确认。
-  首次连接完成系统 TUN 创建，随后原生启动失败。上游
-  [系统网络栈](https://github.com/SagerNet/sing-tun/blob/bca4bf029237/stack_system.go#L90-L104)
-  需要前缀中还有另一个地址。移动端只获分配 `/32` 和 `/128`，现在两个阶段
-  均显式选择 gVisor，客户端拒绝缺失或不符的栈值。
-* 保留同一次确认、同一包和断网条件，gVisor 成功启动。系统显示 VPN 已连接，
-  TUN 为链路本地单地址，默认网络为空。通过系统设置忘记 VPN，依次观察到撤销、
-  描述符释放、服务销毁和接口消失。系统再次要求授权后结束测试。测试包和专用
-  模拟器已清理。没有操作真机或个人账号。
-* 随后将 VPN 配置正文移出 Binder，改为短期 Keystore 加密槽，绑定修订和一次性请求号。
-  7 个入口都检查调用 UID。118 项 JVM 测试通过，包括 16 项交接回归。此版仅编译了
-  仪表测试 APK，未重复设备端 ART 或授权测试。跨进程密钥访问和进程死亡仍需设备验收。
-* 交接改造后的双 ABI debug APK 为 150,472,103 字节，ARM64 R8 未签名 APK 为
-  67,882,151 字节，距 65 MiB 上限仅余 275,289 字节，超过 50 MiB 目标。
-  需在最终签名后重新测量。真实入网、网络切换、功耗及 16 KiB 内核仍待实机验证。
+* 快照验收：137 项 JVM 测试通过、0 skipped，包含真实控制面 fixture；debug APK 构建通过。
+  设备写入意图账本与测试已纳入，覆盖键格式/请求构造、Fresh 重试只触发一次、未知结果保留、
+  终态释放、会话切换丢弃迟到响应与迟到的再次验证重试、重放不回显一次性 locator/bundle。
+* full 构建链接 sing-box 1.14.3 libbox 与 remote-go JNI（arm64-v8a/x86_64，ELF 含
+  `with_gvisor`，ZIP/ELF 16 KiB 对齐检查通过）。API 35 x86_64 模拟器离线 ART 覆盖 full、
+  无原生库、真实 CommandServer 启停与无效描述符回滚；gVisor 下系统授权、TUN 建立及忘记 VPN
+  后的撤销/描述符释放/服务销毁/接口消失均已观察，测试包与专用模拟器已清理。
+* VPN 配置正文已移出 Binder，存入短期 Keystore 加密槽并绑定修订和一次性请求号，7 个入口
+  检查调用 UID；跨进程密钥访问与进程死亡仍待设备验收。
+* 双 ABI debug APK 为 150,472,103 字节；ARM64 R8 未签名 APK 为 67,882,151 字节，距 65 MiB
+  上限余 275,289 字节、超过 50 MiB 目标，需最终签名后重测。真实入网、网络切换、功耗及
+  16 KiB 内核仍待实机验证。
 
 ## HarmonyOS
 
-[HarmonyOS](../../apps/harmony/README.md) 逻辑测试 23 项，项目检查 13 项。
-主机侧以真实配置分别检查双栈和 IPv4 单栈的 join、轮询、overlay、HY2 和 SOCKS。
-以下三个包均未签名，也未运行在 HarmonyOS 设备或模拟器上。
-
-| 构建 | 字节 | 已验证 |
-|---|---:|---|
-| 默认 HAP | 2,399,403 | 不携带原生库，原生依赖不可用时保持关闭 |
-| 独立验签包 | 8,762,862 | 两个 ABI 的 4 个 ELF 与原始产物摘要相同，含 5 份许可和通知 |
-| 独立配置检查包 | 128,512,047 | 4 个 ELF、102 个模块、118 份许可与通知，扩展不导出且不申请权限 |
-
-配置检查包只向 `libbox.CheckConfig` 传递公开的本机合成样例，不启动网络或创建 TUN。
-NAPI 调用、HUKS、VPN 生命周期、平台签名和真机联网仍待验证。
-
-[原生源码工具](../../apps/harmony/tools/native-source.md) 在两个临时目录分别构建 ZIP，
-6,155 个文件共 15,761,483 字节，SHA-256 均为
-`44e15bb2e370889503340b01ef95806b31087daf638f9f94e7982141b117ad19`。
-配套 CycloneDX 物料清单包含 115 项。范围限定在原生编译输入和关联许可，整包发布合规另行验证。
+[HarmonyOS](../../apps/harmony/README.md) 逻辑测试 34 项通过，项目检查 13 项通过，i18n
+检查为 595 个逻辑字符串（2 个复数族、7 个文件最新）。未签名 HAP 构建有结果：默认 HAP
+2,432,965 字节，不携带 `.so`，原生依赖不可用时保持关闭；独立验签包与配置检查包也仅为主机侧
+未签名检查产物（见 README）。NAPI 调用、HUKS、VPN 生命周期、平台签名和真机联网尚未验证，
+三个包均未在 HarmonyOS 设备或模拟器上运行。
 
 ## 桌面、主机和 Web
 
-* [Rust 桌面](../../apps/desktop/README.md) 用真实 Go 主机进程跑通 loopback
-  SSH、SFTP、策略拒绝、活动连接撤权和 WebSocket RFB。初始像素测试用合成
-  RFB 服务。独立的生产前端包在无头 Edge 中验证首帧颜色、仅观看模式无键鼠上行、
-  撤权清空画布和只读文件列表。测试使用 IPC 替身。实际 Tauri 安装后流程另行验收。
-* Windows Rust 工作区 120 项通过。另行运行的 Go 主机跨进程用例也通过。桌面前端
-  9 项、noVNC 18 项通过。交付引导材料时在原生层预留仅当前用户可访问的文件，
-  WebView 只收到保存状态。实际的原生选择对话框和 Linux 虚拟显示仍待验收。
-* 原有 noVNC 窄补丁曾在握手完成前丢弃首帧请求。修复后校验了上游固定归档、
-  对应补丁、生成树和分发包。浏览器逐像素测试覆盖了原先只用已连接对象无法发现的问题。
-* [Web](../../apps/web/README.md) 检查 48 个 OpenAPI 操作，另以实际控制面
-  HTTP 返回值检验请求与响应边界。Linux 通过 Caddy 管理域验证了流量 SSE 和重新连接。
-  完整安装环境下的端到端 UI 回归仍待完成。
+* [Rust 桌面](../../apps/desktop/README.md)：Windows 工作区 123 项通过、0 失败、1 项忽略
+  （忽略的 Go 主机用例显式启用时通过）；TS 前端 13 项通过；生产 WebView 检查通过；修补版
+  noVNC 18 项通过。CI `6623868` 的 13 个作业全部通过，含两条 Linux 桌面真实主机用例：真实
+  Go host-agent 的 loopback SSH/SFTP/策略撤权/WebSocket RFB，以及独立 TigerVNC 显示经
+  Go host-agent 的回环。实际 Tauri 安装后流程、原生选择对话框、真实 OS 密钥库、更新器与
+  Windows 签名仍待验收；Linux TigerVNC 用例只覆盖 Go host-agent 显示路径。
+* 原有 noVNC 窄补丁曾在握手完成前丢弃首帧请求；修复后校验了上游固定归档、补丁、生成树与
+  分发包，浏览器逐像素测试覆盖了原先只用已连接对象无法发现的问题。
+* [Web](../../apps/web/README.md)：152/152 项通过，包含通过 `OWNMESH_CONTROL_PYTHON` 启用的
+  真实控制面 fixture；OpenAPI wire 检查以真实控制面 HTTP 样本验证 15 个请求体、29 个响应、
+  5 个重放和 5 个负例类型检查，并覆盖 48 个 OpenAPI 操作。36 张视觉检查截图无页面错误、
+  无横向溢出；首屏 JS 108.38 KiB gzip（预算 110 KiB）。完整浏览器/Caddy/TLS 与安装环境
+  端到端 UI 回归仍待完成。
+* 端点 guards 的隔离内核版本、CI 证据与未验证边界记录在
+  [release readiness](release-readiness-m0.5.md)，本页不重复列相同快照。
+
+## 设备写入重试边界
+
+* 服务端在 `POST /api/v1/devices`、`POST /api/v1/devices/{device}/actions` 和
+  `DELETE /api/v1/devices/{device}` 要求恰好一个 `Idempotency-Key`（8–128 个 URL 安全字符）。
+  回执按调用方来源管理设备的范围保存，可跨登录刷新，不转到另一来源设备；保留期由
+  `retention.idempotency_hours` 配置（默认 24 小时，范围 1–168，配置实际生效）。
+* 同一键重试必须保持方法、解码后的路径、`If-Match` 与规范化 JSON 正文一致，才能带
+  `Idempotent-Replayed: true` 取得原结果；正文改变或外部签发结果不确定返回
+  `409 idempotency_conflict`，并发请求返回 `409 idempotency_in_progress`。外部 I/O 期间
+  崩溃遗留的陈旧 `pending` 预留在保留期内返回 `409 idempotency_conflict`，不会自动重新签发；
+  到期后该键不再有重放保护。重试仍需通过认证、CSRF 与适用的 Fresh 校验。
+* `enroll` 与 `rotate-token` 的一次性引导包/令牌绝不写入幂等回执；重放返回
+  `{ok, device, replay_secret_omitted: true}`（或由 `Idempotent-Replayed` 标识），客户端不得
+  展示或复用旧的一次性内容。若原响应丢失，需先核对设备状态，再用新键显式请求替换，旧引导包
+  会被取代。
+* 客户端只在内存保存未决键，作用域为已认证会话/设备身份、操作、目标和已确认请求字段。同一
+  已确认意图在重试时复用同一键；修改草稿或字段会产生新的意图键，不会清空其他已保存键。各端
+  关闭、退登与清理行为不同：
+  - Web 按当前对话框作用域、目标和请求内容标识意图；关闭对话框/离开页面、切换目标、切换
+    账号或退出登录会清空该作用域未决键并丢弃迟到响应；成功、终态 4xx、重放或已验证的本地
+    写失败释放该意图键，仍不确定的原生交付结果保留键。
+  - 桌面共用 Web 渲染层生命周期；Rust 仅校验并转发精确键、保留 `Idempotent-Replayed`
+    标记，不保存键也不自行重试 HTTP；`enroll`/`rotate-token` 重放会删除预留输出并只返回
+    `replayed` 状态，下一次显式操作才使用新键请求替换。
+  - HarmonyOS 按当前认证会话/设备身份、目标、操作与规范化请求体保存键；重试复用同一键，
+    成功、终态 4xx 或重放只移除该意图；会话/设备身份切换、退出登录、401 过期或 Preview
+    切换清空全部未决意图；关闭/重开面板或切换目标只使进行中的尝试失效，不清空全部已保存键。
+  - Android 以会话作用域账本按操作、目标、动作与字段保存键；重试复用同一键，成功、终态 4xx
+    或重放只释放该条目；重新登录、401 过期、退出登录或忘记本地数据会清空全部键并作废旧句柄；
+    关闭确认对话框不会清空全部键，旧会话的迟到响应被丢弃。
+* [Linux 集成复验 4](linux-integration-report-4.md) 在当前隔离真实 Caddy、双 TUN 和
+  Headscale 环境验证了创建同键重放与异请求冲突、`enroll` 后同键仅返回非秘密回执、DELETE
+  重放返回原响应并恢复创建前活动设备列表；同一轮启用 `OWNMESH_SMOKE_RESTORE=1` 的加密恢复
+  也通过。真实控制面 fixture 覆盖 Web/Android 客户端 HTTP 路径，更多补测仍在加入；移动端
+  整体仍待设备验收。

@@ -1,0 +1,8 @@
+#!/bin/sh
+# Fixed overlay-client health probe reached only through the compiled health-mode
+# launcher, which irreversibly drops the process to 20003:20003 with zero caps.
+# Read-only local query; no network, no temporary files, no output, fixed exit code.
+exec >/dev/null 2>&1
+status=$(/usr/local/bin/tailscale --socket=/tmp/tailscaled.sock status --json 2>/dev/null) || exit 1
+printf '%s' "$status" | /bin/grep -Eq '"BackendState"[[:space:]]*:[[:space:]]*"Running"' || exit 1
+exit 0

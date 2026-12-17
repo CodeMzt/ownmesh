@@ -159,6 +159,10 @@ def egress_ctl_config(
     origin = "http://127.0.0.1:8002" if single else control.get("internal_url", f"https://{internal_host}")
     if "egress_auth_url" in control:
         origin = control["egress_auth_url"].removesuffix("/internal/v1/egress/auth")
+    control_cfg: dict[str, Any] = {"base_url": origin, "auth_timeout_ms": 1000}
+    tls_cfg = dep.get("tls") if isinstance(dep.get("tls"), dict) else {}
+    if not single and tls_cfg.get("provider") == "internal-ca":
+        control_cfg["ca_file"] = "/run/secrets/egress/control.ca.crt"
     return {
         "identity": {
             "proxy_uid": 10002, "proxy_gid": 10002, "ctl_uid": 10003,
@@ -170,7 +174,7 @@ def egress_ctl_config(
             "metrics_token_file": "/run/secrets/egress/egress.metrics_token",
             "join_token_file": "/run/secrets/egress/join.token",
         },
-        "control": {"base_url": origin, "auth_timeout_ms": 1000},
+        "control": control_cfg,
         "egress": {
             "node_id": node_id,
             "profile": "single-host" if single else "split",

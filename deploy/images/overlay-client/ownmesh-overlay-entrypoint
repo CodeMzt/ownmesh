@@ -1,22 +1,161 @@
 #!/bin/sh
-# Overlay client entrypoint hook.
-# Reads /run/secrets/overlay (control_url + runtime-injected one-time auth_key) and starts the pinned
-# Tailscale containerboot. The one-time auth key is injected at runtime by `meshctl egress join` /
-# overlay join and is never part of rendered non-secret configuration.
+# OwnMesh overlay client entrypoint for the pinned Tailscale containerboot.
+#
+# Security contract:
+# - Control server is always an explicit https origin from /run/secrets/overlay/control_url;
+#   never inherit TS_CONTROL_URL or fall back to Tailscale's public control plane.
+# - auth_key is consumed through containerboot's TS_AUTHKEY forwarding to
+#   `tailscale up --authkey=file:/path`; its contents are never read into argv,
+#   logs, or this script's environment.
+# - TS_AUTH_ONCE=true uses official containerboot semantics: an already-Running local
+#   state reuses the existing node identity, while a pre-login state can retry the
+#   protected auth_key file until Join succeeds.
+# - A public Caddy internal root CA, if copied by first-boot to ca.crt, is trusted via
+#   SSL_CERT_FILE. External ACME deployments omit ca.crt and keep the system trust store.
 set -eu
+
 DIR="/run/secrets/overlay"
-if [ -f "${DIR}/control_url" ]; then
-  export TS_CONTROL_URL="$(cat "${DIR}/control_url")"
-fi
-if [ -f "${DIR}/auth_key" ]; then
-  # containerboot consumes TS_AUTHKEY; the file is root/20003-readable 0400 and never logged.
-  export TS_AUTHKEY="$(cat "${DIR}/auth_key")"
-fi
-if [ -f "${DIR}/hostname" ]; then
-  export TS_HOSTNAME="$(cat "${DIR}/hostname")"
-fi
-if [ ! -x /usr/local/bin/containerboot ]; then
-  echo "ownmesh-overlay-entrypoint: /usr/local/bin/containerboot missing in pinned overlay client image" >&2
+CONTAINERBOOT="/usr/local/bin/containerboot"
+
+fail() {
+  printf '%s\n' "ownmesh-overlay-entrypoint: $1" >&2
   exit 70
+}
+
+validate_hostname() {
+  _hostname=$1
+  [ -n "$_hostname" ] || return 1
+  [ "${#_hostname}" -le 63 ] || return 1
+  case "$_hostname" in
+    -*|*-) return 1 ;;
+    *[!a-z0-9-]*) return 1 ;;
+  esac
+  return 0
+}
+
+validate_control_url() {
+  _url=$1
+  [ -n "$_url" ] || return 1
+  [ "${#_url}" -le 2048 ] || return 1
+  case "$_url" in
+    https://*) ;;
+    *) return 1 ;;
+  esac
+  _rest=${_url#https://}
+  [ -n "$_rest" ] || return 1
+  # Only a DNS host, optional numeric port and scheme punctuation are
+  # allowed. This rejects whitespace, newlines, quotes, backslashes, @ userinfo,
+  # query/fragment characters, slashes/paths, shell metacharacters, and extra args.
+  case "$_rest" in
+    *[!A-Za-z0-9.:-]*) return 1 ;;
+  esac
+  _host=$_rest
+  _port=""
+  case "$_rest" in
+    *:*)
+      _host=${_rest%%:*}
+      _port=${_rest#*:}
+      case "$_port" in
+        ""|*:*|*[!0-9]*|0*) return 1 ;;
+      esac
+      [ "${#_port}" -le 5 ] || return 1
+      [ "$_port" -ge 1 ] && [ "$_port" -le 65535 ] || return 1
+      ;;
+  esac
+  [ -n "$_host" ] || return 1
+  [ "${#_host}" -le 253 ] || return 1
+  case "$_host" in
+    .*|*.|*..*|-*|*-) return 1 ;;
+  esac
+  _labels=$_host
+  while :; do
+    case "$_labels" in
+      *.*) _label=${_labels%%.*}; _labels=${_labels#*.} ;;
+      *) _label=$_labels; _labels="" ;;
+    esac
+    [ -n "$_label" ] || return 1
+    [ "${#_label}" -le 63 ] || return 1
+    case "$_label" in
+      -*|*-) return 1 ;;
+    esac
+    [ -n "$_labels" ] || break
+  done
+  return 0
+}
+
+read_single_file_value() {
+  # Reject extra trailing newlines and blank lines; allow at most one final LF.
+  _raw=$(cat "$1"; printf .)
+  _raw=${_raw%.}
+  case "$_raw" in
+    *"
+") _raw=${_raw%"
+"} ;;
+  esac
+  # A sentinel prevents command substitution from stripping an extra trailing LF.
+  printf '%sX' "$_raw"
+}
+
+# Never trust inherited env to redirect control/auth/CA/extra arguments.
+unset TS_CONTROL_URL TS_AUTHKEY TS_AUTH_KEY TS_EXTRA_ARGS TS_HOSTNAME SSL_CERT_FILE 2>/dev/null || true
+export TS_AUTH_ONCE=true
+
+CONTROL_FILE="${DIR}/control_url"
+AUTH_FILE="${DIR}/auth_key"
+HOSTNAME_FILE="${DIR}/hostname"
+CA_FILE="${DIR}/ca.crt"
+
+[ -f "$CONTROL_FILE" ] && [ ! -L "$CONTROL_FILE" ] && [ -r "$CONTROL_FILE" ] \
+  || fail "missing or unsafe /run/secrets/overlay/control_url"
+control_url=$(read_single_file_value "$CONTROL_FILE")
+case "$control_url" in
+  *X) control_url=${control_url%X} ;;
+  *) fail "invalid overlay control_url" ;;
+esac
+validate_control_url "$control_url" \
+  || fail "invalid overlay control_url (expected an explicit https origin)"
+export TS_EXTRA_ARGS="--login-server=${control_url}"
+
+if [ -f "$HOSTNAME_FILE" ] || [ -L "$HOSTNAME_FILE" ]; then
+  [ -f "$HOSTNAME_FILE" ] && [ ! -L "$HOSTNAME_FILE" ] && [ -r "$HOSTNAME_FILE" ] \
+    || fail "unsafe /run/secrets/overlay/hostname"
+  overlay_hostname=$(read_single_file_value "$HOSTNAME_FILE")
+  case "$overlay_hostname" in
+    *X) overlay_hostname=${overlay_hostname%X} ;;
+    *) fail "invalid overlay hostname" ;;
+  esac
+  validate_hostname "$overlay_hostname" \
+    || fail "invalid overlay hostname"
+  export TS_HOSTNAME="$overlay_hostname"
 fi
-exec /usr/local/bin/containerboot
+
+if [ -f "$CA_FILE" ] || [ -L "$CA_FILE" ]; then
+  [ -f "$CA_FILE" ] && [ ! -L "$CA_FILE" ] && [ -r "$CA_FILE" ] && [ -s "$CA_FILE" ] \
+    || fail "unsafe /run/secrets/overlay/ca.crt"
+  ca_contents=$(cat "$CA_FILE"; printf x)
+  ca_contents=${ca_contents%x}
+  case "$ca_contents" in
+    *"PRIVATE KEY"*) fail "overlay ca.crt must contain only a public certificate" ;;
+  esac
+  case "$ca_contents" in
+    "-----BEGIN CERTIFICATE-----"*) ;;
+    *) fail "overlay ca.crt is not a PEM certificate" ;;
+  esac
+  case "$ca_contents" in
+    *"-----END CERTIFICATE-----"*) ;;
+    *) fail "overlay ca.crt is not a complete PEM certificate" ;;
+  esac
+  export SSL_CERT_FILE="$CA_FILE"
+fi
+
+# containerboot v1.88.4 with TS_AUTH_ONCE=true invokes `tailscale up --authkey=file:...`
+# only while the backend truly needs login; an already-Running state reuses the existing
+# node identity without re-registering. Always offer the protected file path so a
+# non-empty pre-login state (e.g. interrupted before Join) remains retryable.
+[ -f "$AUTH_FILE" ] && [ ! -L "$AUTH_FILE" ] && [ -r "$AUTH_FILE" ] && [ -s "$AUTH_FILE" ] \
+  || fail "missing or unsafe /run/secrets/overlay/auth_key"
+export TS_AUTHKEY="file:${AUTH_FILE}"
+
+[ -x "$CONTAINERBOOT" ] \
+  || fail "pinned containerboot missing from overlay client image"
+exec "$CONTAINERBOOT"

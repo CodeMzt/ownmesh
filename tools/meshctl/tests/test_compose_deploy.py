@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import copy
+import json
 import re
-from pathlib import Path
 
 import pytest
 import yaml
@@ -59,7 +59,8 @@ def test_service_uid_matrix_and_groups(projects):
         "egress-ctl": "10003:10003",
         "caddy": "20001:20001",
         "headscale": "20002:20002",
-        "overlay-client": "20003:20003",
+        # Initial fixed launcher starts as 0:0 and irreversibly drops to 20003:20003.
+        "overlay-client": "0:0",
         "migrate": "10001:10001",
     }
     for svc, user in expected_users.items():
@@ -171,12 +172,18 @@ def test_headscale_and_overlay_services(projects):
     assert hs["healthcheck"]["test"] == ["CMD", "/ko-app/headscale", "health"]
     assert "50443" not in " ".join(hs.get("command", []))
     ov = single["overlay-client"]
-    assert ov["user"] == "20003:20003"
-    assert ov["cap_add"] == ["NET_ADMIN"]
+    assert ov["user"] == "0:0"
+    assert ov["cap_drop"] == ["ALL"]
+    assert ov["cap_add"] == ["SETUID", "SETGID", "NET_ADMIN"]
+    assert ov["entrypoint"] == ["/usr/local/bin/ownmesh-overlay-launcher"]
+    assert "command" not in ov and "privileged" not in ov
+    assert "no-new-privileges:true" in ov["security_opt"]
+    assert ov["read_only"] is True
+    assert ov["environment"]["TS_USERSPACE"] == "false"
     assert "/dev/net/tun:/dev/net/tun" in ov["devices"]
     assert "overlay-state:/var/lib/tailscale" in ov["volumes"]
-    assert ov["entrypoint"] == ["/usr/local/bin/ownmesh-overlay-entrypoint"]
-    assert "tailscale status" in " ".join(ov["healthcheck"]["test"])
+    assert ov["environment"]["TS_SOCKET"] == "/tmp/tailscaled.sock"
+    assert ov["healthcheck"]["test"] == ["CMD", "/usr/local/bin/ownmesh-overlay-health"]
 
 
 def test_split_projects_service_sets_and_shared_definitions(projects):
@@ -228,6 +235,27 @@ def test_check_compose_project_negative_cases(projects):
     bad["services"]["control-plane"]["volumes"].append("/var/run/docker.sock:/var/run/docker.sock")
     assert any("Docker socket" in p for p in check_compose_project(bad))
     bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["healthcheck"]["test"] = ["CMD-SHELL", "tailscale status --json >/dev/null 2>&1"]
+    assert any("overlay-client" in p and "healthcheck" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["environment"]["TS_SOCKET"] = "/tmp/other.sock"
+    assert any("overlay-client" in p and "TS_SOCKET" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["user"] = "20003:20003"
+    assert any("overlay-client" in p and "user" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["cap_add"].append("NET_RAW")
+    assert any("overlay-client" in p and "cap_add" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["entrypoint"] = ["/usr/local/bin/ownmesh-overlay-entrypoint"]
+    assert any("overlay-client" in p and "entrypoint" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["command"] = ["--help"]
+    assert any("overlay-client" in p and "argv" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
+    bad["services"]["overlay-client"]["privileged"] = True
+    assert any("overlay-client" in p and "privileged" in p for p in check_compose_project(bad))
+    bad = copy.deepcopy(base)
     bad["services"]["headscale"]["user"] = "0:0"
     assert any("headscale" in p for p in check_compose_project(bad))
     bad = copy.deepcopy(base)
@@ -259,7 +287,10 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     for needle in ("app/v2.14.0", "v3.3.3", "SHA-256", "21090", "21091", "/run/ownmesh/egress/proxy/control.sock"):
         assert needle in egress_readme, needle
     overlay = (images / "overlay-client" / "Dockerfile").read_text(encoding="utf-8")
-    assert "USER 20003:20003" in overlay
+    assert "USER 0:0" in overlay
+    assert "CGO_ENABLED=0" in overlay and "go build" in overlay
+    assert "ownmesh-overlay-health" in overlay and "ownmesh-overlay-healthcheck" in overlay
+    assert 'ENTRYPOINT ["/usr/local/bin/ownmesh-overlay-launcher"]' in overlay
     for p in images.rglob("Dockerfile"):
         text = p.read_text(encoding="utf-8")
         assert ":latest" not in text, p
@@ -272,6 +303,105 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     conf = (repo / "deploy" / "scripts" / "ownmesh-runtime.conf").read_text(encoding="utf-8")
     assert "d /run/ownmesh/egress/proxy 0750 10002" in conf
     assert "d /run/ownmesh/control 0750 10001" in conf
+
+
+def test_overlay_base_image_and_tailscale_version_pins_synced(repo):
+    overlay_dockerfile = (repo / "deploy" / "images" / "overlay-client" / "Dockerfile").read_text(encoding="utf-8")
+    entrypoint = (
+        repo / "deploy" / "images" / "overlay-client" / "ownmesh-overlay-entrypoint"
+    ).read_text(encoding="utf-8")
+    version = json.loads((repo / "contracts" / "version.json").read_text(encoding="utf-8"))
+    notices = (repo / "THIRD_PARTY_NOTICES.md").read_text(encoding="utf-8")
+    digest = "sha256:360e10ad95ad03950f66df03e0dab66287f9f89076ee4012d50bc6adceafcdf3"
+    assert f"ARG OVERLAY_CLIENT_IMAGE=tailscale/tailscale@{digest}" in overlay_dockerfile
+    assert "ghcr.io/tailscale/tailscale@sha256:5dec704a" not in overlay_dockerfile
+    assert "v1.88.4" in overlay_dockerfile
+    assert "containerboot v1.88.4" in entrypoint
+    tailscale = version["upstream"]["tailscale"]
+    assert tailscale["version"] == "1.88.4"
+    assert tailscale["tag"] == "v1.88.4"
+    assert "| Tailscale | Client binaries for overlay join | BSD-3-Clause | `1.88.4` (tag `v1.88.4`; `contracts/version.json`) |" in notices
+    # Historical smoke binaries (1.88.1) and the synthetic example lock remain intentionally untouched.
+    example_lock = (repo / "deploy" / "images.lock.example.toml").read_text(encoding="utf-8")
+    assert 'status = "synthetic-example-unresolved"' in example_lock
+    assert 'ref = "ghcr.io/tailscale/tailscale"' in example_lock
+    assert 'digest = "sha256:5dec704a5d596a1d9a165bea53345b9c69a8db08d03549208129db8b460cd4fc"' in example_lock
+
+
+def test_overlay_launcher_security_contract(repo):
+    launcher = (
+        repo / "deploy" / "images" / "overlay-client" / "ownmesh-overlay-launcher.go"
+    ).read_text(encoding="utf-8")
+    required = (
+        "targetUID = 20003",
+        "targetGID = 20003",
+        'fixedEntrypoint = "/usr/local/bin/ownmesh-overlay-entrypoint"',
+        'fixedHealthcheck = "/usr/local/bin/ownmesh-overlay-healthcheck"',
+        'var purpose = "entrypoint"',
+        "syscall.Setgroups([]int{})",
+        "syscall.Setresgid(targetGID, targetGID, targetGID)",
+        "syscall.Setresuid(targetUID, targetUID, targetUID)",
+        "prCapAmbientRaise",
+        "no-new-privileges must be enabled",
+        "final capability set must be NET_ADMIN only",
+        "final capability set must be zero",
+        "setCapsAllThreads(0, 0, 0)",
+        "syscall.Exec(fixedEntrypoint, []string{fixedEntrypoint}, os.Environ())",
+        "syscall.Exec(fixedHealthcheck, []string{fixedHealthcheck}, os.Environ())",
+    )
+    for needle in required:
+        assert needle in launcher, needle
+    for forbidden in (
+        "os.Args",
+        "os.Getenv",
+        "os.ReadFile",
+        "os.Open",
+        'exec.Command',
+        'os/exec',
+        'net/http',
+        'SYS_ADMIN',
+        'NET_RAW',
+        'SYS_PTRACE',
+        'SETPCAP',
+        'TS_CONTROL_URL',
+    ):
+        assert forbidden not in launcher, forbidden
+    dockerfile = (repo / "deploy" / "images" / "overlay-client" / "Dockerfile").read_text(encoding="utf-8")
+    assert (
+        "ARG GO_BUILD_IMAGE=golang@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff"
+        in dockerfile
+    )
+    assert "COPY deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go" in dockerfile
+    assert "CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags=\"-s -w\"" in dockerfile
+    assert '-ldflags="-s -w -X main.purpose=health" -o /out/ownmesh-overlay-health main.go' in dockerfile
+    assert "COPY --from=launcher-builder /out/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-launcher" in dockerfile
+    assert "COPY --from=launcher-builder /out/ownmesh-overlay-health /usr/local/bin/ownmesh-overlay-health" in dockerfile
+    assert "COPY deploy/images/overlay-client/ownmesh-overlay-healthcheck /usr/local/bin/ownmesh-overlay-healthcheck" in dockerfile
+    assert "test -x /usr/local/bin/containerboot" in dockerfile
+    assert 'ENTRYPOINT ["/usr/local/bin/ownmesh-overlay-launcher"]' in dockerfile
+
+
+def test_overlay_healthcheck_is_fixed_nonroot_entrypoint_without_temp_state(repo):
+    script = (
+        repo / "deploy" / "images" / "overlay-client" / "ownmesh-overlay-healthcheck"
+    ).read_text(encoding="utf-8")
+    assert "exec >/dev/null 2>&1" in script
+    assert "/usr/local/bin/tailscale --socket=/tmp/tailscaled.sock status --json" in script
+    assert '"BackendState"' in script and '"Running"' in script
+    assert "exit 1" in script and "exit 0" in script
+    for forbidden in (".ownmesh-tailscale-health", "mktemp", "cat ", "TS_CONTROL_URL", "auth_key"):
+        assert forbidden not in script, forbidden
+    for name, text in compose_files().items():
+        project = yaml.safe_load(text)
+        svc = project["services"]["overlay-client"]
+        assert svc["healthcheck"]["test"] == ["CMD", "/usr/local/bin/ownmesh-overlay-health"], name
+        assert "CMD-SHELL" not in yaml.safe_dump(project), name
+        assert ".ownmesh-tailscale-health" not in text, name
+    rendered = yaml.safe_load(compose_files()["compose.single-host.yml"])
+    assert rendered["services"]["overlay-client"]["healthcheck"]["test"] == [
+        "CMD",
+        "/usr/local/bin/ownmesh-overlay-health",
+    ]
 
 
 def test_deploy_tree_contains_no_real_domains_private_keys_or_personal_paths(repo):

@@ -2,26 +2,27 @@
 
 English · [简体中文](../zh-CN/development/building.md)
 
-This page describes how each artifact is built and, just as importantly, what cannot be built
-from this repository yet. Release artifacts are produced by CI plus the offline signing
-environment ([ADR-0010](../adr/0010-release-signing-custody.md),
-[design 13 §6](../design/13-open-source-governance.md)); there are **no release artifacts
-today**.
+This page describes how each artifact is built and which outputs are **unsigned engineering
+builds** rather than signed release artifacts. Release artifacts are produced by CI plus the
+offline signing environment ([ADR-0010](../adr/0010-release-signing-custody.md),
+[design 13 §6](../design/13-open-source-governance.md)); there are **no signed or published
+release artifacts today**. Unsigned debug/release APKs, an unsigned HAP, web/desktop builds,
+and disposable Linux test images exist as engineering outputs.
 
 ## Status matrix
 
-| Artifact | Build status | How to build what exists |
+| Artifact | Current status | How to build / evidence |
 |---|---|---|
-| Web console | Source builds with Vite and passes the measured bundle budget per [README](../../apps/web/README.md); no packaged release | `cd apps/web && npm ci && npm run build` → `apps/web/dist` (no end-user deployment bundle yet) |
-| Desktop app | Rust core crates build/test; patched noVNC reproduces; Tauri 2 shell sources and tests exist under `src-tauri/`; **no verified installer/package** | `cd apps/desktop && cargo test --workspace`; `cd apps/desktop/third_party/novnc && node build.mjs --check` |
-| Android app | Gradle project, JVM unit tests, and an unsigned debug APK per [README](../../apps/android/README.md); **native engines not bundled, no release APK** | `cd apps/android && ./gradlew --no-daemon testDebugUnitTest assembleDebug` (JDK 17+ / 21, Android SDK Platform 36) |
-| HarmonyOS app | ArkTS sources, Node logic tests (14 pass per [README](../../apps/harmony/README.md)), and 13 project checks; **native bridge/VPN kernel unlinked, no HAP** | `cd apps/harmony/tests && npm test && npm run check`; HAP via `apps/harmony/tools/build-hap.ps1` on a DevEco toolchain |
-| `meshctl` | Runs from source; `meshctl.pyz` zipapp not packaged/published | `pip install -r tools/meshctl/requirements.txt`; `PYTHONPATH=tools/meshctl python -m meshctl --help` |
-| Control-plane image | Dockerfile exists; **not built** (entrypoint stubs; needs the app copied/installed) | `deploy/images/control-plane/Dockerfile` — requires Docker; unverified |
-| Caddy image | Dockerfile exists; **not built** (needs Docker + pinned `rfc2136` module build-arg) | `deploy/images/caddy/Dockerfile` — module field names unverified |
-| Egress image | **Stub** — placeholder entrypoints exit 70; Hysteria 2/GOST binaries not vendored | See [deploy/images/egress/README.md](../../deploy/images/egress/README.md) for the pinned-binary vendoring step |
-| Overlay-client image | Dockerfile exists; **not built / join injection pending** | `deploy/images/overlay-client/Dockerfile` |
-| Containers (all) | No image published; image lock digests are synthetic placeholders | Replace `deploy/images.lock.example.toml` with the signed release lock |
+| Web console | Vite production build with token/i18n generation, TypeScript, and bundle-budget checks; CI job `web` runs it; no signed or published end-user package | `cd apps/web && npm ci && npm run build` → `apps/web/dist` |
+| Desktop app | Rust workspace and Tauri 2 shell build/test; patched noVNC pin check/tests pass; Linux CI also runs headless WebView checks and real Go host-agent/TigerVNC cases (segmented). **No verified signed installer/package**; live OS vault backends, installed-app flow, updater, and Windows signing remain unverified | `cd apps/desktop && cargo test --workspace --locked -j 1`; `cd apps/desktop/third_party/novnc && node build.mjs --check`; desktop UI tests via `npm --prefix apps/desktop ci && npm --prefix apps/desktop test` |
+| Android app | Gradle project with JNI `remote-go` and pinned sing-box `libbox` in opt-in native builds; latest local Linux run passed 157 JVM tests with 0 skipped and `assembleDebug`; CI builds and checks **unsigned debug and unsigned release APKs** (native ABIs, ELF segments, ZIP alignment, release size). No production signature or published release APK; routed-VPN, device, network-switch, power, and 16 KiB kernel acceptance remain open | Local Gradle via [apps/android/README.md](../../apps/android/README.md); native setup `python tools/native.py remote`, `python tools/libbox.py`, then Gradle with `-PownmeshNative=remote` or `full` |
+| HarmonyOS app | ArkTS/ArkUI project; latest local result passed 59 Node tests, 13 static project checks, i18n 595 logical strings, and a real **unsigned HAP build** via the DevEco script. HAP proves unsigned compilation/packaging only (not release signing); production ArkTS/TS runtime trust wiring, native bridge/VPN integration, and device execution are not complete | `cd apps/harmony && node --import ./tests/register.mjs --test "tests/*.test.mjs" && node tests/check-project.mjs && node tools/gen-i18n.mjs --check && node tools/gen-tokens.mjs --check`; HAP via `apps/harmony/tools/build-hap.ps1` with DevEco; tag-only self-hosted gate `.github/workflows/harmony-hap.yml` |
+| `meshctl` | Runs from source; `meshctl.pyz` zipapp/wheel distribution is not packaged or published | `pip install -r tools/meshctl/requirements.txt`; `PYTHONPATH=tools/meshctl python -m meshctl --help` |
+| Control-plane image | Dockerfile installs the control-plane app and entrypoints; built and run in the isolated Linux Docker reports. Not published or release-signed; the checked-in image lock is synthetic | `docker build -t ownmesh-local/control:dev -f deploy/images/control-plane/Dockerfile .` (reproduction in [Linux report 4](../reviews/linux-integration-report-4.md)) |
+| Caddy image | Builds Caddy 2.10.2 with the pinned `github.com/caddy-dns/rfc2136` module; built and used with an internal CA in the isolated Linux reports. Public ACME issuance is not verified; not published or release-signed | `docker build -t ownmesh-local/caddy:dev -f deploy/images/caddy/Dockerfile .` |
+| Egress image | Real Go `egress-ctl`/`egress-proxy` images; the data-plane build fetches/verifies pinned Hysteria 2 `app/v2.14.0` and GOST `v3.3.3-ownmesh.1` with SHA-256 and patch checks; the probe image is test-only. Built and run in [Linux report 4](../reviews/linux-integration-report-4.md); not published or release-signed | `docker build -t ownmesh-local/egress:core -f deploy/images/egress/Dockerfile .`; data-plane build `-f deploy/images/egress/Dockerfile.dataplane`; see [deploy/images/egress/README.md](../../deploy/images/egress/README.md) |
+| Overlay-client image | Dockerfile wrapper with pinned base; the isolated Linux smoke uses test overlay containers instead of this production wrapper, and production join injection/packaging is unverified | `deploy/images/overlay-client/Dockerfile` |
+| Container release set | No published images; `deploy/images.lock.example.toml` remains a synthetic unresolved example. Release manifest digests, SBOMs, provenance, and image signatures are not present | Replace the example lock with digests from the signed release manifest when release engineering creates it |
 
 ## Web console
 
@@ -35,98 +36,113 @@ npm run lint       # eslint + stylelint
 npm run typecheck
 npm test           # vitest run
 npm run verify:contracts   # generated tokens / brand copies / i18n catalogs in sync
-npm run check:visual       # headless Edge + playwright-core screenshots (mock backend)
+npm run check:visual       # headless browser screenshots (mock backend)
 ```
 
 `prebuild` runs `node scripts/generate-tokens.mjs` and `node scripts/merge-i18n.mjs`; generated
-tokens and i18n files are validated by `npm run verify:contracts` and the bundle-size budget is
-checked by `npm run check:bundle` (target: first-load JS ≤ 110 KiB gzip, see
-[design 11](../design/11-performance-engineering.md)). The [web README](../../apps/web/README.md)
-records a measured build of **107.54 KiB gzip** first-load JS (budget 110 KiB), **7.95 KiB**
-first-load CSS (budget 16 KiB), and a **36-screenshot** visual self-check against a synthetic
-mock backend. The web build never registers remote desktop/files routes; those are desktop-only
-surfaces. Tests use `src/tests/fixtures/mockBackend.ts`; real control-plane/SSE E2E was not run.
-In a deployment the built assets are served through Caddy on the overlay-only `admin.<domain>`
-origin; no production bundle has been packaged or verified.
+tokens and i18n files are validated by `npm run verify:contracts`, and the bundle-size budget is
+checked by `npm run check:bundle` (budget: first-load JS ≤ 110 KiB gzip; see
+[design 11](../design/11-performance-engineering.md)). CI job `web` runs the generated API
+type/wire checks, Vitest with the real loopback control-plane/SSE fixture, and the production
+build with the budget check. The visual check uses a synthetic mock backend; a full
+installed/Caddy/TLS end-to-end UI acceptance run is not recorded. In deployment the built assets
+are served through Caddy on the overlay-only `admin.<domain>` origin; no production package has
+been published or signed.
 
 ## Desktop (Windows, Linux)
 
-What exists in `apps/desktop`:
+`apps/desktop` contains:
 
 - Rust workspace crates: `ownmesh-trust` (canonical JSON, signed trust documents, pins, lease),
   `ownmesh-rfb` (VncAuth credential derivation, RFB 3.8 validation, loopback WebSocket bridge),
-  `ownmesh-ssh` (russh client, P-256 signer trait, fixed channel allowlist), `ownmesh-journal`
-  (encrypted locator journal, root registry).
+  `ownmesh-ssh` (russh client, P-256 signer trait, fixed channel allowlist), and
+  `ownmesh-journal` (encrypted locator journal, root registry).
 - Pinned noVNC 1.7.0 plus a first-party narrow patch under `apps/desktop/third_party/novnc`
   with `build.mjs` verification and Node behavior tests.
-- A Tauri 2 shell crate, `ownmesh-desktop`, under `apps/desktop/src-tauri/` (now a workspace
-  member): commands/core/http/logging/remote/validate/vault modules, capabilities, CSP
-  configuration (`frontendDist` points at `../../web/dist`), and integration tests
-  (`core_flows`, `http_hardening`, `journal_roots`, `remote_flow`, `session_api`).
+- Tauri 2 shell crate `ownmesh-desktop` under `apps/desktop/src-tauri/`: commands/core/http/
+  logging/remote/validate/vault modules, capabilities, CSP configuration (`frontendDist` points
+  at `../../web/dist`), and integration tests (`core_flows`, `http_hardening`, `journal_roots`,
+  `remote_flow`, `session_api`).
 
-What is **not** verified or still missing: live OS vault backends (Windows CNG/Linux Secret
-Service fail closed with `VaultUnavailable`), transfer/file-op protocol payloads on the Rust
-side, real host-agent/VNC E2E, a release Tauri WebView with production CSP running the patched
-noVNC, and packaging/updater/Windows code signing. The `apps/desktop/README.md` "test results"
-summary covers only the four core crates (78 tests) and still lists `src-tauri/` as a follow-up;
-run `cargo test --workspace` to include the shell crate's tests. There is no verified
-installable desktop package yet.
+CI `desktop-rust` tests the four core crates plus pinned noVNC; Linux `desktop-tauri` builds
+the web/desktop assets, runs desktop UI tests, headless WebView checks, shell tests, a real Go
+host-agent loopback SSH/SFTP/policy/RFB/revocation test, and a separate disposable TigerVNC
+test. Those real Go/TigerVNC cases are segmented evidence, not one end-to-end packaged-noVNC
+trace.
+
+What is **not** verified: live OS vault backends (Windows CNG/Linux Secret Service fail closed
+with `VaultUnavailable`), native dialogs, OS clipboard integration, updater behavior, a signed
+installer/package, Windows code signing, and production WebView2/GTK acceptance. There is no
+verified installable desktop release yet.
 
 ## Mobile
 
 ### Android
 
 - Kotlin/Compose app with domain logic (bootstrap bundle/locator, inventory trust, permissions,
-  device actions, step-up auth, profile validation, transfer queue) and unit tests; see
+  device actions, step-up auth, profile validation, transfer queue) and JVM tests; see
   [apps/android/README.md](../../apps/android/README.md).
 - `compileSdk`/`targetSdk` 36, `minSdk` 26, JDK 17+ (JDK 21 used), Android SDK Platform 36 /
   Build-Tools 36.0.0, Gradle 8.14.3 wrapper with a pinned distribution SHA-256.
-- README documents `./gradlew --no-daemon testDebugUnitTest assembleDebug` producing an
-  installable **unsigned debug APK**. **No native libraries are bundled**: the sing-box `libbox`
-  AAR and `libmeshremote.so` are not built or linked, so VPN/remote/transfer paths fail closed
-  with explicit unavailable states. The `applicationId` is the neutral default
-  `test.ownmesh.app`; release packaging/R8 and signing are not verified. No emulator, device, or
-  VPN acceptance was run.
-- Native engine build requires the Android NDK and the `packages/remote-go` C ABI build
-  (`cabi/build-linux.sh`), which was not compiled here.
+- Latest local Linux check passed 157 JVM unit tests with no skips and `assembleDebug`.
+- Build modes: default `none` omits native engines and fails closed; `remote` compiles/links
+  `remote-go` JNI libraries; `full` also links the pinned sing-box 1.14.3 `libbox` AAR. CI job
+  `android` builds remote/JNI and full variants, runs JVM tests, builds unsigned debug,
+  instrumented-test, and unsigned release APKs, and checks ABIs, ELF segments, ZIP 16 KiB
+  alignment, and release size. The `applicationId` is the neutral default `test.ownmesh.app`.
+- Unsigned **release** APK (R8/resource shrinking, arm64-v8a) exists as a build output and is
+  checked in CI; it is **not signed or published**. Production signing, physical-device and
+  routed-VPN acceptance, network switching, power, and 16 KiB kernel behavior remain
+  unverified. The disposable emulator/libbox probe evidence is recorded in the Android README
+  and is not a device/router acceptance claim.
 
 ### HarmonyOS
 
-- ArkUI/ArkTS app with pages, onboarding, API client, i18n, and Node-hosted tests for core
+- ArkUI/ArkTS app with pages, onboarding, API client, i18n, and Node-hosted tests for pure core
   logic (`apps/harmony/tests`: `npm test`, `npm run check`).
-- [apps/harmony/README.md](../../apps/harmony/README.md) records **14 tests, 14 pass**
-  (`node --import ./tests/register.mjs --test tests/core.test.mjs`) and **13 project checks
-  passed** (`node tests/check-project.mjs`) using the frozen contract vectors.
-- The native engine boundary (`entry/src/main/cpp/README.md`) and the sing-box VPN kernel are
-  **not linked**: `NotLinkedNativeBridge` fails closed with `native_not_linked` and
-  `UnlinkedVpnController` fails closed with `vpn_kernel_not_linked`.
-- HAP build requires the DevEco Studio toolchain (`apps/harmony/tools/build-hap.ps1`); no HAP
-  was produced or verified. Release-tag HAP builds are mandatory on the protected self-hosted
-  Windows build machine in the release process ([design 10 §5.1](../design/10-deployment-and-operations.md));
-  PR checks are static only.
+- [apps/harmony/README.md](../../apps/harmony/README.md) documents Node/TS tests against frozen
+  contract vectors, 13 project checks, i18n/token drift checks, and an **unsigned HAP** built
+  with the DevEco toolchain (`entry-default-unsigned.hap`). CI `harmony-static` runs the Node,
+  project, i18n, token, native-source, and profile compatibility checks without DevEco; the
+  tag-only self-hosted `.github/workflows/harmony-hap.yml` is the release-tag gate for building
+  and recording an unsigned HAP when its runner is available. Latest local result: 59 Node
+  tests, 13 static project checks, i18n 595 logical strings, and a real unsigned HAP build
+  passed.
+- HAP compilation proves **unsigned packaging only**. The Node/TS-only signed-inventory checks
+  are not wired into the production ArkTS/TS runtime/trust state; HUKS/native bridge and the
+  sing-box VPN kernel remain unlinked or disabled, and real-device/emulator execution and
+  production signing are not performed. Do not treat the compiled HAP as runtime or release
+  acceptance.
 
 ## `meshctl` and container images
 
-- `meshctl` runs from source with Python 3.12 (`tools/meshctl/README.md`). The design ships it
-  as a `meshctl.pyz` zipapp plus a wheel for Linux x86_64/arm64; that packaging and the release
-  verification flow are not implemented yet.
-- Dockerfiles exist under `deploy/images/` for control-plane, Caddy, egress, and overlay-client.
-  **None has been built** in this repository: control-plane needs the app copied/installed and
-  real entrypoints; Caddy needs Docker plus the pinned DNS module build-arg; egress is a stub
-  that requires vendoring pinned Hysteria 2 `app/v2.14.0` and GOST `v3.3.3` binaries with
-  SHA-256 verification; overlay-client needs join injection. All base images and binaries must
-  be digest/tag-pinned at release time; never use `:latest` or download mutable tags at build
-  time.
-- After images exist, `.env` must reference them by digest via a real image lock; the current
-  `deploy/images.lock.example.toml` is synthetic (`resolved = false`, `CFG092`).
+- `meshctl` runs from source with Python 3.12 ([tools/meshctl/README.md](../../tools/meshctl/README.md)).
+  The design ships it as a `meshctl.pyz` zipapp plus wheels; that packaging and release
+  verification are not implemented yet.
+- Dockerfiles under `deploy/images/` cover control-plane, Caddy, egress, and overlay-client.
+  Isolated Linux Docker evidence in [Linux report 3](../reviews/linux-integration-report-3.md),
+  [Linux report 4](../reviews/linux-integration-report-4.md), and the
+  [restore drill](../reviews/restore-drill.md) records real builds/runs of the control-plane,
+  Caddy (with the pinned DNS module), egress core/data-plane/probe, and test meshctl images,
+  along with real Headscale 0.27.0/Tailscale 1.88.1 clients. These are disposable test images,
+  not published release images. The overlay-client wrapper was not the production path in
+  those isolated runs.
+- Production host networking/systemd, public ACME/DNS/routing, cross-host egress, failover,
+  live certificate rotation, IPv6 data forwarding, and 24 h soak remain unverified. Base image
+  tags in the Dockerfiles are development defaults; release images must be pinned by digest in
+  a real image lock. The checked-in `deploy/images.lock.example.toml` is still synthetic
+  (`resolved = false`, `CFG092`) and must be replaced by digests from the signed release
+  manifest.
 
 ## Release artifacts and signing
 
-- There are no release artifacts, no published `release-key.pub`, and no keys in
-  `security/release-keys.json`.
+- There are no signed or published release artifacts, no published `release-key.pub`, and no
+  keys in `security/release-keys.json`. The unsigned engineering outputs (web `dist`, unsigned
+  Android debug/release APKs, unsigned HarmonyOS HAP, desktop builds, disposable test images)
+  are not release packages.
 - The target release process: CI build jobs create unsigned artifacts with hashes, SBOM, and
   provenance; the offline/HSM signing environment signs the release manifest and platform
-  packages (Authenticode, APK, HAP); the protected release job only verifies signatures and
+  packages (Authenticode, APK, HAP); the protected release job verifies signatures and
   publishes. `meshctl` and clients pin the release key and accept old and new keys during
   overlap.
 - Unsigned builds must be labelled **unsigned / 未签名版本** in release notes, artifact

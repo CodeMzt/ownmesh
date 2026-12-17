@@ -1,10 +1,14 @@
-# meshctl — OwnMesh operator CLI (M0.5 skeleton)
+# meshctl — OwnMesh operator CLI
 
-`meshctl` implements the operator-facing, **real, runnable** parts of the M0.5/M2 tooling from
+`meshctl` provides the operator-facing local helper commands implemented for M0.5/M2 from
 `docs/design/01 §6`, `02 §3/§5`, `04`, `10 §2–§5`, `12`, `14` and the G3/G4 decisions:
 configuration validation/rendering, first-install bootstrap, host-side key status/rotation
 plans, the host-side backup helper (freeze/thaw client, encrypted archives, signed manifests,
-restore), restore-quarantine reconciliation, host-agent pin helpers, and `doctor`.
+restore), restore-quarantine reconciliation, host-agent pin helpers, and `doctor`. It also
+exposes explicit placeholders for commands that require the control-plane admin API or the
+Compose/egress runtime. It is **not** a complete deployment orchestrator; the Commands table
+and `--help` output are authoritative, and the status section below separates runnable
+helpers, integration still in progress, and undelivered commands.
 
 It is Python 3.12 (`typer` + `cryptography` + `argon2-cffi` + `jsonschema` + `PyYAML` +
 `httpx`). Nothing here connects to production, reads `~/.ssh`, or ships real domains, keys or
@@ -22,8 +26,10 @@ tools\meshctl\.venv\Scripts\python.exe -m meshctl --help
 
 `.venv/` is ignored by both the root `.gitignore` and `tools/meshctl/.gitignore`.
 
-See [the Linux Compose test](../../docs/reviews/linux-integration-report-3.md)
-for the current integration status. The Caddy image includes RFC2136 v1.0.0.
+Integration evidence is recorded in [Linux report 3](../../docs/reviews/linux-integration-report-3.md),
+[Linux report 4](../../docs/reviews/linux-integration-report-4.md) and the
+[real recovery drill](../../docs/reviews/restore-drill.md); this README does not track
+transient test totals. The Caddy image includes RFC2136 v1.0.0.
 In ACME mode supply `ACME_DNS_NAMESERVER` (host:port), `ACME_DNS_TSIG_KEY_NAME`,
 `ACME_DNS_TSIG_KEY` and `ACME_DNS_TSIG_ALGORITHM` via the Caddy-only
 `secrets/caddy/acme-dns.env` mount. Keep it out of source control. The isolated
@@ -31,10 +37,13 @@ test uses an internal CA and does not issue public certificates.
 
 ## Commands
 
+The adopted CLI help (`meshctl --help` and `<command> --help`) is the option reference;
+this table summarizes implemented behavior.
+
 | Command | What it really does | Exit codes |
 |---|---|---|
 | `meshctl config init [--out PATH] [--force]` | Writes the commented `deployment.example.toml` (or `deployment.toml` when `--out` is an existing directory). Refuses to overwrite existing files without `--force`. | 0, 2 |
-| `meshctl config validate [--strict] [--config PATH] [--profile single-host\|control\|egress] [--json] [--image-lock PATH]` | Validates against `contracts/config/deployment.schema.json` (draft 2020-12, unknown keys rejected), explicitly reports removed keys (`CFG040`), then applies semantic rules: hosts are distinct strict subdomains, overlay IPv4 `/16–/24` inside `100.64.0.0/10` and IPv6 `/48–/64` canonical/aligned inside `fd7a:115c:a1e0::/48` (so `fd00:64::/48` is rejected), distinct four origins, per-profile `egress_auth_url`, magic DNS suffix, port conflicts, traffic stale/retention, refresh interval 15m–24h, paths (absolute, no `..`, backup not inside secrets), `allow_private_targets=false`, supported ACME mode/DNS provider, secret-looking values rejected. `--strict` also renders in memory, validates rendered `control.toml` against `control.schema.json` + semantics (four distinct origins, loopback binds, cidrs, session bounds, pending egress URL/pin), self-checks Caddy (`admin off`, `protocols h1 h2`, no UDP/2019/8003, portal allowlist, hs allowlist, overlay source matcher), checks Compose invariants, checks image-lock digests (`sha256:<64hex>`, no `:latest`), self-checks the rendered egress plan (UID split 10002/10003, HY2 public wildcard UDP, SOCKS/metrics on the adopted-overlay placeholder, loopback-only stats 21090/21091, ctl allowlist [8002,21090,21091] + internal 443 + DNS 53, firewall deny ranges), and runs `docker compose config --quiet` when Docker is available (otherwise warning `CFG090`). JSON output uses `{code,path,message,hint,severity}`. | 0 valid, 2 errors |
+| `meshctl config validate [--strict] [--config PATH] [--profile single-host\|control\|egress] [--json] [--image-lock PATH] [--no-compose]` | Validates against `contracts/config/deployment.schema.json` (draft 2020-12, unknown keys rejected), explicitly reports removed keys (`CFG040`), then applies semantic rules: hosts are distinct strict subdomains, overlay IPv4 `/16–/24` inside `100.64.0.0/10` and IPv6 `/48–/64` canonical/aligned inside `fd7a:115c:a1e0::/48` (so `fd00:64::/48` is rejected), distinct four origins, per-profile `egress_auth_url`, magic DNS suffix, port conflicts, traffic stale/retention, refresh interval 15m–24h, paths (absolute, no `..`, backup not inside secrets), `allow_private_targets=false`, supported ACME mode/DNS provider, secret-looking values rejected. `--strict` also renders in memory, validates rendered `control.toml` against `control.schema.json` + semantics (four distinct origins, loopback binds, cidrs, session bounds, pending egress URL/pin), self-checks Caddy (`admin off`, `protocols h1 h2`, no UDP/2019/8003, portal allowlist, hs allowlist, overlay source matcher), checks Compose invariants, checks image-lock digests (`sha256:<64hex>`, no `:latest`), self-checks the rendered egress plan (UID split 10002/10003, HY2 public wildcard UDP, SOCKS/metrics on the adopted-overlay placeholder, loopback-only stats 21090/21091, ctl allowlist [8002,21090,21091] + internal 443 + DNS 53, firewall deny ranges), and runs `docker compose config --quiet` when Docker is available (otherwise warning `CFG090`; `--no-compose` skips this check). JSON output uses `{code,path,message,hint,severity}`. | 0 valid, 2 errors |
 | `meshctl config render --config PATH --out-dir DIR [--profile ...] [--http-gid N] [--egress-gid N] [--image-lock PATH]` | Renders non-secret runtime files: `control.toml`, `caddy/caddy.json`, `headscale/{config.yaml,allowlist.json}`, `egress/{egress-proxy.toml,egress-ctl.toml,firewall-matrix.json,firewall.nft}`, `overlay/join.template.json`, `.env`, `deployment.lock.json`, `render-report.json`, `compose/*.yml`. Never generates/reads/embeds secrets. GIDs persist across renders via `deployment.lock.json`; hand edits to `.env` are detected, flagged (`CFG095`) and discarded. | 0, 2 |
 | `meshctl bootstrap [--apply] [--config ...] [--state-root DIR] [--with-egress] [--with-totp] [--admin-password-env VAR \| --admin-password-stdin \| --admin-password ...] [--json]` | **Dry-run by default**; `--apply` creates the state tree with best-effort modes (root on Linux also chowns and creates missing `ownmesh-http`/`ownmesh-egress` groups via `groupadd`), renders config into `<state_root>/config`, generates `master.key` (43-char base64url of 32 bytes), distinct Ed25519 signing seeds (`signing/host-policy-*`, `password-ticket-*`, `target-authority-*`, `audit-archive-*`), host-side backup signing key (`<backup_key_dir>/backup-signing-<kid>.key` + `.pub.json`), `ops.token` only in the immutable root, egress service/metrics token copies (control verify copy + egress copy, independent values), `headscale.api_key`, comment-only `secrets/caddy/acme-dns.env` placeholder, Argon2id PHC `admin.verifier` (m=65536 KiB, t=3, p=1, 16-byte salt, 32-byte tag) and optional `admin.totp` with one-time `otpauth://` URI. Existing secrets are never overwritten (idempotent; existing verifier kept and flagged). `--with-egress` adds P-256 self-signed HY2/metrics pairs, SPKI `pins.json`, local join-token file + an integration plan noting control DB `egress_join_tokens` must record its hash. No password is printed or defaulted. | 0, 1, 2 |
 | `meshctl keys status [--secrets-dir DIR \| --state-root DIR] [--backup-key-dir DIR] [--json]` | Scans signing and backup signing key files, validates raw 32-byte seeds, derives public keys + `sha256:<hex>` fingerprints, validates `master.key` and token files, compares with `secrets/keys-manifest.json`, reports missing/mismatched/loose-mode keys. Never prints private material. | 0, 3 issues |
@@ -51,7 +60,7 @@ test uses an internal CA and does not issue public certificates.
 | `meshctl host-agent init-config --config deployment.toml --out FILE [--pins-out FILE] [--secrets-dir DIR] [--platform linux\|windows]` | Writes a non-secret host-agent config (overlay `:22380`, policy URL, allowlisted SSH subsystems/exec channels, denied forwarding/shell, memory-only grants, loopback-only raw VNC) and optional first-boot `policy-keys.json` from active host-policy/password-ticket manifest keys. Refuses to overwrite persisted pins. | 0, 1 |
 | `meshctl host-agent verify-pins FILE` | Validates `policy-keys.json` structure, public-key encodings, timestamps, duplicate kids and forbids secret/grant fields. | 0, 3 |
 | `meshctl doctor [--config ...] [--state-root ...] [--security] [--ops-url ...] [--json]` | Basic environment/state checks (`RUN`, `CFG`, `SEC`, `TLS`, `NET` codes): Python ≥3.12, Docker presence warning, config strict validation, secrets scan, `ops.token` absence from `auth-secrets`, token independence, runtime dir modes (G4-01), egress pin expiry, optional ops `/healthz` probe. Explicitly lists what it did **not** verify (real listeners, DNS, containers). | 0, 3 |
-| `meshctl egress join\|register\|status`, `meshctl device ...`, `meshctl target ...` | **Explicit placeholders**: fail with a clear message and exit 4. They need the real Compose/egress binaries and the control-plane admin API with Fresh session auth, which this CLI skeleton does not implement. | 4 |
+| `meshctl egress join`, `egress register`, `egress status`, `meshctl device list/add/revoke`, `meshctl target list/enroll` | **Explicit placeholders** (exit 4), per adopted CLI help: `egress join` needs the real Compose/egress runtime and integration; `egress register` is intentionally only an `egress-ctl` action; `egress status` and the `device`/`target` admin clients need the running control-plane admin API with Fresh session auth, which the current M0.5 CLI does not implement. | 4 |
 
 ### Exit codes
 
@@ -244,41 +253,56 @@ A skipped check provides no proof for an active node.
   ctl traverses via group). Bootstrap sets directory ownership. The Go agents
   enforce the socket paths and peer UIDs at runtime.
 
-## Implemented vs unverified / not implemented
+## Implementation status: usable, integration in progress, planned
 
-**Exercised by tests in `tools/meshctl/tests/`** config schema/unknown/removed keys/semantic/prefix validation; control.toml,
-Caddy JSON, Headscale YAML, egress configs, firewall matrix/nft, `.env`/lock rendering and
-self-checks; Compose YAML parse + host-network/no-ports/UID/mount/G4-01 invariants and
-checked-in drift checks; bootstrap dry-run/apply/idempotency/Argon2id/TOTP/P-256 pins/keys;
-key status/rotation manifest/overlap/plans; backup freeze/thaw HTTP client against a local HTTP
-server (success, 401, 409, 503 `maintenance_in_progress`, connection errors), quiesce/start
-hooks, SQLite snapshot/integrity, AES-GCM round trip + AAD binding, manifest signing/tamper
-classes, restore quarantine markers/high-water/rollback/newer-schema/unsafe tar, split composite
-backups, CLI flows; quarantine reconciliation against a synthetic control DB and a fake
-Headscale API including failure/resume idempotency and composite propagation; host-agent pins
-and doctor.
+**Real, runnable local helpers:** `config init|validate|render`, `bootstrap` (dry-run by
+default; `--apply` writes state), `keys status|rotate|pins`, `backup
+init-key|create|verify|combine|restore|thaw`, `restore --quarantine` and the `restore
+--file/--manifest` aliases, `host-agent init-config|verify-pins`, `doctor`, and `egress
+join-token`. These are exercised by `tools/meshctl/tests/`: config schema/unknown/removed
+keys/semantic validation and rendering (control.toml, Caddy JSON, Headscale YAML, egress
+configs, firewall matrix/nft, `.env`/lock, Compose invariants and checked-in drift); bootstrap
+dry-run/apply/idempotency/Argon2id/TOTP/P-256 pins/keys; key status/rotation plans/overlap;
+backup freeze/thaw HTTP client against a local HTTP server (including 401/409/503
+`maintenance_in_progress` and connection errors), quiesce/start hooks, SQLite
+snapshot/integrity, AES-GCM round trip + AAD binding, manifest signing/tamper classes,
+quarantine markers/high-water/rollback/newer-schema/unsafe tar, split composite backups and
+CLI flows; quarantine reconciliation against a synthetic control DB and a fake Headscale API
+including failure/resume idempotency and composite propagation; host-agent pins and doctor.
 
-The [Linux integration report](../../docs/reviews/linux-integration-report-4.md)
-covers Caddy, Headscale, Tailscale, real Hysteria and patched GOST, and the
-isolated nftables gate. The local Docker checks skip with `CFG090` if Docker
-is absent. Production ACME, systemd activation, split routing and clean-host
-recovery remain independent checks.
+**Implemented helper behavior with integration still in progress or manual:** key rotation
+writes host-side key files/manifests and `status: awaiting_control_plane_integration` plans;
+it never edits `control.db`, and control-plane `signing_keys` announcements/multi-signing
+remain unwired. For `instance-master`, only explicit `--promote` swaps the file; the DB
+epoch/erase transaction is still a plan/SQL follow-up. `keys rotate egress-tls` does not
+modify live TLS files and exits 4 (staged-pin rotation is delegated to `egress-ctl`).
+`bootstrap --with-egress` creates local join-token material but the control DB
+`egress_join_tokens` record remains an integration step. Backup uses host-local AES-256-GCM
+instead of age; `restore --quarantine` leaves composite egress TLS renewal/re-registration
+manual; `config validate --strict` skips the Docker Compose check with `CFG090` when Docker
+is absent. Production ACME/DNS, systemd activation, split routing and clean-host recovery
+remain independent deployment checks. Isolated Linux evidence is in [Linux report
+4](../../docs/reviews/linux-integration-report-4.md) and the [restore
+drill](../../docs/reviews/restore-drill.md); transient runtime totals are not repeated here.
 
-**Remaining work**
-`meshctl device|target` admin API commands with Fresh session auth; `egress join` orchestration;
-control-plane `signing_keys` announcements and multi-signing after `keys rotate` (plans only);
-`instance-master` epoch/erase DB transaction (plan + SQL only); `egress-tls` staged-pin rotation
-(delegated to egress-ctl, exit 4); `meshctl up|down|status|upgrade|audit|admin|migrate-legacy|
-support bundle`; applying egress-UID firewall rules; `deploy/alerts/ownmesh.rules.yml`.
+**Explicit placeholders and planned / not delivered commands:** `meshctl egress join`,
+`egress register`, `egress status`, `device list/add/revoke` and `target list/enroll` are
+explicit exit-4 placeholders; the adopted CLI help marks `device`/`target` as not available
+in the M0.5 CLI yet. `egress register` is intentionally not a CLI action (only `egress-ctl`
+performs it). The design-10 surface also lists commands that are not delivered:
+`meshctl up|down|status|upgrade|audit|admin|migrate-legacy|support bundle`, `meshctl caddy
+apply-config`, and `meshctl egress rotate-token`. Applying egress-UID firewall rules and
+`deploy/alerts/ownmesh.rules.yml` remain undone. Do not present any of these as operational.
 
-## Relationship to Compose / M0.5
+## Relationship to Compose and deployment gates
 
 `deploy/compose/compose.{single-host,split-control,split-egress}.yml` and `deploy/env.example`
 are generated from `meshctl.compose_render`. A test asserts byte equality.
 Review the [deployment sequence](../../deploy/README.md) and configure the
 firewall socket before enabling egress. The isolated tests use a private
 Docker network and their own CA. A deployment still requires a clean-host
-run of the generated host-network templates and signed image locks.
+run of the generated host-network templates and signed image locks; the M0.5
+release gate remains open as recorded in the review records.
 
 ## Contract notes
 
@@ -288,7 +312,7 @@ run of the generated host-network templates and signed image locks.
 - Image references in `.env` come from `deploy/images.lock.example.toml`, whose digests are
   synthetic placeholders (`status = "synthetic-example-unresolved"`, `resolved = false`) and are
   flagged by every strict validate/render (`CFG092`) until replaced with real release digests.
-- Skeleton GID defaults (`21001` ownmesh-http, `21002` ownmesh-egress) are flagged (`CFG091`);
+- Default GID placeholders (`21001` ownmesh-http, `21002` ownmesh-egress) are flagged (`CFG091`);
   real installs allocate them at bootstrap/host prep and render preserves them via `.env` +
   `deployment.lock.json`.
 - Split profiles (`--profile control|egress`) require `control.egress_auth_url =

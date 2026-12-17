@@ -807,6 +807,8 @@ def egress_join_token_cmd(
     token_file: Optional[Path] = typer.Option(None, "--token-file", help="Path to ops.token."),
     state_root: Optional[Path] = typer.Option(None, "--state-root", help="State root for default ops.token path."),
     ttl: Optional[int] = typer.Option(None, "--ttl", help="Optional requested ttl_s."),
+    bundle_dir: Optional[Path] = typer.Option(None, "--bundle-dir", help="Split egress: write a fresh 0700 protected handoff bundle here (no token is printed)."),
+    control_ca_file: Optional[Path] = typer.Option(None, "--control-ca-file", help="Optional public control CA certificate to include in the bundle."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON (contains the one-time token; handle as secret)."),
 ) -> None:
     """Create a one-time egress join token via POST /ops/v1/egress/join-tokens using the loopback ops bearer token."""
@@ -816,8 +818,32 @@ def egress_join_token_cmd(
         tf = Path(token_file) if token_file else _secrets_dir_from(None, state_root) / "ops.token"
         client = MaintenanceClient(base_url=ops_url, token_file=tf)
         resp = client.join_token(ttl)
+        if bundle_dir is not None:
+            if state_root is None:
+                _fail(MeshctlError("--bundle-dir requires --state-root for the control state tree", code="EGH002", exit_code=EXIT_USAGE))
+            from .egress_handoff import build_bundle
+
+            bundle = build_bundle(
+                state_root=Path(state_root),
+                bundle_dir=Path(bundle_dir),
+                join_token=resp["token"],
+                ttl_s=ttl,
+                control_ca_file=Path(control_ca_file) if control_ca_file else None,
+            )
+            report = {**bundle, "expires_at": resp.get("expires_at")}
+            if json_out:
+                _emit_json(report)
+            else:
+                typer.echo(f"bundle_dir={report['bundle_dir']}")
+                typer.echo(f"files={','.join(report['files'])}")
+                if report.get("expires_at"):
+                    typer.echo(f"expires_at={report['expires_at']}")
+                print_err("warning: transfer the private bundle only over a protected channel, install it on the egress host, then delete it; no token value is printed")
+            return
     except MeshctlError as exc:
         _fail(exc)
+    except OSError:
+        _fail(MeshctlError("egress join-token could not access local files", code="EGH003", exit_code=EXIT_ERROR))
     if json_out:
         _emit_json(resp)
     else:
@@ -829,11 +855,83 @@ def egress_join_token_cmd(
 
 @egress_app.command("join")
 def egress_join_cmd(
-    join_token: Optional[Path] = typer.Option(None, "--join-token", help="Path to one-time join token file."),
+    state_root: Path = typer.Option(Path("/srv/ownmesh"), "--state-root", help="Bootstrap state root on this host."),
+    bundle_dir: Optional[Path] = typer.Option(None, "--bundle-dir", help="Split egress: install this control-issued handoff bundle and start overlay (without --identity-file it stops after overlay is ready)."),
+    identity_file: Optional[Path] = typer.Option(None, "--identity-file", help="Non-secret, tamper-evident infrastructure identity from `meshctl egress adopt`."),
+    join_token: Optional[Path] = typer.Option(None, "--join-token", help="Compatibility path to a control-issued one-time join token file."),
+    egress_ctl_bin: Path = typer.Option(Path("/usr/local/libexec/ownmesh/egress-ctl"), "--egress-ctl-bin", help="Absolute trusted egress-ctl binary used to generate and verify the firewall plan."),
+    dns_resolver: list[str] = typer.Option([], "--dns-resolver", help="Controller DNS resolver ip:53 (repeatable; required for split egress)."),
+    runtime_root: Path = typer.Option(Path("/run/ownmesh"), "--runtime-root", help="Runtime root containing egress UDS and firewall check socket."),
+    timeout_s: int = typer.Option(180, "--timeout", help="Bounded join timeout in seconds."),
+    json_out: bool = typer.Option(False, "--json", help="Emit a non-secret JSON report."),
 ) -> None:
-    """Start egress-proxy and egress-ctl and wait for ctl registration (requires a running control-plane and Docker host; not implemented in this CLI skeleton)."""
-    print_err("error[EGR001] egress join is not implemented in this CLI skeleton: it requires the real Compose stack (egress-proxy + egress-ctl) and authenticated POST /internal/v1/egress/register. Use `meshctl egress join-token` to obtain the one-time token, then `docker compose --profile egress ...` on the host after M0.5 integration.")
-    raise typer.Exit(EXIT_FOLLOWUP)
+    """Install a protected handoff, start the overlay, then render/preflight/start egress and wait for real registration."""
+    if identity_file is None and bundle_dir is None and join_token is None:
+        print_err("error[EGR001] egress join requires --identity-file (and --bundle-dir on a new split egress node); use `meshctl egress join-token --bundle-dir ...` on the control host and `meshctl egress adopt` before completing the join.")
+        raise typer.Exit(EXIT_FOLLOWUP)
+    from .egress_join import egress_join
+
+    try:
+        report = egress_join(
+            state_root=Path(state_root),
+            bundle_dir=Path(bundle_dir) if bundle_dir else None,
+            identity_file=Path(identity_file) if identity_file else None,
+            join_token=Path(join_token) if join_token else None,
+            egress_ctl_bin=Path(egress_ctl_bin),
+            dns_resolvers=tuple(dns_resolver),
+            runtime_root=Path(runtime_root),
+            timeout_s=int(timeout_s),
+        )
+    except MeshctlError as exc:
+        _fail(exc)
+    except OSError:
+        _fail(MeshctlError("egress join could not access local state files", code="EGJ010", exit_code=EXIT_ERROR))
+    if json_out:
+        _emit_json(report)
+    else:
+        typer.echo(f"status={report['status']} profile={report.get('profile', '-')}")
+        if report["status"] == "overlay_ready":
+            typer.echo(f"overlay_ips={','.join(report['overlay']['ips'])}")
+            typer.echo(f"next={report['next']}")
+        else:
+            typer.echo(f"role={report['role']} node_id={report['node_id']} ipv4={report['ipv4']}" + (f" ipv6={report['ipv6']}" if report.get("ipv6") else ""))
+            typer.echo(f"metrics_url={report['registration']['metrics_url']} subscription_rev={report['registration'].get('subscription_rev', '-')}")
+
+
+@egress_app.command("adopt")
+def egress_adopt_cmd(
+    state_root: Path = typer.Option(Path("/srv/ownmesh"), "--state-root", help="Control host state root."),
+    role: str = typer.Option(..., "--role", help="control (single-host/control host) or egress (split control host)."),
+    node_id: Optional[str] = typer.Option(None, "--node-id", help="Headscale node ID; omitted means discover the unique deterministic identity."),
+    ipv4: Optional[str] = typer.Option(None, "--ipv4", help="Adopted IPv4; if supplied it must exactly match Headscale."),
+    ipv6: Optional[str] = typer.Option(None, "--ipv6", help="Adopted IPv6; if supplied it must exactly match Headscale."),
+    identity_out: Optional[Path] = typer.Option(None, "--identity-out", help="Non-secret identity output path (default: <state-root>/identity/<role>-identity.json)."),
+    timeout_s: int = typer.Option(30, "--timeout", help="Adoption command timeout in seconds."),
+    json_out: bool = typer.Option(False, "--json", help="Emit a non-secret JSON report."),
+) -> None:
+    """Verify Headscale identity/addresses, run local control-plane adoption, and write a tamper-evident identity file."""
+    from .egress_handoff import adopt_and_export_identity
+
+    try:
+        report = adopt_and_export_identity(
+            state_root=Path(state_root),
+            role=role,
+            node_id=node_id,
+            ipv4=ipv4,
+            ipv6=ipv6,
+            identity_out=Path(identity_out) if identity_out else None,
+            timeout_s=int(timeout_s),
+        )
+    except MeshctlError as exc:
+        _fail(exc)
+    except OSError:
+        _fail(MeshctlError("egress adopt could not access local state files", code="EGH043", exit_code=EXIT_ERROR))
+    if json_out:
+        _emit_json(report)
+    else:
+        typer.echo(f"status={report['status']} role={report['role']} node_id={report['node_id']} ipv4={report['ipv4']}" + (f" ipv6={report['ipv6']}" if report.get("ipv6") else ""))
+        typer.echo(f"adoption={report['adoption']}")
+        typer.echo(f"identity_file={report['identity_file']}")
 
 
 @egress_app.command("register")
@@ -925,6 +1023,67 @@ def doctor_cmd(
         typer.echo(f"doctor: {'ok' if result['ok'] else 'FAILED'} ({s['ok']} ok, {s['warn']} warn, {s['fail']} fail, {s['skip']} skip)")
     if not result["ok"]:
         raise typer.Exit(int(result["exit_code"]))
+
+
+@app.command("first-boot")
+def first_boot_cmd(
+    config: Path = typer.Option(..., "--config", "-c", help="deployment.toml for an explicitly configured local single-host or split-control stack."),
+    state_root: Optional[Path] = typer.Option(None, "--state-root", help="Override the rendered state root; defaults to deployment paths.state_root."),
+    profile: str = typer.Option("single-host", "--profile", help="Deployment profile: single-host or control (split-control)."),
+    apply: bool = typer.Option(False, "--apply", help="Execute the plan. Without this flag the command is read-only."),
+    timeout_s: int = typer.Option(180, "--timeout", help="Overall bounded timeout in seconds."),
+    json_out: bool = typer.Option(False, "--json", help="Emit machine-readable report without secrets."),
+) -> None:
+    """Plan or apply single-host or split-control first boot on an existing bootstrap state tree."""
+    from .first_boot import first_boot
+
+    try:
+        report = first_boot(
+            config_path=config,
+            state_root=state_root,
+            profile=profile,
+            apply=apply,
+            timeout_s=timeout_s,
+        )
+    except MeshctlError as exc:
+        _fail(exc)
+    if json_out:
+        _emit_json(report)
+        return
+    report_profile = report.get("profile", "single-host")
+    if report.get("mode") == "plan":
+        typer.echo(f"First-boot plan ({report_profile}, state_root={report['state_root']})")
+        key = report.get("current", {}).get("headscale_api_key", {})
+        typer.echo(
+            f"  Headscale API key: {key.get('status')} "
+            f"(verified={key.get('verified')}, placeholder_suspected={key.get('placeholder_suspected')})"
+        )
+        for action in report.get("actions", []):
+            typer.echo(f"  - {action.get('id')}: {action.get('status')} {action.get('description', '')}".rstrip())
+    else:
+        adopted = report.get("adopted", {})
+        typer.echo(
+            f"First-boot applied ({report_profile}): node={adopted.get('node_id')} "
+            f"ipv4={adopted.get('ipv4')} ipv6={adopted.get('ipv6')}"
+        )
+        key = report.get("headscale_api_key", {})
+        typer.echo(
+            f"  Headscale API key: {key.get('status')} "
+            f"(rotated={key.get('rotated')}, placeholder_rejected={key.get('placeholder_rejected')})"
+        )
+        infrastructure = report.get("infrastructure")
+        if isinstance(infrastructure, dict):
+            typer.echo(
+                f"  Infrastructure: role={infrastructure.get('role')} "
+                f"device_id={infrastructure.get('device_id')} node_id={infrastructure.get('node_id')} "
+                f"status={infrastructure.get('status')}"
+            )
+        if report.get("rendered_changed"):
+            typer.echo("  rendered changed: " + ", ".join(report["rendered_changed"]))
+    for warning in report.get("warnings", []):
+        typer.echo(f"warning: {warning}", err=True)
+    for limitation in report.get("limitations", []):
+        typer.echo(f"limitation: {limitation}", err=True)
 
 
 def main() -> None:

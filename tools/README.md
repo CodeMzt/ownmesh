@@ -1,16 +1,19 @@
 # OwnMesh tooling (M0 foundation)
 
-This directory contains the M0 contract tooling and the `meshctl` operator CLI
-(`tools/meshctl/`, described in `docs/design/01` §6 and `10` §2.3; see its
-[README](meshctl/README.md) for implemented commands and placeholders). All files are UTF-8,
-LF, and safe to run on Windows and Linux with Python 3.12.
+This directory contains the contract/vector/hygiene checks and the `meshctl` operator CLI
+(`tools/meshctl/`, described in `docs/design/01` §6 and `10` §2.3). The [meshctl
+README](meshctl/README.md) and adopted `meshctl --help` output are authoritative for its
+command surface, explicit placeholders, integration-in-progress items and undelivered
+commands. All files are UTF-8, LF, and safe to run on Windows and Linux with Python 3.12.
 
 | File | Purpose |
 |---|---|
 | [`vectors/build_vectors.py`](vectors/build_vectors.py) | Deterministically generates protocol vectors and bootstrap examples from fixed test-only Ed25519 seeds; `--write` regenerates, `--check` fails on drift. |
 | [`check_contracts.py`](check_contracts.py) | Validates every contract JSON/schema, examples, config semantic rules, i18n parity, protocol constants, tokens, release-key metadata, and recomputes all vector signatures/digests/fingerprints/trust verdicts. |
 | [`check_repo.py`](check_repo.py) | Repository hygiene over the git candidate set (tracked + untracked non-ignored files; caches/build outputs are never scanned and fail if they become candidates): legacy brand/repository names outside review history, personal absolute paths (no allowlist), private-key blocks/secret markers, visual-asset vs binary/archive policy and 2 MiB size cap, Markdown fences/tables/links, YAML workflow policy (read-only permissions, no `pull_request_target`, timeouts, full-SHA pinned actions), required files, LICENSE/REUSE metadata, `.gitignore` sentinels, pinned noVNC version consistency, and vector freshness. Historical `docs/reviews/` records are exempt from brand/path scans only; the pinned noVNC `upstream/`/`patched/`/`dist/` trees are verified by `node build.mjs --check` rather than text-scanned. |
-| [`meshctl/`](meshctl/README.md) | Operator CLI skeleton: config validation/rendering, bootstrap, key status/rotation plans, backup/restore/quarantine, host-agent pin helpers, doctor; several commands are explicit placeholders (see its README for the verified command list and limitations). |
+| [`meshctl/`](meshctl/README.md) | Operator CLI with real, runnable local helpers: config init/validate/render; bootstrap dry-run/apply; key status, rotation plans and pins; host-side backup create/verify/combine/restore/init-key/thaw; restore `--quarantine` reconciliation; host-agent config/pin helpers; doctor; egress join-token. `device`, `target` and `egress join\|register\|status` are explicit exit-4 placeholders; control-plane DB/announcement integration, Compose/egress orchestration and the remaining design-10 commands are not delivered (see [README](meshctl/README.md) and `--help`). |
+| [`smoke_compose.py`](smoke_compose.py) | Disposable Linux Docker end-to-end smoke for rendered migrate, Headscale, control plane, Caddy and optional egress/dataplane/TUN. Env switches: `OWNMESH_SMOKE_DATAPLANE=1`, `OWNMESH_SMOKE_TUN=1`, `OWNMESH_SMOKE_RESTORE=1`, `OWNMESH_SMOKE_SOAK_SECONDS=0..3600`, and `OWNMESH_SMOKE_INVENTORY_SECONDS=15..3600` (inventory mode requires dataplane and cannot combine with restore). Evidence is in [Linux report 4](../docs/reviews/linux-integration-report-4.md) and [restore drill](../docs/reviews/restore-drill.md). |
+| [`smoke_inventory.py`](smoke_inventory.py), [`smoke_inventory_actor.py`](smoke_inventory_actor.py), [`tests/`](tests/) | Two-client signed-inventory orchestration/actor inside existing client namespaces, plus offline orchestration/redaction/cleanup tests. CI runs the smoke tests from the control-plane dev environment as `python -m pytest -q ../../tools/tests`. |
 | [`requirements.txt`](requirements.txt) | Pinned Python dependencies: `cryptography==46.0.3`, `jsonschema==4.25.1`, `PyYAML==6.0.3`. |
 
 ## Setup
@@ -37,6 +40,23 @@ services.
 On Linux/macOS use `.venv/bin/python`. All three commands exit `0` only on success and
 print a one-line summary. `check_repo.py` uses PyYAML when available to parse workflow and
 issue-template YAML; without it, it falls back to a basic structural check.
+
+## Recorded Linux smoke evidence
+
+The latest isolated Linux run in [report 4](../docs/reviews/linux-integration-report-4.md)
+used the `3d8fef1` 172-file byte-identical manifest and:
+
+```sh
+OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_TUN=1 \
+OWNMESH_SMOKE_SOAK_SECONDS=3600 python3 -Bu tools/smoke_compose.py
+```
+
+It completed 3601 s, 1802 samples and 325 rounds (2-TUN synthetic experiment; max gap 2 s;
+HY2/SOCKS/UDP p50/p95/max 2.08/5.36/7.99 ms, 4.39/5.11/5.98 ms, 4.90/5.41/6.05 ms), with
+same-round encrypted restore. The run used
+dev-container isolated networking, online SQLite without a Headscale quiesce hook, no real
+host firewall and non-split topology; it does not close M0.5 #4. The separate 3-TUN manifest
+test is still running and is not counted here.
 
 ## Regenerating vectors and examples
 
@@ -108,20 +128,17 @@ int64 nanosecond timestamp that is not part of signed canonical JSON.
 ## `check_repo.py` scope notes
 
 - Text hygiene (legacy brand, personal absolute paths, secret markers) applies to all
-  text files except `docs/reviews/` historical records. A narrow allowlist covers the
-  pre-existing `design/brand/render.mjs` helper, which predates M0 and sits outside the M0
-  edit scope (`design/` is owned by the brand workstream); it should be cleaned there.
-- Binary/visual assets are allowed only under `design/brand/` and the pinned upstream
-  noVNC tree `apps/desktop/third_party/novnc/` (icons, fonts, protocol PDFs, source
-  archives). Other binary/archive extensions are rejected. No file may exceed 2 MiB
-  (reviewed `design/brand/` visual assets up to 20 MiB).
-- Markdown fence balance applies to every Markdown file; table consistency and relative
-  link checks apply to M0-authored Markdown (`contracts/`, `security/`, `tools/`,
-  `.github/`, `docs/README.md`). CRLF checks apply only to M0-authored files because
-  several pre-existing design/ADR files use CRLF and are outside the M0 edit scope.
-- `.github` YAML is parsed with PyYAML when installed (it is in `tools/requirements.txt`);
-  the workflow must keep top-level `permissions: contents: read`, pin third-party actions
-  to full commit SHAs, avoid `pull_request_target`, and run the real contract checks.
+  project-owned text files; there is no personal-path allowlist. Historical `docs/reviews/`
+  records are exempt from brand/path scans, and ADR-0001's historical context is exempt
+  from legacy-name checks only (never secrets or paths).
+- Binary/visual assets are allowed only under `design/brand/` and the pinned noVNC tree
+  `apps/desktop/third_party/novnc/`. Other binary/archive extensions are rejected. No file
+  may exceed 2 MiB (reviewed `design/brand/` visual assets up to 20 MiB).
+- Markdown fence balance applies to project Markdown; table consistency and relative-link
+  checks apply to non-historical project Markdown; CRLF checks apply to M0-authored files
+  (several pre-existing design/ADR files use CRLF). `.github` YAML is parsed with PyYAML
+  when installed and must keep least-privilege permissions, pinned full-SHA third-party
+  actions and no `pull_request_target`.
 
 ## Conventions for future tools
 
@@ -129,5 +146,7 @@ int64 nanosecond timestamp that is not part of signed canonical JSON.
 - Never print secrets, tokens, subscription URLs, bootstrap IDs, or decrypted bundle bytes.
 - Keep scripts cross-platform (pathlib, explicit UTF-8, LF writes).
 - Tools that generate checked-in files must provide a `--check` mode used by CI.
-- CI workflows use least privilege (`contents: read`) and pinned action commits; the
-  current `.github/workflows/ci.yml` runs only the contract checks implemented here.
+- CI workflows use least privilege (`contents: read`) and pinned action commits. The
+  `contracts` job runs the checks above alongside the component jobs; see
+  [environment and structure](../docs/development/environment-and-structure.md) and
+  [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) for triggers and scope.

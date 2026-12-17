@@ -7,7 +7,12 @@ in the service namespace. OWNMESH_SMOKE_DATAPLANE=1 uses two TUN clients in
 separate namespaces and tests authenticated TCP, UDP and streaming telemetry.
 OWNMESH_SMOKE_INVENTORY_SECONDS=15..3600 adds a third isolated TUN client and
 runs two-client signed-inventory evidence after egress verification.
+OWNMESH_SMOKE_PROFILES=1 opts into the two-client portal join/final profile
+drill; it requires OWNMESH_SMOKE_DATAPLANE=1 and
+OWNMESH_SMOKE_INVENTORY_SECONDS=35.
 OWNMESH_SMOKE_RESTORE=1 restores a snapshot into another offline project.
+OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_SPLIT_RESTORE=1 opts into the
+control/egress split snapshot-restore drill with a real Headscale stop/start.
 """
 
 import json
@@ -17,8 +22,6 @@ import shlex
 import subprocess
 import tempfile
 from pathlib import Path
-
-import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 COMPOSE = shlex.split(os.getenv("COMPOSE_CMD", "docker compose"))
@@ -96,6 +99,90 @@ def inventory_mode_from_env(env=None):
     return seconds
 
 
+def profiles_mode_from_env(env=None):
+    """Validate the opt-in portal profile drill without touching Docker."""
+    from smoke_inventory import parse_inventory_seconds
+
+    values = os.environ if env is None else env
+    raw = values.get("OWNMESH_SMOKE_PROFILES", "")
+    if raw in ("", "0"):
+        return False
+    if raw != "1":
+        raise RuntimeError("OWNMESH_SMOKE_PROFILES must be 0 or 1")
+    if values.get("OWNMESH_SMOKE_DATAPLANE") != "1":
+        raise RuntimeError("profile smoke requires OWNMESH_SMOKE_DATAPLANE=1")
+    try:
+        seconds = parse_inventory_seconds(values.get("OWNMESH_SMOKE_INVENTORY_SECONDS"))
+    except ValueError as exc:
+        raise RuntimeError(str(exc)) from None
+    if seconds != 35:
+        raise RuntimeError("profile smoke requires OWNMESH_SMOKE_INVENTORY_SECONDS=35")
+    if values.get("OWNMESH_SMOKE_RESTORE") == "1":
+        raise RuntimeError("profile smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
+    return True
+
+
+def split_restore_mode_from_env(env=None):
+    """Validate the opt-in split restore flag without touching Docker."""
+    values = os.environ if env is None else env
+    raw = values.get("OWNMESH_SMOKE_SPLIT_RESTORE", "")
+    if raw in ("", "0"):
+        return False
+    if raw != "1":
+        raise RuntimeError("OWNMESH_SMOKE_SPLIT_RESTORE must be 0 or 1")
+    if values.get("OWNMESH_SMOKE_RESTORE") != "1":
+        raise RuntimeError("OWNMESH_SMOKE_SPLIT_RESTORE=1 requires OWNMESH_SMOKE_RESTORE=1")
+    return True
+
+
+def configure_split_restore_network(doc, *, with_tailscale, python_image):
+    """Isolate the opt-in split smoke and let Headscale stop without its netns owner.
+
+    Only the disposable Compose document is modified. The anchor is an
+    unprivileged sleeper; no host network, Docker socket or published port is
+    added and every service keeps a fixed non-host network mode.
+    """
+    services = doc.setdefault("services", {})
+    anchor = {
+        "image": python_image,
+        "read_only": True,
+        "cap_drop": ["ALL"],
+        "security_opt": ["no-new-privileges:true"],
+        "entrypoint": ["python", "-c"],
+        "command": ["import time; time.sleep(7200)"],
+        "restart": "no",
+    }
+    if with_tailscale:
+        doc["networks"] = {"default": {"internal": True}}
+    else:
+        anchor["network_mode"] = "none"
+    services["net-anchor"] = anchor
+    for name, service in services.items():
+        if name == "net-anchor":
+            continue
+        service["network_mode"] = "none" if name == "migrate" else "service:net-anchor"
+        volumes = [str(volume) for volume in service.get("volumes", [])]
+        if any("docker.sock" in volume for volume in volumes):
+            raise RuntimeError("split smoke must not mount a Docker socket")
+        if service.get("privileged"):
+            raise RuntimeError("split smoke must not run privileged services")
+    if doc.get("services", {}).get("headscale", {}).get("network_mode") != "service:net-anchor":
+        raise RuntimeError("split smoke topology did not attach Headscale to the anchor")
+
+
+def rewrite_egress_runtime_volumes(services, work):
+    """Point optional egress services at the disposable work runtime directory."""
+    mounts = ("/run/ownmesh/egress:", "/run/ownmesh/firewall:")
+    for name in ("egress-ctl", "egress-proxy"):
+        service = services.get(name)
+        if service is None:
+            continue
+        service["volumes"] = [
+            volume.replace("/run/ownmesh/", f"{work}/run/", 1) if volume.startswith(mounts) else volume
+            for volume in service.get("volumes", [])
+        ]
+
+
 def check_egress(dc, helper, node, plane, admin):
     token = dc("exec", "-T", "control-plane", "python", "-c", """
 from pathlib import Path
@@ -170,13 +257,20 @@ with httpx.Client(verify=ctx, trust_env=False, timeout=3) as client:
     dc("stop", "egress-ctl")
 
 
-def check_clients(dc, work, project, directory, helper, admin, restore=None, inventory_seconds=0):
+def check_clients(dc, work, project, directory, helper, admin, restore=None, inventory_seconds=0, *, namespace_service="headscale", profiles=False):
     """Use real joins and the control-plane enrollment and reconciliation services."""
+    if profiles:
+        if restore is not None:
+            raise RuntimeError("profile smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
+        if not WITH_DATA:
+            raise RuntimeError("profile smoke requires OWNMESH_SMOKE_DATAPLANE=1")
+        if inventory_seconds != 35:
+            raise RuntimeError("profile smoke requires OWNMESH_SMOKE_INVENTORY_SECONDS=35")
     if inventory_seconds and restore is not None:
         raise RuntimeError("inventory smoke cannot run with OWNMESH_SMOKE_RESTORE=1")
     if inventory_seconds and not WITH_DATA:
         raise RuntimeError("inventory smoke requires OWNMESH_SMOKE_DATAPLANE=1")
-    namespace = dc("ps", "-q", "headscale", stdout=subprocess.PIPE).stdout.decode().strip()
+    namespace = dc("ps", "-q", namespace_service, stdout=subprocess.PIPE).stdout.decode().strip()
     (work / "hosts").write_text("127.0.0.1 localhost hs.example.test\n")
     (work / "ca.crt").write_bytes(dc("exec", "-T", "caddy", "cat",
         "/data/caddy/pki/authorities/local/root.crt", stdout=subprocess.PIPE).stdout)
@@ -194,14 +288,56 @@ def check_clients(dc, work, project, directory, helper, admin, restore=None, inv
     clients = []
     nodes = []
     plane = None
+    profiles_runtime = None
+    profile_pending = {}
+    control_ipv4 = None
     if WITH_EGRESS:
         from smoke_egress import DataPlane
         plane = DataPlane(run, namespace, project, work, IMAGES["MESH_IMAGE_EGRESS"], clients)
-        (work / "client.hosts").write_text(f"127.0.0.1 localhost\n{plane.underlay} hs.example.test\n")
+        if profiles:
+            from smoke_profiles import initial_client_hosts
+
+            (work / "client.hosts").write_text(initial_client_hosts(plane.underlay))
+        else:
+            (work / "client.hosts").write_text(f"127.0.0.1 localhost\n{plane.underlay} hs.example.test\n")
         (work / "client.hosts").chmod(0o644)
+    if profiles:
+        from smoke_profiles import ProfilesRuntime
+
+        profiles_runtime = ProfilesRuntime(work=work)
     try:
         total_clients = 3 if inventory_seconds else 2
         client_records = {}
+        if profiles:
+            from smoke_profiles import (
+                create_profile_device,
+                query_profile_node,
+                recheck_profile_device,
+                require_same_single_node,
+                update_admin_hosts,
+                validate_overlay_pair,
+                verify_bad_prefix_rejected,
+            )
+
+            def finalize_profile_client(index):
+                record = profile_pending.pop(index)
+                assert control_ipv4 is not None
+                current = query_profile_node(api, record["device"])
+                require_same_single_node(record["node"], current)
+                profiles_runtime.finalize_until(
+                    record["session"],
+                    ipv4=record["ipv4"],
+                    ipv6=record["ipv6"],
+                    control_address=control_ipv4,
+                    egress_available=False,
+                    deadline=record["started"] + 60.0,
+                )
+                record["session"].stable()
+                record["session"].admin(admin)
+                after_pending = query_profile_node(api, record["device"])
+                require_same_single_node(record["node"], after_pending)
+                print("PASS profile final IPv4/IPv6 atomic switch, admin overlay-only and stable pending ETag", index)
+
         for i in range(total_clients):
             name = f"{project}-client-{i}"
             infra = WITH_EGRESS and i == 1
@@ -209,7 +345,14 @@ def check_clients(dc, work, project, directory, helper, admin, restore=None, inv
             separate = WITH_DATA and i in (0, 2)
             network = plane.network if separate else f"container:{namespace}"
             hosts = "client.hosts" if separate else "hosts"
-            auth = json.loads(api(f"""from app.runtime import Runtime
+            is_profile = profiles and i in (0, 2)
+            if is_profile:
+                created = create_profile_device(api, i)
+                device = created["device"]
+                locator = created["locator"]
+                auth = None
+            else:
+                auth = json.loads(api(f"""from app.runtime import Runtime
 from app.services import devices
 from app.services.store import now_s
 import json
@@ -222,12 +365,15 @@ async with devices.prepare_action(rt, device, 'enroll', now_s()) as prep:
         devices.action_enroll(rt, conn, device, {{}}, now_s(), 'smoke', **prep)
     print(json.dumps(dict(prep['preauth'], device=created['id'])))
 rt.close()"""))
-            device = auth['device']
+                device = auth['device']
+                locator = None
+            profile_mounts = profiles_runtime.mount_args() if is_profile else []
             run("docker", "run", "-d", "--pull=never", "--name", name, "--network", network,
                 "--cap-drop=ALL", "--read-only", "--tmpfs", "/tmp", "--security-opt=no-new-privileges",
                 "-v", f"{directory}:/ts:ro", "-v", f"{work}/ca.crt:/ca.crt:ro", "-e", "SSL_CERT_FILE=/ca.crt",
                 "-v", f"{work}/{hosts}:/etc/hosts:ro", "-e", "TS_NO_LOGS_NO_SUPPORT=true",
                 *(["--cap-add=NET_ADMIN", "--device=/dev/net/tun"] if tun else []),
+                *profile_mounts,
                 "--entrypoint=/ts/tailscaled", PYTHON, "--tun=tailscale0" if tun else "--tun=userspace-networking",
                 "--state=mem:",
                 "--statedir=/tmp", "--socket=/tmp/ts.sock", "--port=0", stdout=subprocess.DEVNULL)
@@ -236,15 +382,52 @@ rt.close()"""))
 import ssl,urllib.request
 ctx = ssl.create_default_context(cafile='/ca.crt')
 assert urllib.request.urlopen('https://hs.example.test/key?v=100', context=ctx, timeout=5).status == 200
-""")
+            """)
+            profile_session = None
+            if is_profile:
+                profile_session = profiles_runtime.start(
+                    client_name=name,
+                    device_id=device,
+                    locator=locator,
+                    role=f"profile-{i}",
+                )
+                started_at = profiles_runtime.clock()
+                profile_session.join()
+                print("PASS profile portal well-known, signature, one-time consume and replay rejection", i)
+                join_auth_key = created["key"]
+            else:
+                join_auth_key = auth["key"]
             run("docker", "exec", "-i", name, "sh", "-ec", "umask 077; cat >/tmp/auth",
-                input=auth["key"].encode())
+                input=join_auth_key.encode())
             run("docker", "exec", name, "/ts/tailscale", "--socket=/tmp/ts.sock", "up",
                 "--auth-key=file:/tmp/auth", "--login-server=https://hs.example.test",
                 *(["--netfilter-mode=off"] if tun else []), "--accept-dns=false", "--timeout=25s", f"--hostname=om-smoke-{i}")
             node = json.loads(api(f"print(__import__('json').dumps(await client.node_for_device('{device}')))"))
-            assert node and node["user"] == auth["user"] and node["preauth_id"] == auth["id"]
-            api(f"""from app.runtime import Runtime
+            if is_profile:
+                assert node and node["user"] == created["user"] and node["preauth_id"] == created["preauth_id"]
+                adopted = recheck_profile_device(api, device)
+                ipv4, ipv6 = validate_overlay_pair(
+                    adopted.get("ipv4"),
+                    adopted.get("ipv6"),
+                    node_addresses=node["addresses"],
+                    adopted=adopted,
+                )
+                nodes.append(node)
+                record = {
+                    "name": name,
+                    "device": device,
+                    "session": profile_session,
+                    "node": node,
+                    "ipv4": ipv4,
+                    "ipv6": ipv6,
+                    "started": started_at,
+                }
+                client_records[i] = record
+                profile_pending[i] = record
+                print("PASS", "TUN" if tun else "userspace", "profile join, identity binding and IPv4/IPv6 adoption", i)
+            else:
+                assert node and node["user"] == auth["user"] and node["preauth_id"] == auth["id"]
+                api(f"""from app.runtime import Runtime
 from app.services import devices
 from app.services.store import now_s
 rt = Runtime.open(cfg)
@@ -255,9 +438,20 @@ async with devices.prepare_action(rt, dev, 'recheck', now_s()) as prep:
         out = devices.action_recheck(rt, conn, dev, {{}}, now_s(), 'smoke', **prep)
         assert out['device']['status'] == 'active'
 rt.close()""")
-            nodes.append(node)
-            client_records[i] = {"name": name, "device": device}
-            print("PASS", "TUN" if tun else "userspace", "join, identity binding and address adoption", i)
+                nodes.append(node)
+                client_records[i] = {"name": name, "device": device}
+                print("PASS", "TUN" if tun else "userspace", "join, identity binding and address adoption", i)
+            if profiles:
+                if i == 1:
+                    control_ipv4 = next(ip for ip in node["addresses"] if "." in ip)
+                    update_admin_hosts(work / "client.hosts", control_ipv4)
+                    finalize_profile_client(0)
+                    verify_bad_prefix_rejected(api, client_records[0]["device"])
+                    print("PASS profile control-plane rejects wrong overlay prefixes")
+                elif i == 2:
+                    finalize_profile_client(2)
+        if profiles:
+            assert not profile_pending and control_ipv4 is not None
         assert nodes[0]["id"] != nodes[1]["id"] and set(nodes[0]["addresses"]).isdisjoint(nodes[1]["addresses"])
         if inventory_seconds:
             assert len(nodes) == 3 and len(client_records) == 3
@@ -269,6 +463,23 @@ rt.close()""")
             assert inventory_seconds == 0 and len(nodes) == 2
         if WITH_EGRESS:
             check_egress(dc, helper, nodes[1], plane, admin)
+        if profiles:
+            for index in (0, 2):
+                record = client_records[index]
+                profiles_runtime.finalize_until(
+                    record["session"],
+                    ipv4=record["ipv4"],
+                    ipv6=record["ipv6"],
+                    control_address=control_ipv4,
+                    egress_available=True,
+                    deadline=profiles_runtime.clock() + 60.0,
+                    timeout_message="profile egress refresh deadline exceeded",
+                )
+                record["session"].stable()
+                after = query_profile_node(api, record["device"])
+                require_same_single_node(record["node"], after)
+                record["session"].finish()
+                print("PASS profile egress_available false->true, stable ETag and single node", index)
         if inventory_seconds:
             from smoke_inventory import run_inventory
 
@@ -293,11 +504,17 @@ rt.close()""")
             api(f"await client.delete_node('{node['id']}')\nassert await client.get_node('{node['id']}') is None")
         print("PASS distinct addresses, deletion and absence checks")
     finally:
+        if profiles_runtime is not None:
+            profiles_runtime.close()
         for name in clients:
             run("docker", "rm", "-f", name, stdout=subprocess.DEVNULL)
 
 
 def smoke(work):
+    import yaml
+
+    split_restore = split_restore_mode_from_env(os.environ)
+    profiles = profiles_mode_from_env(os.environ)
     inventory_seconds = inventory_mode_from_env(os.environ)
     state = work / "state"
     config = state / "config"
@@ -339,14 +556,17 @@ def smoke(work):
         if WITH_EGRESS:
             if not os.getenv("TAILSCALE_BIN_DIR"):
                 raise RuntimeError("TUN mode needs TAILSCALE_BIN_DIR")
-            for name in ("egress-ctl", "egress-proxy"):
-                if name in services:
-                    svc = services[name]
-                    mounts = ("/run/ownmesh/egress:", "/run/ownmesh/firewall:")
-                    svc["volumes"] = [v.replace("/run/ownmesh/", f"{work}/run/", 1)
-                                      if v.startswith(mounts) else v for v in svc["volumes"]]
+            rewrite_egress_runtime_volumes(services, work)
+        if split_restore:
+            configure_split_restore_network(
+                doc,
+                with_tailscale=bool(os.getenv("TAILSCALE_BIN_DIR")),
+                python_image=PYTHON,
+            )
         (work / "smoke.yml").write_text(yaml.safe_dump(doc))
         try:
+            if split_restore:
+                dc("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "15", "net-anchor")
             dc("up", "-d", "--pull", "never", "--wait", "--wait-timeout", "35", "headscale")
             # Pipe the lab key directly into the existing placeholder inode.
             key = dc("exec", "-T", "headscale", "/ko-app/headscale", "apikeys", "create",
@@ -378,10 +598,13 @@ def smoke(work):
             if os.getenv("OWNMESH_SMOKE_RESTORE") == "1":
                 from functools import partial
 
-                from smoke_restore import drill
+                from smoke_restore import drill, split_drill
                 if not os.getenv("TAILSCALE_BIN_DIR"):
                     raise RuntimeError("recovery smoke requires two disposable Tailscale clients")
-                recovery = partial(drill, dc, run, COMPOSE, env, doc, helper, PYTHON, work, project)
+                if split_restore:
+                    recovery = partial(split_drill, dc, run, COMPOSE, env, doc, helper, PYTHON, work, project, admin)
+                else:
+                    recovery = partial(drill, dc, run, COMPOSE, env, doc, helper, PYTHON, work, project)
             if directory := os.getenv("TAILSCALE_BIN_DIR"):
                 check_clients(
                     dc,
@@ -392,6 +615,8 @@ def smoke(work):
                     admin,
                     recovery,
                     inventory_seconds=inventory_seconds,
+                    namespace_service="net-anchor" if split_restore else "headscale",
+                    profiles=profiles,
                 )
             services["control-plane"]["environment"] = {"OWNMESH_RESTORE_QUARANTINE": "1"}
             (work / "smoke.yml").write_text(yaml.safe_dump(doc))

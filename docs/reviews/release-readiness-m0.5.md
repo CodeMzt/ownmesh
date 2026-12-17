@@ -2,251 +2,118 @@
 
 ## 1. Verdict on 2026-12-15 UTC
 
-**Engineering preview. The release gate remains open.** A passing integration
-test applies only to the environment and revision described in the linked report.
+**Engineering preview. The release gate remains open.** A passing test applies only to the
+environment and revision described in the linked evidence. Snapshot test totals in this
+record and [client-integration.md](client-integration.md) are point-in-time values taken
+while tests are still being added; they are not final counts or release criteria.
 
 | Area | Current evidence | Outstanding |
 |---|---|---|
 | Design | Bilingual 00–15 and 11 ADRs. Four review rounds and the G4-01 socket-ownership correction support a conditional freeze. | Revisit material implementation deviations with the same review discipline. |
-| Server and egress | [Linux report 4](linux-integration-report-4.md) covers Caddy, two real Headscale clients, real TUNs, authenticated HY2 and SOCKS, UDP relay, metrics TLS, traffic history and SSE. Negative tests cover actual nftables and the verifier. | Host startup, split topology, public DNS and ACME, live rotation, long-duration and IPv6 data tests. |
-| Disaster recovery | [A separate restored network](restore-drill.md) completed signature verification, decryption, restart under quarantine, blocked recovery, resume and independent node deletion. | Quiescent offline backups, split recovery, external medium and full D-12 and D-38 acceptance. |
-| Apps | [Client record](client-integration.md) separates native linking and packaging, Android system TUN exercise, real SSH and SFTP, browser pixels and the Web API wire checks. | Installed system workflows, OS vaults, mobile network and power tests, HarmonyOS runtime, endpoint WFP/kernel and full interoperability. |
-| Release | The source contains test fixtures, packaging checks and unsigned engineering builds. | Resolve production image locks, complete license/source inventory, generate release SBOM and provenance, enroll offline keys, sign and verify installers and updates. |
+| Server and egress | [Linux report 4](linux-integration-report-4.md) covers the isolated Linux runs with real Headscale 0.27.0, Caddy, two Tailscale 1.88.1 TUN clients, Hysteria 2.14.0/GOST 3.3.3, nftables, metrics TLS, traffic/SSE, a short `fa83d6a` smoke, device-write idempotency over Caddy/overlay and same-round encrypted restore. A 2-TUN synthetic one-hour run based on the `3d8fef1` 172-file byte-identical manifest completed 3601 s, 1802 samples, 325 rounds, max gap 2 s; HY2/SOCKS/UDP p50/p95/max 2.08/5.36/7.99 ms, 4.39/5.11/5.98 ms, 4.90/5.41/6.05 ms, with same-round restore. A **real split restore** run at the `17b5f52` stage from the 188-file manifest `23970608a28b5afe` (includes this round's restore workspace; not a clean new HEAD) with `OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_SPLIT_RESTORE=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_TUN=1 OWNMESH_SMOKE_SOAK_SECONDS=35` passed real Headscale stop/restart, split control/egress snapshots, composite verification, quarantine restore, clone restart, fault re-entry retaining both markers locked, single release clearing both markers, and token/registration quarantine rejection; the earlier live Headscale socket was moved into a separate tmpfs. At public latest `80901e8`, a separate isolated Ubuntu 22.04 real-network run with real Headscale 0.27.0, three TUN Tailscale 1.88.1 clients and Caddy HTTPS on a real-time 3600 s clock passed inventory continuity: stable A/B 241 polls each, 240 conditional requests each, 236 304s each (472/482), 5 issuances each, `max_gap=15.0`; grant/revoke phases A/B each 2 polls with target changed and non-target unchanged. It closes M0.5 #2 and is distinct from the Windows ASGI run and the 3601 s dual-TUN restore run; it is not a 24 h soak. This closes M0.5 #4 split backup/restore evidence but is not split fresh-machine deployment. Guards: `9bbb381` CI built and passed `scripts/Dockerfile.nft` on GitHub Linux `7.0.0-1020-azure` / nftables `1.0.6` ([job 152550094651](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)); earlier local isolated runs passed Linux `6.8.0-149-generic`/nftables `1.0.6` and `6.8.0-155-generic`/nftables `1.0.9`. | Clean-host generated host-network templates and systemd startup, split fresh-machine deployment, public DNS/ACME, live TLS rotation, IPv6 data, continuous 24 h self-hosted soak with benchmark ledger. Guards application socket forced close, reboot persistence and Windows WFP remain unverified; final CI, socket-level and inventory results are still pending and are not treated as passed. |
+| Disaster recovery | The same-round encrypted restore in [Linux report 4](linux-integration-report-4.md) (including the one-hour manifest run: restored DB stayed isolated across restart, 2 copied nodes cleaned, key epoch advanced once, reconciliation restored control plane, quarantine rejected unrecovered credential issuance/registration) and the [restore drill](restore-drill.md) cover signature verification, decryption, quarantine, key rotation, reconciliation resume, cleanup and independent node deletion. Real split restore with real Headscale stop/restart, split snapshots/composite verification, quarantine restore, clone restart, fault re-entry markers locked/released once/cleared and token/registration quarantine rejection passed; see the manifest-scoped run in the Server and egress row. | Offline/external production recovery medium, cross-machine disaster recovery, full D-12/D-38 acceptance, and split fresh-machine deployment (not implied by split backup/restore). |
+| Apps | Current snapshots are recorded in [client-integration.md](client-integration.md): Web real-HTTP lifecycle #7 accepted (Web 156; Fresh draft tests counted separately as 160), API wire checks and visual self-check; latest Android Linux 157 JVM tests passed with no skips plus `assembleDebug`; HarmonyOS latest 59/59 Node tests and 13 project checks, i18n 595 logical strings, real unsigned HAP build passed (unsigned only, not release signing); Kotlin/ArkTS add host-policy 8 + desktop-password ticket 5 exact-vector/tamper/cross-domain tests as client-role checks with no mobile host policy/pin state-machine claim; Rust workspace 128 passed/1 ignored. | Installed signed workflows, live OS vaults, mobile network/power/hardware acceptance, HarmonyOS runtime, endpoint WFP/kernel and full interoperability; the new real WebKitGTK `driver_targets` CI step remains failing as a desktop follow-up. |
+| Verification | Recorded control-plane snapshot at `5df6307`: 332 tests passed (including the Fresh matrix and process-exit test); Ruff passed; structured logging uses real dynamic route templates with no raw path/query/header/body/exception text. Public latest `80901e8` adds an injectable egress metrics adapter (fake/HTTP adapters in `Runtime`, no monkeypatch of `traffic_transport.fetch`) and a sanitized synthetic legacy-traffic replay fixture reconstructed from old test cases (**not historical user traffic**); traffic API cached conditional 304 is covered. Real Linux isolated V4.0 tool snapshot as UID `10001:10001` in `--network none --read-only --cap-drop ALL --security-opt no-new-privileges` with only `/tmp` tmpfs (Python 3.12.16) passed the verifier scrypt-upgrade/restart and actual write-failure 503 tests, plus 17 pairing exact-byte/related checks. Actual upstream Caddy 2.10.2 Linux binary loopback TLS/routing test passed; CI wiring is committed in public `80901e8` (no new CI pass result claimed here). Last recorded public CI run `49569782713` was 12/13: only the new real WebKitGTK `driver_targets` step still failed (tracked as a follow-up, not a new M0.5 blocker and not reopening #5/#7). Client/desktop snapshots are recorded in [client-integration.md](client-integration.md) and are not repeated here. Tests are still being added, so these totals are not final. | Re-run the final tree; clean-host, hardware, production-network and release-signing gates remain open. |
+| Release | Source contains test fixtures, packaging checks and unsigned engineering builds only. | Resolve synthetic image locks, complete license/source inventory, generate SBOM/provenance, enroll offline release keys, sign and verify installers and updates. |
 
-[Original Linux investigation](linux-integration-report.md) ·
-[Second run](linux-integration-report-2.md) ·
-[Headscale and Caddy integration](linux-integration-report-3.md)
+Related evidence:
+[original Linux investigation](linux-integration-report.md),
+[second run](linux-integration-report-2.md),
+[Headscale/Caddy integration](linux-integration-report-3.md),
+[Linux report 4](linux-integration-report-4.md),
+[encrypted restore drill](restore-drill.md),
+[client integration record](client-integration.md).
+Earlier 2026-12-14 local matrix and hygiene details remain historical input in those reports
+and commit history; their older counts are not current test totals.
 
-Sections 2, 3, 5 and 6 preserve the 2026-12-14 evidence, including earlier
-failures and claims about the tooling available then. Use the table above
-and sections 4 and 7 for current scope.
+## 2. Device write retry boundary
 
-## 2. Repository hygiene, candidate set, and checks
+`POST /api/v1/devices`, `POST /api/v1/devices/{device}/actions` and
+`DELETE /api/v1/devices/{device}` require one `Idempotency-Key` (8–128 URL-safe
+characters). Receipts are scoped to the calling source admin device across login
+refreshes; the effective retention is `retention.idempotency_hours` (default 24 h,
+range 1–168 h). The same method, decoded path, `If-Match` and canonical body replay the
+stored outcome with `Idempotent-Replayed: true`; different input or uncertain external
+issuance returns `409 idempotency_conflict`; concurrent work returns
+`409 idempotency_in_progress`; a stale pending reservation returns
+`409 idempotency_conflict` for the remainder of retention and is not automatically
+reissued. One-time `enroll`/`rotate-token` secrets are never persisted in a replay
+receipt; replay returns `replay_secret_omitted: true`, and a replacement must be
+requested explicitly with a fresh key after checking device state.
 
-### 2.1 Git candidate set
+Clients keep unresolved keys in memory only, scoped to the authenticated session/device
+identity, operation, target and confirmed request fields. The same confirmed intent
+reuses its key on retry; editing a draft or request field creates a new intent key and
+does not clear all other saved keys. Cleanup differs by client: Web clears unresolved
+dialog/scope keys on close, navigation, target change, account switch or sign-out and
+drops late responses; Desktop shares the Web renderer lifecycle while Rust stores no
+keys and never retries HTTP itself; HarmonyOS clears all intents on session/device
+identity switch, sign-out, 401 expiry or Preview toggle, while close/reopen or device
+switch only invalidates an in-flight attempt; Android clears all keys on new session
+login, 401 expiry, logout or forget-local, while dismissing a dialog does not clear all
+keys. Per-client details are in [client-integration.md](client-integration.md).
+The current isolated Caddy/dual-TUN/Headscale run verified create replay and altered-input
+conflict, `enroll` replay returning only the non-secret receipt, DELETE replay returning
+the original response and restoring the pre-test active-device list, and same-round
+encrypted restore; see [Linux report 4](linux-integration-report-4.md).
 
-- After cleanup the non-ignored candidate set is **1,509 files (~24 MiB)**: project source,
-  docs (EN + zh-CN), contracts, component assets and screenshots, and the pinned noVNC tree.
-  `git status --porcelain --untracked-files=all` contains no `.venv`, `node_modules`, `.cache`,
-  `.hvigor`, `oh_modules`, `target`, `build`, `dist` (except the pinned noVNC `dist/novnc/`),
-  `.gradle`, `.pytest_cache`, `__pycache__`, `*.egg-info`, `*.db` or log candidates.
-- Removed local ignored caches/build logs (not source, lockfiles, or evidence):
-  `services/host-agent/.cache` (~319 MB Go module/toolchain cache),
-  `services/control-plane/.pytest_cache` and `.ruff_cache`,
-  `packages/guards/.pytest_cache`, `.ruff_cache` and `src/ownmesh_guards.egg-info`,
-  `tools/meshctl/.pytest_cache`, `apps/harmony/.hvigor`, and project `__pycache__` directories.
-- Kept locally (already ignored, never candidates): the Python `.venv` directories,
-  `apps/web/node_modules`, `apps/web/dist`, `apps/desktop/target`, `apps/android` build/Gradle
-  intermediates, and `apps/harmony/entry/build` (contains the locally built unsigned HAP that
-  backs the README evidence). They are not required for commit and can be regenerated.
-- `.gitignore`: added `*.db` / `*.db-journal`, and added
-  `!apps/desktop/third_party/novnc/` + `!apps/desktop/third_party/novnc/**` so the pinned
-  upstream tree, patched tree, `dist/novnc/` bundle (63 files) and the upstream
-  `snap/local/svc_wrapper.sh` are commit candidates (otherwise a fresh clone would fail
-  `node build.mjs --check`). All other `dist/`, `build/`, `local/` paths stay ignored.
-  `check_repo.py` asserts ignore/not-ignore sentinels through `git check-ignore`.
-- noVNC source archive `upstream/novnc-1.7.0-github.tar.gz` is **kept (726,728 bytes)**: it is
-  small and lets the pinned tree/dist be verified and rebuilt offline. Its SHA-256, the
-  upstream tree, patch, patched tree and dist tree hashes all verify via `node build.mjs --check`.
+## 3. Open gates
 
-### 2.2 `tools/check_repo.py` (rewritten)
+- **Linux deployment.** Isolated Caddy/dual-TUN/Headscale smoke, the `3d8fef1`-manifest
+  one-hour dual-TUN/HY2/GOST run, same-round encrypted restore, the `17b5f52`-stage
+  188-file manifest `23970608a28b5afe` real split restore, and the public-`80901e8`
+  isolated Ubuntu 22.04 real-time 3600 s three-TUN/real-Headscale/Caddy HTTPS inventory
+  run are recorded in [Linux report 4](linux-integration-report-4.md) and the tables above.
+  The 3-TUN run closes M0.5 #2 but is one hour, not a 24 h soak; the one-hour 2-TUN run
+  alone is non-split/online-SQLite/no-quiesce-hook dev-container evidence; the split
+  restore run covers split backup/restore with real Headscale stop/restart and closes
+  M0.5 #4 backup/restore evidence, but is not split fresh-machine deployment. Exercise generated host-network templates on
+  clean hosts, validate real systemd socket activation and boot ordering, and test split
+  topology, public DNS/ACME, IPv6, live key rotation, failover and DNS changes. Require
+  the full continuous 24 h run on the self-hosted soak runner with a benchmark ledger.
+  Guards kernel fixture CI passed on the recorded GitHub Linux/nftables runner and
+  earlier local kernels; application socket forced close, reboot persistence and
+  Windows WFP still need verification.
+- **Recovery.** Same-round encrypted restore (persistent quarantine across restart, 2 copied
+  nodes cleaned, single key-epoch advance, reconciliation recovery, rejection of unrecovered
+  credential issuance/registration), the second-project restore drill, and the real split
+  restore with Headscale stop/restart, composite verification, clone restart and fault
+  re-entry marker handling passed. Still verify counters independently, test offline/external
+  production media, cross-machine disaster recovery, split fresh-machine deployment, revoked
+  credentials, stale devices and full re-enrollment. The AES-GCM backup key must remain
+  locally readable; D-12 is not closed.
+- **Applications.** Snapshot acceptance of Web, Android, HarmonyOS and desktop flows is
+  local/unsigned engineering evidence, not release acceptance; final CI, socket-level and
+  inventory results are pending and not assumed green. The new real WebKitGTK
+  `driver_targets` CI step remains failing as a desktop follow-up. Test installed desktop builds on
+  real Windows/Linux displays and WebView2/GTK, remove remaining IPC limits, exercise real
+  OS vaults, reconnect and transfer recovery; test Android/HarmonyOS on hardware,
+  including routed overlay login/handover, network switching, power and the 16 KiB kernel.
+  Keep endpoint firewall/WFP tests separate from server nftables tests.
+- **Packaging and governance.** Image lock digests are synthetic, `security/release-keys.json`
+  has no trusted publishing keys, and no release manifest/SBOM/provenance exists. Complete
+  full-package notices, corresponding source, SBOM, provenance, offline signing,
+  installer verification, upgrade and rollback before publication.
 
-- Scans the git candidate set (`git ls-files --cached --others --exclude-standard`), not the
-  raw working tree; a fallback walker with the same cache exclusions is used only when git is
-  absent. Cache/build/generated paths appearing as candidates are a hard failure.
-- No personal-path allowlist. Paths are scanned for personal/local absolute paths, the legacy
-  product name and the old repository directory name, and private-key blocks / secret markers.
-  Exemptions are limited to historical records under `docs/reviews/` (brand and historical
-  paths) and ADR-0001 (legacy names only); secrets are scanned everywhere.
-- Test-only content is handled by rule, not by allowlist: a PEM header alone (used in guards
-  tests as a sentinel/assertion) is not flagged; only a header followed by a real base64 key
-  body is. Fixed Ed25519 seeds remain confined to `contracts/protocol/vectors/test-keys.json`
-  and `tools/vectors/build_vectors.py`; guards tests generate ephemeral keys at runtime.
-- Pinned noVNC `upstream/`, `patched/`, `dist/` are treated as third-party sources verified by
-  `node build.mjs --check` (not text-scanned); the first-party patch, wrappers, tests, notices
-  and archive remain in scope.
-- Visual assets (svg/png/jpg/jpeg/gif/webp/ico/bmp) are allowed as brand/evidence assets under
-  the 2 MiB limit (20 MiB under `design/brand/`). Other binaries/archives are rejected except
-  the pinned noVNC tree and `apps/android/gradle/wrapper/gradle-wrapper.jar`.
-- Markdown tables/links are validated for all non-historical project Markdown (every relative
-  link checked resolves after this pass); YAML workflows are checked for read-only default
-  permissions, no `pull_request_target`, timeouts, full-SHA pinned actions and existing working
-  directories; required files, LICENSE (GPL-3.0 text), REUSE metadata, CODEOWNERS, noVNC pin
-  consistency and vector freshness are checked.
+## 4. How to verify the current revision
 
-### 2.3 Secret and key hygiene
-
-- No `.pem`, `.key`, `.p12`, `.pfx`, `.jks`, `.keystore`, `.age`, `.env` (other than documented
-  `*.example` files) or private-key file is a git candidate; all such extensions are ignored.
-- `security/release-keys.json` contains no release anchor (`keys: []`, by design); no real
-  domain, token, private key or operator connection config was found in project-owned files.
-- Removed local tool paths from `apps/web/screenshots/README.md` and `apps/harmony/README.md`
-  in this pass; the owners of `apps/desktop/src-tauri/README.md` and `apps/android/README.md`
-  removed theirs in parallel. Remaining scanner-exempt hits are historical `docs/reviews/`
-  records and unmistakably synthetic test/system paths (e.g. `/home/user/work` in a
-  remote-go journal fixture, `D:\ProgramData` in a pin-state unit test).
-
-### 2.4 CI workflows (defined, not yet executed on GitHub)
-
-- `.github/workflows/ci.yml` (default `permissions: contents: read`, actions pinned to full
-  commit SHAs, no secrets, no `pull_request_target`): `contracts` (Python 3.12 + pinned tools
-  + vector freshness + contract/repo checks), `python-control-plane` (pytest),
-  `python-meshctl` (pytest), `python-guards` (pytest), `go-host-agent` (matrix
-  ubuntu-24.04 + windows-latest: `go vet`, `go test ./... -count=1`), `go-egress-agent`
-  (ubuntu-24.04), `go-remote-go` (ubuntu-24.04), `web` (Node 22: `npm ci`, `npm test`,
-  `npm run build` with bundle gate), `desktop-rust` (ubuntu-24.04: `cargo test --locked` for
-  the four core crates + noVNC hash check and Node tests), `harmony-static` (Node 22 logic,
-  project, i18n and token checks). No job is a placeholder or simulated pass.
-- `.github/workflows/harmony-hap.yml`: tag-only (`v*`) mandatory unsigned HAP release gate on
-  `[self-hosted, windows, harmony]` with `DEVECO_STUDIO_HOME`; a missing runner/toolchain
-  queues or fails the job (**BLOCKED**, never simulated on a hosted runner). Signing stays
-  offline (ADR-0010).
-- Deliberately **not** in CI yet: `android` (Gradle needs the SDK; command and latest owner
-  evidence are in `apps/android/README.md`), `desktop-tauri` (Tauri shell builds/tests were
-  verified locally; a hosted CI job needs the built web dist and packaging-runner setup),
-  Compose/Headscale/egress runtime, Docker image builds, nightly/soak lanes and release
-  signing (they need real images/runners/keys that do not exist).
-
-## 3. Local test matrix (executed 2026-12-14)
-
-| # | Component / check | Command (working directory) | Result |
-|---|---|---|---|
-| 1 | Contracts | `.venv` Python `tools/check_contracts.py` | **OK — 5,922 checks** |
-| 2 | Vector freshness | `.venv` Python `tools/vectors/build_vectors.py --check` | **OK — 8 files up to date** |
-| 3 | Repository hygiene | `.venv` Python `tools/check_repo.py` | **OK — 19,517 checks, 949 text files scanned, 1,509 candidate files** |
-| 4 | Control plane | `services/control-plane/.venv` Python `-m pytest` | **113 passed**, 2 warnings, 34.11 s |
-| 5 | `meshctl` | `tools/meshctl/.venv` Python `-m pytest` | **126 passed, 2 skipped**, 39.11 s (POSIX-only tests skipped on Windows) |
-| 6 | Guards (unit) | `packages/guards/.venv` Python `-m pytest` | **189 passed**, 24.10 s |
-| 7 | Host agent (Go) | `go vet ./...`; `go test ./... -count=1` (Go 1.24.5, Windows) | **vet exit 0; test exit 0** — 8 packages with tests, 52 test functions |
-| 8 | Egress agent (Go) | `go vet ./...`; `go test ./... -count=1` (Go 1.24.5, Windows) | **vet exit 0; test exit 0** — 16 packages with tests, 105 test functions |
-| 9 | Shared engine `remote-go` (Go) | `go vet ./...`; `go test ./... -count=1` (Go 1.24.5, Windows) | **vet exit 0; test exit 0** — 8 packages with tests, 98 test functions |
-| 10 | Desktop core crates (Rust) | `cargo test --locked -p ownmesh-trust -p ownmesh-rfb -p ownmesh-ssh -p ownmesh-journal -j 1` | **78 passed, 0 failed** (trust 20+4+12, rfb 16+8, ssh 6+6, journal 6) |
-| 11 | Desktop workspace incl. Tauri 2 shell | `cargo test --workspace --locked -j 1` (apps/desktop) | **111 passed, 0 failed** — core 78 + `ownmesh-desktop` 33 (16 unit + 7 `core_flows` + 1 `http_hardening` + 2 `journal_roots` + 5 `remote_flow` + 2 `session_api`) |
-| 12 | Pinned noVNC hash check | `node build.mjs --check` (apps/desktop/third_party/novnc) | **OK** — archive/tree/patch/patched/dist hashes match `UPSTREAM_VERSION.json` |
-| 13 | Patched noVNC behaviour | `node --test tests/novnc-rfb.test.mjs` | **17 passed, 0 failed** |
-| 14 | Web console tests | `npm test` (apps/web) | **13 files, 123 passed** (Node v24.22.3), 24.45 s |
-| 15 | Web production build + bundle gate | `npm run build` (apps/web) | **PASS** — prebuild + `tsc -b` + vite build + `[check-bundle] PASS`; first-load JS **107.54 KiB gzip** (budget 110), CSS **7.95 KiB gzip** (budget 16) |
-| 16 | Web visual self-check | `node scripts/visual-check.mjs` | Not re-run in this pass; existing `screenshots/visual-report.json` and 36 PNGs from the web workstream record 0 console/page errors and 0 horizontal overflow against the mock backend |
-| 17 | HarmonyOS logic tests | `node --import ./tests/register.mjs --test tests/core.test.mjs` (apps/harmony) | **14 tests, 14 pass, 0 fail** |
-| 18 | HarmonyOS project check | `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
-| 19 | HarmonyOS generators | `node tools/gen-i18n.mjs --check`; `node tools/gen-tokens.mjs --check` | **OK** — 592 logical strings, 2 plural families, 7 files current; token check ok |
-| 20 | HarmonyOS unsigned HAP | `tools/build-hap.ps1` with DevEco Studio 26.0.1.450 | Not re-run in this pass; existing local artifact `entry/build/default/outputs/default/entry-default-unsigned.hap` is **2,343,458 bytes**, SHA-256 `ca8e5c81246b41a3ecc31a015ddd85e8145847c18e35df2f52f2b61a740d2234` (matches README); unsigned, no `.so` files |
-| 21 | Android JVM tests / debug APK / unsigned release APK | `gradlew testDebugUnitTest assembleDebug assembleRelease` | Not re-run by this QA pass; per `apps/android/README.md` and the owner's local artifacts: **98 tests, 0 failed**; debug APK 14,983,016 bytes on Windows (Linux run 14,762,554 bytes, 46 tasks BUILD SUCCESSFUL); unsigned release APK (R8) **2,091,182 bytes**, SHA-256 `602ed29605a5b39a557ab340145fbb5d1705a986b767d10cb5f00bd5b12b9170`, built on Windows; Artifact SHA-256 values match the local files in `apps/android/app/build/outputs/apk/` |
-| 22 | Android device/emulator/lint | — | **Not run / BLOCKED** (no device/emulator; Android Lint, Robolectric/Compose UI and instrumentation tests are absent) |
-
-### 3.1 Notes on the runs
-
-- `check_repo.py` was run on the tree including this report: **OK (19,517 checks, 949 text
-  files scanned, 1,509 files from git candidates)**; the tool prints these counts on every run.
-- `meshctl`: the first run of this QA pass overlapped with active deploy/Dockerfile edits and
-  reported **124 passed, 2 failed, 2 skipped**. The two failures were stale test expectations
-  after deployment updates (`test_dockerfiles_skeletons_and_no_latest_or_secrets` expected a
-  literal `read-only` in the now-real control-plane Dockerfile; `test_config_render` detected
-  `deploy/compose/*.yml` drift around `cap_add: NET_BIND_SERVICE`). The deploy owner updated
-  the Dockerfile comment, tests, and regenerated the compose files with
-  `meshctl.compose_render.compose_files()`; the re-run above is **126 passed, 2 skipped**.
-- `desktop`: the four core crates were also run separately with `--locked` (78 passed) before
-  the full workspace run (111 passed). `src-tauri/README.md` records the same 33 shell tests
-  and 111-test workspace run. No GUI/WebView2 window was opened, no installer was built, and
-  the `remote_flow` tests use an in-process fake host-agent server on loopback, not a real
-  host-agent + TightVNC/TigerVNC.
-- Go runs are **Windows** runs. They exercise in-process SSH/SFTP/transfer/RFB-policy logic,
-  UDS/fake-child egress paths and engine logic, but not Linux-only rename/ownership/firewall/
-  real-binary behaviour. `go test -race`, `-buildmode=c-shared` and JNI compilation were not
-  run here (no cgo/C-compiler setup in this pass).
-- Control-plane tests run against `TestClient` with real SQLite/Alembic/crypto but a
-  `FakeHeadscale`; no network, real Caddy, real Headscale or real egress collector was used.
-- Web tests and build use the mock backend fixtures; no real control-plane/SSE E2E or
-  Playwright suite was run.
-
-### 3.2 Earlier Linux/Docker/Headscale evidence (from the Linux run, pre-fix)
-
-The Linux integration record (`linux-integration-report.md`, real Linux host with Docker
-29.1.3) is historical evidence and explicitly **not a pass**:
-
-- Real pinned **Headscale v0.27.0** container: after discovering that `serve` requires a
-  non-empty DERP map, a high-port configuration with a synthetic local DERP map returned
-  `/health` 200, unauthenticated API 401, API with a one-time key 200, metrics 200, loopback
-  listeners only. `meshctl`-rendered Headscale config passed real `configtest` but was not
-  served directly.
-- Python/Go/Node on Linux: control-plane first run 113 passed then a flaky failure in the
-  host-policy key-order assertion; `meshctl` 127 passed + 1 failed (`0400` key overwrite on
-  POSIX); host-agent 1 Linux-only failure in the trash/rename path; egress-agent 20 failures
-  from non-root `chown`; remote-go 358 PASS / 0 FAIL; web 123 tests + build PASS; `check_contracts`
-  5,922 checks OK.
-- Docker/Compose: checked-in and rendered `docker compose config -q` passed; default image
-  digests in the image lock/Dockerfiles were unresolved synthetic placeholders; skeleton
-  control-plane/egress builds exited 70 (STUB); Caddy rejected `--adapter json` on pinned
-  v2.10.2 and the upstream image lacked `dns.providers.rfc2136`; egress image had no vendored
-  Hysteria 2/GOST binaries.
-
-Fixes landed afterwards in the tree (not yet re-verified on Linux at the time of writing):
-control-plane host-policy test uses set comparison; `meshctl` key test handles POSIX read-only
-files; host-agent Linux rename path uses host-path directory opening; egress callers pass
-`UID/GID -1` (or 0 for GID) in tests; control-plane Dockerfile now installs the real app;
-compose render/Dockerfile dropped `--adapter json` and updated `cap_add`; a follow-up Linux
-re-verification (`integration-linux-2`) is running. Until its report is linked and reviewed,
-the M0.5 real-stack items remain **BLOCKED**.
-
-## 4. Open gates
-
-- **Linux deployment.** The smoke harness uses its own CA and isolated network
-  namespaces. Exercise the generated host-network templates on clean hosts,
-  validate real systemd socket activation and boot ordering, and repeat packet
-  tests with IPv6, split origins, DNS changes and concurrent key rotation.
-  Continue to require a full 24-hour run at the documented workload.
-- **Recovery.** Retain the signed metadata, verify its counters independently,
-  test an offline recipient and quiesced Headscale, and restore the split
-  topology. Test interruption, revoked credentials, stale devices, and full
-  re-enrollment. The current AES-GCM mode needs a locally readable backup key.
-- **Applications.** Test the signed installed desktop application against
-  real Windows and Linux displays, remove remaining IPC limitations, exercise
-  the native vault, and test reconnect and transfer recovery. Test Android
-  and HarmonyOS on hardware, including real overlay login and handover.
-  Keep endpoint firewall and WFP tests separate from server nftables tests.
-- **Packaging and governance.** The image lock has synthetic digests and
-  `security/release-keys.json` has no trusted publishing keys. Complete
-  full-package notices, corresponding source, SBOM, provenance, offline
-  signatures, installer verification, upgrade and rollback before publication.
-
-## 5. Changes made in this QA/hygiene pass
-
-- `.gitignore`: `*.db`/`*.db-journal`; pinned noVNC tree exception (source archive, upstream,
-  patched, dist and `snap/local`).
-- `tools/check_repo.py`: rewritten as described in §2.2 (git candidate set, no personal-path
-  allowlist, rule-based test-key handling, visual assets vs binary policy, workflow policy,
-  REUSE/LICENSE checks, `.gitignore` sentinels, noVNC pin consistency).
-- `.github/workflows/ci.yml`: replaced the M0-only skeleton with the 10 real jobs listed in
-  §2.4; added `.github/workflows/harmony-hap.yml` (tag-only self-hosted Windows HAP gate).
-- Governance/docs: refreshed `README.md`, `README.zh-CN.md`, `docs/README.md`,
-  `apps/desktop/README.md` (Tauri 2 shell status, 111 workspace tests),
-  `THIRD_PARTY_NOTICES.md` (actual pins, noVNC 1.7.0/MPL-2.0 + pako MIT, honest SBOM/license
-  automation status), `REUSE.toml` (project GPL-3.0-or-later coverage + MPL-2.0 noVNC tree),
-  `CHANGELOG.md`, `tools/README.md`; cleaned local paths in `apps/web/screenshots/README.md`
-  and `apps/harmony/README.md`; fixed a malformed table row in `apps/web/README.md`.
-- Cleaned ignored caches/build logs listed in §2.1. No functional source, design/ADR, or
-  contract semantics were changed by this pass; files being edited in parallel
-  (`apps/android/`, `apps/desktop/src-tauri/`, `docs/user-guide/`, `docs/self-hosting/`,
-  `docs/development/`, `docs/troubleshooting/` and `docs/zh-CN/` mirrors) were left to their
-  owners.
-
-## 6. Final check re-run
-
-After this report and the edits above, the checks were re-run with the repository `.venv`
-(Python 3.12.10):
-
-| Command | Result |
-|---|---|
-| `.venv` Python `tools/check_repo.py` | **OK — 19,517 checks, 949 text files scanned, 1,509 files from git candidates** |
-| `.venv` Python `tools/check_contracts.py` | **OK — 5,922 checks** |
-| `.venv` Python `tools/vectors/build_vectors.py --check` | **OK — 8 files up to date** |
-
-## 7. How to verify the current revision
-
-Run the repository checks, vector regeneration check and OpenAPI drift check
-from the root. Then run component tests in their own pinned environments.
+Run repository checks, vector regeneration check and OpenAPI drift check from the root,
+then run component suites in their pinned environments (control-plane pytest, Web `npm
+test` with `OWNMESH_CONTROL_PYTHON` set, desktop/mobile/guard suites). Tests are still
+being added; record the current snapshot counts in [client-integration.md](client-integration.md)
+and the control-plane snapshot above as point-in-time evidence, not fixed release totals.
 Use [the Linux instructions](linux-integration-report-4.md) with
-`OWNMESH_SMOKE_RESTORE=1` for a disposable full-stack exercise.
-Follow [the client notes](client-integration.md) when comparing local
-unsigned packages. A local build or a green CI job cannot close hardware,
+`OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_TUN=1 OWNMESH_SMOKE_SOAK_SECONDS=3600`
+for the recorded one-hour disposable full-stack exercise on
+the `3d8fef1` 172-file byte-identical manifest (dev-container isolated network, online
+SQLite without Headscale quiesce hook, no real host firewall and non-split), or with
+`OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_SPLIT_RESTORE=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_TUN=1 OWNMESH_SMOKE_SOAK_SECONDS=35`
+for the `17b5f52`-stage 188-file manifest `23970608a28b5afe` split restore run (split
+backup/restore evidence, not split fresh-machine deployment). The separate public-`80901e8`
+isolated Ubuntu 22.04 real-time 3600 s three-TUN/Caddy HTTPS/Headscale inventory run is
+tracked under M0.5 #2; it is distinct from the 3601 s 2-TUN restore run and the earlier
+Windows ASGI run, and none of these one-hour results replaces the 24 h soak runner.
+Guards kernel evidence is the CI job
+and local runs above; do not treat unverified socket-close, reboot-persistence or Windows
+WFP behavior as passed. A local build or a green CI job cannot close clean-host, hardware,
 production-network or release-signing gates.

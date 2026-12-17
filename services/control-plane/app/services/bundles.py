@@ -64,16 +64,37 @@ def link_address(device_id: str) -> str:
 
 
 def _control_address(conn) -> str | None:
-    row = conn.execute(
+    explicit = conn.execute(
         select(schema.devices.c.ipv4)
+        .where(
+            schema.devices.c.id == "dev_control",
+            schema.devices.c.kind == "infrastructure",
+            schema.devices.c.status == "active",
+            schema.devices.c.ipv4.is_not(None),
+        )
+    ).first()
+    if explicit is not None:
+        return explicit[0]
+    # A present but unusable explicit control row is authoritative and must not
+    # fall back to another infrastructure row (notably split dev_egress).
+    if conn.execute(select(schema.devices.c.id).where(schema.devices.c.id == "dev_control")).first() is not None:
+        return None
+    # Legacy compatibility for pre-adoption infrastructure rows: choose the
+    # oldest active row, but never let the split egress identity become control.
+    rows = conn.execute(
+        select(schema.devices.c.id, schema.devices.c.ipv4, schema.devices.c.headscale_user)
         .where(
             schema.devices.c.kind == "infrastructure",
             schema.devices.c.status == "active",
             schema.devices.c.ipv4.is_not(None),
         )
         .order_by(schema.devices.c.created_at, schema.devices.c.id)
-    ).first()
-    return row[0] if row is not None else None
+    ).all()
+    for device_id, ipv4, headscale_user in rows:
+        if device_id == "dev_egress" or headscale_user == "om-dev-egress":
+            continue
+        return ipv4
+    return None
 
 
 def dns_rules(runtime, conn) -> list[dict[str, str]]:

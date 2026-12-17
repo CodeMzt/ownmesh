@@ -199,8 +199,8 @@
       "notes": "Pinned upstream release plus the first-party narrow patch; unmodified upstream noVNC is never shipped."
     },
     "tailscale": {
-      "version": "1.88.1",
-      "tag": "v1.88.1",
+      "version": "1.88.4",
+      "tag": "v1.88.4",
       "lock": "release manifest records the pinned overlay-client image digest",
       "notes": "Config-managed overlay client only; no node name, address, or key is compiled into images."
     }

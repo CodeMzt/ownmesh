@@ -9,6 +9,7 @@ import os
 import platform
 import secrets as pysecrets
 import shutil
+import stat
 import subprocess
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -33,7 +34,15 @@ from .keys import (
     public_from_seed,
     upsert_manifest,
 )
-from .render import load_image_lock, render_all, write_render
+from .render import (
+    _is_managed_render_tree,
+    _render_permission_specs,
+    load_image_lock,
+    render_all,
+    repair_render_permissions,
+    write_config_file,
+    write_render,
+)
 from .util import (
     MeshctlError,
     IS_WINDOWS,
@@ -70,6 +79,459 @@ VOLUME_DIRS = {
     "egress-state": (0o700, 10003, 10003),
     "overlay-state": (0o700, 20003, 20003),
 }
+
+_BOOTSTRAP_PATH_UNSAFE = "BOOT013"
+_STATE_ROOT_STANDARD = frozenset({"config", "secrets", "volumes", "egress-tls", "backups"})
+_SECRET_TOP_DIRS = frozenset({
+    "signing",
+    "control",
+    "egress",
+    "caddy",
+    "headscale",
+    "overlay",
+    "rotation-plans",
+    "quarantine",
+    "egress-proxy",
+})
+_SECRET_ROOT_FILES = frozenset({
+    "master.key",
+    "master.key.new",
+    "ops.token",
+    "ops.token.lock",
+    "headscale.api_key",
+    "keys-manifest.json",
+    "egress.service_token",
+    "egress.metrics_token",
+})
+_TLS_TOP_DIRS = frozenset({"hy2", "metrics"})
+_TLS_TOP_FILES = frozenset({"pins.json", "egress-tls.key", "egress-tls.crt", "key.pem", "cert.pem"})
+_TLS_LEAF_FILES = frozenset({"key.pem", "cert.pem", "egress-tls.key", "egress-tls.crt"})
+_RUNTIME_TOP_DIRS = frozenset({"control", "egress", "firewall"})
+
+
+def _unsafe_path_error(message: str) -> MeshctlError:
+    return MeshctlError(message, code=_BOOTSTRAP_PATH_UNSAFE, exit_code=1)
+
+
+def _lstat_optional(path: Path) -> os.stat_result | None:
+    try:
+        return path.lstat()
+    except FileNotFoundError:
+        return None
+    except OSError as exc:
+        raise _unsafe_path_error(f"cannot inspect bootstrap path {path}: {exc}") from exc
+
+
+def _is_link_path(path: Path) -> bool:
+    try:
+        if path.is_symlink():
+            return True
+        junction = getattr(path, "is_junction", None)
+        return bool(junction()) if junction is not None else False
+    except OSError:
+        return True
+
+
+def _absolute_lexical(path: Path) -> Path:
+    return Path(os.path.abspath(os.fspath(path)))
+
+
+def _path_key(path: Path) -> str:
+    return os.path.normcase(os.fspath(_absolute_lexical(path)))
+
+
+def _reserved_root_reason(
+    path: Path,
+    *,
+    cwd: Path | None = None,
+    home: Path | None = None,
+) -> str | None:
+    """Pure lexical rejection of filesystem root, cwd and the home directory.
+
+    This helper intentionally performs no directory mutation or recursive filesystem
+    operation so root-path rejection can be tested without touching host paths.
+    """
+    candidate = _absolute_lexical(path)
+    if candidate == Path(candidate.anchor):
+        return "filesystem root"
+    cwd_path = _absolute_lexical(cwd if cwd is not None else Path.cwd())
+    if _path_key(candidate) == _path_key(cwd_path):
+        return "current working directory"
+    if home is not None:
+        home_path = _absolute_lexical(home)
+    else:
+        try:
+            home_path = _absolute_lexical(Path.home())
+        except (OSError, RuntimeError):
+            home_path = None
+    if home_path is not None and _path_key(candidate) == _path_key(home_path):
+        return "user home directory"
+    return None
+
+
+def _assert_no_link_components(path: Path) -> None:
+    absolute = _absolute_lexical(path)
+    current = Path(absolute.anchor)
+    for part in absolute.parts[1:]:
+        current = current / part
+        st = _lstat_optional(current)
+        if st is None:
+            break
+        if _is_link_path(current):
+            raise _unsafe_path_error(f"bootstrap path contains a symlink or junction: {current}")
+        if not stat.S_ISDIR(st.st_mode):
+            if current != absolute:
+                raise _unsafe_path_error(f"bootstrap path component is not a directory: {current}")
+            break
+
+
+def _require_safe_dir(path: Path, label: str) -> None:
+    reason = _reserved_root_reason(path)
+    if reason:
+        raise _unsafe_path_error(f"refusing to manage {label} at {reason}: {path}")
+    _assert_no_link_components(path)
+    st = _lstat_optional(path)
+    if st is None:
+        return
+    if _is_link_path(path) or not stat.S_ISDIR(st.st_mode):
+        raise _unsafe_path_error(f"{label} must be a real directory, not a link or file: {path}")
+    try:
+        resolved = path.resolve(strict=True)
+    except OSError as exc:
+        raise _unsafe_path_error(f"cannot resolve {label} {path}: {exc}") from exc
+    if resolved == Path(resolved.anchor):
+        raise _unsafe_path_error(f"refusing to manage {label} at the filesystem root: {path}")
+
+
+def _dir_entries(path: Path) -> list[tuple[str, Path, os.stat_result]]:
+    try:
+        with os.scandir(path) as entries:
+            names = sorted(entry.name for entry in entries)
+    except OSError as exc:
+        raise _unsafe_path_error(f"cannot list bootstrap path {path}: {exc}") from exc
+    out: list[tuple[str, Path, os.stat_result]] = []
+    for name in names:
+        child = path / name
+        st = _lstat_optional(child)
+        if st is None:
+            continue
+        if _is_link_path(child):
+            raise _unsafe_path_error(f"bootstrap path contains a symlink or junction: {child}")
+        out.append((name, child, st))
+    return out
+
+
+def _reject_links_in_tree(root: Path) -> None:
+    st = _lstat_optional(root)
+    if st is None:
+        return
+    if _is_link_path(root):
+        raise _unsafe_path_error(f"bootstrap path contains a symlink or junction: {root}")
+    stack = [root]
+    while stack:
+        current = stack.pop()
+        for _name, child, child_st in _dir_entries(current):
+            if stat.S_ISDIR(child_st.st_mode):
+                stack.append(child)
+
+
+def _allowed_config_paths() -> tuple[set[str], set[str]]:
+    specs = _render_permission_specs(1, 2)
+    dirs = {rel for rel, (_mode, _gid, is_dir) in specs.items() if rel and is_dir}
+    files = {rel for rel, (_mode, _gid, is_dir) in specs.items() if rel and not is_dir}
+    return dirs, files
+
+
+def _validate_config_tree(config_dir: Path) -> None:
+    if _lstat_optional(config_dir) is None:
+        return
+    _reject_links_in_tree(config_dir)
+    specs = _render_permission_specs(1, 2)
+    for rel, (_mode, _gid, is_dir) in specs.items():
+        if not rel:
+            continue
+        path = config_dir / rel
+        st = _lstat_optional(path)
+        if st is None:
+            continue
+        if _is_link_path(path) or (stat.S_ISDIR(st.st_mode) != is_dir):
+            raise _unsafe_path_error(f"rendered config path namespace conflict: {path}")
+        if not is_dir and st.st_nlink != 1:
+            raise _unsafe_path_error(f"rendered config file must not be hardlinked: {path}")
+    try:
+        managed = _is_managed_render_tree(config_dir)
+    except MeshctlError as exc:
+        raise _unsafe_path_error(f"unsafe rendered config tree: {config_dir}") from exc
+    if managed:
+        return
+    allowed_dirs, allowed_files = _allowed_config_paths()
+    stack: list[tuple[Path, str]] = [(config_dir, "")]
+    while stack:
+        current, prefix = stack.pop()
+        for name, child, st in _dir_entries(current):
+            rel = f"{prefix}/{name}" if prefix else name
+            if stat.S_ISDIR(st.st_mode):
+                if rel not in allowed_dirs:
+                    raise _unsafe_path_error(f"unexpected directory in config tree: {child}")
+                stack.append((child, rel))
+            elif stat.S_ISREG(st.st_mode):
+                if rel not in allowed_files:
+                    raise _unsafe_path_error(f"unexpected file in config tree: {child}")
+                if st.st_nlink != 1:
+                    raise _unsafe_path_error(f"rendered config file must not be hardlinked: {child}")
+            else:
+                raise _unsafe_path_error(f"unsafe entry in config tree: {child}")
+
+
+def _validate_secrets_tree(secrets_dir: Path) -> None:
+    if _lstat_optional(secrets_dir) is None:
+        return
+    _reject_links_in_tree(secrets_dir)
+    for name, child, st in _dir_entries(secrets_dir):
+        if stat.S_ISDIR(st.st_mode):
+            if name not in _SECRET_TOP_DIRS:
+                raise _unsafe_path_error(f"unexpected directory in secrets tree: {child}")
+        elif stat.S_ISREG(st.st_mode):
+            if name not in _SECRET_ROOT_FILES and not name.startswith("master.key.retired-"):
+                raise _unsafe_path_error(f"unexpected file in secrets tree: {child}")
+        else:
+            raise _unsafe_path_error(f"unsafe entry in secrets tree: {child}")
+
+
+def _validate_volumes_tree(volumes_dir: Path, allowed_top: set[str]) -> None:
+    if _lstat_optional(volumes_dir) is None:
+        return
+    _reject_links_in_tree(volumes_dir)
+    for name, child, st in _dir_entries(volumes_dir):
+        if name not in allowed_top:
+            raise _unsafe_path_error(f"unexpected entry in volumes tree: {child}")
+        if not stat.S_ISDIR(st.st_mode):
+            raise _unsafe_path_error(f"volume entry must be a real directory: {child}")
+
+
+def _validate_tls_tree(tls_dir: Path) -> None:
+    if _lstat_optional(tls_dir) is None:
+        return
+    _reject_links_in_tree(tls_dir)
+    for name, child, st in _dir_entries(tls_dir):
+        if stat.S_ISDIR(st.st_mode):
+            if name not in _TLS_TOP_DIRS:
+                raise _unsafe_path_error(f"unexpected directory in egress TLS tree: {child}")
+            for sub_name, sub_child, sub_st in _dir_entries(child):
+                if not stat.S_ISREG(sub_st.st_mode) or sub_name not in _TLS_LEAF_FILES:
+                    raise _unsafe_path_error(f"unexpected TLS entry: {sub_child}")
+        elif stat.S_ISREG(st.st_mode):
+            if name not in _TLS_TOP_FILES:
+                raise _unsafe_path_error(f"unexpected file in egress TLS tree: {child}")
+        else:
+            raise _unsafe_path_error(f"unsafe entry in egress TLS tree: {child}")
+
+
+def _validate_runtime_tree(run_root: Path) -> None:
+    if _lstat_optional(run_root) is None:
+        return
+    _reject_links_in_tree(run_root)
+    for name, child, st in _dir_entries(run_root):
+        if name not in _RUNTIME_TOP_DIRS or not stat.S_ISDIR(st.st_mode):
+            raise _unsafe_path_error(f"unexpected runtime entry: {child}")
+
+
+def _allowed_auth_name(name: str) -> bool:
+    return (
+        name == "admin.verifier"
+        or name.startswith("admin.verifier.")
+        or name == "admin.totp"
+        or name.startswith("admin.totp.")
+    )
+
+
+def _validate_auth_tree(auth_dir: Path) -> None:
+    if _lstat_optional(auth_dir) is None:
+        return
+    _reject_links_in_tree(auth_dir)
+    for name, child, st in _dir_entries(auth_dir):
+        if not stat.S_ISREG(st.st_mode) or not _allowed_auth_name(name):
+            raise _unsafe_path_error(f"unexpected entry in auth-secrets tree: {child}")
+
+
+def _allowed_backup_name(name: str) -> bool:
+    if name == "backup-encryption.key" or name.startswith("backup-encryption.key."):
+        return True
+    return name.startswith("backup-signing-") and (name.endswith(".key") or name.endswith(".pub.json"))
+
+
+def _validate_backup_tree(backup_dir: Path) -> None:
+    if _lstat_optional(backup_dir) is None:
+        return
+    _reject_links_in_tree(backup_dir)
+    for name, child, st in _dir_entries(backup_dir):
+        if not stat.S_ISREG(st.st_mode) or not _allowed_backup_name(name):
+            raise _unsafe_path_error(f"unexpected entry in backup-key tree: {child}")
+
+
+def _validate_backups_tree(backups_dir: Path) -> None:
+    if _lstat_optional(backups_dir) is None:
+        return
+    _reject_links_in_tree(backups_dir)
+
+
+def _is_within(child: Path, parent: Path) -> bool:
+    child_key = _path_key(child)
+    parent_key = _path_key(parent)
+    if child_key == parent_key:
+        return True
+    prefix = parent_key if parent_key.endswith(os.sep) else parent_key + os.sep
+    return child_key.startswith(prefix)
+
+
+def _preflight_bootstrap_paths(
+    *,
+    root: Path,
+    config_dir: Path,
+    secrets_dir: Path,
+    volumes_dir: Path,
+    auth_dir: Path,
+    run_root: Path,
+    tls_dir: Path,
+    host_backup_dir: Path,
+    explicit_auth_dir: Path | None,
+    explicit_run_root: Path | None,
+    explicit_tls_dir: Path | None,
+    explicit_backup_dir: Path | None,
+) -> None:
+    """Validate all bootstrap-managed paths before any mkdir/chmod/chown/group/render."""
+    _require_safe_dir(root, "state root")
+    standard_volume_targets = [volumes_dir / name for name in VOLUME_DIRS if name != "auth-secrets"]
+    standard_targets = [
+        root,
+        config_dir,
+        volumes_dir,
+        *standard_volume_targets,
+        auth_dir,
+        secrets_dir,
+        secrets_dir / "signing",
+        secrets_dir / "control",
+        secrets_dir / "egress",
+        secrets_dir / "caddy",
+        secrets_dir / "headscale",
+        secrets_dir / "overlay",
+        secrets_dir / "rotation-plans",
+        run_root,
+        run_root / "control",
+        run_root / "egress",
+        run_root / "egress" / "proxy",
+        tls_dir,
+        tls_dir / "hy2",
+        tls_dir / "metrics",
+        host_backup_dir,
+    ]
+    for target in standard_targets:
+        _require_safe_dir(target, "bootstrap directory")
+
+    defaults = {
+        "auth": root / "volumes" / "auth-secrets",
+        "runtime": Path("/run/ownmesh"),
+        "tls": root / "egress-tls",
+        "backup": Path("/etc/ownmesh"),
+    }
+    custom_targets: list[tuple[str, Path]] = []
+    for label, explicit, default in (
+        ("auth-secrets", explicit_auth_dir, defaults["auth"]),
+        ("runtime root", explicit_run_root, defaults["runtime"]),
+        ("egress TLS", explicit_tls_dir, defaults["tls"]),
+        ("backup key", explicit_backup_dir, defaults["backup"]),
+    ):
+        if explicit is None:
+            continue
+        path = Path(explicit)
+        if _path_key(path) == _path_key(default):
+            continue
+        _require_safe_dir(path, f"custom {label} directory")
+        if _is_within(root, path):
+            raise _unsafe_path_error(f"custom {label} directory must not be an ancestor of state root: {path}")
+        custom_targets.append((label, path))
+
+    for index, (label, path) in enumerate(custom_targets):
+        for other_label, other in custom_targets[index + 1 :]:
+            if _is_within(path, other) or _is_within(other, path):
+                raise _unsafe_path_error(
+                    f"custom {label} directory overlaps custom {other_label} directory: {path} / {other}"
+                )
+
+    custom_top_names: set[str] = set()
+    allowed_volume_top = set(VOLUME_DIRS)
+    custom_ancestors: dict[Path, set[str]] = {}
+    role_validators = {
+        "auth-secrets": _validate_auth_tree,
+        "runtime root": _validate_runtime_tree,
+        "egress TLS": _validate_tls_tree,
+        "backup key": _validate_backup_tree,
+    }
+    fixed_standard_paths = {
+        _path_key(config_dir),
+        _path_key(secrets_dir),
+        _path_key(tls_dir if explicit_tls_dir is None else root / "egress-tls"),
+        _path_key(root / "backups"),
+    }
+    for label, path in custom_targets:
+        if _is_within(path, root):
+            relative = _absolute_lexical(path).relative_to(_absolute_lexical(root))
+            parts = relative.parts
+            if not parts:
+                raise _unsafe_path_error(f"custom {label} directory cannot be the state root: {path}")
+            if parts[0] in {"config", "secrets", "egress-tls", "backups"}:
+                raise _unsafe_path_error(
+                    f"custom {label} directory conflicts with the managed state layout: {path}"
+                )
+            if parts[0] == "volumes":
+                if len(parts) != 2 or parts[1] in VOLUME_DIRS:
+                    raise _unsafe_path_error(
+                        f"custom {label} directory conflicts with volume layout: {path}"
+                    )
+                allowed_volume_top.add(parts[1])
+            else:
+                custom_top_names.add(parts[0])
+                cur = path
+                while _path_key(cur.parent) != _path_key(root):
+                    parent = cur.parent
+                    if _path_key(parent) in fixed_standard_paths:
+                        break
+                    custom_ancestors.setdefault(parent, set()).add(cur.name)
+                    cur = parent
+        role_validators[label](path)
+
+    if _lstat_optional(root) is not None:
+        _reject_links_in_tree(root)
+        top_entries = _dir_entries(root)
+        top_names = {name for name, _child, _st in top_entries}
+        allowed_top = set(_STATE_ROOT_STANDARD) | custom_top_names
+        for name, child, st in top_entries:
+            if name not in allowed_top:
+                raise _unsafe_path_error(f"unrelated entry in non-empty state root: {child}")
+            if not stat.S_ISDIR(st.st_mode):
+                raise _unsafe_path_error(f"state-root entries must be real directories: {child}")
+        if top_names == {"backups"}:
+            raise _unsafe_path_error(f"state root is an unrelated backups directory: {root}")
+
+    for ancestor, allowed_children in custom_ancestors.items():
+        st = _lstat_optional(ancestor)
+        if st is None:
+            continue
+        if not stat.S_ISDIR(st.st_mode) or _is_link_path(ancestor):
+            raise _unsafe_path_error(f"custom subpath parent must be a real directory: {ancestor}")
+        _reject_links_in_tree(ancestor)
+        for name, child, _cst in _dir_entries(ancestor):
+            if name not in allowed_children:
+                raise _unsafe_path_error(f"unrelated entry in custom subpath parent: {child}")
+
+    _validate_config_tree(config_dir)
+    _validate_secrets_tree(secrets_dir)
+    _validate_volumes_tree(volumes_dir, allowed_volume_top)
+    _validate_tls_tree(tls_dir)
+    _validate_runtime_tree(run_root)
+    _validate_auth_tree(auth_dir)
+    _validate_backup_tree(host_backup_dir)
+    _validate_backups_tree(root / "backups")
 
 
 def _resolve_admin_password(admin_password: str | None, env_var: str | None, stdin: bool, allow_missing: bool) -> str | None:
@@ -187,15 +649,21 @@ class BootstrapReport:
 
     def add_dir(self, path: Path, mode: int, owner: str, *, apply: bool, uid: int | None = None, gid: int | None = None) -> None:
         self.dirs.append({"path": path.as_posix(), "mode": f"{mode:04o}", "owner": owner})
+        st = _lstat_optional(path)
+        if st is not None and (_is_link_path(path) or not stat.S_ISDIR(st.st_mode)):
+            raise _unsafe_path_error(f"bootstrap directory must be a real directory: {path}")
         if apply:
-            before = path.exists()
+            before = st is not None
             ensure_dir(path, mode=mode, uid=uid, gid=gid)
             if not before:
                 self.actions.append(f"mkdir {path} ({mode:04o} {owner})")
 
     def add_file(self, path: Path, description: str, *, apply: bool) -> bool:
         """Returns True when the file should be created (does not exist), False when kept."""
-        if path.exists():
+        st = _lstat_optional(path)
+        if st is not None:
+            if _is_link_path(path) or not stat.S_ISREG(st.st_mode):
+                raise _unsafe_path_error(f"bootstrap file must be a regular non-link file: {path}")
             self.existing.append(path.as_posix())
             return False
         if apply:
@@ -244,6 +712,20 @@ def bootstrap(
     secrets_dir = root / "secrets"
     config_dir = root / "config"
     volumes_dir = root / "volumes"
+    _preflight_bootstrap_paths(
+        root=root,
+        config_dir=config_dir,
+        secrets_dir=secrets_dir,
+        volumes_dir=volumes_dir,
+        auth_dir=auth_dir,
+        run_root=run_root,
+        tls_dir=tls_dir,
+        host_backup_dir=host_backup_dir,
+        explicit_auth_dir=Path(auth_secrets_dir) if auth_secrets_dir is not None else None,
+        explicit_run_root=Path(runtime_root) if runtime_root is not None else None,
+        explicit_tls_dir=Path(egress_tls_dir) if egress_tls_dir is not None else None,
+        explicit_backup_dir=Path(backup_key_dir) if backup_key_dir is not None else None,
+    )
     mode_label = "applied" if apply else "dry-run"
     rep = BootstrapReport(mode_label)
     rep.report["mode"] = mode_label
@@ -270,9 +752,16 @@ def bootstrap(
         raise MeshctlError("ownmesh-http and ownmesh-egress GIDs must differ", code="BOOT004", exit_code=2)
 
     # ---- directory tree -----------------------------------------------------
-    rep.add_dir(root, 0o755, "root:root", apply=apply, uid=0 if root_uid is not None else None, gid=0 if root_gid is not None else None)
-    rep.add_dir(config_dir, 0o755, "root:docker (0640 .env)", apply=apply)
-    rep.add_dir(volumes_dir, 0o755, "root:root", apply=apply)
+    rep.add_dir(root, 0o700, "root:root", apply=apply, uid=0 if root_uid is not None else None, gid=0 if root_uid is not None else None)
+    rep.add_dir(
+        config_dir,
+        0o750,
+        f"root:{CONTROL_GID} (rendered tree)",
+        apply=apply,
+        uid=0 if root_uid is not None else None,
+        gid=CONTROL_GID if root_uid is not None else None,
+    )
+    rep.add_dir(volumes_dir, 0o700, "root:root", apply=apply, uid=0 if root_uid is not None else None, gid=0 if root_uid is not None else None)
     for name, (dmode, duid, dgid) in VOLUME_DIRS.items():
         if name == "auth-secrets":
             continue  # handled via auth_dir below so tests can relocate it
@@ -336,10 +825,20 @@ def bootstrap(
         if apply:
             # Preserve the operator input next to rendered config.
             dep_target = config_dir / "deployment.toml"
-            if deployment_path is not None and Path(deployment_path).resolve() != dep_target.resolve():
-                if not dep_target.exists():
-                    dep_target.write_bytes(Path(deployment_path).read_bytes())
-                    rep.created.append(dep_target.as_posix())
+            if (
+                deployment_path is not None
+                and Path(deployment_path).resolve() != dep_target.resolve()
+                and not dep_target.exists()
+                and not dep_target.is_symlink()
+            ):
+                write_config_file(
+                    config_dir,
+                    "deployment.toml",
+                    Path(deployment_path).read_bytes(),
+                    http_gid=http_gid,
+                    egress_gid=egress_gid,
+                )
+                rep.created.append(dep_target.as_posix())
             rendered_paths = [config_dir / name for name in sorted(rendered.files)] + [config_dir / "render-report.json"]
             existed_before = {p.as_posix() for p in rendered_paths if p.exists()}
             for path in write_render(rendered, config_dir):
@@ -348,6 +847,8 @@ def bootstrap(
                         rep.existing.append(path.as_posix())
                 else:
                     rep.created.append(path.as_posix())
+            # Normalize any pre-existing tree from an older/umask-077 render attempt.
+            repair_render_permissions(config_dir, state_root=root, http_gid=http_gid, egress_gid=egress_gid)
         else:
             rep.planned.extend((config_dir / name).as_posix() for name in sorted(rendered.files))
     rep.report["render"] = render_report
