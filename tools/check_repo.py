@@ -52,6 +52,7 @@ Usage: .venv\\Scripts\\python.exe tools\\check_repo.py
 
 from __future__ import annotations
 
+import json
 import os
 import re
 import subprocess
@@ -67,6 +68,14 @@ FILES_SCANNED = 0
 
 NOVNC_PREFIX = "apps/desktop/third_party/novnc/"
 CADDY_BUILD_PREFIX = "deploy/images/caddy/build/"
+M05_STATUS_WORDS = {"CLOSED", "PARTIAL", "OPEN", "BLOCKED", "PASS"}
+M05_EXIT_KEYS = (
+    "1a", "1b", "2", "3a", "3b", "3c", "4", "5", "6", "7",
+    "8.1", "8.2", "8.3", "8.4", "8.5a", "8.5b", "8.6", "8.7", "9",
+)
+M05_EXPECTED_G2 = tuple(f"G2-{n:02d}" for n in range(1, 16))
+M05_EXPECTED_G3 = tuple(f"G3-{n:02d}" for n in range(1, 10))
+M05_CI_CONCLUSIONS = {"success", "failure", "cancelled", "pending", "in_progress", "not_judged"}
 # Third-party subtrees inside the pinned noVNC package: verified via
 # `node build.mjs --check` (pin hash check), not via project text scans.
 NOVNC_VENDOR_PREFIXES = (NOVNC_PREFIX + "upstream/", NOVNC_PREFIX + "patched/", NOVNC_PREFIX + "dist/")
@@ -828,6 +837,275 @@ def check_novnc_pin() -> None:
     R.check(archive.is_file(), f"pinned noVNC source archive missing: {pin.get('source_archive')}")
 
 
+def _m05_table_cells(line: str) -> list[str]:
+    return [cell.strip() for cell in line.strip().strip("|").split("|")]
+
+
+def _m05_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+    lines = text.splitlines()
+    tables: list[tuple[list[str], list[list[str]]]] = []
+    index = 0
+    while index < len(lines):
+        if (
+            lines[index].lstrip().startswith("|")
+            and index + 1 < len(lines)
+            and re.match(r"^\s*\|[\s:|-]+\|\s*$", lines[index + 1])
+        ):
+            header = _m05_table_cells(lines[index])
+            rows: list[list[str]] = []
+            cursor = index + 2
+            while cursor < len(lines) and lines[cursor].lstrip().startswith("|"):
+                rows.append(_m05_table_cells(lines[cursor]))
+                cursor += 1
+            tables.append((header, rows))
+            index = cursor
+        else:
+            index += 1
+    return tables
+
+
+def _m05_status_primary(cell: str) -> str:
+    value = cell.strip().strip("*")
+    value = re.sub(r"\[([^\]]+)\]\([^)]*\)", r"\1", value)
+    return re.split(r"[;(]", value, maxsplit=1)[0].strip()
+
+
+def _m05_status_tokens(cell: str) -> list[str]:
+    primary = _m05_status_primary(cell)
+    if not primary:
+        return []
+    return [token.strip() for token in primary.split("/") if token.strip()]
+
+
+def _m05_exit_statuses(exit_text: str) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    for header, table_rows in _m05_markdown_tables(exit_text):
+        if not header or header[0] != "#" or "Status" not in header:
+            continue
+        if len(header) < 2 or not header[1].lower().startswith("criterion"):
+            continue
+        status_index = header.index("Status")
+        for row in table_rows:
+            if len(row) > status_index and row[0] in M05_EXIT_KEYS:
+                rows[row[0]] = row[status_index]
+        break
+    return rows
+
+
+def _m05_index_criteria_statuses(index_text: str) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    for header, table_rows in _m05_markdown_tables(index_text):
+        if not header or header[0] != "#" or "Status" not in header:
+            continue
+        if not any("Authority clause" in cell for cell in header):
+            continue
+        status_index = header.index("Status")
+        for row in table_rows:
+            if len(row) > status_index and row[0] in M05_EXIT_KEYS:
+                rows[row[0]] = row[status_index]
+        break
+    return rows
+
+
+def _m05_index_finding_statuses(index_text: str) -> dict[str, str]:
+    rows: dict[str, str] = {}
+    for header, table_rows in _m05_markdown_tables(index_text):
+        if not header or header[0] != "Finding" or "Status" not in header:
+            continue
+        status_index = header.index("Status")
+        for row in table_rows:
+            if not row or len(row) <= status_index:
+                continue
+            match = re.match(r"^(G[23]-\d+)", row[0])
+            if match:
+                rows[match.group(1)] = row[status_index]
+    return rows
+
+
+def m05_status_vocabulary_errors(exit_text: str, index_text: str) -> list[str]:
+    errors: list[str] = []
+    exit_rows = _m05_exit_statuses(exit_text)
+    index_rows = _m05_index_criteria_statuses(index_text)
+    finding_rows = _m05_index_finding_statuses(index_text)
+    for key in M05_EXIT_KEYS:
+        if key not in exit_rows:
+            errors.append(f"exit checklist missing status row {key}")
+        if key not in index_rows:
+            errors.append(f"index criteria matrix missing status row {key}")
+    for label, rows in (
+        ("exit checklist", exit_rows),
+        ("index criteria matrix", index_rows),
+        ("index G2/G3 matrix", finding_rows),
+    ):
+        for key, cell in rows.items():
+            tokens = _m05_status_tokens(cell)
+            if not tokens:
+                errors.append(f"{label} row {key} has an empty status")
+                continue
+            for token in tokens:
+                if token not in M05_STATUS_WORDS:
+                    errors.append(f"{label} row {key} uses status {token!r} outside the vocabulary")
+    for token in sorted(M05_STATUS_WORDS):
+        if token not in exit_text or token not in index_text:
+            errors.append(f"status vocabulary word {token} is not documented in exit/index")
+    return errors
+
+
+def m05_g2_g3_coverage_errors(index_text: str) -> list[str]:
+    rows = _m05_index_finding_statuses(index_text)
+    errors: list[str] = []
+    for prefix, expected in (("G2", M05_EXPECTED_G2), ("G3", M05_EXPECTED_G3)):
+        found = {key for key in rows if key.startswith(prefix + "-")}
+        for key in sorted(set(expected) - found):
+            errors.append(f"index missing {key}")
+        for key in sorted(found - set(expected)):
+            errors.append(f"index has unexpected {key}")
+    seen: set[str] = set()
+    for header, table_rows in _m05_markdown_tables(index_text):
+        if not header or header[0] != "Finding" or "Status" not in header:
+            continue
+        for row in table_rows:
+            if not row:
+                continue
+            match = re.match(r"^(G[23]-\d+)", row[0])
+            if not match:
+                continue
+            key = match.group(1)
+            if key in seen:
+                errors.append(f"index has duplicate {key}")
+            seen.add(key)
+    return errors
+
+
+def m05_exit_index_parity_errors(exit_text: str, index_text: str) -> list[str]:
+    exit_rows = _m05_exit_statuses(exit_text)
+    index_rows = _m05_index_criteria_statuses(index_text)
+    errors: list[str] = []
+    for key in M05_EXIT_KEYS:
+        if key not in exit_rows or key not in index_rows:
+            continue
+        exit_primary = _m05_status_primary(exit_rows[key])
+        index_primary = _m05_status_primary(index_rows[key])
+        if exit_primary != index_primary:
+            errors.append(
+                f"row {key} status drift: exit={exit_primary!r} index={index_primary!r}"
+            )
+    return errors
+
+
+def m05_ci_ledger_errors(reviews_dir: Path, ledger_path: Path) -> list[str]:
+    errors: list[str] = []
+    if not ledger_path.is_file():
+        return [f"missing CI ledger {ledger_path}"]
+    try:
+        ledger = json.loads(ledger_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError) as exc:
+        return [f"invalid CI ledger {ledger_path}: {exc}"]
+    if not isinstance(ledger, dict) or ledger.get("schema") != 1:
+        errors.append("CI ledger must be an object with schema=1")
+        return errors
+    entries = ledger.get("runs")
+    if not isinstance(entries, list) or not entries:
+        return ["CI ledger must contain a non-empty runs list"]
+    run_to_commit: dict[str, str] = {}
+    run_to_conclusion: dict[str, str] = {}
+    seen_commits: set[str] = set()
+    for entry in entries:
+        if not isinstance(entry, dict):
+            errors.append("CI ledger entry must be an object")
+            continue
+        commit = entry.get("commit")
+        run_id = entry.get("run_id")
+        conclusion = entry.get("conclusion")
+        if not isinstance(commit, str) or not re.fullmatch(r"[0-9a-f]{7,40}", commit):
+            errors.append(f"CI ledger invalid commit {commit!r}")
+            continue
+        if not isinstance(run_id, str) or not re.fullmatch(r"\d{11}", run_id):
+            errors.append(f"CI ledger invalid run_id {run_id!r}")
+            continue
+        if conclusion not in M05_CI_CONCLUSIONS:
+            errors.append(f"CI ledger invalid conclusion {conclusion!r} for {commit}")
+            continue
+        if run_id in run_to_commit:
+            errors.append(f"CI ledger duplicate run_id {run_id}")
+        if commit in seen_commits:
+            errors.append(f"CI ledger duplicate commit {commit}")
+        seen_commits.add(commit)
+        run_to_commit[run_id] = commit
+        run_to_conclusion[run_id] = conclusion
+    if errors:
+        return errors
+
+    pair_patterns = (
+        re.compile(r"`([0-9a-f]{7,40})`\s+(?:CI\s+)?run\s+`?(\d{11})`?"),
+        re.compile(r"run\s+`?(\d{11})`?\s+(?:on|for)\s+`?([0-9a-f]{7,40})`?"),
+    )
+    indicators = {
+        "success": re.compile(r"13/13|all jobs successful|\bsuccess(?:ful)?\b|\bpass(?:ed|ing)?\b|通过", re.I),
+        "failure": re.compile(r"12/13|\bfail(?:ed|ure|s)?\b|失败", re.I),
+        "cancelled": re.compile(r"cancel(?:led|ed)?|取消", re.I),
+        "pending": re.compile(r"pending|in[_ -]?progress|not judged|未判定|未评估", re.I),
+        "in_progress": re.compile(r"pending|in[_ -]?progress|not judged|未判定|未评估", re.I),
+        "not_judged": re.compile(r"pending|in[_ -]?progress|not judged|未判定|未评估", re.I),
+    }
+    for path in sorted(reviews_dir.glob("*.md")):
+        text = path.read_text(encoding="utf-8")
+        for match in re.finditer(r"(?<![0-9A-Za-z])(\d{11})(?![0-9A-Za-z])", text):
+            run_id = match.group(1)
+            if run_id not in run_to_commit:
+                errors.append(f"{path.name}: CI run {run_id} is not in the ledger")
+        for match in re.finditer(r"actions/runs/(\d+)", text):
+            run_id = match.group(1)
+            if run_id not in run_to_commit:
+                errors.append(f"{path.name}: CI run URL {run_id} is not in the ledger")
+        for pattern in pair_patterns:
+            for match in pattern.finditer(text):
+                first, second = match.groups()
+                commit, run_id = (first, second) if len(second) == 11 else (second, first)
+                expected = run_to_commit.get(run_id)
+                if expected is not None and not (
+                    commit.startswith(expected) or expected.startswith(commit)
+                ):
+                    errors.append(
+                        f"{path.name}: run {run_id} is paired with {commit} but ledger says {expected}"
+                    )
+        for paragraph in re.split(r"\n\s*\n", text):
+            if not any(indicator.search(paragraph) for indicator in indicators.values()):
+                continue
+            paragraph_runs = set(re.findall(r"(?<![0-9A-Za-z])(\d{11})(?![0-9A-Za-z])", paragraph))
+            paragraph_runs.update(re.findall(r"actions/runs/(\d+)", paragraph))
+            for run_id in paragraph_runs:
+                conclusion = run_to_conclusion.get(run_id)
+                if conclusion is None:
+                    continue
+                indicator = indicators.get(conclusion)
+                if indicator is not None and not indicator.search(paragraph):
+                    errors.append(
+                        f"{path.name}: run {run_id} ledger conclusion {conclusion} lacks matching evidence wording"
+                    )
+    return errors
+
+
+def check_m05_consistency() -> None:
+    reviews_dir = ROOT / "docs" / "reviews"
+    exit_path = reviews_dir / "m0.5-exit.md"
+    index_path = reviews_dir / "m0.5-evidence-index.md"
+    ledger_path = reviews_dir / "m0.5-ci-ledger.json"
+    if not exit_path.is_file() or not index_path.is_file():
+        R.check(False, "docs/reviews must contain m0.5-exit.md and m0.5-evidence-index.md")
+        return
+    exit_text = exit_path.read_text(encoding="utf-8")
+    index_text = index_path.read_text(encoding="utf-8")
+    checks = (
+        ("M0.5 status vocabulary", m05_status_vocabulary_errors(exit_text, index_text)),
+        ("M0.5 G2/G3 numbering completeness", m05_g2_g3_coverage_errors(index_text)),
+        ("M0.5 exit/index status parity", m05_exit_index_parity_errors(exit_text, index_text)),
+        ("M0.5 CI ledger and commit/run reconciliation", m05_ci_ledger_errors(reviews_dir, ledger_path)),
+    )
+    for label, errors in checks:
+        R.check(not errors, label + (": " + "; ".join(errors[:8]) if errors else ""))
+
+
 DOCKERFILE_SYNTAX_PIN = (
     "# syntax=docker/dockerfile:1@"
     "sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
@@ -883,6 +1161,7 @@ def main() -> int:
     check_reuse()
     check_gitignore()
     check_novnc_pin()
+    check_m05_consistency()
     check_dockerfile_syntax_pins()
     check_vector_freshness()
     if FAILURES:

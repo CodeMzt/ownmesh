@@ -1,0 +1,25 @@
+{
+  "schema": 1,
+  "description": "Canonical commit/CI run ledger for docs/reviews. Every 11-digit CI run id cited in docs/reviews must appear here with its commit and conclusion; tools/check_repo.py enforces this mapping.",
+  "runs": [
+    {"commit": "07cab0b", "run_id": "50066592088", "conclusion": "failure"},
+    {"commit": "2342551", "run_id": "50071404176", "conclusion": "success"},
+    {"commit": "4bc7240", "run_id": "50075497044", "conclusion": "success"},
+    {"commit": "bd83d34", "run_id": "50087291693", "conclusion": "success"},
+    {"commit": "8691750", "run_id": "50095250630", "conclusion": "failure"},
+    {"commit": "37648b1", "run_id": "50096036906", "conclusion": "success"},
+    {"commit": "7a4404d", "run_id": "50097542676", "conclusion": "success"},
+    {"commit": "84ff5ef", "run_id": "50100614277", "conclusion": "failure"},
+    {"commit": "14a9d5c", "run_id": "50104012070", "conclusion": "success"},
+    {"commit": "7574d3c", "run_id": "50108850756", "conclusion": "success"},
+    {"commit": "6092a8e", "run_id": "50111738052", "conclusion": "cancelled"},
+    {"commit": "1080dc4", "run_id": "50115584042", "conclusion": "success"},
+    {"commit": "e8430d4", "run_id": "50119068907", "conclusion": "success"},
+    {"commit": "05e32e7", "run_id": "50120661070", "conclusion": "success"},
+    {"commit": "fab61c2", "run_id": "50122989248", "conclusion": "success"},
+    {"commit": "aaf19a2", "run_id": "50285940251", "conclusion": "failure"},
+    {"commit": "a55e2b3", "run_id": "50288633860", "conclusion": "success"},
+    {"commit": "9bbb381", "run_id": "49546800600", "conclusion": "success"},
+    {"commit": "4143495", "run_id": "49559704974", "conclusion": "success"}
+  ]
+}
