@@ -117,9 +117,12 @@ import test.ownmesh.app.domain.TransferState
 import test.ownmesh.app.domain.TrustedAuthorityKey
 import test.ownmesh.app.domain.TransportError
 import test.ownmesh.app.nativebridge.RemoteCallResult
+import test.ownmesh.app.nativebridge.RemoteEventReducer
+import test.ownmesh.app.nativebridge.RemoteFrameSink
 import test.ownmesh.app.nativebridge.RemoteOpenResult
 import test.ownmesh.app.nativebridge.RemoteProtocol
 import test.ownmesh.app.nativebridge.RemoteSessionHandle
+import test.ownmesh.app.nativebridge.FrameSnapshot
 import test.ownmesh.app.vpn.VpnSnapshot
 import java.time.Instant
 import kotlin.math.abs
@@ -141,6 +144,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private var deviceWriteScope: DeviceWriteScope? = null
     private var pollJob: Job? = null
     private var remoteHandle: RemoteSessionHandle? = null
+    private var remoteFrameSink: RemoteFrameSink? = null
+    private val _remoteFrame = MutableStateFlow<FrameSnapshot?>(null)
+    val remoteFrame: StateFlow<FrameSnapshot?> = _remoteFrame.asStateFlow()
     private val remoteFence = RemoteSessionFence()
     private var filesHandle: RemoteSessionHandle? = null
     private var inventoryLoadToken: Long = 0L
@@ -2126,7 +2132,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         put("target_id", binding.targetId)
         put("host", binding.addresses.firstOrNull() ?: "")
         put("port", 22380)
-        put("transport", binding.transport)
+        put("transport", "ssh")
         put("ssh_host_fingerprint", binding.sshHostFingerprint)
         put("certificate_revision", binding.certificateRevision)
         put("certificate_id", binding.certificateId)
@@ -2143,7 +2149,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val token = remoteFence.begin()
         viewModelScope.launch(Dispatchers.IO) {
             val opened = try {
-                container.remoteEngine.open(RemoteProtocol.request(RemoteProtocol.OP_SSH_OPEN, buildJsonObject { put("kind", "rfb"); put("target_id", binding.targetId) }))
+                container.remoteEngine.open(RemoteProtocol.openRequest("rfb", binding.targetId))
             } catch (t: Throwable) {
                 RemoteOpenResult.Failed("internal_error", RemoteProtocol.errorKey("internal_error"))
             }
@@ -2158,6 +2164,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                             false
                         } else {
                             remoteHandle = session
+                            remoteFrameSink?.close()
+                            remoteFrameSink = RemoteFrameSink(session)
+                            _remoteFrame.value = null
                             runCatching {
                                 session.setEventListener { _, eventJson ->
                                     viewModelScope.launch(Dispatchers.Main) {
@@ -2252,19 +2261,15 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val st = _state.value.remote
         if (st.stage == RemoteStage.IDLE || st.stage == RemoteStage.ENDED) return
         val now = System.currentTimeMillis()
-        when (obj.str("event") ?: obj.str("type")) {
+        val eventName = obj.str("event") ?: obj.str("type")
+        when (eventName) {
             "first_frame", "frame_ready" -> _state.update { s ->
-                val current = s.remote
-                val updated = if (current.firstFrameReceived) {
-                    current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = now)
-                } else {
-                    current.copy(stage = RemoteStage.CONNECTED, firstFrameReceived = true, connectedAtMs = now, firstFrameAtMs = now, framesRendered = 1, error = null, errorCode = null)
-                }
-                s.copy(remote = updated)
+                remoteFrameSink?.onFrameEvent()
+                s.copy(remote = RemoteEventReducer.onFrameEvent(s.remote, eventName, now) ?: s.remote)
             }
             "frame", "tick" -> _state.update { s ->
-                val current = s.remote
-                s.copy(remote = if (current.stage == RemoteStage.CONNECTED) current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = now) else current)
+                remoteFrameSink?.onFrameEvent()
+                s.copy(remote = RemoteEventReducer.onFrameEvent(s.remote, eventName, now) ?: s.remote)
             }
             "password_required" -> _state.update { s -> s.copy(remote = s.remote.copy(stage = RemoteStage.CONNECTING, passwordPromptVisible = true, error = RemoteError.PASSWORD_REQUIRED, errorCode = "password_required")) }
             "title" -> _state.update { s -> s.copy(remote = s.remote.copy(title = obj.str("title"))) }
@@ -2395,6 +2400,9 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private fun closeRemoteInternal() {
         remoteFence.invalidate()
+        remoteFrameSink?.close()
+        remoteFrameSink = null
+        _remoteFrame.value = null
         val handle = remoteHandle
         remoteHandle = null
         if (handle != null) {
@@ -2488,7 +2496,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         filesHandle?.let { return it }
         val opened = container.remoteEngine.open(
             RemoteProtocol.request(
-                RemoteProtocol.OP_SSH_OPEN,
+                RemoteProtocol.OP_OPEN,
                 buildJsonObject {
                     put("kind", "sftp")
                     put("target_id", binding.targetId)

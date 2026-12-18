@@ -11,7 +11,10 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import test.ownmesh.app.data.api.ApiJson
 import test.ownmesh.app.data.api.str
+import test.ownmesh.app.domain.RemoteSessionState
+import test.ownmesh.app.domain.RemoteStage
 import java.io.Closeable
+import java.nio.ByteBuffer
 
 /**
  * Android boundary to the shared Go remote engine (packages/remote-go, ADR-0006, 09 §6.1).
@@ -34,7 +37,7 @@ sealed interface RemoteOpenResult {
     data class Failed(val code: String, val errorKey: String) : RemoteOpenResult
 }
 
-interface RemoteSessionHandle : Closeable {
+interface RemoteSessionHandle : Closeable, RemoteFrameSource {
     val sessionId: Long
     fun call(requestJson: String): RemoteCallResult
     /**
@@ -43,6 +46,8 @@ interface RemoteSessionHandle : Closeable {
      */
     fun callWithFd(pfd: ParcelFileDescriptor, requestJson: String): RemoteCallResult
     fun setEventListener(listener: ((Long, String) -> Unit)?): RemoteCallResult
+    override fun pollFrame(since: Long): String? = null
+    override fun copyFrame(sequence: Long, dst: ByteBuffer): Int = -1
     override fun close()
 }
 
@@ -58,16 +63,28 @@ class JniRemoteEngine : RemoteEngine {
     override val id: String = "jni"
     override fun isAvailable(): Boolean = dev.ownmesh.remote.NativeEngine.ensureLoaded()
     override fun version(): String? = OwnMeshSession.version()
+    @Volatile
+    private var latestHandle: JniSessionHandle? = null
 
     override fun open(requestJson: String): RemoteOpenResult {
         if (requestJson.toByteArray(Charsets.UTF_8).size > RemoteProtocol.MAX_REQUEST_JSON) {
             return RemoteOpenResult.Failed("request_too_large", RemoteProtocol.errorKey("request_too_large"))
         }
         return when (val result = OwnMeshSession.open(requestJson)) {
-            is SessionOpenResult.Opened -> RemoteOpenResult.Opened(JniSessionHandle(result.session))
+            is SessionOpenResult.Opened -> {
+                val handle = JniSessionHandle(result.session)
+                latestHandle = handle
+                RemoteOpenResult.Opened(handle)
+            }
             is SessionOpenResult.Failed -> RemoteOpenResult.Failed(result.code, RemoteProtocol.errorKey(result.code))
         }
     }
+
+    /**
+     * Instrumentation seam: polls and copies the newest published frame from
+     * the most recently opened session without going through the UI sink.
+     */
+    fun copyLatestFrame(): CopiedFrame? = latestHandle?.copyLatestFrame()
 
     private class JniSessionHandle(private val session: OwnMeshSession) : RemoteSessionHandle {
         override val sessionId: Long get() = session.handle
@@ -89,6 +106,12 @@ class JniRemoteEngine : RemoteEngine {
             }
             return RemoteProtocol.parse(result)
         }
+
+        override fun pollFrame(since: Long): String? = session.pollFrame(since)
+
+        override fun copyFrame(sequence: Long, dst: ByteBuffer): Int = session.copyFrame(sequence, dst)
+
+        fun copyLatestFrame(): CopiedFrame? = copyLatestFrameFrom(this)
 
         override fun close() = session.close()
     }
@@ -120,8 +143,19 @@ class FakeRemoteEngine(
     override val id: String = "fake"
     override fun isAvailable(): Boolean = true
     override fun version(): String = "fake-remote/0"
+    @Volatile
+    private var latestListener: ((Long, String) -> Unit)? = null
+
+    /** Test helper: emits an event JSON to the last registered listener. */
+    fun emitEvent(eventJson: String) {
+        latestListener?.invoke(7L, eventJson)
+    }
 
     override fun open(requestJson: String): RemoteOpenResult {
+        val response = openResponse(requestJson)
+        if (response is RemoteCallResult.Error) {
+            return RemoteOpenResult.Failed(response.code, response.errorKey)
+        }
         val session = object : RemoteSessionHandle {
             override val sessionId: Long = 7L
             var closed = false
@@ -136,7 +170,9 @@ class FakeRemoteEngine(
                 }
             }
             override fun setEventListener(listener: ((Long, String) -> Unit)?): RemoteCallResult =
-                RemoteCallResult.Ok(buildJsonObject { put("callback", listener != null) }, "{\"ok\":true,\"v\":1}")
+                RemoteCallResult.Ok(buildJsonObject { put("callback", listener != null) }, "{\"ok\":true,\"v\":1}").also {
+                    latestListener = listener
+                }
             override fun close() { closed = true }
         }
         return RemoteOpenResult.Opened(session)
@@ -157,7 +193,7 @@ object RemoteProtocol {
     // Android-side op envelopes expected from the platform adapter (NOT yet registered in
     // packages/remote-go). The UI must keep them disabled while the engine reports
     // native_unavailable / op_not_registered.
-    const val OP_SSH_OPEN = "ssh.open"
+    const val OP_OPEN = "open"
     const val OP_RFB_OPEN = "rfb.open"
     const val OP_RFB_POINTER = "rfb.pointer"
     const val OP_RFB_KEY = "rfb.key"
@@ -181,6 +217,10 @@ object RemoteProtocol {
         put("op", op)
         put("params", params)
     }.toString()
+
+    /** Session-open request shared by the UI call sites (op is the unified `open`). */
+    fun openRequest(kind: String, targetId: String): String =
+        request(OP_OPEN, buildJsonObject { put("kind", kind); put("target_id", targetId) })
 
     fun parse(raw: String?): RemoteCallResult {
         if (raw.isNullOrBlank()) return RemoteCallResult.Error("invalid_response", errorKey("invalid_response"))
@@ -215,4 +255,45 @@ object RemoteProtocol {
         "fd_unavailable" -> "files.error.fdUnavailable"
         else -> "errors.generic"
     }
+}
+
+/**
+ * Pure frame-event state transitions shared by AppViewModel and JVM tests.
+ * `event` mirrors `kind`; legacy `type` is still accepted.
+ */
+object RemoteEventReducer {
+    fun eventName(eventJson: String): String? {
+        val obj = runCatching { ApiJson.json.parseToJsonElement(eventJson) as? JsonObject }.getOrNull() ?: return null
+        return obj.str("event") ?: obj.str("type")
+    }
+
+    fun applyEvent(current: RemoteSessionState, eventJson: String, nowMs: Long): RemoteSessionState {
+        val name = eventName(eventJson) ?: return current
+        return onFrameEvent(current, name, nowMs) ?: current
+    }
+
+    fun onFrameEvent(current: RemoteSessionState, eventName: String?, nowMs: Long): RemoteSessionState? =
+        when (eventName) {
+            "first_frame", "frame_ready" -> {
+                if (current.firstFrameReceived) {
+                    current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = nowMs)
+                } else {
+                    current.copy(
+                        stage = RemoteStage.CONNECTED,
+                        firstFrameReceived = true,
+                        connectedAtMs = nowMs,
+                        firstFrameAtMs = nowMs,
+                        framesRendered = 1,
+                        error = null,
+                        errorCode = null,
+                    )
+                }
+            }
+            "frame", "tick" -> {
+                if (current.stage == RemoteStage.CONNECTED) {
+                    current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = nowMs)
+                } else current
+            }
+            else -> null
+        }
 }
