@@ -6,29 +6,44 @@
 
 ## 当前补测（在 `fa83d6a` 快照之后）
 
-* Android 最新 Linux 本地结果：`testDebugUnitTest` 157 项测试、0 failures（1 项 skipped
-  为预期的 `MobileProfileContractTest`），`assembleDebug` 通过。新增
-  `TrustEnvelopeVectorsTest` 覆盖冻结 host-policy 8 项与 desktop-password ticket 5 项
+* Android 最新合并后 Linux 本地结果：`testDebugUnitTest` 23 个 XML suites、162 项测试、
+  0 failures（1 项 skipped 为预期的 `MobileProfileContractTest`），`assembleDebug` 通过。
+  新增 `TrustEnvelopeVectorsTest` 覆盖冻结 host-policy 8 项与 desktop-password ticket 5 项
   精确字节/哈希、篡改与跨域签名拒绝；Android 仅按客户端角色校验，不声明移动端 host
   policy/pin 状态机。
 * Rust 工作区：128 项通过、1 项忽略（`3ee9a08` 本地复验）。
-* HarmonyOS 最新本地结果：59 项 Node 测试通过、0 失败、13 项静态工程检查、i18n 595
-  逻辑字符串与 tokens 检查通过；此前真实未签名 HAP 构建通过，仍只证明未签名打包，不等于
-  发布签名，生产 ArkTS/TS 运行时信任接入尚未完成。新增 `trustEnvelopeVectors.test.mjs`
-  覆盖 host-policy 8 项与 desktop-password ticket 5 项精确向量、篡改与跨域拒绝，按客户端
-  角色核验，不声明移动端 host policy/pin 状态机。
-* **移动端 RFB decoder 审计：** Android 与 HarmonyOS 当前都没有自带 RFB decoder 或首帧
-  渲染；两侧只有 ArkTS/Kotlin 的 RFB guard 常量/规则（canonical 20 字节 SetPixelFormat、
-  allowlist `[0,1,5,7,-223,-308,-312]`、Tight filter/subencoding 守卫、60/30/15 节奏
-  等）。真实 RFB decoder 位于共享 Go `packages/remote-go/internal/rfb`（有 Go 测试），
-  但未编入 Android `libmeshremote.so`/JNI 或 Harmony NAPI/HAP。Android 集成缺口：Go
-  `transport.Engine` 未注册 `rfb.*` ops（未知 op 返回 `unknown_op`）、Android 打开路径用
-  `op:"ssh.open"` 与 Go `Engine.Open` 要求的 `open` 不一致、错误码映射漂移；Harmony
-  `PostureFrameSink.onFrame` 无像素 buffer 参数、无 `registerSink` 调用、无 NAPI
-  shim/渲染。上述 Android/Harmony 离线测试只证明 guard 常量/纯规则，**不是** decoder 或
-  首帧证据；需完成 JNI/NAPI 接线、frame 渲染及真实首帧 RGB `#102030`/Tight 颜色/
-  SetPixelFormat/SetEncodings/pacing/clipboard/撤销证据后再设备验收（共享 RFB golden
-  vectors 可后续加入）。
+* HarmonyOS 最新合并后本地结果：64 项 Node 测试通过、0 失败、14 项静态工程检查、i18n
+  596 逻辑字符串（2 个复数族）与 tokens 检查通过；此前真实未签名 HAP 构建通过，仍只证明
+  未签名打包，不等于发布签名，生产 ArkTS/TS 运行时信任接入尚未完成。新增
+  `trustEnvelopeVectors.test.mjs` 覆盖 host-policy 8 项与 desktop-password ticket 5 项
+  精确向量、篡改与跨域拒绝，按客户端角色核验，不声明移动端 host policy/pin 状态机。
+* **移动端 RFB decoder/JNI/NAPI 与模拟器验收（8.5b/G2-12/G3-05）：** 分支
+  `mobile-rfb` tip `62fc92b` 与 `mobile-rfb-harmony` tip `3e52726` 已合并
+  （`b87b416`/`e9e32b9`），随后 `369f2f4` 将 W5 的 `.bin` 向量转为 `.hex` 并修正脚本
+  卫生、`a7b8d92` 修复 remote-go vet/Android `ownmesh_no_ssh` 与 65 MiB 门禁处理、
+  `1a774cc` 为 smoke_restore 清理。合并后共享 Go decoder
+  `packages/remote-go/internal/rfb` 经 Android JNI 与 HarmonyOS NAPI 接入；Go
+  `remoteops` 仅注册 `rfb.open`/`rfb.close`（input/clipboard/quality ops 仍未注册），
+  统一 `open`；frame sink/presenter/XComponent/ViewModel 渲染；共享格式/编码向量位于
+  `packages/remote-go/internal/rfb/testdata/vectors/`（`expected.json`、`first_frame_raw.hex`、
+  `first_frame_tight.hex`、`set_encodings.hex`、`set_pixel_format.hex`，不是
+  `contracts/protocol/vectors/`）。模拟器验收（外部只读证据，详见
+  [mobile RFB emulator evidence](mobile-rfb-emulator-evidence.md)）：Android API 35
+  x86_64 与 OpenHarmony 6.1.1 API 24 x86_64 模拟器用脚本化 `rfbfixture` 跑 Raw/Tight
+  64x48 首帧，CRC `7e97d53d`、center `102030ff`、offer `[0,1,5,7,-223,-308,-312]`、pf
+  `000000002018000100ff00ff00ff100800000000`，wire trace 精确匹配共享向量，clipboard
+  type 6=0、Continuous Updates type 150=0，截图 center/corners 精确；Android
+  `RfbFirstFrameTest`+`RfbViewModelUiTest` `OK (2 tests)`，Harmony close/reopen ×4 +
+  XComponent destroy/rebuild（seq 38）通过；生产库 fixture marker 扫描 clean。
+  边界：仅模拟器非真机；脚本化 fixture 非真实 TigerVNC/真实 host-agent RFB guard
+  （TCP fixture 仅 `127.0.0.1` 且 tag-gated）；无真实设备/真实服务端集成；arm64 仅
+  ELF/PT_LOAD 16 KiB 对齐与 ABI 检查；真实目标 SSH 未接入（UI 返回 `not_configured`；
+  Android JNI 生产构建用 `ownmesh_no_ssh` 排除当前无平台 keystore 注入的 SSH 栈，未放宽
+  65 MiB 门禁；本地完整 release APK 68,087,111 B，限值 68,157,440 B，余量 70,329 B，
+  `native.py check --release --full` 通过）；input/clipboard ops 未实现；无 Android
+  emulator CI job；无签名 release/HAP tag build；fixture 证据取自分支 tip（合并后新增
+  卫生/构建修复与 no_ssh 固定）；8.5b/G2-12/G3-05 仍 PARTIAL（真实 host-guard/TightVNC
+  trace 仍缺），#8.5 不能关闭，不得宣称真实设备/TigerVNC/真实 SSH/input-clipboard 通过。
 * TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
@@ -270,4 +285,5 @@
   Headscale 环境验证了创建同键重放与异请求冲突、`enroll` 后同键仅返回非秘密回执、DELETE
   重放返回原响应并恢复创建前活动设备列表；同一轮启用 `OWNMESH_SMOKE_RESTORE=1` 的加密恢复
   也通过。真实控制面 fixture 覆盖 Web/Android 客户端 HTTP 路径，更多补测仍在加入；移动端
-  整体仍待设备验收。
+  RFB decoder/JNI/NAPI/fixture+emulator 证据已记录（8.5b 保持 PARTIAL，真实 host-guard
+  trace 与真实设备验收仍需完成）。
