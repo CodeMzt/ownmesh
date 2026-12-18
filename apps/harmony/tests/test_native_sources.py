@@ -3,6 +3,7 @@
 
 import base64
 import hashlib
+import re
 import stat
 import sys
 import tempfile
@@ -199,6 +200,91 @@ class TestSourceArchive(unittest.TestCase):
         files["unused.go"] = b"// forged"
         with self.assertRaises(SystemExit):
             run()
+
+
+class TestRfbNativeBoundary(unittest.TestCase):
+    """Static checks for the 8.5b HarmonyOS NAPI/presenter build inputs."""
+
+    def setUp(self):
+        self.app = Path(__file__).resolve().parents[1]
+        self.cpp = self.app / "entry/src/main/cpp"
+        self.tools = self.app / "tools"
+        self.index = (self.cpp / "types/libownmeshremote/Index.d.ts").read_text(encoding="utf-8")
+
+    def test_w11_sources_and_build_script_are_pinned(self):
+        for name in ("CMakeLists.txt", "ownmesh_napi.cpp", "presenter.cpp", "presenter.h"):
+            self.assertTrue((self.cpp / name).is_file(), name)
+        self.assertTrue((self.tools / "build-native.ps1").is_file())
+        cmake = (self.cpp / "CMakeLists.txt").read_text(encoding="utf-8")
+        self.assertIn("ownmesh_napi.cpp", cmake)
+        self.assertIn("presenter.cpp", cmake)
+        self.assertIn("libace_napi.z.so", cmake)
+        script = (self.tools / "build-native.ps1").read_text(encoding="utf-8")
+        self.assertIn("rev-parse HEAD", script)
+        self.assertIn("mesh_*", script)
+        self.assertIn("ownmesh-rfbfixture-transport-tcp-v1", script)
+        self.assertIn("-Tags", script)
+        napi = (self.cpp / "ownmesh_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("napi_create_async_work", napi)
+        self.assertIn("napi_create_threadsafe_function", napi)
+        presenter = (self.cpp / "presenter.cpp").read_text(encoding="utf-8")
+        self.assertIn("OH_NativeWindow_CreateNativeWindowFromSurfaceId", presenter)
+        self.assertIn("NATIVEBUFFER_PIXEL_FMT_RGBA_8888", presenter)
+        self.assertIn("mesh_poll_frame", presenter)
+        self.assertIn("mesh_copy_frame", presenter)
+
+    def test_index_declarations_match_napi_exports(self):
+        declared = set(re.findall(r"export function (\w+)\s*\(", self.index))
+        napi = (self.cpp / "ownmesh_napi.cpp").read_text(encoding="utf-8")
+        exported = set(re.findall(r'\{"(\w+)", nullptr, \w+, nullptr, nullptr, nullptr, napi_default', napi))
+        self.assertEqual(declared, exported)
+        self.assertIn("attachSurface", declared)
+        self.assertIn("surfaceStatus", declared)
+        self.assertIn("detachSurface", declared)
+        self.assertIn("remoteFrameStats", declared)
+        self.assertNotIn("onFrame", self.index)
+        self.assertNotIn("ArrayBuffer", self.index)
+        self.assertIn("RGBA", self.index)
+        self.assertNotIn("RGBX", self.index)
+
+    def test_fixture_hap_builder_reuses_locked_helpers(self):
+        builder = (self.tools / "build-rfb-fixture-hap.py").read_text(encoding="utf-8")
+        self.assertIn("from kernel_case import notices", builder)
+        self.assertIn("from ohos_build import sha", builder)
+        self.assertIn("libownmeshremote.so", builder)
+        driver = (self.tools / "emulator-rfb-test.py").read_text(encoding="utf-8")
+        self.assertIn("rport", driver)
+        self.assertIn("snapshot_display", driver)
+        self.assertIn("SHA256SUMS", driver)
+        self.assertIn("PASS HarmonyOS API 24 RFB", driver)
+        self.assertNotIn("personal-network", driver)
+        self.assertNotIn("native_lab.py", driver)
+
+    def test_lifecycle_cancel_and_password_invariants(self):
+        presenter = (self.cpp / "presenter.cpp").read_text(encoding="utf-8")
+        self.assertIn("OH_NativeWindow_NativeObjectReference", presenter)
+        self.assertIn("OH_NativeWindow_NativeObjectUnreference", presenter)
+        self.assertIn("StopCurrentLocked", presenter)
+        self.assertIn("stats_.erase(session)", presenter)
+        self.assertIn("kStopped", presenter)
+        self.assertIn("stopped.load()", presenter)
+        napi = (self.cpp / "ownmesh_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("RemoveTopLevelStringField", napi)
+        self.assertIn("opening", napi)
+        self.assertIn("ClearString", napi)
+        self.assertIn("record.params = baseParams", napi)
+        self.assertNotIn("record.params = request", napi)
+        script = (self.tools / "build-native.ps1").read_text(encoding="utf-8")
+        self.assertIn("Fixture builds (-Tags rfbfixture) require an explicit separate -Out directory.", script)
+        self.assertIn("marker scan", script)
+        driver = (self.tools / "emulator-rfb-test.py").read_text(encoding="utf-8")
+        self.assertIn("OWNMESH_HARMONY_TOOLS", driver)
+        self.assertIn("MultiFixture", driver)
+        self.assertIn("close reopen OK", driver)
+        self.assertIn("surface rebuild OK", driver)
+        page = (self.tools / "rfb-fixture-page.ets").read_text(encoding="utf-8")
+        self.assertIn("CloseReopen", page)
+        self.assertIn("RebuildSurface", page)
 
 
 if __name__ == "__main__":

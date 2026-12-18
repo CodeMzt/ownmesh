@@ -1805,6 +1805,10 @@
       "value": "没有可连接的目标"
     },
     {
+      "name": "remote_notConfigured",
+      "value": "此构建尚未接入真实目标的 SSH 传输；当前仅验证了回环 RFB fixture 首帧。"
+    },
+    {
       "name": "remote_passwordHint",
       "value": "%s 要求输入。仅在你选择保存时才会保存。"
     },

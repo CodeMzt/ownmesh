@@ -189,6 +189,7 @@
   "remote.noTargetsBody": "当签名清单授予对在线受管主机的远程访问权限后，目标会显示在这里。",
   "remote.engineNotLinked": "远程引擎未接入",
   "remote.engineNotLinkedBody": "这里是真实的会话界面，但画面与输入需要 Go remote-go 引擎（通过 NAPI 的 libownmeshremote.so），此构建尚未接入。不会显示或声称任何真实远控画面。",
+  "remote.notConfigured": "此构建尚未接入真实目标的 SSH 传输；当前仅验证了回环 RFB fixture 首帧。",
   "remote.surfaceTitle": "远程画面",
   "remote.waitingTitle": "连接后将在此显示画面",
   "remote.placeholderBody": "RFB 画布占位 · 规范 32-bpp 像素格式 · 引擎接入前无画面",

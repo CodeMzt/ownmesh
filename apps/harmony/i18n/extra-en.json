@@ -189,6 +189,7 @@
   "remote.noTargetsBody": "Targets appear here after the signed inventory grants remote access to an online managed host.",
   "remote.engineNotLinked": "Remote engine not linked",
   "remote.engineNotLinkedBody": "This is the real session surface, but frames and input need the Go remote-go engine (libownmeshremote.so via NAPI), which isn't linked in this build. No remote pixels are shown or claimed.",
+  "remote.notConfigured": "Real-target SSH is not connected in this build. Only the loopback RFB fixture first frame is verified.",
   "remote.surfaceTitle": "Remote surface",
   "remote.waitingTitle": "Connect to start a session",
   "remote.placeholderBody": "RFB canvas placeholder · canonical 32-bpp pixel format · no frames until the engine is linked",

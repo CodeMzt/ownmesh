@@ -1805,6 +1805,10 @@
       "value": "No reachable targets"
     },
     {
+      "name": "remote_notConfigured",
+      "value": "Real-target SSH is not connected in this build. Only the loopback RFB fixture first frame is verified."
+    },
+    {
       "name": "remote_passwordHint",
       "value": "Asked for by %s. Stored only if you choose to save it."
     },

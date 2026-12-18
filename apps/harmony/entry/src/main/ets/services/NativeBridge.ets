@@ -1,26 +1,26 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Native bridge contract for the shared Go engine (packages/remote-go) and the
-// sing-box VPN kernel. This file DEFINES the boundary; it does not link a library.
+// sing-box VPN kernel. This file DEFINES the boundary; the default build does
+// not link a native library and keeps NotLinkedNativeBridge installed.
 //
 // Integration contract (docs/design/09 §2.2, §3.3, §3.5; ADR-0006):
 //  - libownmeshremote.so is built from packages/remote-go with -buildmode=c-shared
 //    and wrapped by a thin C++ NAPI shim exporting the `libownmeshremote.so` module
 //    (see entry/src/main/cpp/types/libownmeshremote/Index.d.ts for the NAPI surface).
-//  - C ABI: opaque handle + generation for session lifetimes; Go pointers never cross
-//    the boundary; caller-owned buffers carry explicit length and free functions;
-//    callbacks are registered once, run on engine threads, never under engine locks,
-//    and are rejected after destroy; entry points are thread-safe and recover panics
-//    into error codes; message/frame sizes are bounded; shutdown is idempotent.
-//  - Low-frequency control uses versioned JSON envelopes; pointer/key hot paths use
-//    compact binary layouts. File descriptors are borrowed, duplicated by the engine,
-//    and always closed by the caller on success, failure, and cancellation.
+//  - 8.5b uses the Go pull model (mesh_poll_frame / mesh_copy_frame): a native
+//    presenter copies RGBA8888 rows into the XComponent surface. No push-style
+//    ArrayBuffer frame callback exists.
+//  - Control calls are asynchronous (napi_async_work) and engine events arrive
+//    through a thread-safe function; callbacks only signal UI state.
 //  - The sing-box kernel stays in the VPN extension process (OwnMeshVpnAbility); the
 //    UI process never loads the kernel library. The UI talks to the extension only
 //    through the snapshot/lock contract implemented by VpnController.
 //
-// Until the shim is built and packaged into entry/libs/<abi>/libownmeshremote.so, the
-// NotLinkedNativeBridge below fails closed with code `native_not_linked`. No code path
-// may treat a missing bridge as verification success.
+// Until a NAPI-backed module is explicitly installed (isolated fixture builds do
+// this through an injected provider), NotLinkedNativeBridge fails closed with
+// code `native_not_linked`. No code path may treat a missing bridge as success.
+
+import { parseJsonObject, jsonBool, jsonStr } from './Json';
 
 export interface BridgeResult {
   ok: boolean;
@@ -37,33 +37,40 @@ export interface EngineInfo {
 
 export interface PostureFrameSink {
   onFrame(width: number, height: number, sequence: number): void;
-  onState(state: string, detail: string): void;
+  onState(sessionId: string, state: string, detail: string): void;
   onClipboard(text: string): void;
 }
 
 export interface TrustBridge {
   // Verifies the Ed25519 signature of a complete signed bootstrap bundle under an
   // included active/retiring authority key and binds portal_origin/bootstrap_id/fingerprint.
-  verifyBundle(rawJson: string, expectedFingerprintHex: string, nowMs: number): BridgeResult;
+  verifyBundle(rawJson: string, expectedFingerprintHex: string, nowMs: number): Promise<BridgeResult>;
   // Verifies a signed inventory envelope against persisted trust state per 09 §2.3.
-  verifyInventory(rawJson: string, trustStateJson: string, nowMs: number): BridgeResult;
+  verifyInventory(rawJson: string, trustStateJson: string, nowMs: number): Promise<BridgeResult>;
   // P-256 HUKS signer for pairing challenges ("OwnMesh v1\n...").
-  signPairingChallenge(message: string): BridgeResult;
+  signPairingChallenge(message: string): Promise<BridgeResult>;
 }
 
 export interface RemoteBridge {
-  // requestJson: {target_id, transport, addresses, ssh_host_fingerprint, certificate,
-  //               grant:{remote, files, clipboard}, state_dir, width, height}
-  open(requestJson: string): BridgeResult;
+  // requestJson: rfb.open params object:
+  //   {target_id, host, port, transport, ssh_host_fingerprint, remote_grant,
+  //    clipboard, requested_fps, desktop_password?}
+  // The NAPI layer sends unified `open` then `rfb.open`.
+  open(requestJson: string): Promise<BridgeResult>;
   close(sessionId: string): void;
-  setPixelFormatCanonical(sessionId: string): BridgeResult;
-  offerEncodings(sessionId: string, encodings: number[]): BridgeResult;
-  setRequestedCadence(sessionId: string, updatesPerSecond: number): BridgeResult;
-  pointer(sessionId: string, buttons: number, x: number, y: number): BridgeResult;
-  key(sessionId: string, keysym: number, down: boolean): BridgeResult;
-  clipboardSend(sessionId: string, text: string): BridgeResult;
-  clipboardReceive(sessionId: string): BridgeResult;
-  selectDisplay(sessionId: string, displayIndex: number): BridgeResult;
+  submitPassword(sessionId: string, password: string, remember: boolean): Promise<BridgeResult>;
+  setPixelFormatCanonical(sessionId: string): Promise<BridgeResult>;
+  offerEncodings(sessionId: string, encodings: number[]): Promise<BridgeResult>;
+  setRequestedCadence(sessionId: string, updatesPerSecond: number): Promise<BridgeResult>;
+  pointer(sessionId: string, buttons: number, x: number, y: number): Promise<BridgeResult>;
+  key(sessionId: string, keysym: number, down: boolean): Promise<BridgeResult>;
+  clipboardSend(sessionId: string, text: string): Promise<BridgeResult>;
+  clipboardReceive(sessionId: string): Promise<BridgeResult>;
+  selectDisplay(sessionId: string, displayIndex: number): Promise<BridgeResult>;
+  attachSurface(sessionId: string, surfaceId: string, width: number, height: number): number;
+  surfaceStatus(handle: number): number;
+  detachSurface(handle: number): number;
+  frameStats(sessionId: string): BridgeResult;
   registerSink(sink: PostureFrameSink): void;
 }
 
@@ -85,6 +92,39 @@ export interface NativeBridge {
   files(): FilesBridge;
 }
 
+// Raw NAPI module contract. The real module is imported only in an isolated
+// native build provider (which calls setNativeBridge(new NapiNativeBridge(...)));
+// the default build never imports libownmeshremote.so.
+export interface OwnMeshNativeModule {
+  engineInfo(): string;
+  trustVerifyBundle(rawJson: string, expectedFingerprintHex: string, nowMs: number): Promise<string>;
+  trustVerifyInventory(rawJson: string, trustStateJson: string, nowMs: number): Promise<string>;
+  trustSignPairingChallenge(message: string): Promise<string>;
+  remoteOpen(requestJson: string): Promise<string>;
+  remoteClose(sessionId: string): Promise<string>;
+  remoteSetPixelFormatCanonical(sessionId: string): Promise<string>;
+  remoteOfferEncodings(sessionId: string, encodings: number[]): Promise<string>;
+  remoteSetRequestedCadence(sessionId: string, updatesPerSecond: number): Promise<string>;
+  remotePointer(sessionId: string, buttons: number, x: number, y: number): Promise<string>;
+  remoteKey(sessionId: string, keysym: number, down: boolean): Promise<string>;
+  remoteClipboardSend(sessionId: string, text: string): Promise<string>;
+  remoteClipboardReceive(sessionId: string): Promise<string>;
+  remoteSelectDisplay(sessionId: string, displayIndex: number): Promise<string>;
+  remoteSubmitPassword(sessionId: string, password: string, remember: boolean): Promise<string>;
+  registerCallbacks(onState: (sessionId: string, state: string, detailJson: string) => void,
+    onClipboard: (sessionId: string, text: string) => void): void;
+  attachSurface(sessionId: string, surfaceId: string, width: number, height: number): number;
+  surfaceStatus(handle: number): number;
+  detachSurface(handle: number): number;
+  remoteFrameStats(sessionId: string): string;
+  filesBeginUpload(requestJson: string): Promise<string>;
+  filesResumeUpload(requestJson: string): Promise<string>;
+  filesCommitUpload(transferId: string): Promise<string>;
+  filesAbortUpload(transferId: string): Promise<string>;
+  filesTransferStatus(transferId: string): Promise<string>;
+  filesListRemote(requestJson: string): Promise<string>;
+}
+
 const NOT_LINKED_PAYLOAD: string = '';
 const NOT_LINKED_CODE: string = 'native_not_linked';
 
@@ -92,16 +132,30 @@ export function bridgeFail(code: string): BridgeResult {
   return { ok: false, code: code, payload: NOT_LINKED_PAYLOAD };
 }
 
+export function parseBridgeEnvelope(raw: string): BridgeResult {
+  const obj = parseJsonObject(raw);
+  if (obj === null) {
+    return { ok: false, code: 'invalid_response', payload: '' };
+  }
+  const ok = jsonBool(obj, 'ok', false);
+  const code = jsonStr(obj, 'code', ok ? 'ok' : 'internal_error');
+  const payload = jsonStr(obj, 'payload', '');
+  if (ok && code.length === 0) {
+    return { ok: true, code: 'ok', payload: payload };
+  }
+  return { ok: ok, code: code, payload: payload };
+}
+
 class NotLinkedTrustBridge implements TrustBridge {
-  verifyBundle(_rawJson: string, _expectedFingerprintHex: string, _nowMs: number): BridgeResult {
+  async verifyBundle(_rawJson: string, _expectedFingerprintHex: string, _nowMs: number): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  verifyInventory(_rawJson: string, _trustStateJson: string, _nowMs: number): BridgeResult {
+  async verifyInventory(_rawJson: string, _trustStateJson: string, _nowMs: number): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  signPairingChallenge(_message: string): BridgeResult {
+  async signPairingChallenge(_message: string): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 }
@@ -109,42 +163,62 @@ class NotLinkedTrustBridge implements TrustBridge {
 class NotLinkedRemoteBridge implements RemoteBridge {
   private sink: PostureFrameSink | null = null;
 
-  open(_requestJson: string): BridgeResult {
+  async open(_requestJson: string): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
   close(_sessionId: string): void {
   }
 
-  setPixelFormatCanonical(_sessionId: string): BridgeResult {
+  async submitPassword(_sessionId: string, _password: string, _remember: boolean): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  offerEncodings(_sessionId: string, _encodings: number[]): BridgeResult {
+  async setPixelFormatCanonical(_sessionId: string): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  setRequestedCadence(_sessionId: string, _updatesPerSecond: number): BridgeResult {
+  async offerEncodings(_sessionId: string, _encodings: number[]): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  pointer(_sessionId: string, _buttons: number, _x: number, _y: number): BridgeResult {
+  async setRequestedCadence(_sessionId: string, _updatesPerSecond: number): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  key(_sessionId: string, _keysym: number, _down: boolean): BridgeResult {
+  async pointer(_sessionId: string, _buttons: number, _x: number, _y: number): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  clipboardSend(_sessionId: string, _text: string): BridgeResult {
+  async key(_sessionId: string, _keysym: number, _down: boolean): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  clipboardReceive(_sessionId: string): BridgeResult {
+  async clipboardSend(_sessionId: string, _text: string): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  selectDisplay(_sessionId: string, _displayIndex: number): BridgeResult {
+  async clipboardReceive(_sessionId: string): Promise<BridgeResult> {
+    return bridgeFail(NOT_LINKED_CODE);
+  }
+
+  async selectDisplay(_sessionId: string, _displayIndex: number): Promise<BridgeResult> {
+    return bridgeFail(NOT_LINKED_CODE);
+  }
+
+  attachSurface(_sessionId: string, _surfaceId: string, _width: number, _height: number): number {
+    return -1;
+  }
+
+  surfaceStatus(_handle: number): number {
+    return -1;
+  }
+
+  detachSurface(_handle: number): number {
+    return -1;
+  }
+
+  frameStats(_sessionId: string): BridgeResult {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
@@ -210,8 +284,242 @@ export class NotLinkedNativeBridge implements NativeBridge {
   }
 }
 
-// Single composition point. A later integration replaces this instance with the
-// NAPI-backed implementation (import remote from 'libownmeshremote.so').
+class UnsupportedFilesBridge implements FilesBridge {
+  beginUpload(_requestJson: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+
+  resumeUpload(_requestJson: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+
+  commitUpload(_transferId: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+
+  abortUpload(_transferId: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+
+  transferStatus(_transferId: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+
+  listRemote(_requestJson: string): BridgeResult {
+    return bridgeFail('unsupported');
+  }
+}
+
+class NapiTrustBridge implements TrustBridge {
+  private module: OwnMeshNativeModule;
+
+  constructor(module: OwnMeshNativeModule) {
+    this.module = module;
+  }
+
+  async verifyBundle(rawJson: string, expectedFingerprintHex: string, nowMs: number): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.trustVerifyBundle(rawJson, expectedFingerprintHex, nowMs));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  async verifyInventory(rawJson: string, trustStateJson: string, nowMs: number): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.trustVerifyInventory(rawJson, trustStateJson, nowMs));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  async signPairingChallenge(message: string): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.trustSignPairingChallenge(message));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+}
+
+class NapiRemoteBridge implements RemoteBridge {
+  private module: OwnMeshNativeModule;
+  private sink: PostureFrameSink | null = null;
+  private callbacksRegistered: boolean = false;
+
+  constructor(module: OwnMeshNativeModule) {
+    this.module = module;
+  }
+
+  private async finish(promise: Promise<string>): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await promise);
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  async open(requestJson: string): Promise<BridgeResult> {
+    this.ensureCallbacks();
+    return this.finish(this.module.remoteOpen(requestJson));
+  }
+
+  close(sessionId: string): void {
+    if (sessionId.length > 0) {
+      this.module.remoteClose(sessionId);
+    }
+  }
+
+  async submitPassword(sessionId: string, password: string, remember: boolean): Promise<BridgeResult> {
+    this.ensureCallbacks();
+    return this.finish(this.module.remoteSubmitPassword(sessionId, password, remember));
+  }
+
+  async setPixelFormatCanonical(sessionId: string): Promise<BridgeResult> {
+    return this.finish(this.module.remoteSetPixelFormatCanonical(sessionId));
+  }
+
+  async offerEncodings(sessionId: string, encodings: number[]): Promise<BridgeResult> {
+    return this.finish(this.module.remoteOfferEncodings(sessionId, encodings));
+  }
+
+  async setRequestedCadence(sessionId: string, updatesPerSecond: number): Promise<BridgeResult> {
+    return this.finish(this.module.remoteSetRequestedCadence(sessionId, updatesPerSecond));
+  }
+
+  async pointer(sessionId: string, buttons: number, x: number, y: number): Promise<BridgeResult> {
+    return this.finish(this.module.remotePointer(sessionId, buttons, x, y));
+  }
+
+  async key(sessionId: string, keysym: number, down: boolean): Promise<BridgeResult> {
+    return this.finish(this.module.remoteKey(sessionId, keysym, down));
+  }
+
+  async clipboardSend(sessionId: string, text: string): Promise<BridgeResult> {
+    return this.finish(this.module.remoteClipboardSend(sessionId, text));
+  }
+
+  async clipboardReceive(sessionId: string): Promise<BridgeResult> {
+    return this.finish(this.module.remoteClipboardReceive(sessionId));
+  }
+
+  async selectDisplay(sessionId: string, displayIndex: number): Promise<BridgeResult> {
+    return this.finish(this.module.remoteSelectDisplay(sessionId, displayIndex));
+  }
+
+  attachSurface(sessionId: string, surfaceId: string, width: number, height: number): number {
+    try {
+      return this.module.attachSurface(sessionId, surfaceId, width, height);
+    } catch (e) {
+      return -2;
+    }
+  }
+
+  surfaceStatus(handle: number): number {
+    try {
+      return this.module.surfaceStatus(handle);
+    } catch (e) {
+      return -2;
+    }
+  }
+
+  detachSurface(handle: number): number {
+    try {
+      return this.module.detachSurface(handle);
+    } catch (e) {
+      return -1;
+    }
+  }
+
+  frameStats(sessionId: string): BridgeResult {
+    try {
+      return parseBridgeEnvelope(this.module.remoteFrameStats(sessionId));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  registerSink(sink: PostureFrameSink): void {
+    this.sink = sink;
+    this.ensureCallbacks();
+  }
+
+  private ensureCallbacks(): void {
+    if (this.callbacksRegistered) {
+      return;
+    }
+    this.callbacksRegistered = true;
+    this.module.registerCallbacks(
+      (sessionId: string, state: string, detailJson: string): void => {
+        if (this.sink !== null) {
+          this.sink.onState(sessionId, state, detailJson);
+        }
+      },
+      (_sessionId: string, text: string): void => {
+        if (this.sink !== null) {
+          this.sink.onClipboard(text);
+        }
+      }
+    );
+  }
+}
+
+// NAPI-backed implementation. Constructed only by an isolated native build
+// provider after importing the module; the repository default keeps the
+// NotLinked bridge and never imports libownmeshremote.so.
+export class NapiNativeBridge implements NativeBridge {
+  private module: OwnMeshNativeModule;
+  private trustBridge: TrustBridge;
+  private remoteBridge: RemoteBridge;
+  private filesBridge: FilesBridge = new UnsupportedFilesBridge();
+
+  constructor(module: OwnMeshNativeModule) {
+    this.module = module;
+    this.trustBridge = new NapiTrustBridge(module);
+    this.remoteBridge = new NapiRemoteBridge(module);
+  }
+
+  info(): EngineInfo {
+    let raw: string = '';
+    try {
+      raw = this.module.engineInfo();
+    } catch (e) {
+      raw = '';
+    }
+    const envelope = parseBridgeEnvelope(raw);
+    if (!envelope.ok) {
+      return {
+        linked: false,
+        engineVersion: '',
+        protocolVersion: '',
+        detail: envelope.code,
+      };
+    }
+    const payload = parseJsonObject(envelope.payload);
+    const linked = jsonBool(payload, 'linked', false);
+    return {
+      linked: linked,
+      engineVersion: jsonStr(payload, 'engineVersion', ''),
+      protocolVersion: jsonStr(payload, 'protocolVersion', ''),
+      detail: jsonStr(payload, 'detail', ''),
+    };
+  }
+
+  trust(): TrustBridge {
+    return this.trustBridge;
+  }
+
+  remote(): RemoteBridge {
+    return this.remoteBridge;
+  }
+
+  files(): FilesBridge {
+    return this.filesBridge;
+  }
+}
+
+// Single composition point. The default stays not linked; an isolated native
+// build provider installs NapiNativeBridge via setNativeBridge().
 let activeBridge: NativeBridge = new NotLinkedNativeBridge();
 
 export function getNativeBridge(): NativeBridge {

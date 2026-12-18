@@ -9,6 +9,7 @@
 // placeholder and no frames/input are claimed.
 
 import { appStore, AppStore } from '../services/AppStore';
+import { getNativeBridge } from '../services/NativeBridge';
 import { DeviceRecord, deviceDisplayName } from '../services/Models';
 import { NoticeBar, StatusPill, OmButton, InlineButton, SectionTitle, BigTitle, SegmentedTabs } from '../components/Ui';
 import {
@@ -18,6 +19,7 @@ import {
 } from '../theme/Tokens';
 import { canControlRemote, canViewRemote, effectiveClipboard, InputPermissions } from '../core/grants';
 import { remoteErrorSpec } from '../core/remote';
+import { RemoteSurface } from '../pages/RemoteSurface';
 
 @ComponentV2
 export struct RemotePage {
@@ -30,6 +32,7 @@ export struct RemotePage {
   @Local touchStartX: number = 0;
   @Local touchStartY: number = 0;
   @Local touchMoved: boolean = false;
+  private surface: RemoteSurface = new RemoteSurface();
 
   private pagePadding(): number {
     return this.store.widthVp >= BREAKPOINT_EXPANDED ? CONTENT_PADDING_WIDE : CONTENT_PADDING_COMPACT;
@@ -170,6 +173,21 @@ export struct RemotePage {
     return t !== null && canViewRemote(t.access);
   }
 
+  private sessionActive(): boolean {
+    const s = this.store.remote.sessionState;
+    return (s === 'authenticating' || s === 'connected') && this.store.remote.sessionId.length > 0;
+  }
+
+  private startSurface(): void {
+    const r = this.store.remote;
+    if (r.sessionId.length === 0) {
+      return;
+    }
+    const width = r.frameWidth > 0 ? r.frameWidth : 1;
+    const height = r.frameHeight > 0 ? r.frameHeight : 1;
+    this.surface.start(r.sessionId, width, height);
+  }
+
   private showPasswordPrompt(): boolean {
     return (this.store.remote.sessionState === 'error' && this.store.remote.errorCode === 'password_required') ||
       this.store.remote.passwordPrompt;
@@ -306,55 +324,80 @@ export struct RemotePage {
   @Builder
   surfaceSection() {
     Column({ space: SPACE_3 }) {
-      // RFB canvas placeholder: clearly labelled; no frame is rendered or claimed.
+      // RFB surface: real XComponent bound to the native pull-model presenter
+      // when a session is linked; otherwise the labelled placeholder remains.
       Stack({ alignContent: Alignment.Center }) {
-        Column({ space: SPACE_3 }) {
-          if (this.store.remote.sessionState === 'connecting' || this.store.remote.sessionState === 'authenticating') {
-            LoadingProgress().width(36).height(36).color($r('app.color.om_status_info'))
-          }
-          Text(this.store.t(this.store.remote.errorCode === 'engine_not_linked' ? 'remote.engineNotLinked' : 'remote.surfaceTitle'))
-            .fontSize(FONT_HEADLINE)
-            .fontWeight(FontWeight.Medium)
-            .fontColor($r('app.color.om_ink_primary'))
-            .textAlign(TextAlign.Center)
-          if (this.store.remote.sessionState === 'error') {
-            Text(this.store.t('remote.errorTitle'))
-              .fontSize(FONT_CALLOUT)
-              .fontColor($r('app.color.om_status_danger'))
+        if (this.sessionActive()) {
+          XComponent({ type: XComponentType.SURFACE, controller: this.surface })
+            .width('100%')
+            .height('100%')
+            .onAppear(() => {
+              this.startSurface();
+            })
+            .onDisAppear(() => {
+              this.surface.stop();
+            })
+        }
+        if (!this.sessionActive() || this.store.remote.sessionState !== 'connected') {
+          Column({ space: SPACE_3 }) {
+            if (this.store.remote.sessionState === 'connecting' || this.store.remote.sessionState === 'authenticating') {
+              LoadingProgress().width(36).height(36).color($r('app.color.om_status_info'))
+            }
+            Text(this.store.t(this.store.remote.errorCode === 'engine_not_linked' ? 'remote.engineNotLinked' : 'remote.surfaceTitle'))
+              .fontSize(FONT_HEADLINE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.om_ink_primary'))
               .textAlign(TextAlign.Center)
-            Text(this.store.t(this.store.remote.errorKey.length > 0 ? this.store.remote.errorKey : 'errors.unknown'))
+            if (this.store.remote.sessionState === 'error') {
+              Text(this.store.t('remote.errorTitle'))
+                .fontSize(FONT_CALLOUT)
+                .fontColor($r('app.color.om_status_danger'))
+                .textAlign(TextAlign.Center)
+              Text(this.store.t(this.store.remote.errorKey.length > 0 ? this.store.remote.errorKey : 'errors.unknown'))
+                .fontSize(FONT_CAPTION)
+                .fontColor($r('app.color.om_ink_secondary'))
+                .lineHeight(18)
+                .textAlign(TextAlign.Center)
+                .padding({ left: SPACE_4, right: SPACE_4 })
+            } else {
+              Text(this.store.t(this.surfaceStatusKey()))
+                .fontSize(FONT_CALLOUT)
+                .fontColor($r('app.color.om_ink_secondary'))
+                .textAlign(TextAlign.Center)
+            }
+            Text(this.store.t('remote.placeholderBody'))
               .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_ink_secondary'))
-              .lineHeight(18)
+              .fontColor($r('app.color.om_ink_tertiary'))
               .textAlign(TextAlign.Center)
               .padding({ left: SPACE_4, right: SPACE_4 })
-          } else {
-            Text(this.store.t(this.surfaceStatusKey()))
-              .fontSize(FONT_CALLOUT)
-              .fontColor($r('app.color.om_ink_secondary'))
-              .textAlign(TextAlign.Center)
-          }
-          Text(this.store.t('remote.placeholderBody'))
-            .fontSize(FONT_CAPTION)
-            .fontColor($r('app.color.om_ink_tertiary'))
-            .textAlign(TextAlign.Center)
-            .padding({ left: SPACE_4, right: SPACE_4 })
-          Row({ space: SPACE_2 }) {
-            StatusPill({ text: this.store.t(this.ownershipLabelKey()), tone: this.ownershipTone() })
-            if (this.target() !== null) {
-              StatusPill({ text: this.selectedTargetSubtitle(), tone: 'neutral' })
+            Row({ space: SPACE_2 }) {
+              StatusPill({ text: this.store.t(this.ownershipLabelKey()), tone: this.ownershipTone() })
+              if (this.target() !== null) {
+                StatusPill({ text: this.selectedTargetSubtitle(), tone: 'neutral' })
+              }
             }
           }
+          .width('100%')
+          .alignItems(HorizontalAlign.Center)
+          .padding(SPACE_4)
         }
-        .width('100%')
-        .alignItems(HorizontalAlign.Center)
       }
       .width('100%')
       .height(this.isWide() ? 360 : 260)
-      .padding(SPACE_4)
       .backgroundColor($r('app.color.om_surface_subtle'))
       .borderRadius(RADIUS_MD)
       .border({ width: 1, color: $r('app.color.om_border_strong') })
+      .clip(true)
+
+      if (this.sessionActive() && this.store.remote.sessionState === 'connected') {
+        Row({ space: SPACE_2 }) {
+          StatusPill({ text: this.store.t(this.ownershipLabelKey()), tone: this.ownershipTone() })
+          if (this.target() !== null) {
+            StatusPill({ text: this.selectedTargetSubtitle(), tone: 'neutral' })
+          }
+        }
+        .width('100%')
+      }
 
       // Connection chip / HUD row: requested cadence and achieved FPS are separate labels.
       Row({ space: SPACE_2 }) {
@@ -575,7 +618,11 @@ export struct RemotePage {
     Scroll() {
       Column({ space: SPACE_5 }) {
         BigTitle({ title: this.store.t('remote.title'), subtitle: this.store.t('remote.subtitle') })
-        NoticeBar({ text: this.store.t('remote.engineNotLinkedBody'), tone: 'warn' })
+        if (getNativeBridge().info().linked) {
+          // Linked build: the surface below is real; no not-linked warning.
+        } else {
+          NoticeBar({ text: this.store.t('remote.engineNotLinkedBody'), tone: 'warn' })
+        }
         if (this.store.previewMode) {
           NoticeBar({ text: this.store.t('shell.previewHint'), tone: 'warn' })
         }

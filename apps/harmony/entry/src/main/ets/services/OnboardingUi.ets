@@ -42,6 +42,7 @@ export class ConfirmState {
 @ObservedV2
 export class RemoteUiState {
   @Trace targetId: string = '';
+  @Trace sessionId: string = '';
   @Trace sessionState: string = 'idle';
   @Trace errorKey: string = '';
   @Trace errorCode: string = '';
@@ -54,6 +55,10 @@ export class RemoteUiState {
   @Trace passwordDraft: string = '';
   @Trace passwordError: string = '';
   @Trace displayIndex: number = 0;
+  @Trace frameWidth: number = 0;
+  @Trace frameHeight: number = 0;
+  @Trace frameSequence: number = 0;
+  @Trace title: string = '';
 }
 
 @ObservedV2
