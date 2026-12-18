@@ -7,6 +7,7 @@ ARG CADDY_BUILDER_IMAGE=caddy:2.10.2-builder@sha256:01668408cc26e2e00c9d067c30cb
 ARG CADDY_IMAGE=caddy:2.10.2@sha256:c3d7ee5d2b11f9dc54f947f68a734c84e9c9666c92c88a7f30b9cba5da182adb
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG GOSUMDB=sum.golang.org
+ARG SOURCE_DATE_EPOCH=0
 
 FROM ${CADDY_BUILDER_IMAGE} AS builder
 ARG GOPROXY
@@ -18,12 +19,14 @@ ENV GOFLAGS=-mod=readonly \
 WORKDIR /build
 COPY --chown=0:0 --chmod=0644 deploy/images/caddy/build/go.mod deploy/images/caddy/build/go.sum deploy/images/caddy/build/main.go ./
 RUN go mod download \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/bin/caddy .
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /usr/bin/caddy .
 
 FROM ${CADDY_IMAGE}
+ARG SOURCE_DATE_EPOCH=0
 # Install a tiny HTTPS health probe client; Caddy itself never uses its admin API.
 # The pinned Alpine image includes both. Fail the build if its probe dependencies change.
-RUN command -v curl && test -s /etc/ssl/certs/ca-certificates.crt \
+RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
+ && command -v curl && test -s /etc/ssl/certs/ca-certificates.crt \
  && addgroup -S -g 20001 ownmesh-caddy \
  && adduser -S -u 20001 -G ownmesh-caddy -H -h /nonexistent -s /sbin/nologin ownmesh-caddy \
  && addgroup -S -g 20002 ownmesh-http \

@@ -222,6 +222,10 @@ REQUIRED_FILES = (
     "tools/vectors/build_vectors.py",
     "tools/check_contracts.py",
     "tools/check_repo.py",
+    "tools/release/rebuild-compare.py",
+    "tools/release/r9-compare.py",
+    "tools/release/release_manifest.py",
+    "tools/release/release_utils.py",
     "tools/meshctl/README.md",
     # Component READMEs (source of truth for implemented status)
     "apps/android/README.md",
@@ -254,6 +258,7 @@ REQUIRED_FILES = (
     ".github/PULL_REQUEST_TEMPLATE.md",
     ".github/workflows/ci.yml",
     ".github/workflows/harmony-hap.yml",
+    ".github/workflows/release-images.yml",
     ".github/dependabot.yml",
 )
 
@@ -678,10 +683,17 @@ def check_yaml() -> None:
             R.check(bool(job.get("runs-on")), f"{rel}: job {job_id} needs runs-on")
             job_perms = job.get("permissions")
             if job_perms is not None:
-                R.check(
-                    isinstance(job_perms, dict) and all(v == "read" for v in job_perms.values()),
-                    f"{rel}: job {job_id} permissions must stay read-only",
-                )
+                if rel == ".github/workflows/release-images.yml" and job_id == "release":
+                    R.check(
+                        isinstance(job_perms, dict)
+                        and job_perms == {"contents": "read", "packages": "write"},
+                        f"{rel}: job {job_id} may only elevate packages: write",
+                    )
+                else:
+                    R.check(
+                        isinstance(job_perms, dict) and all(v == "read" for v in job_perms.values()),
+                        f"{rel}: job {job_id} permissions must stay read-only",
+                    )
             defaults = job.get("defaults")
             if isinstance(defaults, dict):
                 run_defaults = defaults.get("run")
@@ -736,6 +748,60 @@ def check_yaml() -> None:
         hap_text = (ROOT / hap_rel).read_text(encoding="utf-8")
         R.check("tools/build-hap.ps1" in hap_text, f"{hap_rel}: must build the unsigned HAP with apps/harmony/tools/build-hap.ps1")
         R.check("upload-artifact" in hap_text, f"{hap_rel}: must upload the unsigned HAP build artifact")
+
+    release_rel = ".github/workflows/release-images.yml"
+    release_path = github / "workflows" / "release-images.yml"
+    if release_path.exists():
+        release_text = release_path.read_text(encoding="utf-8")
+        release_data = parsed_files.get(release_rel)
+        R.check(isinstance(release_data, dict), f"{release_rel}: release workflow must be valid YAML")
+        if isinstance(release_data, dict):
+            triggers = release_data.get("on", release_data.get(True))
+            R.check(
+                isinstance(triggers, dict) and set(triggers) == {"workflow_dispatch"},
+                f"{release_rel}: release workflow must be workflow_dispatch-only",
+            )
+            R.check(
+                release_data.get("permissions") == {"contents": "read"},
+                f"{release_rel}: top-level permissions must be contents: read only",
+            )
+            concurrency = release_data.get("concurrency")
+            R.check(
+                isinstance(concurrency, dict) and concurrency.get("cancel-in-progress") is False,
+                f"{release_rel}: concurrency must not cancel an in-progress publication",
+            )
+            jobs = release_data.get("jobs")
+            R.check(isinstance(jobs, dict) and "release" in jobs, f"{release_rel}: must define the release job")
+            job = jobs.get("release", {}) if isinstance(jobs, dict) else {}
+            if isinstance(job, dict):
+                R.check(
+                    job.get("permissions") == {"contents": "read", "packages": "write"},
+                    f"{release_rel}: release job may only add packages: write",
+                )
+            R.check("persist-credentials: false" in release_text, f"{release_rel}: checkout must not persist credentials")
+            R.check(
+                "GITHUB_TOKEN" in release_text and re.search(r"secrets\.(?!GITHUB_TOKEN\b)", release_text) is None,
+                f"{release_rel}: only GITHUB_TOKEN may be used as a secret",
+            )
+            R.check(re.search(r"\blatest\b", release_text) is None, f"{release_rel}: must not publish \"latest\" tags")
+            R.check("tools/check_contracts.py" in release_text, f"{release_rel}: must verify contracts consistency")
+            for needle in (
+                "provenance=false",
+                "sbom=false",
+                "rewrite-timestamp=true",
+                "oci-mediatypes=true",
+                "SOURCE_DATE_EPOCH",
+                "--no-cache",
+                "push-by-digest=true",
+                "docker buildx imagetools inspect",
+                "release-manifest.json",
+                "images.lock.toml",
+                "ghcr.io/codemzt/ownmesh-control-plane",
+                "ghcr.io/codemzt/ownmesh-caddy",
+                "ghcr.io/codemzt/ownmesh-egress",
+                "ghcr.io/codemzt/ownmesh-overlay",
+            ):
+                R.check(needle in release_text, f"{release_rel}: missing required release setting {needle}")
 
     bug = github / "ISSUE_TEMPLATE" / "bug_report.yml"
     feature = github / "ISSUE_TEMPLATE" / "feature_request.yml"

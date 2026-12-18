@@ -112,7 +112,30 @@ CI `desktop-rust` 测试四个核心 crate 与固定版本 noVNC；Linux `deskto
 - 生产主机网络/systemd、公网 ACME/DNS/路由、异机出口、故障切换、在线证书轮换、IPv6 数据转发与
   24 小时浸泡仍待验证。Dockerfile 中的基础镜像标签是开发默认值；发布镜像必须在真实镜像锁中按
   摘要固定。签入的 `deploy/images.lock.example.toml` 仍是合成示例（`resolved = false`，
-  `CFG092`），必须替换为已签名发布清单中的摘要。
+  `CFG092`）；下方未签名 GHCR 发布 workflow 可生成带真实摘要的 `release-unsigned` 锁产物，
+  只有未来的已签名发布清单才能在无该 unsigned-release `CFG092` 警告的情况下解析镜像锁。
+
+## 未签名 GHCR 镜像发布 workflow（M0.5）
+
+`.github/workflows/release-images.yml` 仅手动触发（`workflow_dispatch`），使用固定
+`docker/setup-buildx-action`、固定 buildx 版本与 BuildKit 镜像摘要，构建并发布四个未签名镜像：
+`ghcr.io/codemzt/ownmesh-control-plane`、`ghcr.io/codemzt/ownmesh-caddy`、
+`ghcr.io/codemzt/ownmesh-egress`（dataplane）与 `ghcr.io/codemzt/ownmesh-overlay`；Headscale
+不重建/镜像，只记录上游 `docker.io/headscale/headscale` 索引摘要。流程使用提交时间的
+`SOURCE_DATE_EPOCH`、revision/source 标签、`--provenance=false --sbom=false` 与
+`rewrite-timestamp=true,oci-mediatypes=true`，每个镜像在两个全新 builder 上构建两次（第二次
+`--no-cache`）并比较 manifest/config 摘要；egress core 作为内部 OCI layout 命名上下文构建、不推送；
+推送按 digest 并只用 `imagetools inspect` 验证后打 `sha-<12>` 标签（不使用移动标签）。产物为
+`release-manifest.json`（`status: unsigned-m0.5`，未签名、无 SBOM/溯源）与
+`images.lock.toml`（`status = "release-unsigned"`, `resolved = true`，严格校验接受但有独立的
+unsigned-release `CFG092` 警告、无错误）。普通 CI 只做仓库策略检查，不会 dispatch 该 workflow；
+发布与 GHCR 冷启动仍待维护者触发（见[发布就绪度](../../reviews/release-readiness-m0.5.md)）。
+
+独立 Linux 主机可用 `python3 tools/release/rebuild-compare.py --manifest release-manifest.json
+--lock images.lock.toml` 在同一 commit 的全新 builder 上以相同参数重建并比较摘要；R9 比较仅为
+信息性（`python3 tools/release/r9-compare.py --kind <control-plane|caddy|egress|overlay>
+--image <ghcr-ref@digest> --r9-tar <r9.oci.tar>`），不在 CI 运行。R9 使用 classic builder，摘要
+不保证与 buildx OCI 输出一致。
 
 ## 发布产物与签名
 

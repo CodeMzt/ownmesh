@@ -7,6 +7,7 @@ ARG GO_BUILD_IMAGE=golang:1.24.5-bookworm@sha256:ef8c5c733079ac219c77edab604c425
 ARG EGRESS_BASE_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG GOSUMDB=sum.golang.org
+ARG SOURCE_DATE_EPOCH=0
 
 FROM ${GO_BUILD_IMAGE} AS builder
 ARG GOPROXY
@@ -19,10 +20,11 @@ WORKDIR /src
 COPY --chown=0:0 --chmod=0644 services/egress-agent/go.mod services/egress-agent/go.sum ./
 RUN go mod download
 COPY --chown=0:0 --chmod=u=rwX,go=rX services/egress-agent/ ./
-RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/egress-ctl ./cmd/egress-ctl \
- && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/egress-proxy ./cmd/egress-proxy
+RUN CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/egress-ctl ./cmd/egress-ctl \
+ && CGO_ENABLED=0 go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/egress-proxy ./cmd/egress-proxy
 
 FROM ${EGRESS_BASE_IMAGE}
+ARG SOURCE_DATE_EPOCH=0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1
@@ -30,7 +32,8 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # Only the controller mounts the complete TLS tree. The proxy sees the image
 # parent and a read-only hy2 child mount. Use its primary GID for traversal
 # because the deployment's supplemental GID is chosen at runtime.
-RUN groupadd --system --gid 10002 egress-proxy \
+RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
+ && groupadd --system --gid 10002 egress-proxy \
  && useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-proxy \
  && groupadd --system --gid 10003 egress-ctl \
  && useradd --system --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-ctl \

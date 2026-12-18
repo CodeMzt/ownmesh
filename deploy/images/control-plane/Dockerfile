@@ -7,15 +7,18 @@
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 ARG PIP_INDEX_URL=https://pypi.org/simple
 ARG PIP_TRUSTED_HOST=
+ARG SOURCE_DATE_EPOCH=0
 
 FROM ${PYTHON_IMAGE}
+ARG SOURCE_DATE_EPOCH=0
 
 ENV PYTHONDONTWRITEBYTECODE=1 \
     PYTHONUNBUFFERED=1 \
     PIP_NO_CACHE_DIR=1 \
     PYTHONPATH=/app
 
-RUN groupadd --system --gid 10001 ownmesh \
+RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
+ && groupadd --system --gid 10001 ownmesh \
  && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ownmesh \
  && mkdir -p /app /var/lib/ownmesh/backups /var/lib/ownmesh/secrets /run/ownmesh/control /run/secrets /etc/ownmesh \
  && chown -R 10001:10001 /app /var/lib/ownmesh /run/ownmesh/control

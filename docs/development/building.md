@@ -131,8 +131,67 @@ verified installable desktop release yet.
   live certificate rotation, IPv6 data forwarding, and 24 h soak remain unverified. Base image
   tags in the Dockerfiles are development defaults; release images must be pinned by digest in
   a real image lock. The checked-in `deploy/images.lock.example.toml` is still synthetic
-  (`resolved = false`, `CFG092`) and must be replaced by digests from the signed release
-  manifest.
+  (`resolved = false`, `CFG092`). The unsigned GHCR release workflow below can generate a
+  real-digest `status = "release-unsigned"` lock artifact; only the future signed release
+  manifest may resolve the lock without the distinct unsigned-release `CFG092` warning.
+
+## Unsigned GHCR image release workflow (M0.5)
+
+The manual `.github/workflows/release-images.yml` workflow builds and publishes the four
+unsigned OwnMesh images: `ghcr.io/codemzt/ownmesh-control-plane`,
+`ghcr.io/codemzt/ownmesh-caddy`, `ghcr.io/codemzt/ownmesh-egress` (the dataplane image), and
+`ghcr.io/codemzt/ownmesh-overlay`. Headscale is not rebuilt or mirrored; the manifest records
+the upstream `docker.io/headscale/headscale` index digest
+`sha256:7df600913703726b2ff43ee36daf1d52d281623983469856666f7c001802c2ce`.
+
+- Trigger it manually only (`workflow_dispatch`; no tag trigger, because
+  `harmony-hap.yml` owns `v*`). It uses only `GITHUB_TOKEN`; the top level is
+  `contents: read`, and the single `release` job alone adds `packages: write`.
+- It pins `docker/setup-buildx-action`, the buildx version and the BuildKit image digest,
+  builds `linux/amd64` only with `SOURCE_DATE_EPOCH` from the commit time, passes
+  `org.opencontainers.image.revision`/`source` labels, and uses
+  `--provenance=false --sbom=false` with
+  `type=image,rewrite-timestamp=true,oci-mediatypes=true` (the egress core stage is built
+  twice as an internal OCI layout and passed to the dataplane build as a named `core`
+  context; it is not pushed). Caddy and egress Go builds use `-buildvcs=false`, and the
+  workflow verifies the resulting binaries with `go version -m`.
+- Every pushed image is built twice (run 2 uses `--no-cache` on a fresh builder); the
+  workflow fails if manifest or config digests differ. It then pushes by digest, checks
+  registry digests with `docker buildx imagetools inspect`, and tags only `sha-<12>` (never
+  a moving tag). The `release-manifest.json` artifact has `status: "unsigned-m0.5"` (not
+  signed; no SBOM/provenance) and `images.lock.toml` has `status = "release-unsigned"`,
+  `resolved = true`. Strict validation accepts the lock with a distinct unsigned-release
+  `CFG092` warning and no error.
+- This workflow is **not dispatched by ordinary CI**; CI only checks repository hygiene and
+  its static policy. Publication and the GHCR cold start are tracked in
+  [release readiness](../reviews/release-readiness-m0.5.md) and remain pending until the
+  maintainer dispatches the workflow and runs the cold start.
+
+### Independent rebuild comparison
+
+On an independent Linux host with Docker and buildx, run:
+
+```sh
+python3 tools/release/rebuild-compare.py --manifest release-manifest.json --lock images.lock.toml
+```
+
+The script checks out the manifest commit in a temporary detached worktree, creates a fresh
+builder using the manifest's pinned BuildKit image, rebuilds the same four images (and the
+internal egress core) with the same flags, and fails unless every manifest and config digest
+and the lock match. It deliberately does not compare against R9: R9 used the classic
+Docker builder and its digests are not expected to match the buildx OCI output.
+
+For an informational R9 comparison, after loading/exporting an R9 OCI tar:
+
+```sh
+python3 tools/release/r9-compare.py --kind caddy \
+  --image ghcr.io/codemzt/ownmesh-caddy@sha256:<manifest-digest> --r9-tar /path/to/caddy.oci.tar
+```
+
+`--kind` accepts `control-plane`, `caddy`, `egress`, or `overlay`; the script compares the
+key binaries (and control-plane site-packages tree listing) and is not run in CI. The
+workflow's report/artifacts are the record of an unsigned M0.5 publication, not a signed
+release manifest.
 
 ## Release artifacts and signing
 

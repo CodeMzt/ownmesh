@@ -321,6 +321,9 @@ release gate remains open as recorded in the review records.
   flagged by every strict validate/render (`CFG092`). Non-synthetic but unsigned/unresolved
   locks (for example an isolated R9 digest lock) are still flagged `CFG092` as unsigned and
   not a signed release manifest, without mislabeling their digests as synthetic placeholders.
+  A generated `status = "release-unsigned"`, `resolved = true` lock is accepted by strict
+  validation with a distinct unsigned-release `CFG092` warning (no error), but is still not a
+  signed release manifest.
 - Default GID placeholders (`21001` ownmesh-http, `21002` ownmesh-egress) are flagged (`CFG091`);
   real installs allocate them at bootstrap/host prep and render preserves them via `.env` +
   `deployment.lock.json`.

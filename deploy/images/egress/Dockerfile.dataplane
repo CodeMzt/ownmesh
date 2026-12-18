@@ -2,6 +2,7 @@
 # Explicit opt-in. The network namespace must already enforce the UID plan before startup.
 ARG EGRESS_CORE_IMAGE=ownmesh-local/egress:core
 ARG GOST_BUILD_IMAGE=golang:1.26.12-bookworm@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
+ARG SOURCE_DATE_EPOCH=0
 
 FROM scratch AS sources
 

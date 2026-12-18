@@ -478,6 +478,64 @@ def test_unsigned_real_digest_lock_warns_without_synthetic_wording(example_dep):
     assert "signed release manifest" in warnings[0].message
 
 
+def test_release_unsigned_lock_warns_distinct_and_strict_validate_passes(tmp_path, example_dep):
+    import hashlib
+
+    from meshctl.render import load_image_lock, render_all
+
+    lines = ["schema = 1", 'status = "release-unsigned"', "resolved = true"]
+    images = {
+        "control": "ghcr.io/codemzt/ownmesh-control-plane",
+        "egress": "ghcr.io/codemzt/ownmesh-egress",
+        "caddy": "ghcr.io/codemzt/ownmesh-caddy",
+        "headscale": "docker.io/headscale/headscale",
+        "overlay": "ghcr.io/codemzt/ownmesh-overlay",
+    }
+    for key, ref in images.items():
+        digest = hashlib.sha256(("unsigned-release:" + ref).encode()).hexdigest()
+        lines += ["", f"[images.{key}]", f'ref = "{ref}"', f'digest = "sha256:{digest}"']
+    lock_path = tmp_path / "images.lock.toml"
+    lock_path.write_text("\n".join(lines) + "\n", encoding="utf-8")
+    lock = render_all(example_dep, image_lock=load_image_lock(lock_path))
+    warnings = [w for w in lock.warnings if w.code == "CFG092"]
+    assert len(warnings) == 1
+    assert "synthetic placeholders" not in warnings[0].message
+    assert "unsigned/unresolved" not in warnings[0].message
+    assert "unsigned release lock" in warnings[0].message
+    assert "not a signed release manifest" in warnings[0].message
+
+    res = runner.invoke(
+        app,
+        [
+            "config",
+            "validate",
+            "--strict",
+            "--no-compose",
+            "--config",
+            str(Path(__file__).resolve().parents[3] / "deploy" / "deployment.example.toml"),
+            "--image-lock",
+            str(lock_path),
+            "--json",
+        ],
+    )
+    assert res.exit_code == 0, res.output
+    payload = json.loads(res.stdout)
+    assert payload["ok"] is True
+    assert payload["errors"] == []
+    assert "CFG092" in {w["code"] for w in payload["warnings"]}
+
+    rendered = render_all(example_dep, image_lock=load_image_lock(lock_path), http_gid=21001, egress_gid=21002)
+    for key, env_key in (
+        ("control", "MESH_IMAGE_CONTROL"),
+        ("egress", "MESH_IMAGE_EGRESS"),
+        ("caddy", "MESH_IMAGE_CADDY"),
+        ("headscale", "MESH_IMAGE_HEADSCALE"),
+        ("overlay", "MESH_IMAGE_OVERLAY"),
+    ):
+        digest = hashlib.sha256(("unsigned-release:" + images[key]).encode()).hexdigest()
+        assert f"{env_key}={images[key]}@sha256:{digest}" in rendered.files[".env"]
+
+
 def test_cli_render_writes_out_dir_and_preserves_gids(tmp_path, repo):
     out = tmp_path / "config"
     res = runner.invoke(app, ["config", "render", "--config", str(repo / "deploy" / "deployment.example.toml"), "--out-dir", str(out), "--json"])

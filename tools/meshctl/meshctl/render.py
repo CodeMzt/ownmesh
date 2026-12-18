@@ -246,18 +246,29 @@ def render_all(
     lock = image_lock if image_lock is not None else load_image_lock()
     lock_issues = validate_image_lock(lock)
     result.issues.extend(lock_issues)
-    if lock.get("resolved") is not True or lock.get("status") != "release":
-        lock_status = lock.get("status")
+    lock_status = lock.get("status")
+    lock_resolved = lock.get("resolved")
+    if lock_resolved is not True or lock_status != "release":
         if not isinstance(lock_status, str) or "synthetic" in lock_status.lower():
             cfg092_message = (
                 f"image lock {lock.get('_path', '<inline>')} has status={lock.get('status')!r} "
                 f"resolved={lock.get('resolved')!r}: digests are synthetic placeholders"
             )
             cfg092_hint = "replace with real digests from the signed release manifest before deploying"
+        elif lock_resolved is True and lock_status == "release-unsigned":
+            cfg092_message = (
+                f"image lock {lock.get('_path', '<inline>')} has status={lock_status!r} "
+                f"resolved={lock_resolved!r}: unsigned release lock; "
+                "digests are not a signed release manifest"
+            )
+            cfg092_hint = (
+                "verify the pinned GHCR digests against the unsigned release manifest and reviewed "
+                "rebuild comparison, and complete release signing before production deployment"
+            )
         else:
             cfg092_message = (
-                f"image lock {lock.get('_path', '<inline>')} has status={lock.get('status')!r} "
-                f"resolved={lock.get('resolved')!r}: image lock is unsigned/unresolved; "
+                f"image lock {lock.get('_path', '<inline>')} has status={lock_status!r} "
+                f"resolved={lock_resolved!r}: image lock is unsigned/unresolved; "
                 "digests are not a signed release manifest"
             )
             cfg092_hint = (

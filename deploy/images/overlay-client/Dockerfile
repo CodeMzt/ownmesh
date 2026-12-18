@@ -6,6 +6,7 @@
 # Build context: repository root.
 ARG GO_BUILD_IMAGE=golang@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff
 ARG OVERLAY_CLIENT_IMAGE=tailscale/tailscale@sha256:360e10ad95ad03950f66df03e0dab66287f9f89076ee4012d50bc6adceafcdf3
+ARG SOURCE_DATE_EPOCH=0
 
 FROM ${GO_BUILD_IMAGE} AS launcher-builder
 WORKDIR /build
