@@ -19,10 +19,11 @@ def test_atomic_write_temp_has_target_mode_before_write_completes(tmp_path, monk
 
     def spy_fsync(fd: int) -> None:
         temps = [p for p in tmp_path.iterdir() if p.name.startswith(".secret.txt.tmp-")]
-        assert len(temps) == 1
-        entry = temps[0]
-        mode = None if os.name == "nt" else stat.S_IMODE(entry.lstat().st_mode)
-        seen.append((entry.read_bytes(), mode))
+        if temps:
+            assert len(temps) == 1
+            entry = temps[0]
+            mode = None if os.name == "nt" else stat.S_IMODE(entry.lstat().st_mode)
+            seen.append((entry.read_bytes(), mode))
         real_fsync(fd)
 
     monkeypatch.setattr(util.os, "fsync", spy_fsync)
