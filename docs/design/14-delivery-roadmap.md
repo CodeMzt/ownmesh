@@ -138,8 +138,6 @@ ADR-0010; G2-15); mobile signing cites that same rule and defines no separate cu
 | G3-08 maintenance contract | `ops.token` only in read-only immutable secrets root `secrets.dir/ops.token`; host helper actual path reads host secrets path/volume; freeze/thaw response codes and contract snapshot use sole `maintenance_in_progress` (503), no `maintenance_freeze` API error; DB setting name may remain | M0.5/M1/M2; PR/nightly |
 | G3-09 Harmony release wording | Release-tag unsigned HAP build mandatory on self-hosted Windows runner/designated build machine; PR static/logic only (`harmony-static`); optional nightly smoke builds distinct; release checklist wording retains canonical gate; no "self-hosted builds optional" release exemption | Release checklist/CI; M0.5/M6 |
 
-Mobile G2-12/G3-05 status (2026-12-18, scripted `cmd/rfbfixture` emulator scope; not real TigerVNC interop): PASS for the recorded raw logs at `D:/Project/.cache/mobile-evidence/android/20261218T132211Z/SHA256SUMS` (SHA-256 `522e38ccdc5528a127cefa23f2c7dbcbff2f312a29889a3e8c32180684299607`) and `D:/Project/.cache/mobile-evidence/harmony/20261218T134746Z/SHA256SUMS` (SHA-256 `338b8c7d4a973052804914b162684da6f8de53bbddbebd109a79969bbfd0b804`); desktop 8.5a real-server basis is unchanged.
-
 ## 2. Milestones
 
 ### M0 · Foundation and clean baseline
