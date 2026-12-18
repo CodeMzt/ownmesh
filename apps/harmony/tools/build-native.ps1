@@ -14,6 +14,23 @@ param(
 )
 
 $ErrorActionPreference = 'Stop'
+
+function Get-Sha256Hex {
+  param([Parameter(Mandatory)][string]$Path)
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try {
+    $stream = [System.IO.File]::OpenRead($Path)
+    try {
+      $hash = $sha.ComputeHash($stream)
+    } finally {
+      $stream.Dispose()
+    }
+  } finally {
+    $sha.Dispose()
+  }
+  return ([BitConverter]::ToString($hash).Replace('-', '').ToLowerInvariant())
+}
+
 if ([string]::IsNullOrWhiteSpace($Tools) -and
     ([string]::IsNullOrWhiteSpace($OhosGo) -or [string]::IsNullOrWhiteSpace($Ndk))) {
   throw 'Set OWNMESH_HARMONY_TOOLS (containing ohos-go and ndk) or pass -Tools/-OhosGo/-Ndk.'
@@ -73,7 +90,7 @@ if ($ndkInfo.version -ne $lock.windows_amd64_ndk.version) {
   throw "NDK version mismatch: expected $($lock.windows_amd64_ndk.version), got $($ndkInfo.version)"
 }
 foreach ($tool in @('clang.exe', 'clang++.exe', 'llvm-readelf.exe')) {
-  $actual = (Get-FileHash -LiteralPath (Join-Path $Ndk "llvm\bin\$tool") -Algorithm SHA256).Hash.ToLowerInvariant()
+  $actual = Get-Sha256Hex (Join-Path $Ndk "llvm\bin\$tool")
   if ($actual -ne $lock.windows_amd64_ndk.sha256.$tool) {
     throw "NDK tool hash mismatch: $tool"
   }
@@ -180,9 +197,9 @@ foreach ($name in $abis) {
   $exports = (& $readelf --dyn-syms $core | Select-String -Pattern 'FUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(mesh_\w+)\s*$' | ForEach-Object { $_.Matches[0].Groups[1].Value }) -join ','
   $needed = (& $readelf -d $core | Select-String -Pattern 'NEEDED' | ForEach-Object { $_.Line.Trim() }) -join '; '
   $shimNeeded = (& $readelf -d $shim | Select-String -Pattern 'NEEDED' | ForEach-Object { $_.Line.Trim() }) -join '; '
-  $coreHash = (Get-FileHash -LiteralPath $core -Algorithm SHA256).Hash.ToLowerInvariant()
-  $shimHash = (Get-FileHash -LiteralPath $shim -Algorithm SHA256).Hash.ToLowerInvariant()
-  $cxxHash = (Get-FileHash -LiteralPath $cxxDest -Algorithm SHA256).Hash.ToLowerInvariant()
+  $coreHash = Get-Sha256Hex $core
+  $shimHash = Get-Sha256Hex $shim
+  $cxxHash = Get-Sha256Hex $cxxDest
   Write-Output "built ${name}: libmeshremote.so sha256=$coreHash exports=$exports needed=[$needed]"
   Write-Output "built ${name}: libownmeshremote.so sha256=$shimHash needed=[$shimNeeded] libc++_shared.so sha256=$cxxHash"
   foreach ($lib in @($core, $shim, $cxxDest)) {
