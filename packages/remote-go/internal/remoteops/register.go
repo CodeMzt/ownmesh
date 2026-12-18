@@ -434,7 +434,3 @@ func (o *ops) close(_ context.Context, call *transport.CallContext) (map[string]
 	}
 	return map[string]any{"closed": true}, nil
 }
-
-func dialFixtureTransport(_ context.Context, _ string, _ int) (io.ReadWriteCloser, error) {
-	return nil, &transport.Error{Code: "unsupported", Message: "tcp transport requires the rfbfixture build tag"}
-}
