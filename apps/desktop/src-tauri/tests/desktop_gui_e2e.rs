@@ -38,7 +38,11 @@ const PACING_PRESETS: [(&str, u32); 3] = [("smooth", 60), ("balanced", 30), ("lo
 const PACING_WINDOW_MS: u64 = 1500;
 const MIN_PACING_REQUESTS: usize = 4;
 const MIN_PACING_SPAN_MS: i64 = 1000;
-const MIN_GAP_FACTOR: f64 = 0.75;
+// Host-arrival timestamps include WebView/bridge/Go scheduling jitter; a short
+// gap of a few ms is not a pacing violation. Near-zero gaps still catch duplicate
+// sends, while the window average below enforces the sustained request ceiling.
+// The smooth/balanced tiers are also bounded by the ~40 ms Xtigervnc round trip.
+const MIN_GAP_FACTOR: f64 = 0.25;
 const RATE_CEILING_FACTOR: f64 = 1.30;
 
 type SafeResult<T> = Result<T, &'static str>;
@@ -256,11 +260,20 @@ fn validate_preset_window(
         return Err("pacing_window_short");
     }
     let nominal_gap_ms = 1000.0 / rate as f64;
+    let observed_rate = (fbur_ms.len() - 1) as f64 * 1000.0 / span_ms as f64;
+    let observed_rate_x100 = (observed_rate * 100.0).round() as u64;
     if (min_gap as f64) + 1e-9 < nominal_gap_ms * MIN_GAP_FACTOR {
+        eprintln!(
+            "EVIDENCE-FAIL: desktop_gui_e2e preset={} requested_updates_per_s={} window_ms={} requests={} span_ms={} min_gap_ms={} max_gap_ms={} observed_rate_per_s_x100={}",
+            preset, rate, window_ms, fbur_ms.len(), span_ms, min_gap, max_gap, observed_rate_x100
+        );
         return Err("pacing_rate_exceeded");
     }
-    let observed_rate = (fbur_ms.len() - 1) as f64 * 1000.0 / span_ms as f64;
     if observed_rate > rate as f64 * RATE_CEILING_FACTOR + 1e-9 {
+        eprintln!(
+            "EVIDENCE-FAIL: desktop_gui_e2e preset={} requested_updates_per_s={} window_ms={} requests={} span_ms={} min_gap_ms={} max_gap_ms={} observed_rate_per_s_x100={}",
+            preset, rate, window_ms, fbur_ms.len(), span_ms, min_gap, max_gap, observed_rate_x100
+        );
         return Err("pacing_rate_exceeded");
     }
     Ok(PresetEvidence {
@@ -271,7 +284,7 @@ fn validate_preset_window(
         span_ms,
         min_gap_ms: min_gap,
         max_gap_ms: max_gap,
-        observed_rate_x100: (observed_rate * 100.0).round() as u64,
+        observed_rate_x100,
     })
 }
 
