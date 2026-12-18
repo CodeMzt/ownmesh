@@ -29,13 +29,22 @@ constexpr int32_t kCanonicalEncodings[] = {0, 1, 5, 7, -223, -308, -312};
 
 struct SessionRecord {
     uint64_t handle = 0;
-    std::string params;  // rfb.open params object (without a usable password)
+    // Sanitized rfb.open params (desktop_password removed) while pending
+    // password; cleared after open. Never stores a supplied password.
+    std::string params;
     bool opened = false;
+    bool opening = false;
     int32_t requested_fps = 30;
 };
 
 std::mutex g_sessions_mu;
 std::map<uint64_t, SessionRecord> g_sessions;
+
+void ClearString(std::string* value) {
+    if (value == nullptr) return;
+    std::fill(value->begin(), value->end(), '\0');
+    value->clear();
+}
 
 std::mutex g_tsfn_mu;
 napi_threadsafe_function g_state_tsfn = nullptr;
@@ -226,7 +235,7 @@ bool ReadBoolOrUndefined(napi_env env, napi_value value, bool* out) {
 }
 
 bool FindTopLevelField(const std::string& json, const char* key, size_t* valueStart, size_t* valueEnd,
-                       std::string* value, bool* present, bool* isString) {
+                       std::string* value, bool* present, bool* isString, size_t* keyStartOut = nullptr) {
     *present = false;
     *isString = false;
     size_t i = 0;
@@ -253,6 +262,7 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
                 if (name == wanted) {
                     *present = true;
                     *valueStart = j;
+                    if (keyStartOut != nullptr) *keyStartOut = tokenStart;
                     if (j < json.size() && json[j] == '"') {
                         *isString = true;
                         std::string parsed;
@@ -260,7 +270,6 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
                         if (!ParseJsonStringAt(json, j, &parsed, &parsedEnd)) return false;
                         *value = std::move(parsed);
                         *valueEnd = parsedEnd;
-                        (void)tokenStart;
                         return true;
                     }
                     // Skip non-string value.
@@ -297,7 +306,6 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
                     value->assign(json, j, k - j);
                     return true;
                 }
-                (void)tokenStart;
             }
             i = nameEnd;
             continue;
@@ -314,6 +322,44 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
         }
         ++i;
     }
+    return true;
+}
+
+bool RemoveTopLevelStringField(const std::string& json, const char* key, std::string* out) {
+    size_t keyStart = 0;
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
+    bool present = false;
+    bool isString = false;
+    std::string value;
+    if (!FindTopLevelField(json, key, &valueStart, &valueEnd, &value, &present, &isString, &keyStart)) {
+        return false;
+    }
+    if (!present) {
+        *out = json;
+        return true;
+    }
+    if (!isString) return false;
+    size_t removeStart = keyStart;
+    size_t removeEnd = valueEnd;
+    size_t prev = keyStart;
+    while (prev > 0 && (json[prev - 1] == ' ' || json[prev - 1] == '\t' ||
+                        json[prev - 1] == '\r' || json[prev - 1] == '\n')) {
+        --prev;
+    }
+    if (prev > 0 && json[prev - 1] == ',') {
+        removeStart = prev - 1;
+    } else {
+        size_t next = valueEnd;
+        while (next < json.size() && (json[next] == ' ' || json[next] == '\t' ||
+                                      json[next] == '\r' || json[next] == '\n')) {
+            ++next;
+        }
+        if (next < json.size() && json[next] == ',') {
+            removeEnd = next + 1;
+        }
+    }
+    *out = json.substr(0, removeStart) + json.substr(removeEnd);
     return true;
 }
 
@@ -498,6 +544,7 @@ napi_value StartAsync(napi_env env, AsyncRequest* request) {
 class OpenWork : public AsyncRequest {
 public:
     std::string request;
+    ~OpenWork() override { ClearString(&request); }
     std::string Run() override {
         if (request.empty() || request.size() > kMaxRequestJson) return BridgeFail("invalid_request");
         bool present = false;
@@ -506,16 +553,30 @@ public:
         size_t valueEnd = 0;
         std::string password;
         if (!FindTopLevelField(request, "desktop_password", &valueStart, &valueEnd, &password, &present, &isString)) {
+            ClearString(&request);
             return BridgeFail("invalid_request");
         }
-        if (present && !isString) return BridgeFail("invalid_request");
+        if (present && !isString) {
+            ClearString(&password);
+            ClearString(&request);
+            return BridgeFail("invalid_request");
+        }
         const bool hasPassword = present && !password.empty();
+        std::string baseParams;
+        if (!RemoveTopLevelStringField(request, "desktop_password", &baseParams)) {
+            ClearString(&password);
+            ClearString(&request);
+            return BridgeFail("invalid_request");
+        }
+        ClearString(&request);
         const char* openRequest = "{\"v\":1,\"op\":\"open\",\"params\":{\"kind\":\"rfb\"}}";
         char* openResult = nullptr;
         const uint64_t handle = mesh_open(openRequest, -1, &openResult);
         if (handle == 0) {
             const std::string code = openResult != nullptr ? GoCode(openResult) : "internal_error";
             if (openResult != nullptr) mesh_free(openResult);
+            ClearString(&password);
+            ClearString(&baseParams);
             return BridgeFail(code);
         }
         if (openResult != nullptr) {
@@ -524,6 +585,8 @@ public:
                 mesh_free(openResult);
                 char* closed = mesh_close(handle);
                 if (closed != nullptr) mesh_free(closed);
+                ClearString(&password);
+                ClearString(&baseParams);
                 return BridgeFail(code);
             }
             mesh_free(openResult);
@@ -532,34 +595,83 @@ public:
         if (cbResult != nullptr) mesh_free(cbResult);
         SessionRecord record;
         record.handle = handle;
-        record.params = request;
         record.opened = false;
+        record.opening = false;
         if (!hasPassword) {
+            record.params = baseParams;
+            ClearString(&baseParams);
+            ClearString(&password);
             {
                 std::lock_guard<std::mutex> lock(g_sessions_mu);
                 g_sessions[handle] = record;
             }
             return BridgeFailPayload("password_required", PayloadJson(handle, 0, 0, ""));
         }
-        const std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + request + "}";
+        record.opening = true;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            g_sessions[handle] = record;
+        }
+        std::string paramsWithPassword;
+        if (!SetTopLevelStringField(baseParams, "desktop_password", password, &paramsWithPassword)) {
+            ClearString(&password);
+            ClearString(&baseParams);
+            bool shouldClose = false;
+            {
+                std::lock_guard<std::mutex> lock(g_sessions_mu);
+                auto it = g_sessions.find(handle);
+                if (it != g_sessions.end() && it->second.opening) {
+                    g_sessions.erase(it);
+                    shouldClose = true;
+                }
+            }
+            if (shouldClose) {
+                char* closed = mesh_close(handle);
+                if (closed != nullptr) mesh_free(closed);
+            }
+            return BridgeFail("invalid_request");
+        }
+        ClearString(&password);
+        ClearString(&baseParams);
+        std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + paramsWithPassword + "}";
+        ClearString(&paramsWithPassword);
         char* raw = mesh_call(handle, call.c_str(), -1);
+        ClearString(&call);
         const std::string response = raw != nullptr ? raw : "";
         if (raw != nullptr) mesh_free(raw);
         if (!GoIsOk(response)) {
             const std::string code = GoCode(response);
-            char* closed = mesh_close(handle);
-            if (closed != nullptr) mesh_free(closed);
+            bool shouldClose = false;
+            {
+                std::lock_guard<std::mutex> lock(g_sessions_mu);
+                auto it = g_sessions.find(handle);
+                if (it != g_sessions.end() && it->second.opening) {
+                    g_sessions.erase(it);
+                    shouldClose = true;
+                }
+            }
+            if (shouldClose) {
+                char* closed = mesh_close(handle);
+                if (closed != nullptr) mesh_free(closed);
+            }
             return BridgeFail(code);
         }
         int32_t width = 0;
         int32_t height = 0;
         std::string title;
         ReadOpenResult(response, &width, &height, &title);
-        record.opened = true;
+        bool adopted = false;
         {
             std::lock_guard<std::mutex> lock(g_sessions_mu);
-            g_sessions[handle] = record;
+            auto it = g_sessions.find(handle);
+            if (it != g_sessions.end() && it->second.opening) {
+                it->second.opened = true;
+                it->second.opening = false;
+                ClearString(&it->second.params);
+                adopted = true;
+            }
         }
+        if (!adopted) return BridgeFail("session_not_found");
         return BridgeOk(PayloadJson(handle, width, height, title));
     }
 };
@@ -569,53 +681,93 @@ public:
     std::string sessionText;
     std::string password;
     bool remember = false;
+    ~SubmitPasswordWork() override { ClearString(&password); }
     std::string Run() override {
         uint64_t handle = 0;
-        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
-        SessionRecord record;
-        {
-            std::lock_guard<std::mutex> lock(g_sessions_mu);
-            const auto it = g_sessions.find(handle);
-            if (it == g_sessions.end()) return BridgeFail("session_not_found");
-            if (it->second.opened) return BridgeFail("invalid_request");
-            record = it->second;
-        }
-        if (password.empty()) return BridgeFail("password_required");
-        std::string params;
-        if (!SetTopLevelStringField(record.params, "desktop_password", password, &params)) {
+        if (!ParseHandle(sessionText, &handle)) {
+            ClearString(&password);
             return BridgeFail("invalid_request");
         }
-        std::fill(password.begin(), password.end(), '\0');
-        const std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + params + "}";
+        if (password.empty()) {
+            ClearString(&password);
+            return BridgeFail("password_required");
+        }
+        std::string baseParams;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            auto it = g_sessions.find(handle);
+            if (it == g_sessions.end()) {
+                ClearString(&password);
+                return BridgeFail("session_not_found");
+            }
+            if (it->second.opened || it->second.opening) {
+                // Another attempt owns the open; never close its handle here.
+                ClearString(&password);
+                return BridgeFail("invalid_request");
+            }
+            it->second.opening = true;
+            baseParams = it->second.params;
+        }
+        std::string params;
+        if (!SetTopLevelStringField(baseParams, "desktop_password", password, &params)) {
+            ClearString(&password);
+            ClearString(&baseParams);
+            ReleaseOpening(handle);
+            return BridgeFail("invalid_request");
+        }
+        ClearString(&password);
+        ClearString(&baseParams);
+        std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + params + "}";
+        ClearString(&params);
         char* raw = mesh_call(handle, call.c_str(), -1);
+        ClearString(&call);
         const std::string response = raw != nullptr ? raw : "";
         if (raw != nullptr) mesh_free(raw);
-        std::fill(params.begin(), params.end(), '\0');
         if (!GoIsOk(response)) {
             const std::string code = GoCode(response);
+            bool shouldClose = false;
             {
                 std::lock_guard<std::mutex> lock(g_sessions_mu);
-                g_sessions.erase(handle);
+                auto it = g_sessions.find(handle);
+                if (it != g_sessions.end() && it->second.opening) {
+                    // Only the request holding the opening claim closes on failure.
+                    g_sessions.erase(it);
+                    shouldClose = true;
+                }
             }
-            char* closed = mesh_close(handle);
-            if (closed != nullptr) mesh_free(closed);
+            if (shouldClose) {
+                char* closed = mesh_close(handle);
+                if (closed != nullptr) mesh_free(closed);
+            }
             return BridgeFail(code);
         }
         int32_t width = 0;
         int32_t height = 0;
         std::string title;
         ReadOpenResult(response, &width, &height, &title);
+        bool adopted = false;
         {
             std::lock_guard<std::mutex> lock(g_sessions_mu);
             auto it = g_sessions.find(handle);
-            if (it != g_sessions.end()) {
+            if (it != g_sessions.end() && it->second.opening) {
                 it->second.opened = true;
-                std::fill(it->second.params.begin(), it->second.params.end(), '\0');
-                it->second.params.clear();
+                it->second.opening = false;
+                ClearString(&it->second.params);
+                adopted = true;
             }
         }
+        if (!adopted) return BridgeFail("session_not_found");
         (void)remember;
         return BridgeOk(PayloadJson(handle, width, height, title));
+    }
+
+private:
+    void ReleaseOpening(uint64_t handle) {
+        std::lock_guard<std::mutex> lock(g_sessions_mu);
+        auto it = g_sessions.find(handle);
+        if (it != g_sessions.end() && it->second.opening) {
+            it->second.opening = false;
+        }
     }
 };
 
@@ -630,7 +782,7 @@ public:
             std::lock_guard<std::mutex> lock(g_sessions_mu);
             const auto it = g_sessions.find(handle);
             if (it != g_sessions.end()) {
-                std::fill(it->second.params.begin(), it->second.params.end(), '\0');
+                ClearString(&it->second.params);
                 g_sessions.erase(it);
                 found = true;
             }

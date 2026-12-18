@@ -37,7 +37,7 @@ export interface EngineInfo {
 
 export interface PostureFrameSink {
   onFrame(width: number, height: number, sequence: number): void;
-  onState(state: string, detail: string): void;
+  onState(sessionId: string, state: string, detail: string): void;
   onClipboard(text: string): void;
 }
 
@@ -450,9 +450,9 @@ class NapiRemoteBridge implements RemoteBridge {
     }
     this.callbacksRegistered = true;
     this.module.registerCallbacks(
-      (_sessionId: string, state: string, detailJson: string): void => {
+      (sessionId: string, state: string, detailJson: string): void => {
         if (this.sink !== null) {
-          this.sink.onState(state, detailJson);
+          this.sink.onState(sessionId, state, detailJson);
         }
       },
       (_sessionId: string, text: string): void => {

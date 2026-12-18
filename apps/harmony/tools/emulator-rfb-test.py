@@ -4,10 +4,20 @@
 
 Builds the fixture-tagged native libraries and disposable fixture HAP, starts
 the host rfbfixture, connects the emulator through `hdc rport tcp:5901
-tcp:5901`, asserts the device-reported SetPixelFormat/SetEncodings/CRC line
-against the shared vectors, samples the XComponent screenshot (center and
-corners), verifies the host wire trace, and stores all raw logs, screenshots
-and traces with SHA256SUMS under D:/Project/.cache/mobile-evidence/harmony/.
+tcp:5901`, checks the device-displayed constant/CRC line, samples the
+XComponent screenshot (center and corners), verifies the host-recorded wire
+trace against the shared vectors, and stores raw logs, screenshots and traces
+with SHA256SUMS under $OWNMESH_EVIDENCE_BASE (default:
+$OWNMESH_CACHE_DIR/mobile-evidence/harmony).
+
+Environment:
+  DEVECO_STUDIO_HOME       DevEco Studio installation directory (required)
+  OWNMESH_HARMONY_TOOLS    directory containing ohos-go and ndk (required)
+  OWNMESH_OHOS_GO          pinned ohos-go checkout (default: $OWNMESH_HARMONY_TOOLS/ohos-go)
+  OWNMESH_GO               Go 1.24.5 executable (default: `go` on PATH)
+  OWNMESH_CACHE_DIR        cache root (default: $HOME/.cache/ownmesh)
+  OM_SCRATCH               build scratch cache (default: $OWNMESH_CACHE_DIR/mobile-design-scratch)
+  OWNMESH_EVIDENCE_BASE    evidence root (default: $OWNMESH_CACHE_DIR/mobile-evidence/harmony)
 """
 
 import argparse
@@ -16,10 +26,13 @@ import hashlib
 import json
 import os
 import re
+import select
 import shutil
+import socket
 import struct
 import subprocess
 import sys
+import threading
 import time
 import zlib
 from pathlib import Path
@@ -27,14 +40,25 @@ from pathlib import Path
 APP = Path(__file__).resolve().parents[1]
 REPO = APP.parents[1]
 VECTORS = REPO / "packages/remote-go/internal/rfb/testdata/vectors"
-STUDIO = Path("D:/Program Files/Huawei/DevEco Studio")
-HDC = STUDIO / "sdk/default/openharmony/toolchains/hdc.exe"
-TOOLS = Path("D:/MeshTools/harmony")
-OHOS_GO = TOOLS / "ohos-go"
-GO124 = Path("D:/MeshTools/go-1.24.5/bin/go.exe")
-CACHE = Path("D:/Project/.cache")
-SCRATCH = Path(os.environ.get("OM_SCRATCH", str(CACHE / "mobile-design-scratch")))
-EVIDENCE_BASE = CACHE / "mobile-evidence/harmony"
+
+
+def _env_path(name):
+    value = os.environ.get(name, "").strip()
+    return Path(value) if value else None
+
+
+STUDIO = _env_path("DEVECO_STUDIO_HOME")
+TOOLS = _env_path("OWNMESH_HARMONY_TOOLS")
+OHOS_GO = _env_path("OWNMESH_OHOS_GO")
+if OHOS_GO is None and TOOLS is not None:
+    OHOS_GO = TOOLS / "ohos-go"
+GO124 = _env_path("OWNMESH_GO")
+CACHE = _env_path("OWNMESH_CACHE_DIR")
+if CACHE is None:
+    CACHE = Path.home() / ".cache" / "ownmesh"
+SCRATCH = _env_path("OM_SCRATCH") or (CACHE / "mobile-design-scratch")
+EVIDENCE_BASE = _env_path("OWNMESH_EVIDENCE_BASE") or (CACHE / "mobile-evidence/harmony")
+HDC = STUDIO / "sdk/default/openharmony/toolchains/hdc.exe" if STUDIO is not None else None
 MARKER = b"ownmesh-rfbfixture-transport-tcp-v1"
 ABI = "x86_64"
 
@@ -50,6 +74,26 @@ def sha256_file(path):
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
+
+
+def validate_configuration():
+    global GO124
+    require(STUDIO is not None and STUDIO.is_dir(),
+            "Set DEVECO_STUDIO_HOME to the DevEco Studio installation directory")
+    require(TOOLS is not None and TOOLS.is_dir(),
+            "Set OWNMESH_HARMONY_TOOLS to the directory containing ohos-go and ndk")
+    require(OHOS_GO is not None and OHOS_GO.is_dir(),
+            "Set OWNMESH_OHOS_GO or OWNMESH_HARMONY_TOOLS with an ohos-go checkout")
+    if GO124 is None:
+        located = shutil.which("go")
+        require(located is not None,
+                "Set OWNMESH_GO to Go 1.24.5 or put Go 1.24.5 on PATH")
+        GO124 = Path(located)
+    require(GO124.is_file(), f"Go executable not found: {GO124}")
+    version = subprocess.run([str(GO124), "version"], stdout=subprocess.PIPE,
+                             stderr=subprocess.STDOUT, text=True, timeout=30).stdout
+    require("go1.24.5" in version, f"Go 1.24.5 required, got: {version.strip()}")
+    require(HDC is not None and HDC.is_file(), "hdc not found under DEVECO_STUDIO_HOME")
 
 
 def child_env():
@@ -74,6 +118,11 @@ def child_env():
     env["JAVA_TOOL_OPTIONS"] = f"-Duser.home={home.as_posix()} -Djava.io.tmpdir={tmp.as_posix()}"
     env["PYTHONDONTWRITEBYTECODE"] = "1"
     env["OM_SCRATCH"] = str(SCRATCH)
+    env["OWNMESH_CACHE_DIR"] = str(CACHE)
+    env["OWNMESH_HARMONY_TOOLS"] = str(TOOLS)
+    env["OWNMESH_OHOS_GO"] = str(OHOS_GO)
+    env["OWNMESH_GO"] = str(GO124)
+    env["OWNMESH_EVIDENCE_BASE"] = str(EVIDENCE_BASE)
     env["GOROOT"] = str(GO124.parent.parent)
     env["GOCACHE"] = str(SCRATCH / "gocache")
     env["GOMODCACHE"] = str(SCRATCH / "gomod")
@@ -187,6 +236,208 @@ def parse_layout(raw):
     ids = {}
     walk_layout(data, texts, ids)
     return texts, ids
+
+
+def find_text_bounds(raw, label):
+    start = raw.find("{")
+    end = raw.rfind("}")
+    require(start >= 0 and end > start, "layout JSON missing")
+    data = json.loads(raw[start:end + 1])
+    found = []
+
+    def walk(node):
+        if isinstance(node, list):
+            for item in node:
+                walk(item)
+            return
+        if not isinstance(node, dict):
+            return
+        attrs = node.get("attributes", {})
+        if str(attrs.get("text", "")).strip() == label and str(attrs.get("visible", "")).lower() != "false":
+            bounds = [int(value) for value in re.findall(r"-?\d+", str(attrs.get("bounds", "")))]
+            if len(bounds) == 4 and bounds[2] > bounds[0] and bounds[3] > bounds[1]:
+                found.append(((bounds[0] + bounds[2]) // 2, (bounds[1] + bounds[3]) // 2))
+        for child in node.get("children", []):
+            walk(child)
+
+    walk(data)
+    return found
+
+
+def dump_layout_raw(hdc, bundle, remote_layout):
+    hdc.shell("uitest", "dumpLayout", "-b", bundle, "-p", remote_layout, timeout=30)
+    return hdc.shell("cat", remote_layout, timeout=30)
+
+
+def click_layout_text(hdc, bundle, remote_layout, label):
+    raw = dump_layout_raw(hdc, bundle, remote_layout)
+    points = find_text_bounds(raw, label)
+    require(bool(points), f"UI control {label} not found")
+    x, y = points[0]
+    result = hdc.shell("uitest", "uiInput", "click", str(x), str(y))
+    require("No Error" in result or "success" in result.lower(),
+            f"click {label} failed: {result}")
+
+
+class MultiFixture:
+    """Host fixture that accepts sequential connections, one backend per connection."""
+
+    def __init__(self, fixture_exe, ev, log, env, encoding="raw"):
+        self.fixture_exe = fixture_exe
+        self.ev = ev
+        self.log = log
+        self.env = env
+        self.encoding = encoding
+        self.listener = None
+        self.accept_thread = None
+        self.stop_event = threading.Event()
+        self.lock = threading.Lock()
+        self.threads = []
+        self.results = []
+        self.counter = 0
+
+    def start(self):
+        self.listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        self.listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        self.listener.bind(("127.0.0.1", 5901))
+        self.listener.listen(8)
+        self.accept_thread = threading.Thread(target=self._accept_loop, daemon=True)
+        self.accept_thread.start()
+
+    def _accept_loop(self):
+        while not self.stop_event.is_set():
+            try:
+                readable, _, _ = select.select([self.listener], [], [], 0.2)
+            except OSError:
+                break
+            if not readable:
+                continue
+            try:
+                client, _addr = self.listener.accept()
+            except OSError:
+                break
+            with self.lock:
+                self.counter += 1
+                index = self.counter
+            thread = threading.Thread(target=self._handle, args=(client, index), daemon=True)
+            self.threads.append(thread)
+            thread.start()
+
+    def _handle(self, client, index):
+        trace = self.ev / f"wire-trace-lifecycle-{index}.json"
+        log_path = self.ev / f"fixture-lifecycle-{index}.log"
+        process = None
+        ok = False
+        detail = ""
+        try:
+            process = subprocess.Popen(
+                [str(self.fixture_exe), "--listen", "127.0.0.1:0", "--size", "64x48",
+                 "--encoding", self.encoding, "--trace", str(trace), "--verify"],
+                env=self.env, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True,
+            )
+            first = process.stdout.readline()
+            match = re.search(r"listening on 127\.0\.0\.1:(\d+)", first)
+            require(match is not None, f"fixture backend did not report port: {first!r}")
+            backend = socket.create_connection(("127.0.0.1", int(match.group(1))), timeout=5)
+            client.setblocking(False)
+            backend.setblocking(False)
+            peers = {client: backend, backend: client}
+            active = {client, backend}
+            while active:
+                readable, _, _ = select.select(list(active), [], [], 0.5)
+                if not readable:
+                    if process.poll() is not None and all(sock in (client, backend) for sock in active):
+                        # Backend exited after its client side closed.
+                        for sock in list(active):
+                            try:
+                                probe = sock.recv(1)
+                                if probe == b"":
+                                    active.discard(sock)
+                            except (BlockingIOError, InterruptedError):
+                                pass
+                            except OSError:
+                                active.discard(sock)
+                    continue
+                for sock in readable:
+                    if sock not in active:
+                        continue
+                    try:
+                        data = sock.recv(65536)
+                    except (BlockingIOError, InterruptedError):
+                        continue
+                    except OSError:
+                        data = b""
+                    if not data:
+                        active.discard(sock)
+                        other = peers[sock]
+                        try:
+                            other.shutdown(socket.SHUT_WR)
+                        except OSError:
+                            pass
+                        if other in active and sock is backend:
+                            active.discard(other)
+                        continue
+                    other = peers[sock]
+                    if other not in active:
+                        active.discard(sock)
+                        continue
+                    try:
+                        other.sendall(data)
+                    except OSError:
+                        active.discard(other)
+                        active.discard(sock)
+            try:
+                client.close()
+            except OSError:
+                pass
+            try:
+                backend.close()
+            except OSError:
+                pass
+            try:
+                rc = process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                rc = process.wait(timeout=5)
+            rest = process.stdout.read()
+            text = first + rest
+            log_path.write_text(text, encoding="utf-8")
+            ok = rc == 0 and "rfbfixture verify OK" in text and trace.exists()
+            detail = f"rc={rc} verify_ok={'rfbfixture verify OK' in text}"
+        except Exception as error:
+            detail = f"exception {error}"
+            try:
+                client.close()
+            except OSError:
+                pass
+            if process is not None and process.poll() is None:
+                process.kill()
+                try:
+                    process.wait(timeout=5)
+                except subprocess.TimeoutExpired:
+                    pass
+        with self.lock:
+            self.results.append({
+                "index": index,
+                "trace": trace.name,
+                "log": log_path.name,
+                "ok": ok,
+                "detail": detail,
+            })
+
+    def stop(self):
+        self.stop_event.set()
+        if self.listener is not None:
+            try:
+                self.listener.close()
+            except OSError:
+                pass
+        if self.accept_thread is not None:
+            self.accept_thread.join(timeout=5)
+        for thread in list(self.threads):
+            thread.join(timeout=15)
+        with self.lock:
+            return list(self.results)
 
 
 def parse_bounds(text):
@@ -423,7 +674,7 @@ def run_encoding(ev, env, hdc, log, hap, encoding, expected, vectors):
         require(offer == expected["encodings"], f"offer mismatch: {offer}")
         require(pf_hex == pf_vector, f"pf hex mismatch: {pf_hex} != {pf_vector}")
         require(int(seq) > 0, "sequence must be positive")
-        log(f"{encoding} device result: {result_line}")
+        log(f"{encoding} device display line (locally asserted offer/pf constants + presenter CRC): {result_line}")
 
         remote_png = f"/data/local/tmp/rfb-{encoding}.png"
         shot_frame = ev / f"screenshot-{encoding}.png"
@@ -485,7 +736,7 @@ def run_encoding(ev, env, hdc, log, hap, encoding, expected, vectors):
         require("rfbfixture verify OK" in fixture_text, f"fixture verify failed: {fixture_text}")
         require(trace.exists(), "wire trace missing")
         check_trace(trace, vectors, ev / f"trace-check-{encoding}.log")
-        log(f"{encoding} wire trace verified against shared vectors")
+        log(f"{encoding} wire trace verified against shared vectors (host trace is the authoritative wire-byte assertion)")
         log(f"PASS HarmonyOS API 24 RFB {encoding.capitalize()} / XComponent first frame #102030")
         return f"PASS HarmonyOS API 24 RFB {encoding.capitalize()} / XComponent first frame #102030"
     finally:
@@ -496,6 +747,163 @@ def run_encoding(ev, env, hdc, log, hap, encoding, expected, vectors):
             except subprocess.TimeoutExpired:
                 pass
         hdc.shell("aa", "force-stop", "test.ownmesh.app")
+
+
+def run_lifecycle(ev, env, hdc, log, expected, vectors):
+    fixture_exe = SCRATCH / "harmony/rfbfixture.exe"
+    require(fixture_exe.is_file(), "rfbfixture.exe not built")
+    ensure_rport(hdc, log)
+    server = MultiFixture(fixture_exe, ev, log, env, "raw")
+    remote_layout = "/data/local/tmp/rfb-lifecycle-layout.json"
+    lines = []
+    stopped = False
+    try:
+        server.start()
+        log("lifecycle multi-connection host fixture listening on 127.0.0.1:5901")
+        hdc.shell("aa", "force-stop", "test.ownmesh.app")
+        time.sleep(0.4)
+        deadline = time.monotonic() + 30
+        start_text = ""
+        while time.monotonic() < deadline:
+            start_text = hdc.text("shell", "aa", "start", "-a", "EntryAbility", "-b", "test.ownmesh.app")
+            if "success" in start_text:
+                break
+            if "10106102" not in start_text:
+                break
+            time.sleep(3)
+        require("success" in start_text, f"EntryAbility launch failed (lifecycle): {start_text}")
+        (ev / "launch-lifecycle.log").write_text(start_text, encoding="utf-8")
+        deadline = time.monotonic() + 40
+        ready = False
+        while time.monotonic() < deadline:
+            raw = dump_layout_raw(hdc, "test.ownmesh.app", remote_layout)
+            try:
+                texts, _ids = parse_layout(raw)
+            except Exception:
+                texts = []
+            if any(text.startswith("frame OK ") for text in texts):
+                ready = True
+                break
+            time.sleep(0.4)
+        require(ready, "lifecycle page did not reach first frame")
+        for cycle in range(1, 5):
+            click_layout_text(hdc, "test.ownmesh.app", remote_layout, "CloseReopen")
+            deadline = time.monotonic() + 25
+            line = ""
+            while time.monotonic() < deadline:
+                raw = dump_layout_raw(hdc, "test.ownmesh.app", remote_layout)
+                try:
+                    texts, _ids = parse_layout(raw)
+                except Exception:
+                    texts = []
+                for text in texts:
+                    if text.startswith("close reopen OK ") or text.startswith("close reopen FAILED"):
+                        line = text
+                if line:
+                    break
+                time.sleep(0.3)
+            require(line.startswith("close reopen OK "),
+                    f"close/reopen cycle {cycle} failed: {line or 'timeout'}")
+            match = re.match(
+                r"^close reopen OK seq=(\d+) size=(\d+)x(\d+) crc=([0-9a-f]{8}) center=([0-9a-f]{8})$",
+                line,
+            )
+            require(match is not None, f"unexpected close/reopen line: {line}")
+            seq, width, height, crc, center = match.groups()
+            require(int(width) == expected["width"] and int(height) == expected["height"],
+                    f"close/reopen size mismatch: {line}")
+            require(int(seq) > 0 and crc == expected["frame_crc32"] and center == "102030ff",
+                    f"close/reopen frame mismatch: {line}")
+            lines.append(f"cycle={cycle} {line}")
+            log(f"lifecycle close/reopen cycle {cycle}: {line}")
+        click_layout_text(hdc, "test.ownmesh.app", remote_layout, "RebuildSurface")
+        deadline = time.monotonic() + 25
+        rebuild_line = ""
+        while time.monotonic() < deadline:
+            raw = dump_layout_raw(hdc, "test.ownmesh.app", remote_layout)
+            try:
+                texts, _ids = parse_layout(raw)
+            except Exception:
+                texts = []
+            for text in texts:
+                if text.startswith("surface rebuild OK ") or text.startswith("surface rebuild FAILED"):
+                    rebuild_line = text
+            if rebuild_line:
+                break
+            time.sleep(0.3)
+        require(rebuild_line.startswith("surface rebuild OK "),
+                f"XComponent rebuild failed: {rebuild_line or 'timeout'}")
+        match = re.match(
+            r"^surface rebuild OK seq=(\d+) size=(\d+)x(\d+) crc=([0-9a-f]{8}) center=([0-9a-f]{8})$",
+            rebuild_line,
+        )
+        require(match is not None, f"unexpected rebuild line: {rebuild_line}")
+        seq, width, height, crc, center = match.groups()
+        require(int(width) == expected["width"] and int(height) == expected["height"],
+                f"rebuild size mismatch: {rebuild_line}")
+        require(int(seq) > 0 and crc == expected["frame_crc32"] and center == "102030ff",
+                f"rebuild frame mismatch: {rebuild_line}")
+        lines.append(f"rebuild {rebuild_line}")
+        log(f"XComponent destroy/rebuild: {rebuild_line}")
+        time.sleep(0.4)
+        layout_file = ev / "layout-lifecycle-rebuild.json"
+        hdc.run("file", "recv", remote_layout, layout_file.name, cwd=ev)
+        raw = layout_file.read_text(encoding="utf-8", errors="replace") if layout_file.exists() else \
+            dump_layout_raw(hdc, "test.ownmesh.app", remote_layout)
+        if not layout_file.exists():
+            layout_file.write_text(raw, encoding="utf-8")
+        _texts, ids = parse_layout(raw)
+        require("rfbSurfaceBox" in ids, "lifecycle XComponent bounds missing")
+        left, top, right, bottom = parse_bounds(ids["rfbSurfaceBox"][0])
+        remote_png = "/data/local/tmp/rfb-lifecycle.png"
+        shot_frame = ev / "screenshot-lifecycle-rebuild.png"
+        shot_log = hdc.text("shell", "snapshot_display", "-t", "png", "-f", remote_png, timeout=60)
+        (ev / "screenshot-lifecycle-rebuild.log").write_text(shot_log, encoding="utf-8")
+        require("success: snapshot" in shot_log, f"lifecycle snapshot failed: {shot_log}")
+        hdc.run("file", "recv", remote_png, shot_frame.name, cwd=ev)
+        require(shot_frame.exists() and shot_frame.stat().st_size > 0, "lifecycle screenshot missing")
+        image = read_png(shot_frame)
+        samples = []
+        for name, fx, fy in (("center", 32, 24), ("top_left", 0, 0), ("top_right", 63, 0),
+                             ("bottom_left", 0, 47), ("bottom_right", 63, 47)):
+            sx = int(left + (fx + 0.5) / expected["width"] * (right - left))
+            sy = int(top + (fy + 0.5) / expected["height"] * (bottom - top))
+            got = png_pixel(image, sx, sy)
+            want = pattern_rgb(fx, fy, expected["width"], expected["height"])
+            ok = got == want
+            samples.append({"name": name, "screen_x": sx, "screen_y": sy,
+                            "got": list(got), "expected": list(want), "ok": ok})
+            require(ok, f"lifecycle screenshot mismatch at {name}: got={got} want={want}")
+        (ev / "screenshot-samples-lifecycle-rebuild.json").write_text(
+            json.dumps({
+                "screenshot": shot_frame.name,
+                "screenshot_sha256": sha256_file(shot_frame),
+                "xcomponent_bounds": [left, top, right, bottom],
+                "samples": samples,
+            }, indent=2, sort_keys=True) + "\n",
+            encoding="utf-8",
+        )
+        hdc.shell("aa", "force-stop", "test.ownmesh.app")
+        time.sleep(0.6)
+        results = server.stop()
+        stopped = True
+        require(len(results) == 5, f"expected 5 lifecycle fixture connections, got {len(results)}")
+        for item in sorted(results, key=lambda row: row["index"]):
+            require(item["ok"], f"lifecycle fixture backend failed: {item}")
+            check_trace(ev / item["trace"], vectors,
+                        ev / f"trace-check-lifecycle-{item['index']}.log")
+        (ev / "lifecycle-result.log").write_text("\n".join(lines) + "\n", encoding="utf-8")
+        (ev / "lifecycle-backends.log").write_text(
+            "\n".join(f"backend {item['index']} ok={item['ok']} {item['detail']} trace={item['trace']}"
+                      for item in sorted(results, key=lambda row: row["index"])) + "\n",
+            encoding="utf-8",
+        )
+        log("lifecycle close/reopen x4 and XComponent destroy/rebuild evidence recorded")
+        return "PASS HarmonyOS API 24 RFB lifecycle close/reopen x4 + XComponent rebuild"
+    finally:
+        hdc.shell("aa", "force-stop", "test.ownmesh.app")
+        if not stopped:
+            server.stop()
 
 
 def build_artifacts(ev, env, log, hap_out):
@@ -566,24 +974,22 @@ def main():
     ev = (args.evidence_dir or (EVIDENCE_BASE / stamp)).resolve()
     ev.mkdir(parents=True, exist_ok=True)
     log = Log(ev / "driver.log")
-    env = child_env()
+    env = None
     hdc = None
     failure = None
     pass_lines = []
+    lifecycle_lines = []
     installed = False
     hap_path = None
     try:
+        validate_configuration()
+        env = child_env()
         version_text = subprocess.run([str(HDC), "version"], env=env, stdout=subprocess.PIPE,
                                       stderr=subprocess.STDOUT, timeout=30).stdout.decode("utf-8", errors="replace")
         (ev / "hdc-version.log").write_text(version_text, encoding="utf-8")
         target, targets_text = pick_target(env, args.target)
         (ev / "targets.log").write_text(targets_text, encoding="utf-8")
         hdc = Hdc(target, env)
-        require(HDC.is_file(), f"hdc not found at {HDC}")
-        require(STUDIO.is_dir(), "DevEco Studio not found")
-        require(GO124.is_file(), "Go 1.24.5 not found")
-        require(OHOS_GO.is_dir(), "Pinned OpenHarmony Go checkout not found")
-        require(HDC.is_file(), "hdc missing")
         model = hdc.shell("param", "get", "const.product.model").strip()
         api = hdc.shell("param", "get", "const.ohos.apiversion").strip()
         boot = hdc.shell("param", "get", "bootevent.boot.completed").strip()
@@ -630,6 +1036,7 @@ def main():
         for encoding in encodings:
             pass_line = run_encoding(ev, env, hdc, log, hap_path, encoding, expected, VECTORS)
             pass_lines.append(pass_line)
+        lifecycle_lines.append(run_lifecycle(ev, env, hdc, log, expected, VECTORS))
     except Exception as error:
         failure = str(error)
         log(f"FAILED: {failure}")
@@ -668,6 +1075,8 @@ def main():
         return 1
     print(f"EVIDENCE_DIR={ev}")
     print(f"SHA256SUMS_SHA256={sums_hash}")
+    for line in lifecycle_lines:
+        print(line, flush=True)
     for line in pass_lines:
         print(line, flush=True)
     return 0

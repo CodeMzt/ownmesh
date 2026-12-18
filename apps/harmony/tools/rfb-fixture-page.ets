@@ -77,8 +77,8 @@ class FixtureSink implements PostureFrameSink {
   onFrame(_width: number, _height: number, _sequence: number): void {
   }
 
-  onState(state: string, detail: string): void {
-    this.page.onEngineState(state, detail);
+  onState(sessionId: string, state: string, detail: string): void {
+    this.page.onEngineState(sessionId, state, detail);
   }
 
   onClipboard(_text: string): void {
@@ -92,18 +92,31 @@ struct Index {
   @Local statusText: string = 'boot';
   @Local errorText: string = '';
   @Local eventText: string = '';
+  @Local lifecycleLine: string = '';
+  @Local surfaceVisible: boolean = true;
   private surface: RemoteSurface = new RemoteSurface();
   private bridge: NapiNativeBridge | null = null;
   private sessionId: string = '';
   private pfHex: string = '';
   private offerText: string = '';
   private timer: number = -1;
+  private awaiting: string = '';
+  private rebuildSawDown: boolean = false;
+  private reopenBusy: boolean = false;
 
   aboutToAppear(): void {
     this.start();
   }
 
-  onEngineState(state: string, detail: string): void {
+  aboutToDisappear(): void {
+    if (this.timer >= 0) {
+      clearInterval(this.timer);
+      this.timer = -1;
+    }
+    this.surface.stop();
+  }
+
+  onEngineState(_sessionId: string, state: string, detail: string): void {
     const obj = parseJsonObject(detail);
     const code = jsonStr(obj, 'code', '');
     const seq = jsonNum(obj, 'sequence', 0);
@@ -126,18 +139,23 @@ struct Index {
         return;
       }
       this.statusText = 'engine ' + info.engineVersion;
-      await this.connect();
+      if (this.timer < 0) {
+        this.timer = setInterval(() => {
+          this.poll();
+        }, 100);
+      }
+      await this.connectSession('initial');
     } catch (e) {
       this.errorText = 'exception ' + (e as Error).message;
     }
   }
 
-  private async connect(): Promise<void> {
+  private async connectSession(phase: string): Promise<void> {
     const bridge = this.bridge;
     if (bridge === null) {
       return;
     }
-    this.statusText = 'opening';
+    this.statusText = phase === 'initial' ? 'opening' : 'reopening';
     const request = '{"target_id":"fixture-target-01","host":"127.0.0.1","port":5901,' +
       '"transport":"tcp","ssh_host_fingerprint":"SHA256:fixture","remote_grant":"view",' +
       '"clipboard":false,"requested_fps":15,"desktop_password":"ownmesh-fixture-passphrase-v1"}';
@@ -145,6 +163,10 @@ struct Index {
     if (!opened.ok) {
       this.errorText = 'open_failed ' + opened.code + ' ' + opened.payload;
       this.statusText = 'open_failed';
+      if (phase === 'reopen') {
+        this.lifecycleLine = 'close reopen FAILED ' + opened.code;
+        this.awaiting = '';
+      }
       return;
     }
     const openedData = parseJsonObject(opened.payload);
@@ -154,6 +176,10 @@ struct Index {
     if (session.length === 0 || width <= 0 || height <= 0) {
       this.errorText = 'invalid_open_payload';
       this.statusText = 'open_payload_error';
+      if (phase === 'reopen') {
+        this.lifecycleLine = 'close reopen FAILED payload';
+        this.awaiting = '';
+      }
       return;
     }
     this.sessionId = session;
@@ -165,6 +191,10 @@ struct Index {
       this.errorText = 'assert_failed pf=' + pixelFormat.ok.toString() + ' enc=' + encodings.ok.toString() +
         ' cadence=' + cadence.ok.toString();
       this.statusText = 'assert_failed';
+      if (phase === 'reopen') {
+        this.lifecycleLine = 'close reopen FAILED assertions';
+        this.awaiting = '';
+      }
       return;
     }
     const pfData = parseJsonObject(pixelFormat.payload);
@@ -174,14 +204,51 @@ struct Index {
     if (this.pfHex.length !== 40 || encHex.length !== 64) {
       this.errorText = 'missing_protocol_hex';
       this.statusText = 'protocol_hex_error';
+      if (phase === 'reopen') {
+        this.lifecycleLine = 'close reopen FAILED protocol_hex';
+        this.awaiting = '';
+      }
       return;
     }
     this.offerText = '[' + RFB_ALLOWED_ENCODINGS.join(',') + ']';
+    if (phase === 'reopen') {
+      this.awaiting = 'reopen';
+    }
     this.surface.start(session, width, height);
-    this.timer = setInterval(() => {
-      this.poll();
-    }, 100);
-    this.statusText = 'attached ' + session + ' ' + width.toString() + 'x' + height.toString();
+    this.statusText = phase === 'initial'
+      ? 'attached ' + session + ' ' + width.toString() + 'x' + height.toString()
+      : 'reopened ' + session + ' ' + width.toString() + 'x' + height.toString();
+  }
+
+  private async closeAndReopen(): Promise<void> {
+    const bridge = this.bridge;
+    if (bridge === null || this.reopenBusy || this.awaiting.length > 0) {
+      return;
+    }
+    this.reopenBusy = true;
+    const oldSession = this.sessionId;
+    this.lifecycleLine = '';
+    this.surface.stop();
+    this.sessionId = '';
+    if (oldSession.length > 0) {
+      // Fire the close and immediately open a new session without waiting.
+      bridge.remote().close(oldSession);
+    }
+    await this.connectSession('reopen');
+    this.reopenBusy = false;
+  }
+
+  private rebuildSurface(): void {
+    if (this.awaiting.length > 0) {
+      return;
+    }
+    this.lifecycleLine = '';
+    this.rebuildSawDown = false;
+    this.awaiting = 'rebuild';
+    this.surfaceVisible = false;
+    setTimeout(() => {
+      this.surfaceVisible = true;
+    }, 700);
   }
 
   private poll(): void {
@@ -205,20 +272,29 @@ struct Index {
     const status = jsonNum(obj, 'status', 0);
     const presented = jsonBool(obj, 'presented', false);
     if (presented && sequence > 0 && this.resultLine.length === 0 && crc.length === 8 && center.length === 8) {
+      // The device line displays presenter CRC plus the locally asserted
+      // canonical offer/pf constants. Actual wire bytes are asserted from the
+      // host rfbfixture trace (wire-trace-*.json), not from this line.
       this.resultLine = 'frame OK seq=' + sequence.toString() + ' size=' + width.toString() + 'x' +
         height.toString() + ' crc=' + crc + ' offer=' + this.offerText + ' pf=' + this.pfHex;
+    }
+    if (this.awaiting === 'reopen' && presented && sequence > 0 && crc.length === 8 && center.length === 8) {
+      this.lifecycleLine = 'close reopen OK seq=' + sequence.toString() + ' size=' + width.toString() + 'x' +
+        height.toString() + ' crc=' + crc + ' center=' + center;
+      this.awaiting = '';
+    }
+    if (this.awaiting === 'rebuild') {
+      if (!presented) {
+        this.rebuildSawDown = true;
+      } else if (this.rebuildSawDown && sequence > 0 && crc.length === 8 && center.length === 8) {
+        this.lifecycleLine = 'surface rebuild OK seq=' + sequence.toString() + ' size=' + width.toString() + 'x' +
+          height.toString() + ' crc=' + crc + ' center=' + center;
+        this.awaiting = '';
+      }
     }
     this.statusText = 'presented=' + presented.toString() + ' status=' + status.toString() +
       ' seq=' + sequence.toString() + ' center=' + center + ' crc=' + crc +
       ' size=' + width.toString() + 'x' + height.toString();
-  }
-
-  aboutToDisappear(): void {
-    if (this.timer >= 0) {
-      clearInterval(this.timer);
-      this.timer = -1;
-    }
-    this.surface.stop();
   }
 
   build() {
@@ -227,24 +303,51 @@ struct Index {
         .fontSize(14)
         .fontColor(Color.Black)
         .width('100%')
-        .height(48)
+        .height(44)
         .backgroundColor(Color.White)
         .padding(4)
       Text('status: ' + this.statusText + ' | error: ' + this.errorText + ' | event: ' + this.eventText)
         .fontSize(11)
         .fontColor(Color.Black)
         .width('100%')
-        .height(48)
+        .height(40)
         .backgroundColor(Color.White)
         .padding(4)
+      Text(this.lifecycleLine.length > 0 ? this.lifecycleLine : 'lifecycle: idle')
+        .fontSize(12)
+        .fontColor(Color.Black)
+        .width('100%')
+        .height(28)
+        .backgroundColor(Color.White)
+        .padding(4)
+      Row({ space: 8 }) {
+        Button('CloseReopen')
+          .fontSize(12)
+          .height(28)
+          .onClick(() => {
+            this.closeAndReopen();
+          })
+        Button('RebuildSurface')
+          .fontSize(12)
+          .height(28)
+          .onClick(() => {
+            this.rebuildSurface();
+          })
+      }
+      .width('100%')
+      .height(32)
       Stack({ alignContent: Alignment.Center }) {
-        XComponent({ type: XComponentType.SURFACE, controller: this.surface })
-          .width('100%')
-          .height('100%')
+        if (this.surfaceVisible) {
+          XComponent({ type: XComponentType.SURFACE, controller: this.surface })
+            .width('100%')
+            .height('100%')
+        }
       }
       .id('rfbSurfaceBox')
       .width('100%')
-      .layoutWeight(1)
+      // 600vp at 320dpi is 1200px = 48 * 25 (odd scale), matching 2880px =
+      // 64 * 45 so bilinear texel centers land on integer screenshot pixels.
+      .height(600)
       .backgroundColor(Color.White)
     }
     .width('100%')

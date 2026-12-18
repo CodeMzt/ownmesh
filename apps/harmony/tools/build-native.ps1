@@ -9,21 +9,41 @@ param(
   [string]$Out = '',
   [string]$Tags = '',
   [string]$Tools = $env:OWNMESH_HARMONY_TOOLS,
-  [string]$OhosGo = '',
-  [string]$Ndk = ''
+  [string]$OhosGo = $env:OWNMESH_OHOS_GO,
+  [string]$Ndk = $env:OWNMESH_NDK
 )
 
 $ErrorActionPreference = 'Stop'
-if ([string]::IsNullOrWhiteSpace($Tools)) {
-  $Tools = 'D:\MeshTools\harmony'
+if ([string]::IsNullOrWhiteSpace($Tools) -and
+    ([string]::IsNullOrWhiteSpace($OhosGo) -or [string]::IsNullOrWhiteSpace($Ndk))) {
+  throw 'Set OWNMESH_HARMONY_TOOLS (containing ohos-go and ndk) or pass -Tools/-OhosGo/-Ndk.'
 }
 if ([string]::IsNullOrWhiteSpace($OhosGo)) { $OhosGo = Join-Path $Tools 'ohos-go' }
 if ([string]::IsNullOrWhiteSpace($Ndk)) { $Ndk = Join-Path $Tools 'ndk' }
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '..\..\..')).Path
 $remoteGo = Join-Path $repo 'packages\remote-go'
 $cppDir = Join-Path $PSScriptRoot '..\entry\src\main\cpp'
-if ([string]::IsNullOrWhiteSpace($Out)) { $Out = Join-Path $PSScriptRoot '..\build\native' }
+$defaultOut = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\build\native'))
+$outProvided = -not [string]::IsNullOrWhiteSpace($Out)
+if (-not $outProvided) { $Out = $defaultOut }
 $outRoot = [IO.Path]::GetFullPath($Out)
+$tagList = @()
+if (-not [string]::IsNullOrWhiteSpace($Tags)) {
+  $tagList = @($Tags -split '[\s,]+' | Where-Object { $_ -ne '' })
+}
+$expectFixture = $tagList -contains 'rfbfixture'
+if ($expectFixture) {
+  if (-not $outProvided) {
+    throw 'Fixture builds (-Tags rfbfixture) require an explicit separate -Out directory.'
+  }
+  if ($outRoot -eq $defaultOut -or $outRoot.StartsWith($defaultOut + [IO.Path]::DirectorySeparatorChar)) {
+    throw 'Fixture builds must use a separate output directory outside build/native.'
+  }
+  $entryLibs = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '..\entry\libs'))
+  if ($outRoot -eq $entryLibs -or $outRoot.StartsWith($entryLibs + [IO.Path]::DirectorySeparatorChar)) {
+    throw 'Fixture builds must not write into entry/libs.'
+  }
+}
 
 $go = Join-Path $OhosGo 'bin\go.exe'
 $clang = Join-Path $Ndk 'llvm\bin\clang.exe'
@@ -60,9 +80,13 @@ foreach ($tool in @('clang.exe', 'clang++.exe', 'llvm-readelf.exe')) {
 }
 
 $scratch = $env:OM_SCRATCH
-if ([string]::IsNullOrWhiteSpace($scratch)) { $scratch = 'D:\Project\.cache\mobile-design-scratch' }
+if ([string]::IsNullOrWhiteSpace($scratch)) {
+  $scratch = Join-Path ([IO.Path]::GetTempPath()) 'ownmesh-mobile-scratch'
+}
 $tmpRoot = $env:OWNMESH_TMP
-if ([string]::IsNullOrWhiteSpace($tmpRoot)) { $tmpRoot = 'D:\Project\.cache\tmp' }
+if ([string]::IsNullOrWhiteSpace($tmpRoot)) {
+  $tmpRoot = Join-Path ([IO.Path]::GetTempPath()) 'ownmesh-tmp'
+}
 $goWork = Join-Path $scratch 'harmony'
 $goTmp = Join-Path $goWork 'gotmp'
 foreach ($dir in @($scratch, $tmpRoot, $goWork, $goTmp,
@@ -98,7 +122,6 @@ $remoteGoUnix = $remoteGo.Replace('\', '/')
 $abis = @()
 if ($Abi -eq 'both') { $abis = @('x86_64', 'arm64-v8a') } else { $abis = @($Abi) }
 $marker = 'ownmesh-rfbfixture-transport-tcp-v1'
-$expectFixture = -not [string]::IsNullOrWhiteSpace($Tags)
 
 foreach ($name in $abis) {
   $goarch = if ($name -eq 'arm64-v8a') { 'arm64' } else { 'amd64' }
@@ -108,6 +131,12 @@ foreach ($name in $abis) {
   New-Item -ItemType Directory -Force -Path $outDir | Out-Null
   $core = Join-Path $outDir 'libmeshremote.so'
   $shim = Join-Path $outDir 'libownmeshremote.so'
+  if ($expectFixture -and (Test-Path -LiteralPath $core)) {
+    $existing = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($core))
+    if (-not $existing.Contains($marker)) {
+      throw "Fixture output directory already contains a non-fixture library: $core"
+    }
+  }
   $env:GOARCH = $goarch
   $env:CC = "$clang -target $triple --sysroot=$sysrootUnix -D__MUSL__"
   $env:CGO_CFLAGS = '-O2 -ftls-model=global-dynamic'
@@ -128,16 +157,6 @@ foreach ($name in $abis) {
   }
   $header = Join-Path $outDir 'libmeshremote.h'
   if (Test-Path -LiteralPath $header) { Remove-Item -LiteralPath $header -Force }
-
-  $bytes = [IO.File]::ReadAllBytes($core)
-  $ascii = [Text.Encoding]::ASCII.GetString($bytes)
-  $hasMarker = $ascii.Contains($marker)
-  $hasTag = $ascii.Contains('rfbfixture')
-  if ($expectFixture) {
-    if (-not $hasMarker -or -not $hasTag) { throw "Fixture marker missing from tagged build $name" }
-  } else {
-    if ($hasMarker -or $hasTag) { throw "Fixture marker leaked into production build $name" }
-  }
 
   $cxxArgs = @(
     "--target=$triple", "--sysroot=$sysrootUnix",
@@ -166,9 +185,22 @@ foreach ($name in $abis) {
   $cxxHash = (Get-FileHash -LiteralPath $cxxDest -Algorithm SHA256).Hash.ToLowerInvariant()
   Write-Output "built ${name}: libmeshremote.so sha256=$coreHash exports=$exports needed=[$needed]"
   Write-Output "built ${name}: libownmeshremote.so sha256=$shimHash needed=[$shimNeeded] libc++_shared.so sha256=$cxxHash"
-  if (-not [string]::IsNullOrWhiteSpace($Tags)) {
+  foreach ($lib in @($core, $shim, $cxxDest)) {
+    $ascii = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($lib))
+    $markerCount = ([regex]::Matches($ascii, [regex]::Escape($marker))).Count
+    $tagCount = ([regex]::Matches($ascii, 'rfbfixture')).Count
+    Write-Output "marker scan ${name} $([IO.Path]::GetFileName($lib)): rfbfixture=$tagCount marker=$markerCount"
+    if ($expectFixture) {
+      if ([IO.Path]::GetFileName($lib) -eq 'libmeshremote.so' -and ($markerCount -lt 1 -or $tagCount -lt 1)) {
+        throw "Fixture marker missing from tagged build $core"
+      }
+    } elseif ($markerCount -ne 0 -or $tagCount -ne 0) {
+      throw "Fixture marker leaked into production build $lib"
+    }
+  }
+  if ($expectFixture) {
     Write-Output "fixture marker present in $name libmeshremote.so (tags=$Tags)"
   } else {
-    Write-Output "production marker check passed for $name libmeshremote.so"
+    Write-Output "production marker check passed for all $name output libraries"
   }
 }

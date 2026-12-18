@@ -28,7 +28,21 @@ export interface TightFilterCheck {
 export type RemoteErrorCode =
   'password_required' | 'vnc_auth_failed' | 'policy_denied' | 'lease_expired' | 'unsupported_pixel_format' |
   'host_key_mismatch' | 'grant_denied' | 'transport_lost' | 'engine_not_linked' | 'session_not_found' |
-  'protocol_error';
+  'protocol_error' | 'not_configured';
+
+export interface RemoteOpenRequestShape {
+  transport: string;
+  ssh_host_fingerprint: string;
+}
+
+// 8.5b only validates the loopback fixture first frame. Real-target SSH is not
+// configured in this build and must never be sent with an empty host fingerprint.
+export function remoteOpenBlocker(request: RemoteOpenRequestShape): string {
+  if (request.transport === 'tcp') {
+    return request.ssh_host_fingerprint.length === 0 ? 'not_configured' : '';
+  }
+  return 'not_configured';
+}
 
 // SetPixelFormat (type 0) with the canonical fixed 32-bpp true-colour format.
 // Layout: type=0, 3 pad, bpp=32, depth=24, big-endian=0, true-colour=1,
@@ -224,6 +238,7 @@ const REMOTE_ERRORS: RemoteErrorSpec[] = [
   { code: 'engine_not_linked', i18nKey: 'remote.engineNotLinkedBody', retryable: false, clearsPassword: false },
   { code: 'session_not_found', i18nKey: 'remote.sessionEnded', retryable: false, clearsPassword: false },
   { code: 'protocol_error', i18nKey: 'errors.unknown', retryable: false, clearsPassword: false },
+  { code: 'not_configured', i18nKey: 'remote.notConfigured', retryable: false, clearsPassword: false },
 ];
 
 export function remoteErrorSpec(code: string): RemoteErrorSpec {
@@ -261,6 +276,9 @@ export function normalizeRemoteError(raw: string): RemoteErrorCode {
   }
   if (lowered.indexOf('not_linked') >= 0 || lowered.indexOf('unavailable') >= 0) {
     return 'engine_not_linked';
+  }
+  if (lowered.indexOf('not_configured') >= 0) {
+    return 'not_configured';
   }
   if (lowered.indexOf('closed') >= 0 || lowered.indexOf('transport') >= 0 || lowered.indexOf('eof') >= 0) {
     return 'transport_lost';

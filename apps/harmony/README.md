@@ -12,18 +12,18 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 
 | Area | State in this build | Evidence |
 |---|---|---|
-| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (13 checks) |
+| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (14 checks) |
 | Unsigned HAP build (`assembleHap` / `tools/build-hap.ps1`) | **Passed (unsigned only, not release signing)** | Real unsigned HAP build passes on the DevEco toolchain; earlier optional verifier/checker HAP artifacts remain separate |
 | ArkUI pages: onboarding, sign-in, overview, devices, security, remote, files, settings + overlays | Implemented, compiled | `entry/src/main/ets/features/*`, `components/*` |
-| Pure domain logic, including profile validation, materialization, signed-inventory, host-policy and ticket golden vectors | Node/TS tests with frozen contract vectors and synthetic profiles | `tests/*.test.mjs` (`node --import ./tests/register.mjs --test "tests/*.test.mjs"`; latest local result: **59 tests passed**) |
-| i18n (en + zh-CN, 595 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
+| Pure domain logic, including profile validation, materialization, signed-inventory, host-policy and ticket golden vectors and RFB session/event lifecycle | Node/TS tests with frozen contract vectors and synthetic profiles | `tests/*.test.mjs` (`node --import ./tests/register.mjs --test "tests/*.test.mjs"`; latest local result: **64 tests passed**) |
+| i18n (en + zh-CN, 596 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
-| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier | `services/BootstrapVerifier.ets`, `entry/src/main/cpp/` |
+| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier. 8.5b RFB NAPI/presenter is isolated to the disposable fixture HAP | `services/BootstrapVerifier.ets`, `services/NativeBridge.ets`, `pages/RemoteSurface.ets`, `entry/src/main/cpp/` |
 | Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
 | Configuration-only libbox diagnostic | Windows host validation and two OpenHarmony ELF checks passed. An isolated check-only HAP packages its own NAPI bridge | [Sources and tests](entry/src/main/cpp/README.md#offline-configuration-diagnostic) |
 | sing-box VPN kernel | **Not linked** — VPN extension is a fail-closed no-op; UI never reports connected in real mode | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets` |
 | HUKS P-256 pairing/SSH keys | **Not implemented** — device-key sign-in/registration disabled with explanation | `features/SignInView.ets` |
-| Real device / emulator run, screenshots, HDC install | **Not performed** (no device/emulator used) | — |
+| Real device / emulator run, screenshots, HDC install | HarmonyOS 6.1.1 (API 24) x86_64 emulator: fixture HAP install/launch, Raw/Tight first frame, close/reopen x4 and XComponent destroy/rebuild passed; raw logs/screenshots/wire traces under `$OWNMESH_EVIDENCE_BASE/harmony/<UTC>/SHA256SUMS`. No hardware device run yet | `tools/emulator-rfb-test.py` |
 | Release signing | **Not present by design** — official HAPs are signed offline (ADR-0010) | `signingConfigs: []` |
 
 Nothing in this directory claims that remote desktop, file transfer, VPN, or trust
@@ -303,10 +303,11 @@ probe in `check-native-abi.py`. Details are in
 
 ```powershell
 # Build libmeshremote.so + libownmeshremote.so (+ toolchain libc++_shared.so).
+# Set DEVECO_STUDIO_HOME, OWNMESH_HARMONY_TOOLS (ohos-go + ndk) and OM_SCRATCH first.
 # Output stays outside app source; the default HAP remains native-free.
-powershell -File tools/build-native.ps1 -Abi x86_64 -Out D:/Project/.cache/mobile-design-scratch/harmony/libs
-# Fixture-tagged test build (must not be used for release):
-powershell -File tools/build-native.ps1 -Abi x86_64 -Tags rfbfixture -Out D:/Project/.cache/mobile-design-scratch/harmony/libs-fixture
+powershell -File tools/build-native.ps1 -Abi x86_64 -Out "$env:OM_SCRATCH/harmony/libs"
+# Fixture-tagged test build requires a separate explicit output directory:
+powershell -File tools/build-native.ps1 -Abi x86_64 -Tags rfbfixture -Out "$env:OM_SCRATCH/harmony/libs-fixture"
 ```
 
 The NAPI shim (`entry/src/main/cpp/ownmesh_napi.cpp`) uses
@@ -325,11 +326,22 @@ symbols (the nine in `cabi/main_cgo.go` plus `mesh_verify_bundle` in
 libraries and `tools/rfb-fixture-page.ets` (using the repo `NapiNativeBridge`,
 `RemoteSurface` and isolated import). `tools/emulator-rfb-test.py` drives the
 host `rfbfixture` over `hdc rport tcp:5901 tcp:5901` on the 6.1.1 (API 24)
-emulator, checks the device `offer`/`pf`/`crc` line, samples the XComponent
-screenshot, verifies the wire trace and writes raw evidence plus `SHA256SUMS`.
-The default HAP still contains no `.so` files; only the disposable fixture HAP
-packages x86_64 `libmeshremote.so`, `libownmeshremote.so` and
-`libc++_shared.so`.
+emulator, checks the device-displayed CRC plus locally asserted canonical
+`offer`/`pf` constants, samples the XComponent screenshot, verifies the
+host-recorded wire trace and writes raw evidence plus `SHA256SUMS` under
+`$OWNMESH_EVIDENCE_BASE` (tool/cache locations come from environment variables,
+with no local absolute paths in the scripts). The authoritative
+SetPixelFormat/SetEncodings byte assertion comes from the host fixture's
+`wire-trace-*.json`, not from the device text line. Current 8.5b evidence
+covers only the scripted loopback fixture first frame (Raw/Tight; not real
+TigerVNC interop); real-target SSH connections are rejected with
+`not_configured` before any native call and never send an empty
+`ssh_host_fingerprint`. Session switching/close/error paths release native
+handles and discard events for non-current session ids; the presenter joins
+its producer on detach/close, checks `stopped` around buffer operations and
+uses `OH_NativeWindow_NativeObjectReference`/`Unreference`. The default HAP
+still contains no `.so` files; only the disposable fixture HAP packages x86_64
+`libmeshremote.so`, `libownmeshremote.so` and `libc++_shared.so`.
 
 ## Preview data mode (design review only)
 
@@ -363,10 +375,10 @@ Commands and results (run from `apps/harmony` unless noted):
 
 | Command | Result |
 |---|---|
-| `node --import ./tests/register.mjs --test "tests/*.test.mjs"` | **59 tests passed** |
+| `node --import ./tests/register.mjs --test "tests/*.test.mjs"` | **64 tests passed** |
 | Control-plane renderer piped to `tests/profile-compat.mjs` | Dual-stack and IPv4-only, 10 valid profiles, 4 tampered profiles rejected |
-| `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
-| `node tools/gen-i18n.mjs --check` | **ok: 595 logical strings, 2 plural families, 7 files current** |
+| `node tests/check-project.mjs` | **project check ok: 14 checks passed** |
+| `node tools/gen-i18n.mjs --check` | **ok: 596 logical strings, 2 plural families, 7 files current** |
 | `node tools/gen-tokens.mjs --check` | **token check ok** |
 | `ohpm install --all` | exit 0 (no external dependencies) |
 | `hvigorw.bat --mode module -p product=default -p module=entry@default --no-daemon assembleHap` | **BUILD SUCCESSFUL** (CompileArkTS, CompileResource, PackageHap, SignHap skipped: unsigned) |
@@ -375,6 +387,8 @@ Commands and results (run from `apps/harmony` unless noted):
 | `python tools/build-verifier-hap.py --ohos-go <checkout>` | `build/openharmony-verifier/ownmesh-verifier-unsigned.hap`, **8,762,862 bytes**, SHA-256 `e9f87c7cf475752b8c595bc4579736969001fcfb05e87ce64d63bf6e73a3874a` |
 | `python tools/build-verifier-hap.py --mode kernel-check --ohos-go <checkout> --reference <singbox_harmony>` | `build/openharmony-kernel/ownmesh-kernel-check-unsigned.hap`, **128,512,047 bytes**, SHA-256 `11227c9980009864df0c371bda7c54943043fffa936f5ce7380afa6ef62cd5fb` |
 | `python tools/check-kernel.py --ohos-go <checkout> --reference <singbox_harmony>` | Host accepted 8 materialized profiles, rejected 8 corrupted endpoint types and 8 unstripped envelopes. Both OpenHarmony ELF targets passed static checks |
+| `powershell -File tools/build-native.ps1 -Abi x86_64 -Out "$env:OM_SCRATCH/harmony/libs"` | Exit 0; 10 `mesh_*` exports (including `mesh_verify_bundle`), all output libraries marker scan 0; fixture build requires separate explicit `-Out` |
+| `python apps/harmony/tools/emulator-rfb-test.py --encoding both` | Raw/Tight first frame plus close/reopen x4 and XComponent rebuild PASS; evidence under `$OWNMESH_EVIDENCE_BASE/harmony/<UTC>/` with `SHA256SUMS` |
 
 Each optional HAP contains exactly two libraries for each of arm64-v8a and
 x86_64. Their digests matched the corresponding audited inputs. The offline checker
@@ -388,9 +402,10 @@ navigation icons), `resources/rawfile/licenses/LICENSE`, and **no `.so` files**.
 build warnings include the expected missing signing configuration and an automatic
 switch to the embedded JDK on this host.
 
-Not run: real device or emulator install (`hdc` exists in the SDK, but no device/emulator
-was started), Previewer UI smoke, E2E network tests, native NAPI boundary tests. The
-compiled HAP is proof of compilation and packaging only, not of runtime behavior.
+Not run: real hardware install, Previewer UI smoke, E2E control-plane network tests and
+real TigerVNC/SSH interoperability. The emulator evidence uses the scripted loopback
+fixture; the default HAP stays native-free and real-target SSH returns
+`not_configured` before any native call.
 
 ## Tests and checks
 

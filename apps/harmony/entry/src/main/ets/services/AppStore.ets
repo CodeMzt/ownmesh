@@ -48,8 +48,11 @@ import {
 } from '../core/deviceIntents';
 import {
   CadenceController, CadenceTier, RemoteErrorCode, normalizeRemoteError, remoteErrorSpec, RFB_ALLOWED_ENCODINGS,
-  setPixelFormatMessage,
+  setPixelFormatMessage, remoteOpenBlocker,
 } from '../core/remote';
+import {
+  RemoteSessionTracker, applyRemoteEngineEvent, RemoteEventOutcome, RemoteEventState, RemoteEventInput,
+} from '../core/remoteSession';
 import {
   TransferQueue, TransferItem, TransferMutation, MAX_QUEUE_DEPTH, RATE_LIMIT_OPTIONS_KIB, ConflictDecision,
 } from '../core/transfers';
@@ -208,6 +211,9 @@ export class AppStore {
   private actionGate: DeviceActionGate = new DeviceActionGate();
   private actionUiEpoch: number = 0;
   private remoteSinkInstalled: boolean = false;
+  private remoteSessions: RemoteSessionTracker = new RemoteSessionTracker((sessionId: string): void => {
+    this.closeRemoteHandle(sessionId);
+  });
 
   constructor() {
     this.polling.register({
@@ -2072,10 +2078,20 @@ export class AppStore {
     }
   }
 
-  selectRemoteTarget(targetId: string): void {
-    if (this.remote.targetId === targetId && this.remote.sessionState !== 'idle') {
-      this.endRemoteSession();
+  private closeRemoteHandle(sessionId: string): void {
+    if (sessionId.length === 0) {
+      return;
     }
+    const bridge = getNativeBridge();
+    if (bridge.info().linked) {
+      bridge.remote().close(sessionId);
+    }
+  }
+
+  selectRemoteTarget(targetId: string): void {
+    // Always release the native handle and invalidate in-flight opens before
+    // switching target, so consecutive switches never retain extra slots.
+    this.endRemoteSession();
     this.remote.targetId = targetId;
     this.remote.sessionId = '';
     this.remote.sessionState = 'idle';
@@ -2096,6 +2112,8 @@ export class AppStore {
 
   private buildRemoteOpenRequest(target: DeviceRecord, grant: Grant, password: string): RemoteOpenRequest {
     const host = target.ipv4.length > 0 ? target.ipv4 : target.ipv6;
+    // Real-target SSH is outside 8.5b. remoteOpenBlocker() stops this request
+    // before any native call so an empty ssh_host_fingerprint is never sent.
     const request: RemoteOpenRequest = {
       target_id: target.id,
       host: host,
@@ -2124,19 +2142,25 @@ export class AppStore {
     this.remoteSinkInstalled = true;
   }
 
-  private async activateRemoteSession(payload: string): Promise<void> {
+  private async activateRemoteSession(epoch: number, payload: string): Promise<void> {
     const data = parseJsonObject(payload);
     const session = jsonStr(data, 'sessionId', '');
     if (session.length === 0) {
-      const code: RemoteErrorCode = normalizeRemoteError('protocol_error');
-      this.remote.sessionState = 'error';
-      this.remote.errorCode = code;
-      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
+      if (this.remoteSessions.isCurrent(epoch)) {
+        const code: RemoteErrorCode = normalizeRemoteError('protocol_error');
+        this.remote.sessionState = 'error';
+        this.remote.errorCode = code;
+        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
+      }
       return;
     }
+    if (!this.remoteSessions.adopt(epoch, session)) {
+      // Stale attempt: adopt() already released the returned handle.
+      return;
+    }
+    this.remote.sessionId = this.remoteSessions.current();
     const width = jsonNum(data, 'width', 0);
     const height = jsonNum(data, 'height', 0);
-    this.remote.sessionId = session;
     if (width > 0) {
       this.remote.frameWidth = width;
     }
@@ -2151,16 +2175,26 @@ export class AppStore {
     const pixelFormat = await bridge.remote().setPixelFormatCanonical(session);
     const encodings = await bridge.remote().offerEncodings(session, RFB_ALLOWED_ENCODINGS);
     const cadence = await bridge.remote().setRequestedCadence(session, this.remote.requestedRate);
+    if (!this.remoteSessions.isCurrent(epoch) || !this.remoteSessions.matches(session)) {
+      // Target switched or the session closed while assertions were in flight.
+      if (this.remoteSessions.matches(session)) {
+        this.remoteSessions.closeActive();
+      }
+      if (this.remote.sessionId === session) {
+        this.remote.sessionId = '';
+      }
+      return;
+    }
     if (!pixelFormat.ok || !encodings.ok || !cadence.ok) {
+      const failed = !pixelFormat.ok ? pixelFormat : (!encodings.ok ? encodings : cadence);
+      const code: RemoteErrorCode = normalizeRemoteError(failed.code);
+      this.remoteSessions.closeIfActive(session);
+      this.remote.sessionId = '';
       if (this.remote.sessionState !== 'connected') {
-        const failed = !pixelFormat.ok ? pixelFormat : (!encodings.ok ? encodings : cadence);
-        const code: RemoteErrorCode = normalizeRemoteError(failed.code);
         this.remote.sessionState = 'error';
         this.remote.errorCode = code;
         this.remote.errorKey = remoteErrorSpec(code).i18nKey;
       }
-      this.remote.sessionId = '';
-      bridge.remote().close(session);
       return;
     }
     if (this.remote.sessionId === session && this.remote.sessionState !== 'connected') {
@@ -2169,53 +2203,66 @@ export class AppStore {
     }
   }
 
-  onRemoteEngineState(state: string, detail: string): void {
+  onRemoteEngineState(sessionId: string, state: string, detail: string): void {
     const obj = parseJsonObject(detail);
-    if (state === 'first_frame' || state === 'frame') {
-      const sequence = jsonNum(obj, 'sequence', 0);
-      const width = jsonNum(obj, 'width', 0);
-      const height = jsonNum(obj, 'height', 0);
-      if (state === 'first_frame' || this.remote.sessionState === 'connected') {
-        this.cadence.recordFrame(Date.now());
-        this.remote.achievedFps = this.cadence.achievedFps(Date.now());
-      }
-      if (state === 'first_frame') {
-        this.remote.sessionState = 'connected';
-        this.remote.errorKey = '';
-        this.remote.errorCode = '';
-        this.remote.passwordPrompt = false;
-        this.remote.passwordError = '';
-        if (this.remote.noticeKey === 'remote.connecting') {
-          this.remote.noticeKey = '';
-        }
-      }
-      if (sequence > 0) {
-        this.remote.frameSequence = sequence;
-      }
-      if (width > 0) {
-        this.remote.frameWidth = width;
-      }
-      if (height > 0) {
-        this.remote.frameHeight = height;
-      }
+    const current: RemoteEventState = {
+      sessionId: this.remote.sessionId,
+      sessionState: this.remote.sessionState,
+      errorCode: this.remote.errorCode,
+      frameSequence: this.remote.frameSequence,
+    };
+    const event: RemoteEventInput = {
+      sessionId: sessionId,
+      state: state,
+      code: jsonStr(obj, 'code', ''),
+      sequence: jsonNum(obj, 'sequence', 0),
+      width: jsonNum(obj, 'width', 0),
+      height: jsonNum(obj, 'height', 0),
+    };
+    const outcome: RemoteEventOutcome = applyRemoteEngineEvent(current, event);
+    if (!outcome.accepted) {
+      // Late events for a closed/old handle never touch the current session.
       return;
     }
-    if (state === 'error') {
-      const code = normalizeRemoteError(jsonStr(obj, 'code', 'protocol_error'));
-      this.remote.sessionState = 'error';
+    if (outcome.closeHandle) {
+      this.remoteSessions.closeIfActive(sessionId);
+      this.remote.sessionId = '';
+    }
+    this.remote.sessionState = outcome.state.sessionState;
+    this.remote.frameSequence = outcome.state.frameSequence;
+    if (outcome.error) {
+      const code: RemoteErrorCode = normalizeRemoteError(outcome.state.errorCode);
       this.remote.errorCode = code;
       this.remote.errorKey = remoteErrorSpec(code).i18nKey;
       this.remote.passwordPrompt = false;
       return;
     }
-    if (state === 'closed') {
-      if (this.remote.sessionState !== 'error') {
-        this.remote.sessionState = 'idle';
+    if (outcome.closed) {
+      this.remote.errorCode = outcome.state.errorCode;
+      if (outcome.state.sessionState !== 'error') {
         this.remote.errorKey = '';
-        this.remote.errorCode = '';
       }
-      this.remote.sessionId = '';
       this.remote.passwordPrompt = false;
+      return;
+    }
+    if (outcome.firstFrame) {
+      this.remote.errorKey = '';
+      this.remote.errorCode = '';
+      this.remote.passwordPrompt = false;
+      this.remote.passwordError = '';
+      if (this.remote.noticeKey === 'remote.connecting') {
+        this.remote.noticeKey = '';
+      }
+    }
+    if (outcome.firstFrame || (outcome.frame && this.remote.sessionState === 'connected')) {
+      this.cadence.recordFrame(Date.now());
+      this.remote.achievedFps = this.cadence.achievedFps(Date.now());
+    }
+    if (event.width > 0) {
+      this.remote.frameWidth = event.width;
+    }
+    if (event.height > 0) {
+      this.remote.frameHeight = event.height;
     }
   }
 
@@ -2239,8 +2286,10 @@ export class AppStore {
       this.remote.errorCode = 'transport_lost';
       return;
     }
-    this.remote.sessionState = 'connecting';
+    const bridge = getNativeBridge();
+    const epoch = this.remoteSessions.beginAttempt();
     this.remote.sessionId = '';
+    this.remote.sessionState = 'connecting';
     this.remote.errorKey = '';
     this.remote.errorCode = '';
     this.remote.noticeKey = '';
@@ -2251,7 +2300,16 @@ export class AppStore {
     this.remote.frameSequence = 0;
     this.remote.title = '';
     const request: RemoteOpenRequest = this.buildRemoteOpenRequest(target, grant, '');
-    const bridge = getNativeBridge();
+    const blocker = remoteOpenBlocker(request);
+    if (blocker.length > 0) {
+      // Real-target SSH is outside 8.5b: never call native with an empty
+      // host fingerprint; report not_configured before any native open.
+      const code: RemoteErrorCode = normalizeRemoteError(blocker);
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = code;
+      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
+      return;
+    }
     if (!bridge.info().linked) {
       // Engine not linked: never claim pixels/input; report the honest error state.
       this.remote.sessionState = 'error';
@@ -2261,11 +2319,19 @@ export class AppStore {
     }
     this.ensureRemoteSink();
     const opened = await bridge.remote().open(JSON.stringify(request));
+    if (!this.remoteSessions.isCurrent(epoch)) {
+      const stalePayload = parseJsonObject(opened.payload);
+      const staleSession = jsonStr(stalePayload, 'sessionId', '');
+      if (staleSession.length > 0) {
+        this.remoteSessions.adopt(epoch, staleSession);
+      }
+      return;
+    }
     if (!opened.ok) {
       const failurePayload = parseJsonObject(opened.payload);
       const pendingSession = jsonStr(failurePayload, 'sessionId', '');
-      if (pendingSession.length > 0) {
-        this.remote.sessionId = pendingSession;
+      if (pendingSession.length > 0 && this.remoteSessions.adopt(epoch, pendingSession)) {
+        this.remote.sessionId = this.remoteSessions.current();
       }
       const code: RemoteErrorCode = normalizeRemoteError(opened.code);
       this.remote.sessionState = 'error';
@@ -2276,7 +2342,7 @@ export class AppStore {
       }
       return;
     }
-    await this.activateRemoteSession(opened.payload);
+    await this.activateRemoteSession(epoch, opened.payload);
   }
 
   async submitRemotePassword(): Promise<void> {
@@ -2290,12 +2356,7 @@ export class AppStore {
     this.remote.passwordPrompt = false;
     this.remote.passwordError = '';
     const bridge = getNativeBridge();
-    if (!bridge.info().linked) {
-      this.remote.noticeKey = 'remote.engineNotLinkedBody';
-      return;
-    }
-    this.ensureRemoteSink();
-    let sessionId = this.remote.sessionId;
+    const sessionId = this.remote.sessionId;
     if (sessionId.length === 0) {
       const target = this.remoteTarget();
       if (target === null) {
@@ -2303,10 +2364,38 @@ export class AppStore {
         this.remote.errorKey = 'remote.noTargetsBody';
         return;
       }
+      const epoch = this.remoteSessions.beginAttempt();
+      this.remote.sessionId = '';
       const request: RemoteOpenRequest = this.buildRemoteOpenRequest(target, target.access, password);
       this.remote.sessionState = 'connecting';
+      const blocker = remoteOpenBlocker(request);
+      if (blocker.length > 0) {
+        const code: RemoteErrorCode = normalizeRemoteError(blocker);
+        this.remote.sessionState = 'error';
+        this.remote.errorCode = code;
+        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
+        return;
+      }
+      if (!bridge.info().linked) {
+        this.remote.noticeKey = 'remote.engineNotLinkedBody';
+        return;
+      }
+      this.ensureRemoteSink();
       const opened = await bridge.remote().open(JSON.stringify(request));
+      if (!this.remoteSessions.isCurrent(epoch)) {
+        const stalePayload = parseJsonObject(opened.payload);
+        const staleSession = jsonStr(stalePayload, 'sessionId', '');
+        if (staleSession.length > 0) {
+          this.remoteSessions.adopt(epoch, staleSession);
+        }
+        return;
+      }
       if (!opened.ok) {
+        const failurePayload = parseJsonObject(opened.payload);
+        const pendingSession = jsonStr(failurePayload, 'sessionId', '');
+        if (pendingSession.length > 0 && this.remoteSessions.adopt(epoch, pendingSession)) {
+          this.remote.sessionId = this.remoteSessions.current();
+        }
         const code: RemoteErrorCode = normalizeRemoteError(opened.code);
         this.remote.sessionState = 'error';
         this.remote.errorCode = code;
@@ -2316,27 +2405,39 @@ export class AppStore {
         }
         return;
       }
-      await this.activateRemoteSession(opened.payload);
+      await this.activateRemoteSession(epoch, opened.payload);
       return;
     }
+    if (!bridge.info().linked) {
+      this.remote.noticeKey = 'remote.engineNotLinkedBody';
+      return;
+    }
+    this.ensureRemoteSink();
+    const epoch = this.remoteSessions.epoch();
     const result = await bridge.remote().submitPassword(sessionId, password, false);
+    if (!this.remoteSessions.isCurrent(epoch) || !this.remoteSessions.matches(sessionId)) {
+      const stalePayload = parseJsonObject(result.payload);
+      const staleSession = jsonStr(stalePayload, 'sessionId', '');
+      if (staleSession.length > 0 && staleSession !== sessionId) {
+        this.remoteSessions.release(staleSession);
+      }
+      return;
+    }
     if (!result.ok) {
       const code: RemoteErrorCode = normalizeRemoteError(result.code);
+      this.remoteSessions.closeIfActive(sessionId);
+      this.remote.sessionId = '';
       this.remote.sessionState = 'error';
       this.remote.errorCode = code;
       this.remote.errorKey = remoteErrorSpec(code).i18nKey;
       this.remote.passwordPrompt = false;
-      this.remote.sessionId = '';
       return;
     }
-    await this.activateRemoteSession(result.payload);
+    await this.activateRemoteSession(epoch, result.payload);
   }
 
   endRemoteSession(): void {
-    const bridge = getNativeBridge();
-    if (this.remote.sessionId.length > 0 && bridge.info().linked) {
-      bridge.remote().close(this.remote.sessionId);
-    }
+    this.remoteSessions.invalidate();
     this.remote.sessionId = '';
     this.remote.sessionState = 'idle';
     this.remote.errorKey = '';
@@ -2936,8 +3037,8 @@ class StoreRemoteSink implements PostureFrameSink {
     // surface; frame arrival is signalled through onState(first_frame/frame).
   }
 
-  onState(state: string, detail: string): void {
-    this.store.onRemoteEngineState(state, detail);
+  onState(sessionId: string, state: string, detail: string): void {
+    this.store.onRemoteEngineState(sessionId, state, detail);
   }
 
   onClipboard(_text: string): void {

@@ -454,6 +454,7 @@ function buildEn(): Map<string, string> {
   m.set('remote.keyTab', 'Tab');
   m.set('remote.noTargetsBody', 'Targets appear here after the signed inventory grants remote access to an online managed host.');
   m.set('remote.noTargetsTitle', 'No reachable targets');
+  m.set('remote.notConfigured', 'Real-target SSH is not connected in this build. Only the loopback RFB fixture first frame is verified.');
   m.set('remote.passwordHint', 'Asked for by {name}. Stored only if you choose to save it.');
   m.set('remote.passwordLabel', 'Desktop password');
   m.set('remote.passwordTitle', 'Desktop password');
@@ -1058,6 +1059,7 @@ function buildZh(): Map<string, string> {
   m.set('remote.keyTab', 'Tab');
   m.set('remote.noTargetsBody', '当签名清单授予对在线受管主机的远程访问权限后，目标会显示在这里。');
   m.set('remote.noTargetsTitle', '没有可连接的目标');
+  m.set('remote.notConfigured', '此构建尚未接入真实目标的 SSH 传输；当前仅验证了回环 RFB fixture 首帧。');
   m.set('remote.passwordHint', '{name} 要求输入。仅在你选择保存时才会保存。');
   m.set('remote.passwordLabel', '桌面密码');
   m.set('remote.passwordTitle', '桌面密码');
@@ -1209,5 +1211,5 @@ function buildZh(): Map<string, string> {
 
 export const CATALOG_EN: Map<string, string> = buildEn();
 export const CATALOG_ZH: Map<string, string> = buildZh();
-export const CATALOG_LOGICAL_KEYS: number = 597;
+export const CATALOG_LOGICAL_KEYS: number = 598;
 export const CATALOG_PLURAL_FAMILIES: number = 2;

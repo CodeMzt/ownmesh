@@ -260,6 +260,32 @@ class TestRfbNativeBoundary(unittest.TestCase):
         self.assertNotIn("personal-network", driver)
         self.assertNotIn("native_lab.py", driver)
 
+    def test_lifecycle_cancel_and_password_invariants(self):
+        presenter = (self.cpp / "presenter.cpp").read_text(encoding="utf-8")
+        self.assertIn("OH_NativeWindow_NativeObjectReference", presenter)
+        self.assertIn("OH_NativeWindow_NativeObjectUnreference", presenter)
+        self.assertIn("StopCurrentLocked", presenter)
+        self.assertIn("stats_.erase(session)", presenter)
+        self.assertIn("kStopped", presenter)
+        self.assertIn("stopped.load()", presenter)
+        napi = (self.cpp / "ownmesh_napi.cpp").read_text(encoding="utf-8")
+        self.assertIn("RemoveTopLevelStringField", napi)
+        self.assertIn("opening", napi)
+        self.assertIn("ClearString", napi)
+        self.assertIn("record.params = baseParams", napi)
+        self.assertNotIn("record.params = request", napi)
+        script = (self.tools / "build-native.ps1").read_text(encoding="utf-8")
+        self.assertIn("Fixture builds (-Tags rfbfixture) require an explicit separate -Out directory.", script)
+        self.assertIn("marker scan", script)
+        driver = (self.tools / "emulator-rfb-test.py").read_text(encoding="utf-8")
+        self.assertIn("OWNMESH_HARMONY_TOOLS", driver)
+        self.assertIn("MultiFixture", driver)
+        self.assertIn("close reopen OK", driver)
+        self.assertIn("surface rebuild OK", driver)
+        page = (self.tools / "rfb-fixture-page.ets").read_text(encoding="utf-8")
+        self.assertIn("CloseReopen", page)
+        self.assertIn("RebuildSurface", page)
+
 
 if __name__ == "__main__":
     unittest.main()

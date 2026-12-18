@@ -81,11 +81,12 @@ actual audited count is 10.
 Build command (from the repository root, output outside the app source):
 
 ```powershell
+# Set OWNMESH_HARMONY_TOOLS (ohos-go + ndk) and OM_SCRATCH (cache root) first.
 powershell -File apps/harmony/tools/build-native.ps1 -Abi x86_64 `
-  -Out D:/Project/.cache/mobile-design-scratch/harmony/libs
-# fixture test build (isolated output; never the default HAP):
+  -Out "$env:OM_SCRATCH/harmony/libs"
+# fixture test build requires a separate explicit output directory:
 powershell -File apps/harmony/tools/build-native.ps1 -Abi x86_64 -Tags rfbfixture `
-  -Out D:/Project/.cache/mobile-design-scratch/harmony/libs-fixture
+  -Out "$env:OM_SCRATCH/harmony/libs-fixture"
 ```
 
 The default HAP still builds with no `externalNativeOptions`, no
@@ -94,9 +95,17 @@ stages a disposable project copy with the prebuilt x86_64 libraries, the NAPI
 type dependency and `tools/rfb-fixture-page.ets`, audits the packaged library
 hashes/marker, and reuses `kernel_case.notices` / `ohos_build.sha` with the
 existing `tools/native-lock.json` pins. `tools/emulator-rfb-test.py` drives the
-host `rfbfixture` over `hdc rport tcp:5901 tcp:5901`, asserts the device text
-line (`offer`, `pf`, `crc`), samples the XComponent screenshot, checks the wire
-trace and writes evidence with `SHA256SUMS`.
+host `rfbfixture` over `hdc rport tcp:5901 tcp:5901`, checks the device line
+(presenter CRC plus locally asserted canonical `offer`/`pf` constants), samples
+the XComponent screenshot, verifies the host-recorded wire trace (`offer`/`pf`
+bytes are attributed to `wire-trace-*.json`) and writes evidence with
+`SHA256SUMS` under `$OWNMESH_EVIDENCE_BASE`. It takes DevEco/ohos-go/Go/cache
+paths from environment variables (`DEVECO_STUDIO_HOME`, `OWNMESH_HARMONY_TOOLS`,
+`OWNMESH_OHOS_GO`, `OWNMESH_GO`, `OWNMESH_CACHE_DIR`, `OM_SCRATCH`,
+`OWNMESH_EVIDENCE_BASE`). Current 8.5b verification covers only the scripted
+loopback fixture first frame (Raw/Tight), not real TigerVNC interop or
+real-target SSH (AppStore rejects real targets with `not_configured` before
+native open and never sends an empty `ssh_host_fingerprint`).
 
 ### Standalone Linux link probe
 

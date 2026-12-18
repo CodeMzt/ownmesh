@@ -24,6 +24,7 @@ namespace {
 using namespace std::chrono_literals;
 constexpr int32_t kClosed = -1;
 constexpr int32_t kFallback = -2;
+constexpr int32_t kStopped = -3;
 constexpr size_t kMaxFrameBytes = 64u * 1024u * 1024u;
 constexpr int32_t kMaxDimension = 8192;
 constexpr int64_t kMaxPixels = 9000000;
@@ -199,15 +200,29 @@ public:
     ~Window() {
         if (window_ != nullptr) {
             OH_NativeWindow_DestroyNativeWindow(window_);
+            if (referenced_) {
+                OH_NativeWindow_NativeObjectUnreference(window_);
+            }
+            window_ = nullptr;
         }
     }
     Window(const Window&) = delete;
     Window& operator=(const Window&) = delete;
 
-    bool Open(uint64_t surfaceId) {
+    bool Open(uint64_t surfaceId, const std::atomic<bool>& stopped) {
+        if (stopped.load()) return false;
         if (OH_NativeWindow_CreateNativeWindowFromSurfaceId(surfaceId, &window_) != 0 || window_ == nullptr) {
             return false;
         }
+        // external_window.h requires NativeObjectReference/Unreference when the
+        // surface owner may destroy the window concurrently.
+        if (OH_NativeWindow_NativeObjectReference(window_) != 0) {
+            OH_NativeWindow_DestroyNativeWindow(window_);
+            window_ = nullptr;
+            return false;
+        }
+        referenced_ = true;
+        if (stopped.load()) return false;
         return Configure(width_, height_);
     }
 
@@ -223,15 +238,23 @@ public:
 
     // Copies the RGBA source rows into one RGBA_8888 surface buffer honoring
     // the buffer stride and flushes it. Returns 0 on success, kFallback when
-    // the surface buffer needs reconfiguration, or kClosed otherwise.
-    int32_t CopyAndFlush(const std::vector<uint8_t>& source, int32_t width, int32_t height) {
+    // the surface buffer needs reconfiguration, kStopped when cancellation was
+    // observed at any step, or kClosed otherwise.
+    int32_t CopyAndFlush(const std::vector<uint8_t>& source, int32_t width, int32_t height,
+                         const std::atomic<bool>& stopped) {
         const size_t row = static_cast<size_t>(width) * 4u;
         if (source.size() < row * static_cast<size_t>(height)) return kClosed;
+        if (stopped.load()) return kStopped;
         OHNativeWindowBuffer* slot = nullptr;
         int fence = -1;
         if (OH_NativeWindow_NativeWindowRequestBuffer(window_, &slot, &fence) != 0 || slot == nullptr) {
             if (fence >= 0) close(fence);
-            return kFallback;
+            return stopped.load() ? kStopped : kFallback;
+        }
+        if (stopped.load()) {
+            if (fence >= 0) close(fence);
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
         }
         bool available = true;
         if (fence >= 0) {
@@ -239,11 +262,19 @@ public:
             available = poll(&request, 1, 120) == 1 && (request.revents & POLLIN);
             close(fence);
         }
+        if (stopped.load()) {
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
+        }
         if (!available) {
             OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
             return kFallback;
         }
         BufferHandle* handle = OH_NativeWindow_GetBufferHandleFromNative(slot);
+        if (stopped.load()) {
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
+        }
         if (handle == nullptr || handle->format != NATIVEBUFFER_PIXEL_FMT_RGBA_8888 ||
             handle->width != width || handle->height != height ||
             handle->stride < static_cast<int32_t>(row) || handle->size <= 0 ||
@@ -255,62 +286,81 @@ public:
         OH_NativeBuffer* buffer = nullptr;
         if (OH_NativeBuffer_FromNativeWindowBuffer(slot, &buffer) != 0 || buffer == nullptr) {
             OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
-            return kFallback;
+            return stopped.load() ? kStopped : kFallback;
+        }
+        if (stopped.load()) {
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
         }
         void* pixels = nullptr;
         if (OH_NativeBuffer_Map(buffer, &pixels) != 0 || pixels == nullptr) {
             OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
-            return kFallback;
+            return stopped.load() ? kStopped : kFallback;
+        }
+        if (stopped.load()) {
+            (void)OH_NativeBuffer_Unmap(buffer);
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
         }
         auto* destination = static_cast<uint8_t*>(pixels);
         for (int32_t y = 0; y < height; ++y) {
+            if (stopped.load()) {
+                (void)OH_NativeBuffer_Unmap(buffer);
+                OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+                return kStopped;
+            }
             std::memcpy(destination + static_cast<size_t>(y) * static_cast<size_t>(handle->stride),
                         source.data() + static_cast<size_t>(y) * row, row);
         }
+        if (stopped.load()) {
+            (void)OH_NativeBuffer_Unmap(buffer);
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
+        }
         const int unmap = OH_NativeBuffer_Unmap(buffer);
+        if (stopped.load()) {
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
+        }
         if (unmap != 0) {
             OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
             return kFallback;
         }
+        if (stopped.load()) {
+            OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
+            return kStopped;
+        }
         if (OH_NativeWindow_NativeWindowFlushBuffer(window_, slot, -1, Region{}) != 0) {
             OH_NativeWindow_NativeWindowAbortBuffer(window_, slot);
-            return kFallback;
+            return stopped.load() ? kStopped : kFallback;
         }
+        if (stopped.load()) return kStopped;
         return 0;
     }
 
 private:
     OHNativeWindow* window_ = nullptr;
+    bool referenced_ = false;
     int32_t width_ = 0;
     int32_t height_ = 0;
 };
 
 class Presenter {
 public:
-    Presenter() : worker_([this] { Run(); }) {}
+    Presenter() = default;
     ~Presenter() {
-        {
-            std::lock_guard<std::mutex> lock(mutex_);
-            stopping_ = true;
-            if (current_) {
-                current_->stopped.store(true);
-                current_->status.store(kClosed);
-            }
-        }
-        event_.notify_all();
-        if (worker_.joinable()) worker_.join();
+        std::lock_guard<std::mutex> lock(mutex_);
+        StopCurrentLocked();
     }
     Presenter(const Presenter&) = delete;
     Presenter& operator=(const Presenter&) = delete;
 
     int32_t Start(const std::shared_ptr<Surface>& target) {
         std::lock_guard<std::mutex> lock(mutex_);
-        if (current_) {
-            current_->stopped.store(true);
-            current_->status.store(kClosed);
-        }
+        StopCurrentLocked();
         if (counter_ == INT32_MAX) counter_ = 0;
         target->handle = ++counter_;
+        target->stopped.store(false);
         target->status.store(0);
         current_ = target;
         {
@@ -322,36 +372,31 @@ public:
             info.status = 0;
             stats_[target->session] = info;
         }
-        event_.notify_all();
+        worker_ = std::thread([this, target] { RunSurface(target); });
         return target->handle;
     }
 
     int32_t Check(int32_t handle, bool stop) {
         std::lock_guard<std::mutex> lock(mutex_);
         if (!current_ || current_->handle != handle) return kClosed;
-        if (stop) {
-            const uint64_t session = current_->session;
-            current_->stopped.store(true);
-            current_->status.store(kClosed);
-            current_.reset();
-            MarkClosed(session, "detached");
-            event_.notify_all();
-            return kClosed;
-        }
-        return current_->status.load();
+        if (!stop) return current_->status.load();
+        const uint64_t session = current_->session;
+        StopCurrentLocked();
+        MarkClosed(session, "detached");
+        return kClosed;
     }
 
     void StopSession(uint64_t session) {
         {
             std::lock_guard<std::mutex> lock(mutex_);
             if (current_ && current_->session == session) {
-                current_->stopped.store(true);
-                current_->status.store(kClosed);
-                current_.reset();
+                StopCurrentLocked();
             }
         }
-        MarkClosed(session, "session_closed");
-        event_.notify_all();
+        {
+            std::lock_guard<std::mutex> statsLock(stats_mutex_);
+            stats_.erase(session);
+        }
     }
 
     bool FrameInfo(uint64_t session, PresenterFrameInfo* out) {
@@ -363,6 +408,17 @@ public:
     }
 
 private:
+    // Caller holds mutex_. The producer thread never locks mutex_, so joining
+    // here is bounded by one stopped check plus the 120 ms fence wait.
+    void StopCurrentLocked() {
+        if (current_) {
+            current_->stopped.store(true);
+            current_->status.store(kClosed);
+        }
+        if (worker_.joinable()) worker_.join();
+        current_.reset();
+    }
+
     void SetStats(uint64_t session, const PresenterFrameInfo& info) {
         std::lock_guard<std::mutex> lock(stats_mutex_);
         stats_[session] = info;
@@ -401,38 +457,26 @@ private:
         return out;
     }
 
-    void Run() {
-        std::unique_lock<std::mutex> lock(mutex_);
-        while (!stopping_) {
-            event_.wait(lock, [this] {
-                return stopping_ || (current_ && !current_->stopped.load() && current_->status.load() >= 0);
-            });
-            if (stopping_) break;
-            std::shared_ptr<Surface> target = current_;
-            lock.unlock();
-            RunSurface(target);
-            lock.lock();
-            if (current_ == target && target->stopped.load()) {
-                current_.reset();
-            }
-        }
-    }
-
     void RunSurface(const std::shared_ptr<Surface>& target) {
+        if (target->stopped.load()) return;
         int32_t width = target->width;
         int32_t height = target->height;
         Window window(width, height);
-        if (!window.Open(target->id)) {
+        if (!window.Open(target->id, target->stopped)) {
+            if (target->stopped.load()) return;
             target->status.store(kFallback);
             FailStats(target->session, kFallback, "surface_open_failed");
             return;
         }
+        if (target->stopped.load()) return;
         std::vector<uint8_t> staging;
         uint64_t lastSequence = 0;
         auto lastFrameAt = std::chrono::steady_clock::now();
         int failures = 0;
         while (!target->stopped.load() && target->status.load() >= 0) {
+            if (target->stopped.load()) return;
             const std::string poll = PollFrame(target->session, lastSequence);
+            if (target->stopped.load()) return;
             bool pending = false;
             uint64_t sequence = 0;
             int32_t frameWidth = 0;
@@ -444,6 +488,7 @@ private:
                 if (code.empty()) code = "poll_failed";
                 const int32_t status = (code == "invalid_handle" || code == "handle_stale" || code == "session_not_found")
                                            ? kClosed : kFallback;
+                if (target->stopped.load()) return;
                 target->status.store(status);
                 FailStats(target->session, status, code);
                 return;
@@ -452,34 +497,43 @@ private:
             GetI32(poll, "width", &frameWidth);
             GetI32(poll, "height", &frameHeight);
             if (pending && sequence != 0 && sequence != lastSequence) {
+                if (target->stopped.load()) return;
                 if (frameWidth > 0 && frameHeight > 0 && (frameWidth != width || frameHeight != height)) {
                     if (frameWidth > kMaxDimension || frameHeight > kMaxDimension ||
                         static_cast<int64_t>(frameWidth) * frameHeight > kMaxPixels) {
+                        if (target->stopped.load()) return;
                         target->status.store(kFallback);
                         FailStats(target->session, kFallback, "frame_invalid");
                         return;
                     }
                     width = frameWidth;
                     height = frameHeight;
+                    if (target->stopped.load()) return;
                     if (!window.Configure(width, height)) {
+                        if (target->stopped.load()) return;
                         target->status.store(kFallback);
                         FailStats(target->session, kFallback, "surface_configure_failed");
                         return;
                     }
+                    if (target->stopped.load()) return;
                 }
                 const size_t need = static_cast<size_t>(width) * static_cast<size_t>(height) * 4u;
                 if (need == 0 || need > kMaxFrameBytes) {
+                    if (target->stopped.load()) return;
                     target->status.store(kFallback);
                     FailStats(target->session, kFallback, "frame_invalid");
                     return;
                 }
                 if (staging.size() != need) staging.assign(need, 0);
                 size_t required = 0;
+                if (target->stopped.load()) return;
                 int32_t rc = mesh_copy_frame(target->session, sequence, staging.data(), staging.size(), &required);
                 if (rc == MESH_COPY_BUFFER_TOO_SMALL && required > 0 && required <= kMaxFrameBytes) {
                     staging.assign(required, 0);
+                    if (target->stopped.load()) return;
                     rc = mesh_copy_frame(target->session, sequence, staging.data(), staging.size(), &required);
                 }
+                if (target->stopped.load()) return;
                 if (rc == MESH_COPY_OK) {
                     PresenterFrameInfo info;
                     info.session = target->session;
@@ -492,27 +546,33 @@ private:
                     std::memcpy(info.center, staging.data() + center, 4);
                     info.copied_bytes = required >= need ? required : need;
                     info.status = sequence > 0x7fffffffULL ? 1 : static_cast<int32_t>(sequence);
-                    const int32_t drawn = window.CopyAndFlush(staging, width, height);
+                    if (target->stopped.load()) return;
+                    const int32_t drawn = window.CopyAndFlush(staging, width, height, target->stopped);
+                    if (drawn == kStopped || target->stopped.load()) return;
                     if (drawn == 0) {
                         failures = 0;
                         info.presented = true;
+                        if (target->stopped.load()) return;
                         target->status.store(info.status);
+                        if (target->stopped.load()) return;
                         SetStats(target->session, info);
                         lastSequence = sequence;
                         lastFrameAt = std::chrono::steady_clock::now();
                     } else if (drawn == kFallback && ++failures <= 5) {
+                        if (target->stopped.load()) return;
                         window.Configure(width, height);
                     } else {
-                        target->status.store(drawn == 0 ? kFallback : drawn);
-                        FailStats(target->session, drawn == 0 ? kFallback : drawn, "surface_present_failed");
+                        if (target->stopped.load()) return;
+                        target->status.store(drawn);
+                        FailStats(target->session, drawn, "surface_present_failed");
                         return;
                     }
                 } else if (rc == MESH_COPY_ERROR) {
                     // Latest-wins snapshot copy rejected a stale sequence; re-poll.
-                    std::unique_lock<std::mutex> pause(mutex_);
-                    event_.wait_for(pause, 5ms, [this, &target] { return stopping_ || target->stopped.load(); });
+                    std::this_thread::sleep_for(5ms);
                     continue;
                 } else {
+                    if (target->stopped.load()) return;
                     target->status.store(kClosed);
                     FailStats(target->session, kClosed, "copy_failed");
                     return;
@@ -520,16 +580,13 @@ private:
             }
             const auto elapsed = std::chrono::steady_clock::now() - lastFrameAt;
             const auto delay = elapsed > 1200ms ? 30ms : 12ms;
-            std::unique_lock<std::mutex> pause(mutex_);
-            event_.wait_for(pause, delay, [this, &target] { return stopping_ || target->stopped.load(); });
+            std::this_thread::sleep_for(delay);
         }
     }
 
     std::mutex mutex_;
-    std::condition_variable event_;
     std::shared_ptr<Surface> current_;
     int32_t counter_ = 0;
-    bool stopping_ = false;
     std::thread worker_;
 
     std::mutex stats_mutex_;
