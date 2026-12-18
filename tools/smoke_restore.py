@@ -1036,14 +1036,22 @@ class QuiesceController:
             with os.scandir(directory) as entries:
                 for entry in entries:
                     entry_path = Path(entry.path)
-                    info = entry.stat(follow_symlinks=False)
+                    try:
+                        info = entry.stat(follow_symlinks=False)
+                    except FileNotFoundError:
+                        # The hook client may consume its request/ack while the
+                        # controller is cleaning up the handshake directory.
+                        continue
                     if stat.S_ISDIR(info.st_mode):
                         raise QuiesceError("unexpected directory in quiesce handshake directory")
-                    if stat.S_ISREG(info.st_mode) or stat.S_ISLNK(info.st_mode):
+                    try:
                         os.unlink(entry_path)
-                    else:
-                        os.unlink(entry_path)
-            os.rmdir(directory)
+                    except FileNotFoundError:
+                        continue
+            try:
+                os.rmdir(directory)
+            except FileNotFoundError:
+                pass
         finally:
             self.cleanup_done = True
 
