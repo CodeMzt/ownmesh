@@ -3,6 +3,16 @@
 // files and directories are created with a protected DACL restricted to
 // SYSTEM, Administrators, and the current process user; temporary files get
 // that DACL when they are created, before any content is written.
+//
+// Trust boundary: state/pin storage uses EnsureDir/WriteFileAtomic and assumes
+// the state root and every existing ancestor directory are writable only by
+// SYSTEM and Administrators. The store validates the final directory owner,
+// rejects reparse points and final-path substitutions, and removes inherited
+// ACEs, but it cannot make an untrusted ancestor path safe. Host-managed
+// workspace files (for example recycle-bin metadata inside a user profile or
+// OneDrive-backed redirect) use WriteFileAtomicWorkspace, which keeps durable
+// temp+fsync+write-through replace semantics while allowing ancestor reparse
+// points and inheriting the workspace ACL semantics.
 package store
 
 import (
@@ -32,6 +42,19 @@ func WriteFileAtomic(path string, data []byte, perm os.FileMode) error {
 		return err
 	}
 	return SyncDir(filepath.Dir(path))
+}
+
+// WriteFileAtomicWorkspace writes a host-managed workspace file with the same
+// temp+fsync+atomic-replace durability as WriteFileAtomic, but for workspace
+// paths: on Windows it allows ancestor reparse points (OneDrive/junction
+// redirected profiles) and creates the temp file with the workspace
+// directory's inherited ACL instead of the restricted state-store DACL. It
+// must not be used for state/pin storage.
+func WriteFileAtomicWorkspace(path string, data []byte, perm os.FileMode) error {
+	if err := writeFileAtomicWorkspacePlatform(path, data, perm); err != nil {
+		return err
+	}
+	return syncDirWorkspace(filepath.Dir(path))
 }
 
 // ReadFileStrict reads path and fails on missing/oversized files.

@@ -55,6 +55,10 @@ func writeFileAtomicPlatform(path string, data []byte, perm os.FileMode) error {
 	return nil
 }
 
+func writeFileAtomicWorkspacePlatform(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicPlatform(path, data, perm)
+}
+
 // SyncDir fsyncs a directory so a preceding rename is durable.
 func SyncDir(dir string) error {
 	d, err := os.Open(dir)
@@ -66,4 +70,8 @@ func SyncDir(dir string) error {
 		return err
 	}
 	return nil
+}
+
+func syncDirWorkspace(dir string) error {
+	return SyncDir(dir)
 }

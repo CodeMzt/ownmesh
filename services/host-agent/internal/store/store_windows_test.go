@@ -514,3 +514,84 @@ func TestWindowsDirectoryOwnerValidationAndFailClosed(t *testing.T) {
 		t.Fatalf("DACL changed despite untrusted owner: before=%s after=%s", before, after)
 	}
 }
+
+func TestWindowsWriteFileAtomicWorkspaceUnderJunction(t *testing.T) {
+	base := t.TempDir()
+	victim := filepath.Join(base, "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatalf("MkdirAll(victim): %v", err)
+	}
+	link := filepath.Join(base, "link")
+	testMakeJunction(t, link, victim)
+
+	data := []byte("{\"trash_id\":\"abc\"}\n")
+	target := filepath.Join(link, "nested", "meta.json")
+	if err := WriteFileAtomicWorkspace(target, data, 0o600); err != nil {
+		t.Fatalf("WriteFileAtomicWorkspace under junction: %v", err)
+	}
+	got, err := os.ReadFile(filepath.Join(victim, "nested", "meta.json"))
+	if err != nil {
+		t.Fatalf("ReadFile workspace target: %v", err)
+	}
+	if !bytes.Equal(got, data) {
+		t.Fatalf("workspace content = %q, want %q", got, data)
+	}
+	assertNoTempFiles(t, filepath.Join(victim, "nested"))
+
+	control := filepath.Join(victim, "nested", "control.json")
+	if err := os.WriteFile(control, data, 0o600); err != nil {
+		t.Fatalf("WriteFile control: %v", err)
+	}
+	if gotDACL, controlDACL := testDACLDescriptorString(t, filepath.Join(victim, "nested", "meta.json")),
+		testDACLDescriptorString(t, control); gotDACL != controlDACL {
+		t.Fatalf("workspace write must inherit workspace ACL semantics: got=%s control=%s", gotDACL, controlDACL)
+	}
+
+	// State/pin storage keeps rejecting the same reparse ancestor.
+	if err := WriteFileAtomic(filepath.Join(link, "strict.json"), []byte("x"), 0o600); err == nil || !errors.Is(err, errReparsePoint) {
+		t.Fatalf("state WriteFileAtomic(junction) error = %v, want reparse rejection", err)
+	}
+	if _, err := os.Stat(filepath.Join(victim, "strict.json")); !os.IsNotExist(err) {
+		t.Fatalf("state WriteFileAtomic created a file through the junction")
+	}
+}
+
+func TestWindowsHandleLevelReparseAndFinalPathValidation(t *testing.T) {
+	base := t.TempDir()
+	victim := filepath.Join(base, "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatalf("MkdirAll(victim): %v", err)
+	}
+	link := filepath.Join(base, "link")
+	testMakeJunction(t, link, victim)
+
+	// Directly exercise the handle-level reparse check without the path-level
+	// rejectReparsePath precheck.
+	h, err := openDirectoryNoReparse(link, windows.FILE_READ_ATTRIBUTES)
+	if err == nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal("openDirectoryNoReparse accepted a junction handle")
+	}
+	if !errors.Is(err, errReparsePoint) {
+		t.Fatalf("openDirectoryNoReparse(junction) error = %v, want errReparsePoint", err)
+	}
+
+	// Handle resolves to a different final path than requested: fail closed.
+	other := filepath.Join(base, "other")
+	if err := os.MkdirAll(other, 0o700); err != nil {
+		t.Fatalf("MkdirAll(other): %v", err)
+	}
+	original := getFinalPathNameForHandle
+	getFinalPathNameForHandle = func(windows.Handle) (string, error) {
+		return `\\?\` + other, nil
+	}
+	defer func() { getFinalPathNameForHandle = original }()
+	h, err = openDirectoryNoReparse(victim, windows.FILE_READ_ATTRIBUTES)
+	if err == nil {
+		_ = windows.CloseHandle(h)
+		t.Fatal("openDirectoryNoReparse accepted a mismatched final path")
+	}
+	if !errors.Is(err, errFinalPathMismatch) {
+		t.Fatalf("openDirectoryNoReparse mismatch error = %v, want errFinalPathMismatch", err)
+	}
+}

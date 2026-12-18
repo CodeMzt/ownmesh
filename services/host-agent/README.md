@@ -97,9 +97,19 @@ the real pinned keys from enrollment. The fixed contract vector keys
   `not_after`, `status` = `pinned|retired`, `tombstone`), and
   `last_policy_revision` (display only). No secret keys, grants, peers, or
   lease deadlines are ever persisted.
-- Writes use temp file + fsync + atomic rename + directory fsync where
-  supported, mode `0600`, parent directory created `0700` (POSIX modes; see
-  limitations for Windows ACLs).
+- Writes use temp file + fsync + atomic replace + directory fsync where
+  supported, mode `0600`, parent directory created `0700` on POSIX. On Windows
+  the state directory and temp files get a protected DACL restricted to
+  SYSTEM, Administrators, and the current process user; the directory owner is
+  checked on an open handle, reparse points/final-path substitutions are
+  rejected, and replacement uses `MoveFileEx` with REPLACE_EXISTING and
+  WRITE_THROUGH. **Trust boundary:** the state root and every existing ancestor
+  (for example `%ProgramData%\OwnMesh`) must be writable only by SYSTEM and
+  Administrators; the agent validates the final directory but cannot protect an
+  untrusted ancestor. Host-managed workspace files (such as recycle-bin
+  metadata) use the separate workspace writer, which inherits the workspace
+  ACL semantics and allows ancestor reparse points for OneDrive/junction
+  redirected profiles.
 - Initialization: initial pins are used only on genuine first boot (no state
   file **and** no `policy-keys.initialized` marker in the same directory) and
   are persisted immediately. A missing state file after initialization fails
@@ -481,14 +491,16 @@ here; Linux runtime tests were not (see limitations).
 
 Be aware of these before treating this as production-complete:
 
-- **Windows ACLs / service integration:** `policy-keys.json`, transfer
-  records, temps, and host key are written with POSIX-style `0600`/`0700`
-  modes; on Windows Go's `Chmod` does not restrict inheritance/other
-  principals' ACLs. The agent does not install/run as a Windows service, does
-  not programmatically set SYSTEM/Administrators-only ACLs, and does not
-  implement the named-pipe password-host approval helper, Windows event log,
-  or UltraVNC/TigerVNC install scripts. Linux systemd units, dedicated service
-  account setup, and packaging/signing are also out of scope here.
+- **Windows ACLs / service integration:** State/pin files (`policy-keys.json`,
+  host key, transfer records) now use the restricted protected DACL described
+  above plus owner/final-path/reparse validation and write-through replacement;
+  state-root ancestors must remain writable only by SYSTEM and Administrators.
+  Workspace file operations keep workspace ACL inheritance and allow ancestor
+  reparse points. The agent still does not install/run as a Windows service and
+  does not implement the named-pipe password-host approval helper, Windows
+  event log, or UltraVNC/TigerVNC install scripts. Linux systemd units,
+  dedicated service account setup, and packaging/signing are also out of scope
+  here.
 - **Real suspend/resume:** clocks (`CLOCK_BOOTTIME`, `GetTickCount64`) are
   called for real and the fallback paths are tested with injected clocks, but
   no real OS suspend/hibernate test was run. The `GetTickCount64` read returns

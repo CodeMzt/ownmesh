@@ -396,7 +396,7 @@ func (f *FileOp) trash(path string) (map[string]any, *ErrObj) {
 		_ = f.Root.HostRemove(entryRel)
 		return f.fail(pathErr(aerr))
 	}
-	if werr := store.WriteFileAtomic(metaAbs, metaBytes, 0o600); werr != nil {
+	if werr := store.WriteFileAtomicWorkspace(metaAbs, metaBytes, 0o600); werr != nil {
 		_ = f.Root.HostRemove(entryRel)
 		return f.fail(errObj("io_error", "write trash metadata failed"))
 	}

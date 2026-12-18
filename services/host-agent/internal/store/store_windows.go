@@ -19,12 +19,17 @@ import (
 
 var (
 	errReparsePoint            = errors.New("store: path contains a reparse point")
+	errFinalPathMismatch       = errors.New("store: directory handle resolved to an unexpected path")
 	errDirectoryOwnerUntrusted = errors.New("store: directory owner is not trusted")
 )
 
 // getSecurityInfoForHandle is a test seam for verifying fail-closed handling
 // of a pre-existing directory whose owner is an untrusted SID.
 var getSecurityInfoForHandle = windows.GetSecurityInfo
+
+// getFinalPathNameForHandle is a test seam for the handle-level final-path
+// validation that closes the path-check vs. path-use TOCTOU window.
+var getFinalPathNameForHandle = defaultFinalPathNameByHandle
 
 // ensureDirPlatform creates dir (and any missing parents) with a protected
 // restricted DACL, then re-applies that DACL to dir itself so an existing
@@ -250,7 +255,76 @@ func openDirectoryNoReparse(path string, access uint32) (windows.Handle, error) 
 		_ = windows.CloseHandle(h)
 		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
 	}
+	finalPath, err := getFinalPathNameForHandle(h)
+	if err != nil {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	expectedPath := comparableExpectedPath(path)
+	if !strings.EqualFold(normalizeComparablePath(finalPath), expectedPath) {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: errFinalPathMismatch}
+	}
 	return h, nil
+}
+
+func defaultFinalPathNameByHandle(h windows.Handle) (string, error) {
+	size := uint32(260)
+	for range 4 {
+		buffer := make([]uint16, size)
+		written, err := windows.GetFinalPathNameByHandle(h, &buffer[0], size, 0)
+		if err != nil {
+			return "", err
+		}
+		if written == 0 {
+			return "", errors.New("store: empty final path")
+		}
+		if written < size {
+			return windows.UTF16ToString(buffer[:written]), nil
+		}
+		size = written + 1
+	}
+	return "", errors.New("store: final path exceeds buffer limit")
+}
+
+func normalizeComparablePath(path string) string {
+	value := path
+	if strings.HasPrefix(value, `\\?\UNC\`) {
+		value = `\\` + strings.TrimPrefix(value, `\\?\UNC\`)
+	} else {
+		value = strings.TrimPrefix(value, `\\?\`)
+	}
+	if abs, err := filepath.Abs(value); err == nil {
+		value = abs
+	}
+	return filepath.Clean(value)
+}
+
+func comparableExpectedPath(path string) string {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return filepath.Clean(path)
+	}
+	ptr, err := windows.UTF16PtrFromString(abs)
+	if err == nil {
+		size := uint32(260)
+		for range 4 {
+			buffer := make([]uint16, size)
+			written, lerr := windows.GetLongPathName(ptr, &buffer[0], size)
+			if lerr != nil {
+				break
+			}
+			if written == 0 {
+				break
+			}
+			if written < size {
+				abs = windows.UTF16ToString(buffer[:written])
+				break
+			}
+			size = written + 1
+		}
+	}
+	return filepath.Clean(abs)
 }
 
 func validateDirectoryOwner(owner *windows.SID) error {
@@ -379,6 +453,14 @@ func moveFileReplace(from, to string) error {
 	if err := rejectReparsePath(filepath.Dir(to)); err != nil {
 		return err
 	}
+	return moveFileReplaceRaw(from, to)
+}
+
+func moveFileReplaceWorkspace(from, to string) error {
+	return moveFileReplaceRaw(from, to)
+}
+
+func moveFileReplaceRaw(from, to string) error {
 	fromPtr, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -396,6 +478,50 @@ func moveFileReplace(from, to string) error {
 
 func writeFileAtomicPlatform(path string, data []byte, perm os.FileMode) error {
 	return writeFileAtomicWindowsWith(path, data, perm, writeAndSyncTemp)
+}
+
+func writeFileAtomicWorkspacePlatform(path string, data []byte, perm os.FileMode) error {
+	return writeFileAtomicWorkspaceWindowsWith(path, data, perm, writeAndSyncTemp)
+}
+
+// writeFileAtomicWorkspaceWindowsWith uses normal os.CreateTemp creation so
+// the temp file inherits the workspace directory ACL (no restricted state-store
+// DACL), then flushes and replaces with MOVEFILE_WRITE_THROUGH. Ancestor
+// reparse points are intentionally allowed here for redirected workspaces.
+func writeFileAtomicWorkspaceWindowsWith(path string, data []byte, perm os.FileMode, writeTemp func(*os.File, []byte) error) error {
+	dir := filepath.Dir(path)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return fmt.Errorf("store: create dir: %w", err)
+	}
+	tmp, err := os.CreateTemp(dir, tempFilePrefix+"*")
+	if err != nil {
+		return fmt.Errorf("store: create temp: %w", err)
+	}
+	tmpName := tmp.Name()
+	closed := false
+	renamed := false
+	defer func() {
+		if !closed {
+			_ = tmp.Close()
+		}
+		if !renamed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if err := writeTemp(tmp, data); err != nil {
+		return err
+	}
+	if err := tmp.Close(); err != nil {
+		closed = true
+		return fmt.Errorf("store: close temp: %w", err)
+	}
+	closed = true
+	if err := moveFileReplaceWorkspace(tmpName, path); err != nil {
+		return fmt.Errorf("store: rename: %w", &os.LinkError{Op: "rename", Old: tmpName, New: path, Err: err})
+	}
+	renamed = true
+	_ = os.Chmod(path, perm)
+	return nil
 }
 
 // writeFileAtomicWindowsWith is the Windows atomic replacement path with an
@@ -446,6 +572,14 @@ func SyncDir(dir string) error {
 	if err := rejectReparsePath(dir); err != nil {
 		return err
 	}
+	return syncDirHandle(dir)
+}
+
+func syncDirWorkspace(dir string) error {
+	return syncDirHandle(dir)
+}
+
+func syncDirHandle(dir string) error {
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return &os.PathError{Op: "open", Path: dir, Err: err}
