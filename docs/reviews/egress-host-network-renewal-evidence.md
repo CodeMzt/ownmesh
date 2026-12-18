@@ -35,7 +35,11 @@ This run's root accept-loop simulated systemd socket activation; it was **not** 
 systemd startup/restart test. The default host nftables 1.0.2 was not retested
 in this run; the run used nftables 1.0.6. The private internal bridge has no
 external network path, so public external HY2, public DNS/ACME and real external
-network paths were not exercised. The later
+network paths were not exercised in this run; the later
+[R11 public HY2 evidence](r11-public-hy2-evidence.md) records single-host public
+external HY2 acceptance (internal-CA/ACME, unsigned-build, overlay SOCKS/UDP
+relay, split production, VPS reboot/boot ordering and signed-release boundaries
+remain). The later
 [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
 firewall verifier in an isolated KVM guest, replacing this run's accept-loop and
@@ -132,8 +136,11 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   socket activation and the Jammy nftables 1.0.2 verifier in isolated KVM; full
   two-host clean split production deployment and Compose ordering remain open.
 - No public external network path: public external HY2 auth, public DNS/ACME
-  and real external reachability are unverified; only the private `--internal`
-  bridge was present.
+  and real external reachability were unverified in this run; only the private
+  `--internal` bridge was present. The later
+  [R11 evidence](r11-public-hy2-evidence.md) records single-host public HY2
+  acceptance; public DNS/ACME, split production host-network, overlay SOCKS/UDP
+  relay, VPS reboot/boot ordering and signed release remain open.
 - This run used nftables 1.0.6. The later R6 isolated KVM run exercises Ubuntu
   Jammy nftables/libnftables1 `1.0.2-1ubuntu3.1` with native `nftables.service`
   and the same explicit-range equivalence normalization; it is a focused verifier
@@ -158,11 +165,25 @@ Follow-up live isolated single-host host-network security-matrix evidence on
 `bd83d34` (G2-02, G2-05, G2-09, G3-04, G3-06) is recorded in
 [host-network-security-evidence.md](host-network-security-evidence.md). It closes
 G2-02 and G2-09 for the isolated single-host scope, while G2-05, G3-04 and G3-06
-remain PARTIAL/BLOCKED for split production host-network and real external
-network boundaries; M0.5 #6 stays PARTIAL/BLOCKED and the M0.5 gate remains OPEN.
+remain PARTIAL/BLOCKED for split production host-network and remaining
+ACME/DNS/overlay-SOCKS/reboot/signed-release boundaries; the later
+[R11 evidence](r11-public-hy2-evidence.md) records single-host public HY2
+acceptance (ACME/DNS-01, split production, overlay SOCKS/UDP relay, VPS
+reboot/boot ordering and signed release remain open); M0.5 #6 stays PARTIAL/BLOCKED
+and the M0.5 gate remains OPEN.
 The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 supplements the native systemd socket activation and Jammy nftables 1.0.2
 verifier boundaries in isolated KVM; full two-host clean split production
 deployment, Compose ordering, real network/reboot and external-network gaps
 remain open. The earlier gaps listed above remain the scope limits of this
 egress/TLS run.
+
+R11 subsequently records a single-host public cloud VPS acceptance PASS on fixed
+R9 digests ([R11 public HY2 evidence](r11-public-hy2-evidence.md)): real external
+HY2 authentication/egress, wrong/revoked credential denial, Caddy h1/h2, external
+port probes, systemd firewall socket + nft, production UIDs and Caddy/egress-proxy
+restart retest. It keeps the boundaries ACME/internal CA only, unsigned local
+build, no VPS reboot/tmpfiles boot ordering, no external Tailscale/DERP/STUN,
+overlay SOCKS/GOST unverified from an overlay client, wildcard admin/internal DNS
+records not removed and single-host only; #6/#8.4/#8.6 and G3-06 remain
+PARTIAL/BLOCKED.

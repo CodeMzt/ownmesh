@@ -8,10 +8,15 @@ clean source archive, and `run8` completed the full split first-boot sequence en
 to end in an isolated KVM guest with two empty engines linked by veth and no
 `FB010`. **This record does not close #1b/G2-07 (or #6/#8.4/G2-06/G2-07) by
 itself:** production host-network/systemd acceptance, Compose ordering across a
-real reboot, real external network/DERP/ACME/public HY2, and a published
-digest-pinned unsigned release image cold start remain open. #1a stays PARTIAL,
-#1b stays OPEN, #6/#8.4/G2-06/G2-07 stay PARTIAL/BLOCKED, M0.5 stays OPEN, and
-M1 E1–E11 evidence still awaits maintainer review.
+real reboot, public DNS/ACME, external internet DERP, split public HY2, overlay
+SOCKS/UDP relay, VPS reboot/boot ordering and a published digest-pinned unsigned
+release image cold start remain open. R11 subsequently records single-host public
+HY2 acceptance on these R9 digests ([R11 evidence](r11-public-hy2-evidence.md)),
+with internal CA/ACME unverified, unsigned variant and single-host boundaries; it
+does not close this record's gaps. #1a stays PARTIAL, #1b stays OPEN,
+#6/#8.4/#8.6/G2-06/G2-07 and G3-06 stay PARTIAL/BLOCKED, G3-04 stays
+PARTIAL/BLOCKED (R11 single-host firewall supplement), M0.5 stays OPEN, and M1
+E1–E11 evidence still awaits maintainer review.
 
 No machine names, local paths or task/agent identifiers are recorded here.
 
@@ -137,8 +142,10 @@ results are not judged in this record.
   earlier images and is not repeated here.
 - Owned-guest/systemd complete first boot is still missing; the explicit
   guest-init prerequisites are not a code exemption. A published digest-pinned
-  unsigned release image cold start, Compose ordering across a real reboot, and
-  real external network/DERP/ACME/public HY2 remain unrecorded.
+  unsigned release image cold start, Compose ordering across a real reboot,
+  public DNS/ACME, external internet DERP and split public HY2 remain unrecorded;
+  single-host public HY2 acceptance on these R9 digests is recorded separately by
+  [R11](r11-public-hy2-evidence.md) (internal CA, unsigned variant, single-host).
 - Therefore R9 is focused progress, not full production acceptance:
   #1b/G2-07 are not closed and remain OPEN/PARTIAL; #6/#8.4/G2-06/G2-07 remain
   PARTIAL/BLOCKED; #1a stays PARTIAL; M0.5 stays OPEN.
@@ -176,8 +183,12 @@ results are not judged in this record.
   构建）；隔离 KVM 无外网、两 host 经同一 guest kernel 内 veth、无 host-network
   systemd units；egress 仅到 `overlay_ready`，未与 firewall proof 合并（R6 仅单独
   验证 systemd firewall verifier）；仅 phase-0 cold start，host reboot persistence
-  由 R8 早镜像覆盖未重复；owned-guest/systemd 完整首启仍缺。**不关闭
-  #1b/G2-07**：#1b 仍 OPEN，G2-06/G2-07 及 #6/#8.4 仍 PARTIAL/BLOCKED，#1a
+  由 R8 早镜像覆盖未重复；owned-guest/systemd 完整首启仍缺。后续 R11 使用这批
+  R9 digest 记录单机公网 HY2 验收 PASS（[R11 证据](r11-public-hy2-evidence.md)；
+  仅 internal CA、未签名变体、单机边界；ACME/DNS、split 公网 HY2、overlay SOCKS、
+  VPS 重启/boot ordering 与签名 release 仍 open）。**不关闭
+  #1b/G2-07**：#1b 仍 OPEN，G2-06/G2-07 及 #6/#8.4/#8.6 与 G3-06 仍
+  PARTIAL/BLOCKED，G3-04 仍 PARTIAL/BLOCKED（R11 单机 firewall 补证），#1a
   PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。CI 事实：`1cf9d67`
   run `50294912224` 与 `b02005a` run `50297278757` 均 13/13 全部成功；`237fdcb`
   run `50299437562` 12/13（唯一失败 meshctl 旧 COPY 断言，已在 `ed1dd1a` 修复），

@@ -51,13 +51,22 @@ root accept-loop/systemd simulation/private-bridge/public-external boundaries), 
 isolated single-host host-network security-matrix run
 ([host-network-security-evidence.md](host-network-security-evidence.md): G2-02 closed,
 G2-09 closed per its authority clause, G2-05/G3-04/G3-06 still PARTIAL/BLOCKED for
-pinned-version/external-network/split boundaries), the focused
+pinned-version/ACME-DNS/overlay-SOCKS/reboot/signed-release/split boundaries; R11
+records single-host public HY2 acceptance), the focused
 [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 (native systemd socket activation and Ubuntu Jammy nftables 1.0.2 firewall verifier in
 isolated KVM; the earlier accept-loop/1.0.6 verifier boundary is superseded at that
-focused scope) and the mobile RFB decoder audit
-(Android/HarmonyOS guard rules only; shared Go decoder not wired via JNI/NAPI). M0.5 gate
-remains OPEN — do not claim M0.5 pass.
+focused scope), the mobile RFB decoder audit
+(Android/HarmonyOS guard rules only; shared Go decoder not wired via JNI/NAPI) and the
+[R11 public HY2 evidence](r11-public-hy2-evidence.md) (single-host public cloud VPS
+acceptance PASS on fixed R9 digests: real external HY2 auth/egress, wrong/revoked
+denial, Caddy h1/h2, systemd firewall socket+nft, restart retest; internal CA/ACME
+unverified, unsigned variant, single-host not split, Hysteria default-masquerade QUIC
+404 design-layer fact, unfixed defects 1/2/3/5). #6/#8.4/#8.6 and G3-06 remain
+PARTIAL/BLOCKED for split production host-network/systemd, overlay SOCKS/UDP relay,
+ACME/DNS-01, VPS reboot/boot ordering and signed release; G3-04 remains PARTIAL/BLOCKED
+with R11 as a single-host firewall supplement. M0.5 gate remains OPEN — do not claim
+M0.5 pass.
 No machine names or local paths are recorded here.
 
 ## Current evidence
@@ -174,8 +183,44 @@ No machine names or local paths are recorded here.
   only, hysteria `0.0.0.0:443/udp`), real HY2/GOST client auth, Caddy HTTPS `h1 h2` 200
   and post-Caddy-restart HY2 retest. G2-05 stays PARTIAL/BLOCKED for the Tailscale
   1.88.1 cached vs 1.88.4 contract drift and external internet DERP; G3-04/G3-06 stay
-  PARTIAL/BLOCKED for split production host-network and real external network/ACME/DERP;
-  #6 remains PARTIAL/BLOCKED and M0.5 stays OPEN.
+  PARTIAL/BLOCKED for split production host-network and remaining
+  ACME/DNS/overlay-SOCKS/reboot/signed-release boundaries; single-host public HY2
+  acceptance is recorded by [R11](r11-public-hy2-evidence.md); #6 remains
+  PARTIAL/BLOCKED and M0.5 stays OPEN.
+- [R11 public HY2 evidence](r11-public-hy2-evidence.md): single-host public cloud VPS
+  acceptance **PASS with boundaries/defects** on fixed R9 offline digests
+  (control-plane `b8e1085b…f07e`, Caddy `44718e8c…5012`, egress-dataplane
+  `caf27aec…5bf28`, Headscale `9e3d3057…1fe0`, overlay `1ea8638a…3834`; source
+  archive `854c37d`, functional code = `237fdcb`; lock
+  `status=isolated-r9-unsigned-public-r11`, `resolved=false`, not a signed release).
+  Bootstrap→first-boot→egress join active; systemd `ownmesh-firewall.socket` + nft
+  `table inet ownmesh_egress`; Caddy UID 20001 only TCP 80/443 `h1 h2` (no UDP/2019);
+  hysteria UID 10002 `0.0.0.0:443/udp`; gost/ctl/control overlay/loopback/UDS; real
+  device subscription via Caddy HTTPS `/sub/<token>` with matching HY2 SPKI pin; two
+  independent external public vantage points authenticated HY2 and egressed via the
+  VPS public IP, wrong/revoked credentials rejected; external
+  `2019/8002/8003/8080/9090/9100/21080/21090/21091` timeout, 80/443 h1/h2 200,
+  external admin/internal/hs Caddy 404; Caddy/egress-proxy restart retest passed;
+  cleanup left original listeners. Hysteria v2.14.0 default masquerade answers
+  external UDP-443 HTTP/3 probes with a self-signed QUIC `404 page not found` (not
+  Caddy): recorded as a design-layer fact/assessment (not a violation of current
+  design 10/G3-06 wording; a strict "no QUIC response" criterion would not be met).
+  Boundaries: ACME unverified (internal CA only; DNS-01 rfc2136 without DNS write
+  service/TSIG; HTTP-01/TLS-ALPN disabled), unsigned local build, no VPS
+  reboot/tmpfiles boot ordering, no external Tailscale/DERP/STUN, wildcard
+  admin/internal DNS A records remain despite Caddy remote_ip 404, public data plane
+  HY2 only (overlay SOCKS/GOST unverified), one vantage's H3 probe supplemented by
+  the local Windows external point, old VPS services cleaned/stopped per
+  authorization with old UFW rules retained, single-host not split, other M0.5 rows
+  not covered. Unfixed follow-ups 1/2/3/5 in R11 §6: proxy_only HY2 endpoint uses
+  overlay IPv4/hard-coded 443; generic overlay/desktop final profile omits egress
+  username/password; stale self-hosting/troubleshooting/meshctl egress-join docs;
+  misleading CFG092 "synthetic placeholders" warning. R11 completes only the
+  external public HY2/public-coexistence sub-item evidence; #6/#8.4/#8.6 and G3-06
+  remain PARTIAL/BLOCKED for split production host-network/systemd, overlay
+  SOCKS/UDP relay, ACME/DNS-01, VPS reboot/boot ordering and signed release; G3-04
+  remains PARTIAL/BLOCKED with R11 as a single-host firewall supplement. These are
+  M0.5 items, not new M1 exit evidence.
 - Focused [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md):
   repository-external read-only isolated non-root QEMU 6.2.0 KVM guest (Linux
   `6.8.0-149-generic`, `-nic none`, only `lo`, no disk/host mounts; minimal root real
@@ -207,7 +252,8 @@ No machine names or local paths are recorded here.
   focused native systemd socket activation + nftables 1.0.2 firewall verifier
   supplement only; not full two-host clean split, Compose ordering, real
   network/service/reboot, full systemd stack deployment, external internet
-  DERP/ACME/public HY2 or digest-pinned unsigned release/digest cold start; M0.5
+  DERP/ACME/DNS or split public HY2 (single-host public HY2 is recorded by R11) or
+  digest-pinned unsigned release/digest cold start; M0.5
   remains OPEN, #1a PARTIAL/#1b OPEN and #6/#8.4/G3-04 remain PARTIAL/BLOCKED, G2-09
   keeps its existing isolated-scope CLOSED status, and M1 E1–E11 keep recorded
   evidence with maintainer review pending. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran host-agent store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful); `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged. Separate M0.5 evidence: [R9](r9-offline-images-firstboot-evidence.md) built the production images offline and completed isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-06/G2-07 remain OPEN/PARTIAL/BLOCKED); [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, offline re-analysis 8/8 PASS; G3-07 CLOSED for the single-Windows-11 user-mode Modern Standby boundary) and [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their remaining items. These are M0.5 items, not new M1 exit evidence.
@@ -335,7 +381,11 @@ No machine names or local paths are recorded here.
   records the real Windows suspend/resume run PASS (G3-07 CLOSED within the
   single-Windows-11 user-mode Modern Standby boundary), with the
   [R10 selftest](windows-suspend-r10-selftest-evidence.md) non-suspend control PASS
-  16/16 retained (#3b/#8.7 remain PARTIAL/BLOCKED for their remaining items).
+  16/16 retained (#3b/#8.7 remain PARTIAL/BLOCKED for their remaining items);
+  [R11](r11-public-hy2-evidence.md) records single-host public HY2 acceptance PASS
+  on fixed R9 digests (ACME/DNS-01, split production host-network, overlay
+  SOCKS/UDP relay, VPS reboot/boot ordering and signed release remain open;
+  #6/#8.4/#8.6 and G3-06 stay PARTIAL/BLOCKED, G3-04 single-host supplement).
 - **WS8:** maintain this evidence index and the M0.5 review; do not promote M0.5. Formal
   release signing, SBOM/provenance, 24 h soak and mobile hardware are later gates, not M1
   exit conditions.

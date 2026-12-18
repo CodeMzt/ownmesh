@@ -119,8 +119,10 @@
   `edbd135363db94093b03020acb1ccf8096164f939c883a01472aafca03b5ad3e`。旧边界
   “root accept-loop 模拟 systemd socket activation / 默认 nftables 1.0.2 未重测”
   已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
-  网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与 digest-pinned
-  未签名 release/digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
+  网络/服务/reboot、完整 systemd 全栈部署、ACME/DNS-01、split 公网 HY2、overlay
+  SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned 未签名 release/digest
+  冷启动仍未覆盖（单机公网 HY2 验收已由 R11 记录），M0.5 仍 OPEN，M1 E1–E11 证据
+  待维护者复核。最终
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
   已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。
@@ -158,8 +160,9 @@
   host-network/systemd 验收、仅 phase-0 cold start、未合并 egress active/firewall
   proof）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
   preflight 已在 R9 显式前提通过，但 owned guest/systemd 完整首启仍缺（initramfs
-  归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序/真实外部网络与
-  digest-pinned 未签名 release/digest 冷启动仍未覆盖。R10 记录真实 Windows suspend/
+  归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序、ACME/DNS-01、
+  split 公网 HY2、overlay SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned
+  未签名 release/digest 冷启动仍未覆盖（单机公网 HY2 已由 R11 记录，见下）。R10 记录真实 Windows suspend/
   resume run `suspend` PASS（用户手动 S0 Modern Standby，393.2 s 挂起间隙，跨租约
   截止关闭旧通道且恢复后 8 次 I/O 全部失败，新租约/新会话成功，离线重分析 8/8 PASS；
   见 [R10 真实证据](windows-suspend-r10-real-evidence.md)；G3-07 CLOSED，单台 Win11
@@ -167,6 +170,28 @@
   [R10 selftest](windows-suspend-r10-selftest-evidence.md)）；#3b/#8.7 仍
   PARTIAL/BLOCKED（其余缺口保留）。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
   PARTIAL/BLOCKED，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
+* R11 单机公网 HY2 验收：
+  [r11-public-hy2-evidence.md](r11-public-hy2-evidence.md)。公网云 VPS 上以固定 R9
+  离线 digest 部署 single-host（lock `status=isolated-r9-unsigned-public-r11`，
+  未签名公网验收变体、非 release）；**PASS（有边界与缺陷记录）**：真实设备经控制面
+  UDS + Caddy HTTPS 订阅取得 HY2 凭据，两个外部公网 vantage 用真实凭据认证并经 VPS
+  公网 IP 出站（control `POST /internal/v1/egress/auth` 200 与审计成对），错误口令/
+  撤销后拒绝；外部 2019/8002/8003/8080/9090/9100/21080/21090/21091 timeout、80/443
+  h1/h2 200、外部 admin/internal/hs Caddy 404；Caddy UID 20001 仅 TCP 80/443
+  `protocols h1 h2`（无 UDP/2019），hysteria UID 10002 独占 `0.0.0.0:443/udp`；
+  systemd `ownmesh-firewall.socket` + nft `table inet ownmesh_egress`；Caddy/
+  egress-proxy 重启后复测通过。Hysteria v2.14.0 默认 masquerade 对外部 UDP 443
+  HTTP/3 探测返回 Hysteria 自签证书下的 QUIC `404 page not found`（不是 Caddy）：
+  按设计/G3-06 原文不违反，已作为设计层事实记录；严格“无 QUIC 应答”口径则不满足。
+  边界：ACME 未验证（仅 internal CA）、镜像未签名/本地构建、未做 VPS 重启/tmpfiles
+  boot ordering、未从外部 Tailscale/Headscale 客户端验证 join/DERP/STUN、通配 DNS
+  导致 admin/internal 公网 A 记录未消除、公共数据面仅验证 HY2（overlay SOCKS/GOST
+  未验证）、某一外部点 H3 由本地 Windows 外部点补充、仅 single-host 非 split；
+  未修复缺陷 1/2/3/5 见 R11 §6。**状态：** R11 完成 #6/#8.4/#8.6 与 G3-06 的外部
+  公网 HY2/公网共存子项证据，但 #6/#8.4/#8.6 与 G3-06 主状态保持
+  PARTIAL/BLOCKED（split 生产 host-network/systemd、overlay SOCKS、ACME/DNS、
+  VPS 重启/boot ordering、签名 release 等仍 open）；G3-04 保持 PARTIAL/BLOCKED
+  （R11 仅单主机 firewall 补证）；M0.5 OPEN，M1 待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
