@@ -66,6 +66,7 @@ CHECK_COUNT = 0
 FILES_SCANNED = 0
 
 NOVNC_PREFIX = "apps/desktop/third_party/novnc/"
+CADDY_BUILD_PREFIX = "deploy/images/caddy/build/"
 # Third-party subtrees inside the pinned noVNC package: verified via
 # `node build.mjs --check` (pin hash check), not via project text scans.
 NOVNC_VENDOR_PREFIXES = (NOVNC_PREFIX + "upstream/", NOVNC_PREFIX + "patched/", NOVNC_PREFIX + "dist/")
@@ -333,7 +334,11 @@ def fallback_walk() -> list[str]:
         keep: list[str] = []
         for name in sorted(dirnames):
             rel = name if rel_dir == "." else f"{rel_dir}/{name}"
-            if rel == NOVNC_PREFIX.rstrip("/") or rel.startswith(NOVNC_PREFIX):
+            if (
+                rel == NOVNC_PREFIX.rstrip("/")
+                or rel.startswith(NOVNC_PREFIX)
+                or rel.startswith(CADDY_BUILD_PREFIX)
+            ):
                 keep.append(name)
                 continue
             if name in FALLBACK_EXCLUDED_DIRS or name.endswith(".egg-info"):
@@ -351,6 +356,8 @@ def cache_violation(rel: str) -> str | None:
     for index, part in enumerate(parts[:-1]):
         if part.endswith(".egg-info") or part in CACHE_DIR_NAMES:
             if part == "dist" and rel.startswith(NOVNC_PREFIX + "dist/"):
+                continue
+            if part == "build" and rel.startswith(CADDY_BUILD_PREFIX):
                 continue
             return "/".join(parts[: index + 1])
     name = parts[-1]
@@ -821,6 +828,28 @@ def check_novnc_pin() -> None:
     R.check(archive.is_file(), f"pinned noVNC source archive missing: {pin.get('source_archive')}")
 
 
+DOCKERFILE_SYNTAX_PIN = (
+    "# syntax=docker/dockerfile:1@"
+    "sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183"
+)
+
+
+def check_dockerfile_syntax_pins() -> None:
+    images = ROOT / "deploy" / "images"
+    if not images.is_dir():
+        return
+    dockerfiles = sorted(p for p in images.rglob("Dockerfile*") if p.is_file())
+    R.check(bool(dockerfiles), "deploy/images must contain production Dockerfiles")
+    for path in dockerfiles:
+        rel = path.relative_to(ROOT).as_posix()
+        lines = path.read_text(encoding="utf-8").splitlines()
+        first = lines[0].strip() if lines else ""
+        R.check(
+            first == DOCKERFILE_SYNTAX_PIN,
+            f"{rel} line 1 must pin the Dockerfile frontend syntax by digest (found {first!r})",
+        )
+
+
 def check_vector_freshness() -> None:
     script = ROOT / "tools" / "vectors" / "build_vectors.py"
     if not script.exists():
@@ -854,6 +883,7 @@ def main() -> int:
     check_reuse()
     check_gitignore()
     check_novnc_pin()
+    check_dockerfile_syntax_pins()
     check_vector_freshness()
     if FAILURES:
         print(f"check_repo: {len(FAILURES)} failure(s) out of {CHECK_COUNT} checks ({FILES_SCANNED} text files scanned, {len(files)} files from {source})", file=sys.stderr)

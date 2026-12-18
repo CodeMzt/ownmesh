@@ -1,10 +1,12 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # OwnMesh control-plane image. Build context: repository root.
 # The container's root filesystem is read-only at runtime (`read_only: true` in
 # Compose); only the documented data/secret/socket volumes are writable.
 # Base image is pinned by multi-arch index digest; the signed release manifest
 # records the built image digests derived from this fixed input.
 ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
+ARG PIP_INDEX_URL=https://pypi.org/simple
+ARG PIP_TRUSTED_HOST=
 
 FROM ${PYTHON_IMAGE}
 
@@ -21,7 +23,12 @@ RUN groupadd --system --gid 10001 ownmesh \
 WORKDIR /app
 
 COPY services/control-plane/requirements.lock /app/requirements.lock
-RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
+ARG PIP_INDEX_URL
+ARG PIP_TRUSTED_HOST
+RUN extra=""; \
+    if [ -n "${PIP_TRUSTED_HOST}" ]; then extra="--trusted-host ${PIP_TRUSTED_HOST}"; fi; \
+    pip install --no-cache-dir --require-hashes --no-deps \
+        --index-url "${PIP_INDEX_URL}" ${extra} -r /app/requirements.lock
 COPY services/control-plane/app /app/app
 
 COPY deploy/images/control-plane/bin/ownmesh-control-plane /usr/local/bin/ownmesh-control-plane

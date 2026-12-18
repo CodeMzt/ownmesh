@@ -47,6 +47,10 @@ apps/harmony/entry/libs/
 apps/android/**/build/
 apps/android/.idea/
 apps/android/local.properties
+
+# Caddy modules build from committed fixed go.mod/go.sum/main.go sources.
+!deploy/images/caddy/build/
+!deploy/images/caddy/build/**
 *.apk
 *.aab
 *.hap

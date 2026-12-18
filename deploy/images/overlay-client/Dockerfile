@@ -1,4 +1,4 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # OwnMesh overlay client image — pinned Tailscale client wrapper (config-managed, no compiled node identity).
 # The pinned Tailscale v1.88.4 containerboot consumes TS_EXTRA_ARGS (--login-server)
 # and TS_AUTH_ONCE, and forwards TS_AUTHKEY=file:<path> to `tailscale up --authkey=...`

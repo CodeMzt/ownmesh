@@ -274,8 +274,16 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     assert "read-only" in cp or "read_only" in cp
     assert "COPY services/control-plane/app" in cp and "serve --listener all" in (images / "control-plane" / "bin" / "ownmesh-control-plane").read_text(encoding="utf-8")
     caddy = (images / "caddy" / "Dockerfile").read_text(encoding="utf-8")
-    assert "xcaddy build v2.10.2" in caddy and "github.com/caddy-dns/rfc2136" in caddy
-    assert "DNS_MODULE_VERSION" in caddy
+    assert "deploy/images/caddy/build/go.mod" in caddy
+    assert "go mod download" in caddy and "CGO_ENABLED=0 go build" in caddy
+    assert "dns.providers.rfc2136" in caddy
+    caddy_go_mod = (images / "caddy" / "build" / "go.mod").read_text(encoding="utf-8")
+    assert "github.com/caddyserver/caddy/v2 v2.10.2" in caddy_go_mod
+    assert "github.com/caddy-dns/rfc2136 v1.0.0" in caddy_go_mod
+    caddy_go_sum = (images / "caddy" / "build" / "go.sum").read_text(encoding="utf-8")
+    assert "github.com/caddyserver/caddy/v2 v2.10.2" in caddy_go_sum
+    assert "github.com/caddy-dns/rfc2136 v1.0.0" in caddy_go_sum
+    assert "xcaddy" not in caddy and "DNS_MODULE_VERSION" not in caddy
     assert "USER 20001:20001" in caddy and "addgroup -S -g 20001" in caddy and "adduser -S -u 20001" in caddy
     egress = (images / "egress" / "Dockerfile").read_text(encoding="utf-8")
     assert "10002" in egress and "10003" in egress

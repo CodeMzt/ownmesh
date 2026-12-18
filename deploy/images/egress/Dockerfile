@@ -1,12 +1,20 @@
-# syntax=docker/dockerfile:1
+# syntax=docker/dockerfile:1@sha256:572cebbc2b15e6f84c077742952674889cb63cd5e9b80abdffcbe587b6f19183
 # OwnMesh egress image — dual-entrypoint image for egress-proxy (UID 10002) and egress-ctl (UID 10003).
 # This core target has no public proxy binaries. Dockerfile.dataplane adds
 # verified upstreams after a separate build step. See README.md for the network prerequisites.
 # Build context: repository root.
 ARG GO_BUILD_IMAGE=golang:1.24.5-bookworm@sha256:ef8c5c733079ac219c77edab604c425d748c740d8699530ea6aced9de79aea40
 ARG EGRESS_BASE_IMAGE=debian:bookworm-slim@sha256:e67eeead736ff7bbe258ef088bff683635c561b1fcfefad0806c1df4ab49ce0e
+ARG GOPROXY=https://proxy.golang.org,direct
+ARG GOSUMDB=sum.golang.org
 
 FROM ${GO_BUILD_IMAGE} AS builder
+ARG GOPROXY
+ARG GOSUMDB
+ENV GOFLAGS=-mod=readonly \
+    GOTOOLCHAIN=local \
+    GOPROXY=${GOPROXY} \
+    GOSUMDB=${GOSUMDB}
 WORKDIR /src
 COPY services/egress-agent/go.mod services/egress-agent/go.sum ./
 RUN go mod download
