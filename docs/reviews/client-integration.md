@@ -147,11 +147,19 @@
   ARG 覆盖、仓库内固定 Caddy 模块构建替代 xcaddy；CI run `50288633860` **13/13
   全部成功**）；`c67e78d` 在 `_apply` 状态校验后、写入/Compose 前加入 first-boot preflight
   `FB015`/`FB016`（本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定）。
-  正式 control-plane/Caddy/egress 镜像构建与完整 first-boot 待 R9（缺镜像属仓库交付物
-  OPEN，不是环境 BLOCKED）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定
-  模块构建替代；preflight 已补，但 owned guest/systemd 完整首启仍缺（initramfs 归一化
-  不是代码豁免）；生产 host-network/systemd/Compose 顺序/真实外部网络与 digest-pinned
-  未签名 release/digest 冷启动仍未覆盖。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
+  R9 已完成离线正式镜像构建与隔离 KVM/veth 完整 split first-boot PASS（见
+  [R9 证据](r9-offline-images-firstboot-evidence.md)：四镜像按 digest 构建、真实
+  `FB015`/`FB016` preflight 通过、`migrate` exit 0、control-plane UID 10001 与真实
+  Caddy UID 20001 healthy、egress join phase1 `overlay_ready`；lock
+  `status=isolated-r9-unsigned`、本地构建非 signed release；非生产
+  host-network/systemd 验收、仅 phase-0 cold start、未合并 egress active/firewall
+  proof）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
+  preflight 已在 R9 显式前提通过，但 owned guest/systemd 完整首启仍缺（initramfs
+  归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序/真实外部网络与
+  digest-pinned 未签名 release/digest 冷启动仍未覆盖。R10 仅记录 Windows suspend
+  selftest PASS 16/16（非真实挂起，真实 Windows suspend 未触发、需用户按电源键；
+  见 [R10 证据](windows-suspend-r10-selftest-evidence.md)；G3-07/#3b/#8.7 仍
+  PARTIAL/BLOCKED）。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
   PARTIAL/BLOCKED，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。

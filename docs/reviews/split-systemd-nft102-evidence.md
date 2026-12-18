@@ -99,13 +99,20 @@ drop-counter cases behave as designed.
 - Not a real full systemd stack deployment; only the native socket-activated
   firewall verifier path is exercised.
 - Not a digest-pinned unsigned release/digest cold start.
-- M0.5 remains OPEN. #1a stays PARTIAL and #1b is OPEN (missing production images
-  are OPEN repository R9 work, not environment BLOCKED); #6/#8.4 and G3-04 remain
+- M0.5 remains OPEN. #1a stays PARTIAL and #1b is OPEN; #6/#8.4 and G3-04 remain
   PARTIAL/BLOCKED for the remaining clean split production, Compose ordering, real
   network/reboot and external-network gaps; G2-09 keeps its existing isolated-scope
   CLOSED status. `a55e2b3` supersedes the earlier Caddy xcaddy prefetch boundary
   and `c67e78d` adds preflight `FB015`/`FB016` with owned-guest/systemd full first
-  boot still missing. This document does not claim a whole-gate pass.
+  boot still missing. The later [R9 evidence](r9-offline-images-firstboot-evidence.md)
+  built all four production images offline by digest and completed the isolated
+  KVM/veth full split first-boot PASS (real `FB015`/`FB016` preflight under explicit
+  guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy,
+  `migrate` exit 0, egress join phase1 `overlay_ready`), but it is not
+  host-network/systemd production acceptance, did not combine egress
+  active/firewall proof, is phase-0 cold start only, and its lock is
+  `status=isolated-r9-unsigned` (local builds, not a signed release); this
+  document does not claim a whole-gate pass.
 
 The recorded code CI baseline remains `1080dc4` with public CI run
 `50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`,

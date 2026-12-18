@@ -16,7 +16,11 @@ with `inventory_rev` +1 / `policy_rev` unchanged, and the real
 `7574d3c`→`05e32e7`→`fab61c2` `0003`→`0004` migration chain; real 30/180-day
 elapsed waits remain open). Full G3-03 remains partial. Do not infer a Windows OS
 restart, Windows service ACL enforcement, a real suspend/resume or a real 7-day
-elapsed wait.
+elapsed wait. The separate [R10 Windows suspend selftest evidence](windows-suspend-r10-selftest-evidence.md)
+records a SELFTEST PASS 16/16 (non-suspend control, lease expiry/channel close/auth
+denial/new lease/new session): it is not a real suspend, real Windows
+suspend/resume-close remains **BLOCKED**, and G3-07/#3b/#8.7 stay
+PARTIAL/BLOCKED.
 
 ## Authority standard
 
@@ -329,9 +333,13 @@ and closes the isolated Linux policy-layer OS-boot-boundary evidence gap for G3-
   complete host-agent binary with its SSH/SFTP service, transfer subsystem, and
   operational lifecycle. The separate full-binary run above supplies that
   Linux restart evidence.
-- No Windows OS restart or Windows suspend/resume-close is recorded. The real
-  Windows suspend/resume-close test remains **BLOCKED** on a
-  suitable Windows suspend-capable environment.
+- No Windows OS restart is recorded. R10 records a Windows suspend selftest PASS
+  16/16 ([R10 evidence](windows-suspend-r10-selftest-evidence.md)): a non-suspend
+  3-minute control with natural lease expiry at 60.0004 s, channel closure,
+  authentication denial without a lease, and a new lease/new session; `suspend`
+  is `null` and no gap exceeds 20 s. The real Windows suspend/resume-close test
+  was not triggered and remains **BLOCKED** on a suitable Windows
+  suspend-capable environment with user power-button action.
 - This is an isolated QEMU/KVM harness with no network/loop devices/host mounts,
   not a production host-network/systemd deployment.
 - The original policy-only experiment cannot close the full binary restart
@@ -358,7 +366,10 @@ In the earlier `9dd049c` change set, local Windows checks passed for `go vet ./.
   persisted-pin/fresh-lease/no-stale-grant checks across independent process boots.
 
 These strengthen G2-04/G3-07/G3-03 but do not replace the real Windows
-suspend/resume-close or full host-agent binary OS-restart evidence.
+suspend/resume-close or full host-agent binary OS-restart evidence. The separate
+[R10 selftest](windows-suspend-r10-selftest-evidence.md) adds a runtime selftest
+of the Windows lease/channel path (16/16 PASS, non-suspend control) but still
+leaves real Windows suspend/resume-close **BLOCKED**.
 
 ## 简短中文索引
 
@@ -390,7 +401,8 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   `GOTEST PASS`、`TEST PASS`、`SYNC OK`、`RESULT PASS`、`EXIT_CODE 0`；最终
   `BOOT_ID DIFFERENT`、`OVERALL PASS`、`HOST_CODE 0`、`GUEST_TMP_EMPTY`。宿主私有临时
   目录 `store.test -test.v -test.count=10` 两用例各 10 PASS；`agent.test` 三项定向用例
-  各 5 PASS 无 skip。边界：非 Windows ACL/断电/挂起/正式发布包；#8.3 聚焦重启仍关闭，
+  各 5 PASS 无 skip。边界：非 Windows ACL/断电/真实挂起/正式发布包（R10 仅 selftest
+  PASS 16/16，非真实挂起；见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）；#8.3 聚焦重启仍关闭，
   完整 G3-03 仍为 PARTIAL。
 - **host-key 7 天预公告/重叠期（G1-11/G3-03）：** 逻辑时间窗口验收在 clean `14a9d5c`
   独立副本上（仓库外只读证据）3/3 固定结果一致：K0 主机在双签重叠期验签并学习 K1、
@@ -441,6 +453,7 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
 - **原策略层边界：** harness 位于仓库外 `.cache`；被测为 host-agent policy 包测试二进制
   `policy.test`，不是完整 host-agent 二进制；只证明 Linux 真实启停边界下的持久 pin/
   新 lease/无新 bundle/无陈旧 grant，**不等于**完整 host-agent SSH 进程重启或 Windows
-  OS 重启，也不覆盖真实 Windows suspend/resume-close（G3-07）。
+  OS 重启，也不覆盖真实 Windows suspend/resume-close（G3-07）；R10 selftest PASS
+  16/16 仍非真实挂起（见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）。
 - **存储：** `f30a512` 在 Windows 的临时目录验证默认路径、替换、失败回滚和清理，
   竞态检测 10 轮通过；不证明服务身份专属 ACL，G3-03 全项仍为 PARTIAL。

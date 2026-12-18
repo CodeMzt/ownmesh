@@ -9,8 +9,8 @@ while tests are still being added; they are not final counts or release criteria
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
-successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged. R9 production-image build and full first-boot remain
-pending; #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b OPEN/BLOCKED.
+successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged; `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged.
+The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline production-image build and run8 isolated KVM/veth full split first-boot PASS (real preflight `FB015`/`FB016` passed under explicit guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy, `migrate` exit 0, egress join phase1 `overlay_ready`; not host-network/systemd production acceptance, egress active/firewall proof not combined, phase-0 cold start only, local unsigned isolated lock `status=isolated-r9-unsigned`, #1b/G2-07 not closed). The [R10 evidence](windows-suspend-r10-selftest-evidence.md) records a Windows suspend selftest PASS 16/16 (non-suspend control; real Windows suspend not triggered and requires user power-button action; G3-07/#3b/#8.7 remain PARTIAL/BLOCKED). #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b OPEN/BLOCKED remain.
 
 ### Release checks required by M0.5 #8.7
 
@@ -50,6 +50,8 @@ Related evidence:
 [original containerboot evidence](m0.5-original-containerboot-evidence.md),
 [clean split original-image evidence](m0.5-clean-split-original-images-evidence.md),
 [split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md),
+[R9 offline images and split first-boot evidence](r9-offline-images-firstboot-evidence.md),
+[R10 Windows suspend selftest evidence](windows-suspend-r10-selftest-evidence.md),
 [client integration record](client-integration.md),
 [host-key overlap window evidence](g3-03-overlap-window-evidence.md),
 [host-key window R7 evidence](host-key-window-r7-evidence.md),
@@ -146,8 +148,14 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   force-recreate identity/IP preservation and an unused invalid auth file (`run1`
   was a Headscale CLI empty-DB `nodes list -o json` fixture assertion, isolated and
   not counted). Core-start stopped at `FB010` because production
-  control-plane/Caddy/egress images do not exist; the overlays were fixture-started
-  separately and this is not the full first-boot order. `aaf19a2` pins the official
+  control-plane/Caddy/egress images did not exist at R8; the overlays were fixture-started
+  separately and this is not the full first-boot order. The later
+  [R9 evidence](r9-offline-images-firstboot-evidence.md) supersedes this isolated
+  boundary with production images built offline by digest and an isolated KVM/veth
+  full split first-boot PASS (real `FB015`/`FB016` preflight under explicit guest
+  prerequisites, control-plane/caddy healthy, `migrate` exit 0, egress join
+  `overlay_ready`); not host-network/systemd production acceptance and not a signed
+  release (lock `status=isolated-r9-unsigned`, local builds). `aaf19a2` pins the official
   python/caddy/golang/debian base-image index digests and adds the 26-package
   control-plane `requirements.lock` with PyPI SHA-256 hashes (26 wheel hashes
   verified with bookworm/Python 3.12 platform tags; `check_repo.py`/
@@ -157,13 +165,18 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   in-repo Caddy module build replacing xcaddy (CI run `50288633860` 13/13 all jobs
   successful); `c67e78d` adds first-boot preflight `FB015`/`FB016` after `_apply`
   state validation before writes/Compose (meshctl full tests and
-  `check_repo`/`check_contracts` passed, CI not judged). Building those production
-  images and completing the full first-boot sequence remain R9 work (missing images
-  are OPEN repository work, not an environment block); the earlier Caddy xcaddy
-  module prefetch/verification boundary is superseded. Still required on clean hosts:
-  production images and full first-boot (R9 pending; owned-guest/systemd complete
-  first boot with initramfs normalization is not a code exemption), clean split
-  fresh-machine pending→register→active/restart retry (#1b OPEN), a digest-pinned
+  `check_repo`/`check_contracts` passed, CI not judged). The later
+  [R9 evidence](r9-offline-images-firstboot-evidence.md) records the production
+  images built offline by digest and the isolated KVM/veth full split first-boot
+  PASS (real `FB015`/`FB016` preflight under explicit guest prerequisites,
+  control-plane/caddy healthy, `migrate` exit 0, egress join `overlay_ready`); it is
+  not production host-network/systemd acceptance, did not combine egress
+  active/firewall proof, is phase-0 cold start only, and its lock is
+  `status=isolated-r9-unsigned` (local builds, not a signed release); the earlier
+  Caddy xcaddy module prefetch/verification boundary is superseded. Still required
+  on clean hosts: owned-guest/systemd complete first boot with initramfs
+  normalization (not a code exemption), clean split production
+  host-network/systemd/Compose ordering across reboot (#1b OPEN), a digest-pinned
   unsigned release empty-host image/digest cold start, full clean-host generated
   host-network templates with production systemd boot ordering and full systemd
   stack deployment, split topology and Compose ordering, real external/public
@@ -205,7 +218,7 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
 `pacing_rate_exceeded`; 12 other jobs successful); `a55e2b3` run `50288633860`
 13/13 all jobs successful; `2117c8e` validator tolerance CI not judged; `c67e78d`
 preflight meshctl full and `check_repo`/`check_contracts` passed, CI not judged;
-`6adaac2` Windows pin-store code/tests landed, CI not judged. The committed noVNC pacing fix passes 24/24 local
+`6adaac2` Windows pin-store code/tests landed, CI not judged; `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` pushed with CI not judged. R9 records offline production-image build and isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-07 not closed); R10 records Windows suspend selftest PASS 16/16 (not real suspend; real suspend still requires user power-button action and remains BLOCKED). The committed noVNC pacing fix passes 24/24 local
   tests; installed desktop builds, mobile decoder/hardware and release packaging remain
   open. Mobile RFB
   decoder audit: Android/HarmonyOS currently have no in-app RFB decoder or first-frame
@@ -340,7 +353,8 @@ production-network or release-signing gates.
   containerboot 冷启/stop-start 健康与重启保持同 machine/node keys/地址、真实
   Headscale 0.27.0 TLS loopback、UID/CAP/只读 root/双栈 TUN、独立审计等仓库外只读证据。
   这消除了组件层“原版 containerboot/离线等价 wrapper”缺口，但 #1a PARTIAL、#1b OPEN
-  （缺正式镜像属仓库 R9 交付物，不是环境 BLOCKED），G2-06/G2-07 仍 PARTIAL/BLOCKED：
+  （R9 后已构建正式镜像并完成隔离 KVM/veth first-boot，但非生产 host-network/systemd
+  验收），G2-06/G2-07 仍 PARTIAL/BLOCKED：
   非真实宿主网络/systemd/完整 Compose、无 Caddy/HY2/跨 split、非 digest-pinned 未签名
   release/digest 冷启动；剩余为接入完整 clean split/生产 host-network/systemd/外部网络
   验收。后续 [R8 clean split 原版镜像证据](m0.5-clean-split-original-images-evidence.md)
@@ -349,14 +363,19 @@ production-network or release-signing gates.
   逐字节一致、原版 containerboot 双节点 UID 20003/仅 `NET_ADMIN`/内部 CA TLS、
   egress join `overlay_ready`、`EGH037`/`EGJ020`、TSMP IPv4/IPv6、force-recreate
   保持身份/IP）；但 core-start 因正式 control-plane/Caddy/egress 镜像缺失停在
-  `FB010`，overlay 为夹具单独启动，不是完整 first-boot 顺序。`aaf19a2` 已固定基础
+  `FB010`，overlay 为夹具单独启动，不是完整 first-boot 顺序（R8 当时边界）。`aaf19a2` 已固定基础
   镜像 index digest 与 26 包 `requirements.lock`（CI run `50285940251` 12/13，唯一失败
   Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功）；`a55e2b3` 离线可复现
   镜像输入（CI run `50288633860` 13/13 全部成功，仓库内固定 Caddy 模块构建替代
   xcaddy）；`c67e78d` 加 first-boot preflight FB015/FB016（本地 meshctl 全量及
-  check_repo/check_contracts 通过，CI 未判定）；R9 正式镜像构建与完整 first-boot
-  仍未完成（缺镜像属仓库交付物 OPEN，不是环境 BLOCKED；仍缺 owned guest/systemd 完整
-  首启，initramfs 归一化不是代码豁免）。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
+  check_repo/check_contracts 通过，CI 未判定）；R9 已完成离线正式镜像构建与隔离
+  KVM/veth 完整 split first-boot PASS（见 [R9 证据](r9-offline-images-firstboot-evidence.md)：
+  四镜像按 digest 构建、真实 `FB015`/`FB016` preflight 通过、`migrate` exit 0、
+  control-plane UID 10001/真实 Caddy UID 20001 healthy、egress join phase1
+  `overlay_ready`、compose down/QEMU exit 0；lock `status=isolated-r9-unsigned`、
+  本地构建非 signed release；非生产 host-network/systemd 验收、仅 phase-0 cold
+  start、未合并 egress active/firewall proof；仍缺 owned guest/systemd 完整首启，
+  initramfs 归一化不是代码豁免）。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
   已在隔离 KVM 中记录原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2
   firewall verifier 实跑通过（真实 PID1 systemd `249.11-0ubuntu3.23`、
   `nftables.service`、nftables/libnftables1 `1.0.2-1ubuntu3.1`、仓库原版
@@ -371,5 +390,7 @@ production-network or release-signing gates.
   release/digest 冷启动；M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 - **仍开放：** 发布签名/SBOM/provenance、可选 nightly、24 h soak（G2-14/M6 非 M0.5
   阻塞）、硬件/移动端真实设备（8.5b 移动里程碑；decoder 接线仍属 M0.5 #3a/#8.5b）、
-  Windows suspend、WFP、桌面安装包 notice/source 源码包（M6/非 M0.5 阻塞）及上述
-  clean-host 环境验收；保留此前 profiles/split/host-network security 等证据与边界。
+  真实 Windows suspend（R10 仅 selftest PASS 16/16，真实挂起未触发、需用户按电源键；
+  见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）、WFP、桌面安装包
+  notice/source 源码包（M6/非 M0.5 阻塞）及上述 clean-host 环境验收；保留此前
+  profiles/split/host-network security 等证据与边界。
