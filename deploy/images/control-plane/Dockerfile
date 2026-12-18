@@ -2,9 +2,9 @@
 # OwnMesh control-plane image. Build context: repository root.
 # The container's root filesystem is read-only at runtime (`read_only: true` in
 # Compose); only the documented data/secret/socket volumes are writable.
-# Base image tags are development defaults; the signed release manifest records
-# the immutable digest used for published images (contracts/version.json).
-ARG PYTHON_IMAGE=python:3.12-slim-bookworm
+# Base image is pinned by multi-arch index digest; the signed release manifest
+# records the built image digests derived from this fixed input.
+ARG PYTHON_IMAGE=python:3.12-slim-bookworm@sha256:44cf1793efa7c7a476bb0f2cff81443f4a072c90c1cb127e2924933daa3e8c64
 
 FROM ${PYTHON_IMAGE}
 
@@ -20,8 +20,8 @@ RUN groupadd --system --gid 10001 ownmesh \
 
 WORKDIR /app
 
-COPY services/control-plane/requirements.txt /app/requirements.txt
-RUN pip install --no-cache-dir -r /app/requirements.txt
+COPY services/control-plane/requirements.lock /app/requirements.lock
+RUN pip install --no-cache-dir --require-hashes --no-deps -r /app/requirements.lock
 COPY services/control-plane/app /app/app
 
 COPY deploy/images/control-plane/bin/ownmesh-control-plane /usr/local/bin/ownmesh-control-plane
