@@ -19,7 +19,9 @@ acceptance IDs G2-07, G2-09, G3-04, G3-06, UX-09.
 > traffic.py semantics were intentionally not changed). `meshctl egress join-token`, `egress
 > adopt`, and the split `meshctl egress join` bundle/identity flow are implemented; `meshctl
 > egress register|status` remain explicit placeholders (exit 4). Production split host
-> networking, split external HY2/SOCKS, ACME/DNS, and signed release remain open.
+> networking, split external HY2/SOCKS, split ACME/DNS, renewal, and signed release remain
+> open; R13 records a single-host production Let's Encrypt DNS-01 certificate
+> ([R13](../reviews/r13-public-acme-evidence.md)).
 
 ## Egress stays `pending` / clients show "Connected · Overlay only"
 
@@ -50,9 +52,10 @@ requires an authenticated registration from `egress-ctl`:
   `https://internal.<domain>` TCP 443) — check the egress-ctl narrow allowlist, DNS resolver 53
   for UID 10003, overlay and CA/`ca_file`/`server_name`.
 - Current-tree limitations: production split host-network/systemd acceptance and split external
-  HY2/SOCKS paths are not yet recorded; ACME/DNS is untested (R12 used internal CA); use the
-  implemented `meshctl egress join` bundle/identity flow rather than the retired bootstrap
-  `--join` design sketch.
+  HY2/SOCKS paths are not yet recorded; R13 provides single-host public ACME DNS-01 production
+  certificate evidence, while split ACME/DNS and renewal remain untested (R12 used internal CA);
+  use the implemented `meshctl egress join` bundle/identity flow rather than the retired
+  bootstrap `--join` design sketch.
 
 **Safe diagnosis**
 
@@ -174,8 +177,9 @@ cached. Revocation/epoch changes take effect on the next authentication.
 - Client: refresh the subscription (`Refresh now`/next sync) or reconnect; if the instance
   uses the current skeleton where `meshctl keys rotate egress-tls` only writes a plan (exit 4),
   do not expect a CLI rotation to complete; actual renewal/key rotation is owned by `egress-ctl`
-  (pinned-self-signed, 365-day certs, renew before expiry; ACME is not implemented in the egress
-  module). Re-register with a fresh join token only when a new metrics key was generated.
+  (pinned-self-signed, 365-day certs, renew before expiry; public Caddy ACME is covered by R13,
+  while `egress-ctl`'s own metrics TLS remains pinned-self-signed). Re-register with a fresh
+  join token only when a new metrics key was generated.
 - Operator: fix the `ownmesh-egress` group / `hy2` key mode; ensure only `egress-ctl` writes
   `egress-tls`; never bypass pin validation or install a mismatched pair. References:
   `services/egress-agent/README.md` §4.4, UX-09, G2-09, design 10 §4.3.
@@ -261,9 +265,11 @@ listeners are inbound only). `egress-ctl` (UID 10003) may reach only the configu
   matching resolver and `--control-overlay-ip` values for the firewall verifier. Container
   `/etc/hosts` is snapshotted when the container is created: after changing the host
   `/etc/hosts` or resolver mapping, **recreate** the affected containers (`docker compose ...
-  up -d --force-recreate <service>`); a plain restart can keep the old snapshot. Do not put
-  configuration or state files under `/etc/ownmesh` (that is the host-side backup-key
-  directory; `meshctl bootstrap` rejects it with `BOOT013`). Caddy's overlay-only
+  up -d --force-recreate <service>`); a plain restart can keep the old snapshot.
+  `/etc/ownmesh` is reserved for **backup keys only** (`backup-signing-*`,
+  `backup-encryption.key*`); any operator file there (for example `admin-password`, config,
+  token, or scratch file) makes `meshctl bootstrap` reject the tree with `BOOT013`. Store
+  operator files outside `/etc/ownmesh`. Caddy's overlay-only
   `internal.<domain>` vhost must proxy only `/internal/v1/egress/{auth,register,tls}` and
   `/internal/v1/host-policy` to `app.sock`; the internal name must have **no** public DNS
   record. R12 records an isolated-KVM split reboot/outage run with internal CA; production

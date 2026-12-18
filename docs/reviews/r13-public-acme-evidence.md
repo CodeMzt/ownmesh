@@ -151,30 +151,32 @@ references it and does not copy its IP, hostnames or paths.
   **remains running** on the VPS as the public test instance (6 containers,
   Knot DNS and `nftables.service` enabled).
 
-## 6. Findings for the repository (pending task H; not fixed by R13 docs)
+## 6. Findings for the repository (addressed by follow-up H; R13 docs did not fix them)
 
 1. **`meshctl secret set acme-dns --stdin` is not implemented** although
    [design 10 §3.2](../design/10-deployment-and-operations.md) lists it.
    Bootstrap writes only a comment-bearing placeholder, so the operator must
    install `secrets/caddy/acme-dns.env` manually with ownership `20001:20001`
-   and mode `0400`. **Pending H:** implement the command or document the manual
-   step.
+   and mode `0400`. **Follow-up H:** implemented `meshctl secret set acme-dns
+   --stdin` (four-key validation, atomic `0400` `20001:20001` write, no value
+   echo, JSON keys/sha256 only) with tests.
 2. **Firewall persistence guidance is unsafe as written.**
    [deploy/systemd/README.md](../../deploy/systemd/README.md) currently points
    at the host nftables service without warning that Ubuntu/Debian's stock
    `/etc/nftables.conf` starts with `flush ruleset`, which can wipe the Docker
-   and fail2ban tables. **Pending H:** document a concrete safe include snippet
-   for the rendered `firewall.nft` with no `flush ruleset` (the rendered file is
-   already idempotent), and explain that without persistence egress stays down
-   after reboot (fail-closed but an outage).
+   and fail2ban tables. **Follow-up H:** documented the scoped include without
+   `flush ruleset` for the rendered `firewall.nft` and the fail-closed outage
+   when the table is not persisted.
 3. **`ownmesh-firewall@.service` accumulates failed verifier instances.**
    Add `CollectMode=inactive-or-failed` to stop failed instances accumulating
    (18+ in a minute while egress crash-loops; system becomes `degraded`), while
-   retaining journal evidence for diagnosis. **Pending H.**
+   retaining journal evidence for diagnosis. **Follow-up H:** added
+   `CollectMode=inactive-or-failed` with a unit-content regression test.
 4. **BOOT013 also trips on operator files in `/etc/ownmesh`.** R11's admin
    password there blocked re-bootstrap; combine this with R12 finding 6 in the
-   runbook: `/etc/ownmesh` must hold only backup-signing key material. **Pending
-   H.**
+   runbook: `/etc/ownmesh` must hold only backup-signing key material.
+   **Follow-up H:** runbook now limits `/etc/ownmesh` to backup keys and states
+   that any operator file (such as `admin-password`) triggers `BOOT013`.
 5. **R11 defects re-confirmed, handled by task F.** The R11 profile
    `egress.server` overlay-IP defect for a `proxy_only` device, the missing
    generic-profile egress credentials, the stale egress-join documentation and
@@ -370,16 +372,14 @@ point-in-time boundaries; this document adds the later R13 update.
   保持 10 条。清理：测试设备 `r13pub` revoked，client config、staging Caddy
   data、pending DNS env copy、外部临时目录删除，停用旧 UFW 规则；部署仍作为
   公网测试实例运行（6 容器、Knot、nftables.service enabled）。
-- **发现（待任务 H 修复，本文不声称已修）：** ① design 10 §3.2
-  `meshctl secret set acme-dns --stdin` 未实现，只能手工
-  `install -o 20001 -g 20001 -m 0400`；② `deploy/systemd/README.md` 持久化
-  指导不安全（Ubuntu/Debian 默认 `/etc/nftables.conf` 含 `flush ruleset`，需
-  给出无 flush 的安全 include 片段，并说明未持久化时 egress 重启后
-  fail-closed 不启动）；③ `ownmesh-firewall@.service` 需
-  `CollectMode=inactive-or-failed`（否则每分钟 18+ failed 实例、系统
-  degraded）；④ BOOT013 也会因 `/etc/ownmesh` 中操作员文件（如 admin-password）
-  触发，runbook 需写明该目录只放备份密钥；⑤ 重确认的 R11 缺陷已由任务 F
-  `c34ada3` 处理，不再列为 open。
+- **发现（已由后续任务 H 修复；R13 文档本身不声称已修）：** ① design 10 §3.2
+  `meshctl secret set acme-dns --stdin` 已实现（四键校验、原子写入
+  `0400` `20001:20001`、不回显值、JSON 仅键名与 sha256，带测试）；②
+  `deploy/systemd/README.md` 已给出无 `flush ruleset` 的安全 include 片段与
+  未持久化时 egress fail-closed 不启动说明；③ `ownmesh-firewall@.service` 已加
+  `CollectMode=inactive-or-failed` 并带测试；④ runbook 已明确 `/etc/ownmesh`
+  只能放备份密钥，任何操作员文件（如 admin-password）会触发 BOOT013；⑤ 重确认
+  的 R11 缺陷已由任务 F `c34ada3` 处理，不再列为 open。
 - **边界：** 仅 single-host；split profile + public ACME 未测；镜像为 R9 未签名
   本地构建经一次性回环 registry，非 GHCR/signed release；仅一次 production
   签发，**未测自动续期**（LE rate limit；续期路径与 staging/production 相同

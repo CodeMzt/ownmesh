@@ -215,8 +215,11 @@ Use this before exposing an instance and after every upgrade. Design references:
 - [ ] Egress firewall rules keyed to UID 10002/10003 are installed and match the matrix;
       `egress-proxy` has no loopback/private/overlay/metadata exceptions; `allow_private_targets`
       is `false`; blocked SMTP ports remain `[25, 465, 587]` unless intentionally changed.
-- [ ] Caddy DNS credentials (`secrets/caddy/acme-dns.env`) are populated and readable only by
-      Caddy (`20001:20001`, `0400`); the Caddy image contains the pinned DNS provider module.
+- [ ] Caddy DNS credentials (`secrets/caddy/acme-dns.env`) are populated (for example via
+      `meshctl secret set acme-dns --stdin`) and readable only by Caddy (`20001:20001`,
+      `0400`); the Caddy image contains the pinned DNS provider module. R13 records a
+      single-host production Let's Encrypt DNS-01 issuance; renewal and split public ACME
+      remain untested.
 - [ ] TLS certificates have more than 14 days left; ACME renewal works; HY2/metrics pins match
       the installed `egress-tls` pairs; `meshctl doctor --security` passes.
 - [ ] SSH on the host is key-only, password/root login disabled, source-restricted; NTP is

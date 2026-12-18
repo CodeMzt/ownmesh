@@ -1,6 +1,7 @@
 [Unit]
 Description=Verify installed OwnMesh egress rules for one local connection
 After=nftables.service
+CollectMode=inactive-or-failed
 
 [Service]
 Type=oneshot

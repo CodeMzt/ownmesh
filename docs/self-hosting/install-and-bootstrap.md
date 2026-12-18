@@ -116,7 +116,8 @@ What `--apply` actually does today (per [tools/meshctl/README.md](../../tools/me
    its `.pub.json`.
 4. Writes `ops.token` only in the immutable root (never auth-secrets), independent egress
    service/metrics token copies, `headscale.api_key`, a comment-only
-   `secrets/caddy/acme-dns.env` placeholder, and `admin.verifier` (Argon2id PHC), optionally
+   `secrets/caddy/acme-dns.env` placeholder (populate with `meshctl secret set acme-dns
+   --stdin`), and `admin.verifier` (Argon2id PHC), optionally
    `admin.totp` with a one-time provisioning URI.
 5. With `--with-egress`: adds P-256 self-signed HY2/metrics pairs, SPKI `pins.json`, an
    independent proxy stats secret, and a local join-token file plus an integration plan noting
@@ -184,9 +185,11 @@ including the egress image, are real built images (not the earlier placeholder s
     `/etc/hosts` or resolver mapping, recreate the affected containers (for example
     `docker compose ... up -d --force-recreate <service>`); a plain restart may keep the old
     snapshot.
-  - Do not place configuration or state files under `/etc/ownmesh`; that directory holds the
-    host-side backup keys and `meshctl bootstrap` rejects it with `BOOT013`. Keep rendered
-    configuration under the state root, such as `/srv/ownmesh/config/egress`.
+  - `/etc/ownmesh` is reserved for **backup keys only** (`backup-signing-*`,
+    `backup-encryption.key*`). Any operator file there (for example `admin-password`, config,
+    tokens, or scratch files) makes `meshctl bootstrap` reject the tree with `BOOT013`. Store
+    operator files outside `/etc/ownmesh` (for example root-owned 0600 under `/root`) and keep
+    rendered configuration under the state root, such as `/srv/ownmesh/config/egress`.
 - **Egress commands:** `meshctl egress join-token` calls
   `POST /ops/v1/egress/join-tokens` on the loopback ops listener with the `ops.token` bearer
   and prints the one-time token once (handle as a secret):

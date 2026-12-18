@@ -33,6 +33,7 @@
     {"commit": "b1b9325", "run_id": "50344025173", "conclusion": "cancelled"},
     {"commit": "7170d84", "run_id": "50351396162", "conclusion": "failure"},
     {"commit": "d23d947", "run_id": "50353762287", "conclusion": "success"},
-    {"commit": "c34ada3", "run_id": "50355956426", "conclusion": "success"}
+    {"commit": "c34ada3", "run_id": "50355956426", "conclusion": "success"},
+    {"commit": "c4ccd4a", "run_id": "50360876457", "conclusion": "success"}
   ]
 }

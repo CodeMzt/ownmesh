@@ -21,9 +21,32 @@ outbound connections.
 3. Render **after** adopting the node. Use the same binary, DNS endpoints and
    control addresses for both rendering and verification. The
    [policy guide](../../services/egress-agent/firewall/README.md) describes
-   checking and installing the rules. Persist the reviewed table using the
-   host's nftables service so it is available after reboot. Keep both
-   services stopped during a policy change.
+   checking and installing the rules. Keep both services stopped during a
+   policy change.
+
+   **Persist the egress table safely across reboots.** On Ubuntu/Debian,
+   `/etc/nftables.conf` commonly ships with `flush ruleset`. Never keep or
+   add a global `flush ruleset` line on a host running Docker, fail2ban, or
+   other nftables users: loading that file flushes every table, including
+   Docker's and fail2ban's. Use a scoped include instead, with no global
+   flush, for example:
+
+   ```nft
+   # /etc/nftables.conf — must NOT contain `flush ruleset`
+   include "/srv/ownmesh/config/egress/firewall.nft"
+   ```
+
+   Replace `/srv/ownmesh` with the actual `<state_root>`. Keep the rendered
+   `firewall.nft` reviewed, root-owned and unchanged; enable the
+   distribution's `nftables.service` (for example `systemctl enable
+   nftables`) and verify after a reboot with
+   `nft -s list table inet ownmesh_egress`. Do not run `nft -f
+   /etc/nftables.conf` while that file contains `flush ruleset`.
+   **If the table is not persisted, egress is fail-closed after reboot:**
+   `egress-ctl`/`egress-proxy` refuse to start because the firewall verifier
+   cannot find the table, UDP 443 does not listen, and registration stays
+   `degraded` (or remains down) until the table is restored. That is a safe
+   failure, not a working egress state (R13 evidence).
 4. Review both unit files. Install them under `/etc/systemd/system/` and
    adjust the command for any non-default paths or network arguments.
    For example, a split host with two adopted control addresses needs a
@@ -36,7 +59,10 @@ outbound connections.
    ExecStart=/usr/local/libexec/ownmesh/egress-ctl --config /srv/ownmesh/config/egress/egress-ctl.toml --attest-firewall /srv/ownmesh/config/egress/egress-proxy.toml --dns-resolver 1.1.1.1:53 --control-overlay-ip 100.64.0.2 --control-overlay-ip fd7a:115c:a1e0::2
    ```
 
-5. Reload systemd and enable `ownmesh-firewall.socket`. Systemd accepts
+5. Reload systemd and enable `ownmesh-firewall.socket`. The unit uses
+   `CollectMode=inactive-or-failed` so rejected verifier instances are
+   collected instead of accumulating as failed units and marking the system
+   degraded. Systemd accepts
    connections on `/run/ownmesh/firewall/check.sock` (root, group
    `ownmesh-egress`, mode 0660) and starts one short-lived verifier per
    connection. The Compose bind mount exposes this directory read-only.
@@ -59,10 +85,13 @@ outbound connections.
   affected containers (for example
   `docker compose ... up -d --force-recreate <service>`). Restarting the
   process alone can keep the old snapshot.
-- Never place configuration or state files under `/etc/ownmesh`: that path
-  is the host-side backup-key directory, and `meshctl bootstrap` rejects
-  state paths inside it with `BOOT013`. Rendered configuration belongs under
-  the state root, for example `/srv/ownmesh/config/egress`.
+- `/etc/ownmesh` is reserved for **backup keys only** (`backup-signing-*`
+  and `backup-encryption.key*`). Any operator file there (for example
+  `admin-password`, configuration, tokens, or a scratch file) makes
+  `meshctl bootstrap` reject the tree with `BOOT013`. Store operator files
+  outside `/etc/ownmesh` (for example a root-owned 0600 file under `/root`)
+  and keep rendered configuration under the state root, such as
+  `/srv/ownmesh/config/egress`.
 
 ## What the check covers
 

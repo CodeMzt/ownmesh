@@ -25,6 +25,7 @@ backup_app = typer.Typer(help="Host-side backup helper: freeze/quiesce/snapshot,
 restore_app = typer.Typer(help="Restore helpers: `restore --quarantine` lifts restore quarantine after reconciliation.", no_args_is_help=False, invoke_without_command=True)
 host_agent_app = typer.Typer(help="Host-agent config and policy-key pin helpers.", no_args_is_help=True)
 egress_app = typer.Typer(help="Egress helpers (join-token via control loopback ops API).", no_args_is_help=True)
+secret_app = typer.Typer(help="Write per-service secret files from stdin without echoing values.", no_args_is_help=True)
 device_app = typer.Typer(help="Device admin API client (not available in this M0.5 CLI skeleton yet).", no_args_is_help=True)
 target_app = typer.Typer(help="Target admin API client (not available in this M0.5 CLI skeleton yet).", no_args_is_help=True)
 app.add_typer(config_app, name="config")
@@ -33,6 +34,7 @@ app.add_typer(backup_app, name="backup")
 app.add_typer(restore_app, name="restore")
 app.add_typer(host_agent_app, name="host-agent")
 app.add_typer(egress_app, name="egress")
+app.add_typer(secret_app, name="secret")
 app.add_typer(device_app, name="device")
 app.add_typer(target_app, name="target")
 
@@ -946,6 +948,36 @@ def egress_status_cmd() -> None:
     """Show egress phase (requires running control plane session API; not implemented in this CLI skeleton)."""
     print_err("error[EGR003] egress status requires the control-plane admin API with an authenticated session; not implemented in this CLI skeleton.")
     raise typer.Exit(EXIT_FOLLOWUP)
+
+
+@secret_app.command("set")
+def secret_set_cmd(
+    target: str = typer.Argument(..., help="Secret name (supported: acme-dns)."),
+    state_root: Path = typer.Option(Path("/srv/ownmesh"), "--state-root", help="Bootstrapped state root."),
+    stdin: bool = typer.Option(False, "--stdin", help="Read KEY=VALUE lines from standard input."),
+    json_out: bool = typer.Option(False, "--json", help="Emit only key names and sha256."),
+) -> None:
+    """Write the Caddy ACME DNS env file atomically; values are never echoed."""
+    from .secret_set import set_acme_dns_env
+
+    if target != "acme-dns":
+        _fail(MeshctlError(f"unknown secret {target!r}; supported: acme-dns", code="SEC002", exit_code=EXIT_USAGE))
+    if not stdin:
+        _fail(MeshctlError("secret set requires --stdin", code="SEC002", exit_code=EXIT_USAGE))
+    try:
+        raw = sys.stdin.read(65537)
+        if len(raw) > 65536:
+            raise MeshctlError("stdin exceeds 65536 characters", code="SEC001", exit_code=EXIT_USAGE)
+        result = set_acme_dns_env(Path(state_root), raw)
+    except MeshctlError as exc:
+        _fail(exc)
+        return
+    if json_out:
+        _emit_json({"keys": result["keys"], "sha256": result["sha256"]})
+    else:
+        typer.echo(
+            f"wrote {result['path']} keys={','.join(result['keys'])} sha256={result['sha256']}"
+        )
 
 
 def _placeholder_device_target(kind: str) -> None:
