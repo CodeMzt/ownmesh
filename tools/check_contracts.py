@@ -1164,6 +1164,59 @@ def check_i18n(loaded: dict[str, Any]) -> None:
 # --------------------------------------------------------------------------- protocol constants + journal schema
 
 
+EXTENDED_CLIPBOARD_ENCODING = -1063131698  # 0xC0A1E5CE (UltraVNC/TigerVNC)
+
+
+def _int32_from_unsigned(value: int) -> int:
+    value &= 0xFFFFFFFF
+    return value - 0x100000000 if value >= 0x80000000 else value
+
+
+def _go_encoding_value(text: str, name: str) -> int | None:
+    match = re.search(rf"\b{re.escape(name)}\s+(?:int32\s+)?=\s*(-?\d+)", text)
+    return int(match.group(1)) if match else None
+
+
+def extended_clipboard_encoding_errors(
+    limits_value: Any,
+    host_text: str,
+    remote_text: str,
+    rust_text: str,
+    js_text: str,
+) -> list[str]:
+    errors: list[str] = []
+    if limits_value != EXTENDED_CLIPBOARD_ENCODING:
+        errors.append(
+            f"contracts/protocol/limits.json rfb.extended_clipboard_encoding={limits_value!r} "
+            f"!= {EXTENDED_CLIPBOARD_ENCODING}"
+        )
+    host_value = _go_encoding_value(host_text, "EncExtendedClipboard")
+    remote_value = _go_encoding_value(remote_text, "EncodingExtendedClipboard")
+    rust_match = re.search(
+        r"\bPSEUDO_ENCODING_EXTENDED_CLIPBOARD\s*:\s*i32\s*=\s*0x([0-9a-fA-F]+)(?:_u32)?\s*as\s*i32",
+        rust_text,
+    )
+    rust_value = _int32_from_unsigned(int(rust_match.group(1), 16)) if rust_match else None
+    js_match = re.search(
+        r"\bOWNMESH_EXTENDED_CLIPBOARD\s*=\s*0x([0-9a-fA-F]+)\s*\|\s*0",
+        js_text,
+    )
+    js_value = _int32_from_unsigned(int(js_match.group(1), 16)) if js_match else None
+    for label, value in (
+        ("host-agent services/host-agent/internal/rfb/constants.go", host_value),
+        ("remote-go packages/remote-go/internal/rfb/constants.go", remote_value),
+        ("desktop Rust apps/desktop/crates/rfb/src/protocol.rs", rust_value),
+        ("noVNC patched core/ownmesh.js", js_value),
+    ):
+        if value is None:
+            errors.append(f"{label} extended clipboard encoding not found")
+        elif value != EXTENDED_CLIPBOARD_ENCODING:
+            errors.append(
+                f"{label} extended clipboard encoding {value} != {EXTENDED_CLIPBOARD_ENCODING}"
+            )
+    return errors
+
+
 def check_protocol_constants(loaded: dict[str, Any]) -> None:
     limits = loaded["contracts/protocol/limits.json"]
     version = loaded["contracts/version.json"]
@@ -1178,6 +1231,17 @@ def check_protocol_constants(loaded: dict[str, Any]) -> None:
     check(limits["transfer"]["chunk_size_bytes"] == 65536 and limits["transfer"]["frame_header_bytes"] == 8, "transfer limits")
     check(limits["rfb"]["set_pixel_format"]["red_shift"] == 16 and limits["rfb"]["set_pixel_format"]["green_shift"] == 8 and limits["rfb"]["set_pixel_format"]["blue_shift"] == 0, "RFB canonical pixel format")
     check(limits["rfb"]["forbidden_encoding"] == -313 and limits["rfb"]["continuous_updates"] is False, "continuous updates forbidden")
+    clipboard_errors = extended_clipboard_encoding_errors(
+        limits["rfb"].get("extended_clipboard_encoding"),
+        (ROOT / "services/host-agent/internal/rfb/constants.go").read_text(encoding="utf-8"),
+        (ROOT / "packages/remote-go/internal/rfb/constants.go").read_text(encoding="utf-8"),
+        (ROOT / "apps/desktop/crates/rfb/src/protocol.rs").read_text(encoding="utf-8"),
+        (ROOT / "apps/desktop/third_party/novnc/patched/noVNC-1.7.0/core/ownmesh.js").read_text(encoding="utf-8"),
+    )
+    check(
+        not clipboard_errors,
+        "extended clipboard encoding consistency: " + "; ".join(clipboard_errors),
+    )
     check(limits["inventory"]["signature_prefix"] == version["protocols"]["inventory"]["signing_prefix"], "inventory prefix consistent")
     check(limits["host_policy"]["signature_prefix"] == version["protocols"]["host_policy"]["signing_prefix"], "host policy prefix consistent")
     check(limits["desktop_password"]["signature_prefix"] == version["protocols"]["desktop_password"]["signing_prefix"], "ticket prefix consistent")

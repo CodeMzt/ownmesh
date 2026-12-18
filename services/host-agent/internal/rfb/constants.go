@@ -41,7 +41,7 @@ const (
 	EncExtendedDesktop   = -308
 	EncFence             = -312
 	EncContinuousUpdates = -313
-	EncExtendedClipboard = -1062731778 // 0xC0A1E5CE (UltraVNC/TigerVNC extended clipboard)
+	EncExtendedClipboard = -1063131698 // 0xC0A1E5CE (UltraVNC/TigerVNC extended clipboard)
 )
 
 // Limits.

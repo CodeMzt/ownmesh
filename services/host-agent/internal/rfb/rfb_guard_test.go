@@ -46,6 +46,31 @@ func TestHandshakeSuccess(t *testing.T) {
 	}
 }
 
+func TestExtendedClipboardWireEncodingLiteral(t *testing.T) {
+	const wireEncoding int32 = -1063131698 // 0xC0A1E5CE
+	if EncExtendedClipboard != wireEncoding {
+		t.Fatalf("EncExtendedClipboard = %d, want %d (0xC0A1E5CE)", EncExtendedClipboard, wireEncoding)
+	}
+	// The real desktop client's control+clipboard SetEncodings must be accepted
+	// and forwarded verbatim.
+	h := startGuard(t, defaultVNCOpts(), accessControlClip)
+	h.connectOK()
+	msg := setEncodingsMsg(EncRaw, wireEncoding)
+	if err := h.client.write(msg); err != nil {
+		t.Fatal(err)
+	}
+	if got := h.rx(MsgSetEncodings); !bytes.Equal(got, msg) {
+		t.Fatalf("SetEncodings forwarded mismatch: %x != %x", got, msg)
+	}
+	// A view grant with clipboard=true still rejects the extended clipboard
+	// encoding (clipboard requires control).
+	view := startGuard(t, defaultVNCOpts(), accessViewClip)
+	view.connectOK()
+	_ = view.client.write(setEncodingsMsg(EncRaw, wireEncoding))
+	view.expectViolation("unsupported_encoding")
+	view.expectNoBackendMessage(MsgSetEncodings)
+}
+
 func TestHandshakeLongDesktopNameClamped(t *testing.T) {
 	opts := defaultVNCOpts()
 	opts.name = bytes.Repeat([]byte("N"), 5000)

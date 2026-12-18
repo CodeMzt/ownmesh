@@ -399,7 +399,7 @@ func TestRFBTraceFixtureRecordsAllowedWireBytesAndCountsOnly(t *testing.T) {
 		t.Fatalf("handshake: %v", err)
 	}
 	pf := pfMsg()
-	enc := encMsg(0, 1, 5, 7, -223, -308, -312, -1062731778)
+	enc := encMsg(0, 1, 5, 7, -223, -308, -312, -1063131698)
 	fb1 := fbur(0, 0, 0, 64, 48)
 	fb2 := fbur(1, 0, 0, 2, 2)
 	cut := cutText([]byte("clipboard-trace-secret-never-record"))

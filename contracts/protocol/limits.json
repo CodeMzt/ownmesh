@@ -191,6 +191,7 @@
       4
     ],
     "forbidden_encoding": -313,
+    "extended_clipboard_encoding": -1063131698,
     "continuous_updates": false,
     "request_pacing_updates_per_s": {
       "smooth": 60,

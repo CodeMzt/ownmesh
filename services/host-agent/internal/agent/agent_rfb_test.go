@@ -148,7 +148,7 @@ func TestRFBThroughSSHGuard(t *testing.T) {
 	if err := rcV.handshake("password"); err != nil {
 		t.Fatal(err)
 	}
-	_ = rcV.write(encMsg(0, -1062731778))
+	_ = rcV.write(encMsg(0, -1063131698))
 	if !rcV.expectClosedTO(3*time.Second) || !waitEvent(t, h, "rfb_violation", "unsupported_encoding", h.devB.ID) {
 		t.Fatalf("view extended-clipboard encoding was not rejected: %s", dumpAudit(h))
 	}
@@ -179,7 +179,7 @@ func TestRFBThroughSSHGuard(t *testing.T) {
 	if got := vncRx(t, h, 5); !bytes.Equal(got, ptr) {
 		t.Fatalf("PointerEvent relayed mismatch")
 	}
-	encClip := encMsg(0, 1, 5, 7, -223, -308, -312, -1062731778)
+	encClip := encMsg(0, 1, 5, 7, -223, -308, -312, -1063131698)
 	if err := rcA.write(encClip); err != nil {
 		t.Fatal(err)
 	}

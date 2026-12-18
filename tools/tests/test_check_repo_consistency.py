@@ -9,6 +9,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
 import check_repo
+import check_contracts
 
 
 def _exit_doc(statuses: dict[str, str] | None = None) -> str:
@@ -202,3 +203,28 @@ def test_dockerfile_copy_permissions_require_chmod_or_later_chmod():
     for path in sorted((check_repo.ROOT / "deploy" / "images").rglob("Dockerfile*")):
         rel = path.relative_to(check_repo.ROOT).as_posix()
         assert check_repo.dockerfile_copy_permission_errors(rel, path.read_text(encoding="utf-8")) == []
+
+
+def test_extended_clipboard_encoding_cross_language_check():
+    host = "const (\n\tEncExtendedClipboard = -1063131698 // 0xC0A1E5CE\n)\n"
+    remote = "const EncodingExtendedClipboard int32 = -1063131698 // 0xC0A1E5CE\n"
+    rust = "pub const PSEUDO_ENCODING_EXTENDED_CLIPBOARD: i32 = 0xc0a1e5ce_u32 as i32;\n"
+    js = "export const OWNMESH_EXTENDED_CLIPBOARD = 0xc0a1e5ce | 0;\n"
+    assert check_contracts.extended_clipboard_encoding_errors(-1063131698, host, remote, rust, js) == []
+
+    bad_host = check_contracts.extended_clipboard_encoding_errors(
+        -1063131698, host.replace("-1063131698", "-1062731778"), remote, rust, js
+    )
+    assert any("host-agent" in error and "-1062731778" in error for error in bad_host)
+    bad_rust = check_contracts.extended_clipboard_encoding_errors(
+        -1063131698, host, remote, rust.replace("0xc0a1e5ce", "0xc0a7fffe"), js
+    )
+    assert any("desktop Rust" in error and "-1062731778" in error for error in bad_rust)
+    bad_contract = check_contracts.extended_clipboard_encoding_errors(
+        -1062731778, host, remote, rust, js
+    )
+    assert any("contracts/protocol/limits.json" in error for error in bad_contract)
+    missing = check_contracts.extended_clipboard_encoding_errors(
+        -1063131698, "", remote, rust, js
+    )
+    assert any("host-agent" in error and "not found" in error for error in missing)
