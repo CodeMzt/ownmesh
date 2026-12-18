@@ -397,7 +397,7 @@ func checkFramePixels(t *testing.T, fb *FrameBuffer, want []byte, width, height 
 
 func TestLoopbackRawVectorFirstFrame(t *testing.T) {
 	exp := loadExpected(t)
-	rawFrame := readVector(t, "first_frame_raw.bin")
+	rawFrame := readHexVector(t, "first_frame_raw.hex")
 	s := startLoopback(t, [][]byte{rawFrame})
 	if _, err := s.client.Handshake(); err != nil {
 		t.Fatalf("handshake: %v", err)
@@ -451,7 +451,7 @@ func fmtSscanHex(s string, out *uint32) (int, error) {
 
 func TestLoopbackTightVectorFirstFrame(t *testing.T) {
 	exp := loadExpected(t)
-	tightFrame := readVector(t, "first_frame_tight.bin")
+	tightFrame := readHexVector(t, "first_frame_tight.hex")
 	s := startLoopback(t, [][]byte{tightFrame})
 	if _, err := s.client.Handshake(); err != nil {
 		t.Fatalf("handshake: %v", err)

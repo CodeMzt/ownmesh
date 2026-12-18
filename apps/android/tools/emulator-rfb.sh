@@ -5,7 +5,9 @@
 # builds the tagged fixture native library + debug/test APKs, starts the host
 # rfbfixture, runs RfbFirstFrameTest over adb reverse for Raw and Tight, and
 # stores all raw logs, traces and SHA256SUMS under
-# D:/Project/.cache/mobile-evidence/android/<UTC timestamp>/.
+# <repository>/.cache/mobile-evidence/android/<UTC timestamp>/ by default.
+# Paths come from the environment or repo-local defaults; no personal absolute
+# paths are baked in.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
@@ -14,30 +16,47 @@ ANDROID_APP="$REPO_ROOT/apps/android"
 GO_DIR="$REPO_ROOT/packages/remote-go"
 VECTORS_DIR="$GO_DIR/internal/rfb/testdata/vectors"
 
-export OM_SCRATCH="${OM_SCRATCH:-D:/Project/.cache/mobile-design-scratch}"
-export GOROOT="${GOROOT:-D:/MeshTools/go-1.24.5}"
+HOME_WIN="$(cygpath -w "$HOME" 2>/dev/null || printf '%s' "$HOME")"
+export OM_SCRATCH="${OM_SCRATCH:-$REPO_ROOT/.cache/mobile-design-scratch}"
+export GOROOT="${GOROOT:-$(go env GOROOT 2>/dev/null || true)}"
 export GOCACHE="${GOCACHE:-$OM_SCRATCH/gocache}"
 export GOMODCACHE="${GOMODCACHE:-$OM_SCRATCH/gomod}"
 export GOPATH="${GOPATH:-$OM_SCRATCH/gopath}"
 export GOTMPDIR="${GOTMPDIR:-$OM_SCRATCH/gotmp}"
-export TEMP="${TEMP:-D:/Project/.cache/tmp}"
+export TEMP="${TEMP:-${TMPDIR:-$OM_SCRATCH/tmp}}"
 export TMP="$TEMP"
-export JAVA_HOME="${OWNMESH_JAVA_HOME:-D:/Project/.cache/android-env/jdk21}"
-export ANDROID_HOME="${ANDROID_HOME:-D:/Project/.cache/android-env/sdk}"
-export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export JAVA_HOME="${OWNMESH_JAVA_HOME:-${JAVA_HOME:-}}"
+export ANDROID_HOME="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-}}"
+export ANDROID_SDK_ROOT="${ANDROID_SDK_ROOT:-$ANDROID_HOME}"
 export ANDROID_NDK_HOME="${ANDROID_NDK_HOME:-$ANDROID_HOME/ndk/28.0.13004108}"
-export ANDROID_USER_HOME="${ANDROID_USER_HOME:-D:/Project/.cache/android-env/user}"
-export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-D:/Project/.cache/android-avd}"
-export GRADLE_USER_HOME="${GRADLE_USER_HOME:-D:/Project/.cache/gradle-home}"
+export ANDROID_USER_HOME="${ANDROID_USER_HOME:-$HOME_WIN/.android}"
+export ANDROID_AVD_HOME="${ANDROID_AVD_HOME:-$HOME_WIN/.android/avd}"
+export GRADLE_USER_HOME="${GRADLE_USER_HOME:-$HOME_WIN/.gradle}"
 export CGO_ENABLED=1
 
-D_PATH="/d/MeshTools/go-1.24.5/bin:/d/MeshTools/Python312:/d/Project/.cache/android-env/jdk21/bin:/d/Project/.cache/android-env/sdk/platform-tools:/d/Project/.cache/android-env/sdk/emulator:/d/Project/.cache/android-env/sdk/cmdline-tools/latest/bin"
-export PATH="$D_PATH:$PATH"
+PATH_PREFIX=""
+append_path() {
+  local entry="$1"
+  [ -n "$entry" ] || return 0
+  if command -v cygpath >/dev/null 2>&1; then
+    entry="$(cygpath -u "$entry" 2>/dev/null || printf '%s' "$entry")"
+  fi
+  PATH_PREFIX="${PATH_PREFIX:+$PATH_PREFIX:}$entry"
+}
+append_path "${GOROOT:+$GOROOT/bin}"
+if python_path="$(command -v python 2>/dev/null)"; then
+  append_path "$(dirname "$python_path")"
+fi
+append_path "${JAVA_HOME:+$JAVA_HOME/bin}"
+append_path "${ANDROID_HOME:+$ANDROID_HOME/platform-tools}"
+append_path "${ANDROID_HOME:+$ANDROID_HOME/emulator}"
+append_path "${ANDROID_HOME:+$ANDROID_HOME/cmdline-tools/latest/bin}"
+export PATH="${PATH_PREFIX:+$PATH_PREFIX:}$PATH"
 
 mkdir -p "$OM_SCRATCH" "$GOCACHE" "$GOMODCACHE" "$GOPATH" "$GOTMPDIR" "$TEMP" \
   "$(cygpath -u "$ANDROID_AVD_HOME")" "$(cygpath -u "$GRADLE_USER_HOME")"
 
-EVIDENCE_BASE="${EVIDENCE_BASE:-D:/Project/.cache/mobile-evidence/android}"
+EVIDENCE_BASE="${EVIDENCE_BASE:-$REPO_ROOT/.cache/mobile-evidence/android}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 EV="${EVIDENCE_DIR:-$EVIDENCE_BASE/$STAMP}"
 mkdir -p "$EV"

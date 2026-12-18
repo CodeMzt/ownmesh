@@ -199,7 +199,11 @@ func TestFixtureRawAndTightFirstFrameTrace(t *testing.T) {
 	}
 	pfVec := strings.TrimSpace(string(mustRead(t, filepath.Join(vectorDir(), "set_pixel_format.hex"))))
 	seVec := strings.TrimSpace(string(mustRead(t, filepath.Join(vectorDir(), "set_encodings.hex"))))
-	rawVector := mustRead(t, filepath.Join(vectorDir(), "first_frame_raw.bin"))
+	rawVectorHex := strings.TrimSpace(string(mustRead(t, filepath.Join(vectorDir(), "first_frame_raw.hex"))))
+	rawVector, err := hex.DecodeString(rawVectorHex)
+	if err != nil {
+		t.Fatalf("decode first_frame_raw.hex: %v", err)
+	}
 
 	// Raw fixture frame bytes must equal the hand-written raw vector.
 	rawFrame, err := buildFixtureFrame(exp.Width, exp.Height, "raw")
@@ -207,7 +211,7 @@ func TestFixtureRawAndTightFirstFrameTrace(t *testing.T) {
 		t.Fatal(err)
 	}
 	if !bytes.Equal(rawFrame, rawVector) {
-		t.Fatalf("fixture raw frame (%d bytes) differs from first_frame_raw.bin (%d bytes)", len(rawFrame), len(rawVector))
+		t.Fatalf("fixture raw frame (%d bytes) differs from first_frame_raw.hex (%d bytes)", len(rawFrame), len(rawVector))
 	}
 
 	for _, encoding := range []string{"raw", "tight"} {
