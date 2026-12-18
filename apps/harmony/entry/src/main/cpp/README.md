@@ -98,6 +98,13 @@ host `rfbfixture` over `hdc rport tcp:5901 tcp:5901`, asserts the device text
 line (`offer`, `pf`, `crc`), samples the XComponent screenshot, checks the wire
 trace and writes evidence with `SHA256SUMS`.
 
+Local emulator evidence (2026-12-18, scripted `cmd/rfbfixture` scope, not real
+TigerVNC interop): `D:/Project/.cache/mobile-evidence/harmony/20261218T134746Z/SHA256SUMS`
+SHA-256 `338b8c7d4a973052804914b162684da6f8de53bbddbebd109a79969bbfd0b804`.
+Android raw evidence is recorded separately at
+`D:/Project/.cache/mobile-evidence/android/20261218T132211Z/SHA256SUMS`
+SHA-256 `522e38ccdc5528a127cefa23f2c7dbcbff2f312a29889a3e8c32180684299607`.
+
 ### Standalone Linux link probe
 
 From `apps/harmony`, set `DEVECO_STUDIO_HOME` or `DEVECO_SDK_HOME` and put Go 1.24.5

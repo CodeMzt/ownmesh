@@ -12,18 +12,18 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 
 | Area | State in this build | Evidence |
 |---|---|---|
-| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (13 checks) |
+| Stage-model project, AppScope, entry HAP, resources, icons, licenses | Implemented | `tests/check-project.mjs` (14 checks) |
 | Unsigned HAP build (`assembleHap` / `tools/build-hap.ps1`) | **Passed (unsigned only, not release signing)** | Real unsigned HAP build passes on the DevEco toolchain; earlier optional verifier/checker HAP artifacts remain separate |
 | ArkUI pages: onboarding, sign-in, overview, devices, security, remote, files, settings + overlays | Implemented, compiled | `entry/src/main/ets/features/*`, `components/*` |
 | Pure domain logic, including profile validation, materialization, signed-inventory, host-policy and ticket golden vectors | Node/TS tests with frozen contract vectors and synthetic profiles | `tests/*.test.mjs` (`node --import ./tests/register.mjs --test "tests/*.test.mjs"`; latest local result: **59 tests passed**) |
 | i18n (en + zh-CN, 595 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
-| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier | `services/BootstrapVerifier.ets`, `entry/src/main/cpp/` |
+| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier. 8.5b RFB NAPI/presenter is implemented; isolated fixture HAP passed HarmonyOS 6.1.1 emulator Raw/Tight | `services/NativeBridge.ets`, `pages/RemoteSurface.ets`, `entry/src/main/cpp/` |
 | Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
 | Configuration-only libbox diagnostic | Windows host validation and two OpenHarmony ELF checks passed. An isolated check-only HAP packages its own NAPI bridge | [Sources and tests](entry/src/main/cpp/README.md#offline-configuration-diagnostic) |
 | sing-box VPN kernel | **Not linked** — VPN extension is a fail-closed no-op; UI never reports connected in real mode | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets` |
 | HUKS P-256 pairing/SSH keys | **Not implemented** — device-key sign-in/registration disabled with explanation | `features/SignInView.ets` |
-| Real device / emulator run, screenshots, HDC install | **Not performed** (no device/emulator used) | — |
+| Real device / emulator run, screenshots, HDC install | HarmonyOS 6.1.1 (API 24) x86_64 emulator: fixture HAP install/launch, UI text assertion, XComponent screenshot sampling and wire trace PASS (Raw/Tight); Android API 35 emulator evidence also recorded. Default app E2E not run | `tools/emulator-rfb-test.py`; `D:/Project/.cache/mobile-evidence/harmony/20261218T134746Z/SHA256SUMS` (SHA-256 `338b8c7d4a973052804914b162684da6f8de53bbddbebd109a79969bbfd0b804`); Android `D:/Project/.cache/mobile-evidence/android/20261218T132211Z/SHA256SUMS` (SHA-256 `522e38ccdc5528a127cefa23f2c7dbcbff2f312a29889a3e8c32180684299607`) |
 | Release signing | **Not present by design** — official HAPs are signed offline (ADR-0010) | `signingConfigs: []` |
 
 Nothing in this directory claims that remote desktop, file transfer, VPN, or trust
@@ -365,7 +365,7 @@ Commands and results (run from `apps/harmony` unless noted):
 |---|---|
 | `node --import ./tests/register.mjs --test "tests/*.test.mjs"` | **59 tests passed** |
 | Control-plane renderer piped to `tests/profile-compat.mjs` | Dual-stack and IPv4-only, 10 valid profiles, 4 tampered profiles rejected |
-| `node tests/check-project.mjs` | **project check ok: 13 checks passed** |
+| `node tests/check-project.mjs` | **project check ok: 14 checks passed** |
 | `node tools/gen-i18n.mjs --check` | **ok: 595 logical strings, 2 plural families, 7 files current** |
 | `node tools/gen-tokens.mjs --check` | **token check ok** |
 | `ohpm install --all` | exit 0 (no external dependencies) |
@@ -375,6 +375,9 @@ Commands and results (run from `apps/harmony` unless noted):
 | `python tools/build-verifier-hap.py --ohos-go <checkout>` | `build/openharmony-verifier/ownmesh-verifier-unsigned.hap`, **8,762,862 bytes**, SHA-256 `e9f87c7cf475752b8c595bc4579736969001fcfb05e87ce64d63bf6e73a3874a` |
 | `python tools/build-verifier-hap.py --mode kernel-check --ohos-go <checkout> --reference <singbox_harmony>` | `build/openharmony-kernel/ownmesh-kernel-check-unsigned.hap`, **128,512,047 bytes**, SHA-256 `11227c9980009864df0c371bda7c54943043fffa936f5ce7380afa6ef62cd5fb` |
 | `python tools/check-kernel.py --ohos-go <checkout> --reference <singbox_harmony>` | Host accepted 8 materialized profiles, rejected 8 corrupted endpoint types and 8 unstripped envelopes. Both OpenHarmony ELF targets passed static checks |
+| `powershell -File tools/build-native.ps1 -Abi x86_64 -Out <dir>` | Exit 0; `libmeshremote.so` exports 10 `mesh_*` symbols (nine in `cabi/main_cgo.go` plus `mesh_verify_bundle` in `trust_cgo.go`), SONAME `libmeshremote.so`, NEEDED `libc.so`; `libownmeshremote.so` and `libc++_shared.so` emitted; arm64-v8a ELF checks also passed; production marker scan 0 |
+| `python tools/check-native-abi.py` / `python -I -m pytest tests/test_native_sources.py` | Linux+OHOS-sysroot link probe ELF checks passed; native-source tests 11 passed / 21 subtests |
+| `python tools/emulator-rfb-test.py --encoding both` | `PASS HarmonyOS API 24 RFB Raw / XComponent first frame #102030` and `PASS HarmonyOS API 24 RFB Tight / XComponent first frame #102030`; `EVIDENCE_DIR=D:/Project/.cache/mobile-evidence/harmony/20261218T134746Z`, SHA256SUMS SHA-256 `338b8c7d4a973052804914b162684da6f8de53bbddbebd109a79969bbfd0b804` |
 
 Each optional HAP contains exactly two libraries for each of arm64-v8a and
 x86_64. Their digests matched the corresponding audited inputs. The offline checker
@@ -388,9 +391,9 @@ navigation icons), `resources/rawfile/licenses/LICENSE`, and **no `.so` files**.
 build warnings include the expected missing signing configuration and an automatic
 switch to the embedded JDK on this host.
 
-Not run: real device or emulator install (`hdc` exists in the SDK, but no device/emulator
-was started), Previewer UI smoke, E2E network tests, native NAPI boundary tests. The
-compiled HAP is proof of compilation and packaging only, not of runtime behavior.
+Real-device (hardware) install, Previewer UI smoke, E2E control-plane network tests and
+non-fixture VNC interop were not run. The emulator fixture evidence uses the scripted
+`cmd/rfbfixture`, not a real TigerVNC server; the default HAP remains unlinked.
 
 ## Tests and checks
 
@@ -452,9 +455,11 @@ not a host, and these checks do not claim a mobile host policy/pin state machine
   state is committed.
 - VPN start/stop Wants, profile validation in the extension, snapshot/lock contract,
   and network rebind are not implemented beyond the fail-closed extension stub.
-- Remote desktop pixels/input/clipboard and file transfers are not functional without
-  `libownmeshremote.so`; RFB SetPixelFormat/SetEncodings are only sent on the linked
-  path and are not exercised on wire here.
+- The default HAP has no `libownmeshremote.so`, so remote desktop/input/clipboard and
+  files fail closed there. The isolated fixture HAP exercises the 8.5b RFB first frame
+  (Raw/Tight), canonical SetPixelFormat/SetEncodings wire bytes and XComponent
+  presentation on the emulator; real TigerVNC interop, input/clipboard/files ops and
+  hardware/release signing remain outside 8.5b.
 - HUKS keys, Asset-Store-backed profile pointers, journal locator AEAD registry,
   desktop-password binding, and background dataTransfer continuous task are not
   implemented.
