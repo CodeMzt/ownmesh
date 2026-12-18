@@ -1,0 +1,96 @@
+{
+  "alpha": 255,
+  "center": {
+    "x": 32,
+    "y": 24
+  },
+  "corners": [
+    {
+      "rgb": [
+        255,
+        0,
+        0
+      ],
+      "x": 0,
+      "y": 0
+    },
+    {
+      "rgb": [
+        64,
+        128,
+        255
+      ],
+      "x": 0,
+      "y": 47
+    },
+    {
+      "rgb": [
+        0,
+        255,
+        128
+      ],
+      "x": 63,
+      "y": 0
+    },
+    {
+      "rgb": [
+        200,
+        100,
+        50
+      ],
+      "x": 63,
+      "y": 47
+    }
+  ],
+  "encodings": [
+    0,
+    1,
+    5,
+    7,
+    -223,
+    -308,
+    -312
+  ],
+  "fixture": {
+    "desktop_password": "ownmesh-fixture-passphrase-v1",
+    "host": "127.0.0.1",
+    "port": 5901,
+    "target_id": "fixture-target-01",
+    "transport": "tcp"
+  },
+  "forbidden_messages": [
+    6,
+    150
+  ],
+  "frame_crc32": "7e97d53d",
+  "gradient_col": {
+    "b_base": 255,
+    "b_mult": 5,
+    "g_mult": 3,
+    "mask": 255,
+    "r_mult": 5,
+    "x": 1,
+    "y_min": 0
+  },
+  "gradient_row": {
+    "b_base": 255,
+    "b_mult": 3,
+    "g_mult": 2,
+    "mask": 255,
+    "r_mult": 4,
+    "y": 1
+  },
+  "height": 48,
+  "rgb": [
+    16,
+    32,
+    48
+  ],
+  "rgba": [
+    16,
+    32,
+    48,
+    255
+  ],
+  "width": 64
+}
