@@ -9,7 +9,10 @@ firewall verifier in an isolated KVM guest. It supplements the
 [host-network security matrix](host-network-security-evidence.md) evidence for
 M0.5 #1, #6, #8.4, G2-09 and G3-04. **M0.5 remains OPEN**, and #1/#6/#8.4 and
 G3-04 remain PARTIAL/BLOCKED; G2-09 keeps its existing isolated-single-host-scope
-CLOSED status. M1 E1–E11 keep their recorded evidence, with maintainer
+CLOSED status. The later [R12 split reboot evidence](r12-split-reboot-evidence.md)
+records isolated KVM two-guest split active+firewall/reboot/outage bounded PASS,
+still not production host-network/systemd, not split external HY2/Caddy
+coexistence and not a split full deny matrix; statuses remain unchanged. M1 E1–E11 keep their recorded evidence, with maintainer
 review/sign-off pending. This is a focused verifier supplement, not a full
 two-host clean split deployment, Compose ordering, real network/service/reboot
 acceptance, full systemd stack deployment or digest-pinned unsigned release/digest
@@ -116,7 +119,13 @@ drop-counter cases behave as designed.
   host-network/systemd production acceptance, did not combine egress
   active/firewall proof, is phase-0 cold start only, and its lock is
   `status=isolated-r9-unsigned` (local builds, not a signed release); this
-  document does not claim a whole-gate pass.
+  document does not claim a whole-gate pass. [R12](r12-split-reboot-evidence.md)
+  later adds isolated KVM two-guest split active+firewall combined/reboot/outage
+  bounded PASS (registration active, nft restored, audit unchanged, no
+  re-registration; not production host-network/systemd, no split external
+  HY2/Caddy coexistence, no fresh registration under outage, internal CA,
+  findings 1–6 unfixed); #1b stays OPEN and #6/#8.4/#8.6, G3-04/G3-06 stay
+  PARTIAL/BLOCKED.
 
 The recorded code CI baseline remains `1080dc4` with public CI run
 `50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`,
@@ -160,7 +169,10 @@ The recorded code CI baseline remains `1080dc4` with public CI run
 - **边界：** 仅原生 systemd socket activation 与 nftables 1.0.2 firewall verifier
   聚焦补证；不是完整两主机 clean split、Compose 排序、真实联网/服务/reboot，不报整
   门禁通过；不覆盖外部互联网 DERP/ACME/公网 HY2、真实 systemd 全栈部署、pinned
-  release digest 冷启动（单机公网 HY2 验收另由 R11 记录；split/ACME/DNS/overlay
-  SOCKS/VPS 重启/签名 release 仍 open）。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
+  release digest 冷启动（单机公网 HY2 验收另由 R11 记录；R12 后续记录隔离 KVM
+  双 guest split active+firewall/reboot/outage bounded PASS，但非生产
+  host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
+  findings 1–6 未修复；split/ACME/DNS/overlay SOCKS/VPS 重启/签名 release 仍
+  open，主状态不变）。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
   run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。

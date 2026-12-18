@@ -10,7 +10,7 @@ The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
 successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful); `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged.
-The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline production-image build and run8 isolated KVM/veth full split first-boot PASS (real preflight `FB015`/`FB016` passed under explicit guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy, `migrate` exit 0, egress join phase1 `overlay_ready`; not host-network/systemd production acceptance, egress active/firewall proof not combined, phase-0 cold start only, local unsigned isolated lock `status=isolated-r9-unsigned`, #1b/G2-07 not closed). The [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, 393.2 s suspend gap, lease expiry closed the old channel, new lease/new session accepted, offline re-analysis 8/8 PASS; G3-07 CLOSED within the single-Windows-11 user-mode Modern Standby boundary), and the [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their other remaining items. The [R11 evidence](r11-public-hy2-evidence.md) records the single-host public VPS acceptance PASS on fixed R9 digests (real external HY2 authentication/egress, wrong/revoked denial, external port probes, Caddy h1/h2, systemd firewall socket+nft, restart retest; internal CA/ACME unverified, unsigned local build, single-host not split; Hysteria default-masquerade QUIC 404 design-layer fact; unfixed follow-ups 1/2/3/5). #6/#8.4/#8.6 and G3-06 stay PARTIAL/BLOCKED for split production host-network/systemd, overlay SOCKS/UDP relay, ACME/DNS-01, VPS reboot/tmpfiles boot ordering and signed release; G3-04 stays PARTIAL/BLOCKED with R11 as a single-host production firewall/public-port supplement; M0.5 stays OPEN and M1 E1–E11 remains pending maintainer review. #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b PARTIAL remain; mobile RFB decoder/JNI/NAPI/scripted fixture+emulator first-frame evidence is recorded in [mobile RFB emulator evidence](mobile-rfb-emulator-evidence.md), with G2-12/G3-05/8.5b still PARTIAL pending the real host-guard/TightVNC trace.
+The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline production-image build and run8 isolated KVM/veth full split first-boot PASS (real preflight `FB015`/`FB016` passed under explicit guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy, `migrate` exit 0, egress join phase1 `overlay_ready`; not host-network/systemd production acceptance, egress active/firewall proof not combined, phase-0 cold start only, local unsigned isolated lock `status=isolated-r9-unsigned`, #1b/G2-07 not closed). The [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, 393.2 s suspend gap, lease expiry closed the old channel, new lease/new session accepted, offline re-analysis 8/8 PASS; G3-07 CLOSED within the single-Windows-11 user-mode Modern Standby boundary), and the [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their other remaining items. The [R11 evidence](r11-public-hy2-evidence.md) records the single-host public VPS acceptance PASS on fixed R9 digests (real external HY2 authentication/egress, wrong/revoked denial, external port probes, Caddy h1/h2, systemd firewall socket+nft, restart retest; internal CA/ACME unverified, unsigned local build, single-host not split; Hysteria default-masquerade QUIC 404 design-layer fact; unfixed follow-ups 1/2/3/5). The [R12 evidence](r12-split-reboot-evidence.md) records isolated KVM two-guest split-profile reboot/outage acceptance **PASS (bounded)** on `ce79a32d` (egress join/registration active with nft `inet ownmesh_egress` and firewall socket active; egress-only/control-only/both-guest reboots with same nodekeys/IPs/registered_at/pin, nft restored, no new join token consumed and audit unchanged; T1 egress-ctl stop/restart degraded→active; T2 control-plane outage with egress-ctl preserved healthy; `subscription_rev` 4→6→10→12→13/14 from `services/traffic.py:_health`; boundaries: isolated KVM/private L2 link, no NAT/Internet, internal CA/no ACME, external HY2 client over eth1 not run, split external HY2/SOCKS path open, hard power loss incidental, T2 did not exercise pending→retry→active/fresh registration under outage, no production host-network/systemd, no split Caddy h1 h2+public HY2 coexistence, no split full deny matrix; findings 1–6 recorded unfixed). #6/#8.4/#8.6 and G3-06 stay PARTIAL/BLOCKED for production host-network/systemd, split external HY2/Caddy coexistence, split full deny matrix, overlay SOCKS/UDP relay, ACME/DNS-01, VPS reboot/tmpfiles boot ordering and signed release; G3-04 stays PARTIAL/BLOCKED with R11 as a single-host production firewall/public-port supplement and R12 as isolated-KVM split bounded evidence; #1b stays OPEN (R12 adds isolated split active+firewall/reboot/outage bounded PASS; clean split pending→register failure/retry, production host-network/systemd, Compose ordering/reboot in production and split Caddy h1h2+public HY2 coexistence remain open); M0.5 stays OPEN and M1 E1–E11 remains pending maintainer review. #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b PARTIAL remain; mobile RFB decoder/JNI/NAPI/scripted fixture+emulator first-frame evidence is recorded in [mobile RFB emulator evidence](mobile-rfb-emulator-evidence.md), with G2-12/G3-05/8.5b still PARTIAL pending the real host-guard/TightVNC trace.
 
 ### Release checks required by M0.5 #8.7
 
@@ -54,6 +54,7 @@ Related evidence:
 [R10 Windows suspend real evidence](windows-suspend-r10-real-evidence.md),
 [R10 Windows suspend selftest evidence](windows-suspend-r10-selftest-evidence.md),
 [R11 public HY2 evidence](r11-public-hy2-evidence.md),
+[R12 split reboot evidence](r12-split-reboot-evidence.md),
 [mobile RFB emulator evidence](mobile-rfb-emulator-evidence.md),
 [client integration record](client-integration.md),
 [host-key overlap window evidence](g3-03-overlap-window-evidence.md),
@@ -131,9 +132,14 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   G3-04/G3-06 for split production host-network and remaining ACME/DNS/overlay-SOCKS/
   reboot/signed-release boundaries. R11 records single-host public HY2 acceptance
   ([R11 evidence](r11-public-hy2-evidence.md)) with internal CA/ACME unverified,
-  unsigned local build and single-host boundaries; split production host-network,
-  overlay SOCKS/UDP relay, ACME/DNS-01, VPS reboot/tmpfiles boot ordering and signed
-  release remain open.
+  unsigned local build and single-host boundaries. R12 records isolated KVM
+  two-guest split-profile reboot/outage acceptance **PASS (bounded)**
+  ([R12 evidence](r12-split-reboot-evidence.md)) with isolated-KVM/private-L2/
+  internal-CA/no-external-HY2/no-production-host-network boundaries; split
+  production host-network/systemd, split external HY2/Caddy coexistence, split
+  full deny matrix, clean split pending→register failure/retry, overlay SOCKS/UDP
+  relay, ACME/DNS-01, VPS reboot/tmpfiles boot ordering and signed release remain
+  open.
   The live isolated single-host profiles drill ([m0.5-profiles-live-evidence.md](m0.5-profiles-live-evidence.md))
   recorded real two-client portal join→final profile (≤60 s poll, atomic IPv4/IPv6
   switch, admin overlay-only, single node, wrong-prefix rejection), TUN join/adopt,
@@ -181,7 +187,11 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   not production host-network/systemd acceptance, did not combine egress
   active/firewall proof, is phase-0 cold start only, and its lock is
   `status=isolated-r9-unsigned` (local builds, not a signed release); the earlier
-  Caddy xcaddy module prefetch/verification boundary is superseded. Still required
+  Caddy xcaddy module prefetch/verification boundary is superseded. R12 later
+  adds isolated KVM two-guest split active+firewall/reboot/outage bounded PASS
+  ([R12 evidence](r12-split-reboot-evidence.md)); it still is not production
+  host-network/systemd, not split external HY2/Caddy coexistence and not fresh
+  registration under outage. Still required
   on clean hosts: owned-guest/systemd complete first boot with initramfs
   normalization (not a code exemption), clean split production
   host-network/systemd/Compose ordering across reboot (#1b OPEN), a digest-pinned
@@ -388,7 +398,9 @@ production-network or release-signing gates.
   control-plane UID 10001/真实 Caddy UID 20001 healthy、egress join phase1
   `overlay_ready`、compose down/QEMU exit 0；lock `status=isolated-r9-unsigned`、
   本地构建非 signed release；非生产 host-network/systemd 验收、仅 phase-0 cold
-  start、未合并 egress active/firewall proof；仍缺 owned guest/systemd 完整首启，
+  start、未合并 egress active/firewall proof（R12 后续记录隔离 KVM 双 guest split
+  active+firewall/reboot/outage bounded PASS，仍非生产 host-network/systemd、未测
+  split 外部 HY2/Caddy 共存与 outage 下全新注册）；仍缺 owned guest/systemd 完整首启，
   initramfs 归一化不是代码豁免）。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
   已在隔离 KVM 中记录原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2
   firewall verifier 实跑通过（真实 PID1 systemd `249.11-0ubuntu3.23`、
@@ -416,6 +428,23 @@ production-network or release-signing gates.
   口径则不满足）；未修复缺陷 1/2/3/5 见 R11 §6。#6/#8.4/#8.6 与 G3-06 主状态保持
   PARTIAL/BLOCKED，G3-04 保持 PARTIAL/BLOCKED（R11 仅单主机 firewall 补证）；
   M0.5 仍 OPEN，M1 待维护者复核。
+- **R12 隔离 KVM split 重启/故障验收：** [r12-split-reboot-evidence.md](r12-split-reboot-evidence.md)
+  记录隔离 KVM 双 guest split-profile **PASS (bounded)**（源码 `ce79a32d`）：egress
+  join/registration active（node 2、`registered_at 1797613579`、HY2 pin
+  staged/active、nft `inet ownmesh_egress`、firewall socket active）；egress-only
+  ~93 s、control-only ~93 s、双 guest +107 s reboot 后 nodekey/IP/registered_at/pin
+  不变、nft 恢复、无新 join token 消耗、审计日志仍为原始 8 条事件；T1 停
+  egress-ctl 后 control 40 s 内 degraded（`last_error=metrics_transport`）、重启后
+  40 s 内 active；T2 停 control-plane 并重启 egress-ctl 时 egress-ctl 保持
+  persisted state 健康且无需重新注册；`subscription_rev` 4→6→10→12→13/14 来自
+  `services/traffic.py:_health` 的 active↔degraded 转换（finding 5 仅记录，语义
+  未改）。边界：隔离 KVM 非生产硬件、私有 L2 无 NAT/互联网、仅 internal CA/无
+  ACME、eth1 外部 HY2 客户端未跑（公网 HY2 仅 R11 单机）、split 外部 HY2/SOCKS
+  路径仍 open、硬断电仅偶然发生、T2 未走 pending→retry→active/outage 下全新注册、
+  未覆盖生产 host-network/systemd、split Caddy h1 h2+公网 HY2 共存与 split 完整
+  deny matrix；findings 1–6 仅记录未修复。**状态不变：** #1b OPEN、
+  #6/#8.4/#8.6 与 G3-04/G3-06、G2-06/G2-07 仍 PARTIAL/BLOCKED，M0.5 仍 OPEN，
+  M1 E1–E11 待维护者复核。
 - **仍开放：** 发布签名/SBOM/provenance、可选 nightly、24 h soak（G2-14/M6 非 M0.5
   阻塞）、硬件/移动端真实设备（8.5b 移动里程碑；decoder/JNI/NAPI/fixture/emulator 证据已记录，真实 host-guard/TightVNC trace 与设备验收仍属 M0.5 #3a/#8.5b，8.5b/G2-12/G3-05 保持 PARTIAL）、
   Windows OS 重启/服务 ACL（真实 Windows 挂起已由 R10 记录 PASS 并关闭 G3-07，边界

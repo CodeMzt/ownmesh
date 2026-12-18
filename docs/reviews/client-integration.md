@@ -136,7 +136,10 @@
   已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
   网络/服务/reboot、完整 systemd 全栈部署、ACME/DNS-01、split 公网 HY2、overlay
   SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned 未签名 release/digest
-  冷启动仍未覆盖（单机公网 HY2 验收已由 R11 记录），M0.5 仍 OPEN，M1 E1–E11 证据
+  冷启动仍未覆盖（单机公网 HY2 验收已由 R11 记录；R12 另记录隔离 KVM 双 guest
+  split active+firewall/reboot/outage bounded PASS，但非生产
+  host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
+  findings 1–6 未修复），M0.5 仍 OPEN，M1 E1–E11 证据
   待维护者复核。最终
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
   已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
@@ -173,7 +176,9 @@
   Caddy UID 20001 healthy、egress join phase1 `overlay_ready`；lock
   `status=isolated-r9-unsigned`、本地构建非 signed release；非生产
   host-network/systemd 验收、仅 phase-0 cold start、未合并 egress active/firewall
-  proof）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
+  proof（R12 后续记录隔离 KVM 双 guest split active+firewall/reboot/outage bounded
+  PASS，仍非生产 host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下
+  全新注册）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
   preflight 已在 R9 显式前提通过，但 owned guest/systemd 完整首启仍缺（initramfs
   归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序、ACME/DNS-01、
   split 公网 HY2、overlay SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned
@@ -207,6 +212,34 @@
   PARTIAL/BLOCKED（split 生产 host-network/systemd、overlay SOCKS、ACME/DNS、
   VPS 重启/boot ordering、签名 release 等仍 open）；G3-04 保持 PARTIAL/BLOCKED
   （R11 仅单主机 firewall 补证）；M0.5 OPEN，M1 待维护者复核。
+* R12 隔离 KVM split 重启/故障验收：
+  [r12-split-reboot-evidence.md](r12-split-reboot-evidence.md)。仓库外只读证据：
+  隔离 KVM 双 guest（非 root QEMU、`-nic none`、L2 socket；control
+  `192.0.2.1`、egress `192.0.2.2` + eth1 `198.51.100.2`；PID 1 systemd；每 guest
+  持久化 8 GB ext4 盘），源码 `ce79a32d`；`RESULT.md` SHA-256 `ddd2d5b4…913b`
+  （5,302 bytes）、`SHA256SUMS` `2cc72a45…4209`（2,080 bytes），24 项清单 +
+  自哈希 = 25/25 文件身份，OCI tar 哈希见 `oci.sha256`。**PASS (bounded)**：
+  egress join/registration active（node 2、`registered_at 1797613579`、HY2 pin
+  `vmzxpqIi…` staged/active、nft `inet ownmesh_egress`、firewall socket active）；
+  egress-only ~93 s、control-only ~93 s、双 guest +107 s reboot 后均 healthy、
+  nodekey/IP/registered_at/pin 不变、nft 恢复、无新 join token 消耗；T1 停
+  egress-ctl 后 control 40 s 内 degraded（`last_error=metrics_transport`）、重启
+  后 40 s 内 active；T2 control-plane 停止并重启 egress-ctl 时后者保持
+  persisted state 健康、无需重新注册，control 恢复后 registration active/health
+  刷新；审计日志保持原始 8 条事件（adopt×2、join-token×3、register、tls-stage、
+  verifier-reconciled），无 re-adoption/re-registration；`subscription_rev`
+  4→6→10→12→13/14 来自 `services/traffic.py:_health` active↔degraded 转换
+  （control reboot +4 为 boot-time collector flap = finding 5；语义未改）。
+  findings 1–6 仅记录未修复（egress-ctl 不随新 join token 重启；split DNS/hosts
+  快照未文档化；split drop-in 手工；boot 时 egress-ctl bind 崩溃循环；boot
+  degraded flap；config 不得在 `/etc/ownmesh`/busybox `install -o` 限制）。边界：
+  隔离 KVM 非生产硬件；私有 L2 无 NAT/互联网；仅 internal CA/无 ACME；eth1
+  外部 HY2 客户端未跑（公网 HY2 仅 R11 单机），split external HY2/SOCKS 路径
+  open；硬断电仅偶然；T2 未走 pending→retry→active/outage 下全新注册；未覆盖
+  生产 host-network/systemd、split Caddy h1 h2+公网 HY2 共存、split 外部
+  HY2/full deny matrix、split overlay-only SOCKS/traffic/metrics。**状态：**
+  #1b 保持 OPEN；#6/#8.4/#8.6 与 G3-04/G3-06、G2-06/G2-07 仍
+  PARTIAL/BLOCKED；M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

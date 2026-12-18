@@ -6,7 +6,10 @@ locator/host-network acceptance fixes from public commit `de6b63c`. It does not
 promote M0.5: the gate remains OPEN. At the time of this egress/TLS run #6, #8.4,
 G2-09 and G3-04 were PARTIAL/BLOCKED for the specific gaps listed below; the
 follow-up `bd83d34` security-matrix run later closed G2-09 for isolated single-host
-scope while #6/#8.4/G3-04 remain PARTIAL/BLOCKED. No machine names or local
+scope while #6/#8.4/G3-04 remain PARTIAL/BLOCKED. The later
+[R12 split reboot evidence](r12-split-reboot-evidence.md) records isolated KVM
+two-guest split active+firewall/reboot/outage bounded PASS, but does not change
+this single-host run's scope or those statuses. No machine names or local
 paths are recorded here.
 
 ## 1. Environment and isolation boundary
@@ -45,7 +48,10 @@ records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
 firewall verifier in an isolated KVM guest, replacing this run's accept-loop and
 nftables-1.0.6 boundaries at that focused verifier scope; full two-host clean
 split deployment, Compose ordering, real network/reboot, full systemd stack
-deployment and external-network gaps remain open.
+deployment and external-network gaps remain open. R12 later records isolated
+KVM two-guest split active+firewall/reboot/outage bounded PASS
+([R12 evidence](r12-split-reboot-evidence.md)); it is not production
+host-network/systemd and does not exercise split external HY2/Caddy coexistence.
 
 ## 2. Recorded host-network pass checks
 
@@ -139,14 +145,19 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   and real external reachability were unverified in this run; only the private
   `--internal` bridge was present. The later
   [R11 evidence](r11-public-hy2-evidence.md) records single-host public HY2
-  acceptance; public DNS/ACME, split production host-network, overlay SOCKS/UDP
+  acceptance; R12 later records isolated KVM two-guest split
+  active+firewall/reboot/outage bounded PASS; public DNS/ACME, split production
+  host-network/systemd, split external HY2/Caddy coexistence, overlay SOCKS/UDP
   relay, VPS reboot/boot ordering and signed release remain open.
 - This run used nftables 1.0.6. The later R6 isolated KVM run exercises Ubuntu
   Jammy nftables/libnftables1 `1.0.2-1ubuntu3.1` with native `nftables.service`
   and the same explicit-range equivalence normalization; it is a focused verifier
   supplement, not full deployment evidence.
 - No split production host-network run; only the single-host host-network
-  environment was exercised.
+  environment was exercised in this run (R12 later records isolated KVM
+  two-guest split active+firewall/reboot/outage bounded PASS, not production
+  host-network/systemd, not split external HY2/public proxy auth or split full
+  deny matrix; findings 1–6 recorded unfixed).
 - Complete proxy destination deny matrix (loopback/private/control
   8002/8003/overlay/metadata/link-local/CGNAT/multicast), narrow ctl allowlist,
   `gost-auth.sock` peer-UID, cross-secret isolation and backup signing key not
@@ -175,7 +186,8 @@ The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft1
 supplements the native systemd socket activation and Jammy nftables 1.0.2
 verifier boundaries in isolated KVM; full two-host clean split production
 deployment, Compose ordering, real network/reboot and external-network gaps
-remain open. The earlier gaps listed above remain the scope limits of this
+remain open; R12 adds isolated KVM split reboot/outage bounded PASS, still not
+production host-network/systemd. The earlier gaps listed above remain the scope limits of this
 egress/TLS run.
 
 R11 subsequently records a single-host public cloud VPS acceptance PASS on fixed
@@ -186,4 +198,7 @@ restart retest. It keeps the boundaries ACME/internal CA only, unsigned local
 build, no VPS reboot/tmpfiles boot ordering, no external Tailscale/DERP/STUN,
 overlay SOCKS/GOST unverified from an overlay client, wildcard admin/internal DNS
 records not removed and single-host only; #6/#8.4/#8.6 and G3-06 remain
-PARTIAL/BLOCKED.
+PARTIAL/BLOCKED. R12 subsequently records isolated KVM two-guest split
+active+firewall/reboot/outage PASS (bounded) on `ce79a32d` with audit unchanged
+and no re-registration, but not production host-network/systemd, not split
+external HY2/Caddy coexistence and with findings 1–6 unfixed.

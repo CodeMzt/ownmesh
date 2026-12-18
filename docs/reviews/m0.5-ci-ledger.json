@@ -24,6 +24,12 @@
     {"commit": "237fdcb", "run_id": "50299437562", "conclusion": "failure"},
     {"commit": "854c37d", "run_id": "50305543620", "conclusion": "success"},
     {"commit": "9bbb381", "run_id": "49546800600", "conclusion": "success"},
-    {"commit": "4143495", "run_id": "49559704974", "conclusion": "success"}
+    {"commit": "4143495", "run_id": "49559704974", "conclusion": "success"},
+    {"commit": "c1ccd0d", "run_id": "50326914900", "conclusion": "failure"},
+    {"commit": "5708ea4", "run_id": "50329306387", "conclusion": "success"},
+    {"commit": "369f2f4", "run_id": "50332722571", "conclusion": "failure"},
+    {"commit": "a7b8d92", "run_id": "50337649603", "conclusion": "failure"},
+    {"commit": "1a774cc", "run_id": "50340074323", "conclusion": "cancelled"},
+    {"commit": "b1b9325", "run_id": "50344025173", "conclusion": "cancelled"}
   ]
 }
