@@ -1,0 +1,1073 @@
+// SPDX-License-Identifier: GPL-3.0-or-later
+// Thin C++ NAPI adapter over the shared Go remote engine C ABI (ownmesh.h).
+// Control calls run on napi_async_work so the ArkTS UI thread never blocks in
+// RFB handshakes; engine events cross to ArkTS through napi_threadsafe_function.
+// First-frame pixels are pulled by the native presenter into an XComponent
+// surface and never copied through JSON or the JS heap.
+#include <napi/native_api.h>
+#include "ownmesh.h"
+#include "presenter.h"
+#include <algorithm>
+#include <charconv>
+#include <cstdint>
+#include <cstring>
+#include <map>
+#include <memory>
+#include <mutex>
+#include <new>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+constexpr uint64_t kMaxRequestJson = 65536;
+constexpr int32_t kMaxEncodings = 64;
+constexpr const char* kCanonicalPixelFormatHex = "000000002018000100ff00ff00ff100800000000";
+constexpr const char* kCanonicalEncodingsHex =
+    "0200000700000000000000010000000500000007ffffff21fffffeccfffffec8";
+constexpr int32_t kCanonicalEncodings[] = {0, 1, 5, 7, -223, -308, -312};
+
+struct SessionRecord {
+    uint64_t handle = 0;
+    std::string params;  // rfb.open params object (without a usable password)
+    bool opened = false;
+    int32_t requested_fps = 30;
+};
+
+std::mutex g_sessions_mu;
+std::map<uint64_t, SessionRecord> g_sessions;
+
+std::mutex g_tsfn_mu;
+napi_threadsafe_function g_state_tsfn = nullptr;
+napi_threadsafe_function g_clipboard_tsfn = nullptr;
+bool g_cleanup_hook_added = false;
+
+bool FindValue(const std::string& json, const char* key, size_t* out) {
+    std::string needle = "\"";
+    needle += key;
+    needle += "\":";
+    const size_t pos = json.find(needle);
+    if (pos == std::string::npos) return false;
+    size_t at = pos + needle.size();
+    while (at < json.size() &&
+           (json[at] == ' ' || json[at] == '\t' || json[at] == '\r' || json[at] == '\n')) {
+        ++at;
+    }
+    if (at >= json.size()) return false;
+    *out = at;
+    return true;
+}
+
+bool GetU64(const std::string& json, const char* key, uint64_t* value) {
+    size_t pos = 0;
+    if (!FindValue(json, key, &pos)) return false;
+    uint64_t parsed = 0;
+    const auto result = std::from_chars(json.data() + pos, json.data() + json.size(), parsed);
+    if (result.ec != std::errc()) return false;
+    *value = parsed;
+    return true;
+}
+
+bool GetI32(const std::string& json, const char* key, int32_t* value) {
+    uint64_t parsed = 0;
+    if (!GetU64(json, key, &parsed) || parsed > 0x7fffffffULL) return false;
+    *value = static_cast<int32_t>(parsed);
+    return true;
+}
+
+bool GetBool(const std::string& json, const char* key, bool* value) {
+    size_t pos = 0;
+    if (!FindValue(json, key, &pos)) return false;
+    if (json.compare(pos, 4, "true") == 0) {
+        *value = true;
+        return true;
+    }
+    if (json.compare(pos, 5, "false") == 0) {
+        *value = false;
+        return true;
+    }
+    return false;
+}
+
+bool ParseJsonStringAt(const std::string& json, size_t quote, std::string* value, size_t* end) {
+    if (quote >= json.size() || json[quote] != '"') return false;
+    size_t pos = quote + 1;
+    std::string out;
+    while (pos < json.size()) {
+        const char ch = json[pos++];
+        if (ch == '"') {
+            *value = std::move(out);
+            *end = pos;
+            return true;
+        }
+        if (ch == '\\') {
+            if (pos >= json.size()) return false;
+            const char esc = json[pos++];
+            switch (esc) {
+                case '"': out += '"'; break;
+                case '\\': out += '\\'; break;
+                case '/': out += '/'; break;
+                case 'b': out += '\b'; break;
+                case 'f': out += '\f'; break;
+                case 'n': out += '\n'; break;
+                case 'r': out += '\r'; break;
+                case 't': out += '\t'; break;
+                case 'u':
+                    if (pos + 4 > json.size()) return false;
+                    pos += 4;
+                    out += '?';
+                    break;
+                default: out += esc; break;
+            }
+        } else {
+            out += ch;
+        }
+    }
+    return false;
+}
+
+bool GetString(const std::string& json, const char* key, std::string* value, size_t* end = nullptr) {
+    size_t pos = 0;
+    if (!FindValue(json, key, &pos)) return false;
+    size_t parsedEnd = 0;
+    if (!ParseJsonStringAt(json, pos, value, &parsedEnd)) return false;
+    if (end != nullptr) *end = parsedEnd;
+    return true;
+}
+
+std::string JsonEscape(const std::string& text) {
+    std::string out;
+    out.reserve(text.size() + 16);
+    for (char ch : text) {
+        const unsigned char value = static_cast<unsigned char>(ch);
+        switch (ch) {
+            case '"': out += "\\\""; break;
+            case '\\': out += "\\\\"; break;
+            case '\b': out += "\\b"; break;
+            case '\f': out += "\\f"; break;
+            case '\n': out += "\\n"; break;
+            case '\r': out += "\\r"; break;
+            case '\t': out += "\\t"; break;
+            default:
+                if (value < 0x20) {
+                    static const char digits[] = "0123456789abcdef";
+                    out += "\\u00";
+                    out += digits[(value >> 4) & 0xf];
+                    out += digits[value & 0xf];
+                } else {
+                    out += ch;
+                }
+                break;
+        }
+    }
+    return out;
+}
+
+std::string BridgeOk(const std::string& payload) {
+    return "{\"ok\":true,\"code\":\"ok\",\"payload\":\"" + JsonEscape(payload) + "\"}";
+}
+
+std::string BridgeFail(const std::string& code) {
+    return "{\"ok\":false,\"code\":\"" + JsonEscape(code) + "\",\"payload\":\"\"}";
+}
+
+std::string BridgeFailPayload(const std::string& code, const std::string& payload) {
+    return "{\"ok\":false,\"code\":\"" + JsonEscape(code) + "\",\"payload\":\"" + JsonEscape(payload) + "\"}";
+}
+
+std::string PayloadJson(uint64_t handle, int32_t width, int32_t height, const std::string& title) {
+    return "{\"sessionId\":\"" + std::to_string(handle) + "\",\"width\":" + std::to_string(width) +
+           ",\"height\":" + std::to_string(height) + ",\"title\":\"" + JsonEscape(title) + "\"}";
+}
+
+bool ParseHandle(const std::string& text, uint64_t* handle) {
+    if (text.empty() || text.size() > 20) return false;
+    for (char ch : text) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    uint64_t parsed = 0;
+    const auto result = std::from_chars(text.data(), text.data() + text.size(), parsed);
+    if (result.ec != std::errc() || parsed == 0) return false;
+    *handle = parsed;
+    return true;
+}
+
+bool SessionExists(uint64_t handle) {
+    std::lock_guard<std::mutex> lock(g_sessions_mu);
+    return g_sessions.find(handle) != g_sessions.end();
+}
+
+bool ReadString(napi_env env, napi_value value, std::string* out, size_t limit = kMaxRequestJson) {
+    size_t length = 0;
+    if (napi_get_value_string_utf8(env, value, nullptr, 0, &length) != napi_ok || length > limit) return false;
+    std::string buffer(length + 1, '\0');
+    size_t copied = 0;
+    if (napi_get_value_string_utf8(env, value, buffer.data(), buffer.size(), &copied) != napi_ok ||
+        copied != length) {
+        return false;
+    }
+    if (memchr(buffer.data(), 0, length) != nullptr) return false;
+    buffer.resize(length);
+    *out = std::move(buffer);
+    return true;
+}
+
+bool ReadBoolOrUndefined(napi_env env, napi_value value, bool* out) {
+    napi_valuetype type = napi_undefined;
+    if (napi_typeof(env, value, &type) != napi_ok) return false;
+    if (type == napi_undefined || type == napi_null) {
+        *out = false;
+        return true;
+    }
+    bool parsed = false;
+    if (napi_get_value_bool(env, value, &parsed) != napi_ok) return false;
+    *out = parsed;
+    return true;
+}
+
+bool FindTopLevelField(const std::string& json, const char* key, size_t* valueStart, size_t* valueEnd,
+                       std::string* value, bool* present, bool* isString) {
+    *present = false;
+    *isString = false;
+    size_t i = 0;
+    while (i < json.size() && (json[i] == ' ' || json[i] == '\t' || json[i] == '\r' || json[i] == '\n')) ++i;
+    if (i >= json.size() || json[i] != '{') return false;
+    ++i;
+    int depth = 1;
+    const std::string wanted(key);
+    while (i < json.size() && depth > 0) {
+        const char ch = json[i];
+        if (ch == '"') {
+            const size_t tokenStart = i;
+            std::string name;
+            size_t nameEnd = 0;
+            if (!ParseJsonStringAt(json, i, &name, &nameEnd)) return false;
+            size_t j = nameEnd;
+            while (j < json.size() && (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) ++j;
+            if (depth == 1 && j < json.size() && json[j] == ':') {
+                ++j;
+                while (j < json.size() &&
+                       (json[j] == ' ' || json[j] == '\t' || json[j] == '\r' || json[j] == '\n')) {
+                    ++j;
+                }
+                if (name == wanted) {
+                    *present = true;
+                    *valueStart = j;
+                    if (j < json.size() && json[j] == '"') {
+                        *isString = true;
+                        std::string parsed;
+                        size_t parsedEnd = 0;
+                        if (!ParseJsonStringAt(json, j, &parsed, &parsedEnd)) return false;
+                        *value = std::move(parsed);
+                        *valueEnd = parsedEnd;
+                        (void)tokenStart;
+                        return true;
+                    }
+                    // Skip non-string value.
+                    int valueDepth = 0;
+                    size_t k = j;
+                    bool inString = false;
+                    while (k < json.size()) {
+                        const char c = json[k];
+                        if (inString) {
+                            if (c == '\\') {
+                                k += 2;
+                                continue;
+                            }
+                            if (c == '"') inString = false;
+                            ++k;
+                            continue;
+                        }
+                        if (c == '"') {
+                            inString = true;
+                            ++k;
+                            continue;
+                        }
+                        if (c == '{' || c == '[') {
+                            ++valueDepth;
+                        } else if (c == '}' || c == ']') {
+                            if (valueDepth == 0) break;
+                            --valueDepth;
+                        } else if (c == ',' && valueDepth == 0) {
+                            break;
+                        }
+                        ++k;
+                    }
+                    *valueEnd = k;
+                    value->assign(json, j, k - j);
+                    return true;
+                }
+                (void)tokenStart;
+            }
+            i = nameEnd;
+            continue;
+        }
+        if (ch == '{' || ch == '[') {
+            ++depth;
+            ++i;
+            continue;
+        }
+        if (ch == '}' || ch == ']') {
+            --depth;
+            ++i;
+            continue;
+        }
+        ++i;
+    }
+    return true;
+}
+
+bool SetTopLevelStringField(const std::string& json, const char* key, const std::string& value,
+                            std::string* out) {
+    bool present = false;
+    bool isString = false;
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
+    std::string oldValue;
+    if (!FindTopLevelField(json, key, &valueStart, &valueEnd, &oldValue, &present, &isString)) return false;
+    const std::string quoted = "\"" + JsonEscape(value) + "\"";
+    if (present && isString) {
+        *out = json.substr(0, valueStart) + quoted + json.substr(valueEnd);
+        return true;
+    }
+    if (present) return false;
+    size_t end = json.size();
+    while (end > 0 && (json[end - 1] == ' ' || json[end - 1] == '\t' || json[end - 1] == '\r' ||
+                       json[end - 1] == '\n')) {
+        --end;
+    }
+    if (end == 0 || json[end - 1] != '}') return false;
+    size_t content = end - 1;
+    while (content > 0 && (json[content - 1] == ' ' || json[content - 1] == '\t' ||
+                           json[content - 1] == '\r' || json[content - 1] == '\n')) {
+        --content;
+    }
+    std::string field = std::string("\"") + key + "\":" + quoted;
+    if (content > 0 && json[content - 1] == '{') {
+        *out = json.substr(0, end - 1) + field + json.substr(end - 1);
+    } else {
+        *out = json.substr(0, end - 1) + "," + field + json.substr(end - 1);
+    }
+    return true;
+}
+
+bool GoIsOk(const std::string& envelope) {
+    bool ok = false;
+    return GetBool(envelope, "ok", &ok) && ok;
+}
+
+std::string GoCode(const std::string& envelope) {
+    std::string code;
+    if (GetString(envelope, "code", &code) && !code.empty()) return code;
+    return "internal_error";
+}
+
+bool ReadOpenResult(const std::string& envelope, int32_t* width, int32_t* height, std::string* title) {
+    *width = 0;
+    *height = 0;
+    title->clear();
+    GetI32(envelope, "width", width);
+    GetI32(envelope, "height", height);
+    GetString(envelope, "title", title);
+    return *width > 0 && *height > 0;
+}
+
+struct EventPost {
+    uint64_t session = 0;
+    std::string json;
+};
+
+void CallJsState(napi_env env, napi_value jsCallback, void*, void* data) {
+    std::unique_ptr<EventPost> post(static_cast<EventPost*>(data));
+    if (!post || env == nullptr || jsCallback == nullptr) return;
+    std::string kind;
+    if (!GetString(post->json, "event", &kind) || kind.empty()) {
+        if (!GetString(post->json, "kind", &kind)) kind = "event";
+    }
+    const std::string session = std::to_string(post->session);
+    napi_value args[3] = {};
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_create_string_utf8(env, session.c_str(), session.size(), &args[0]);
+    napi_create_string_utf8(env, kind.c_str(), kind.size(), &args[1]);
+    napi_create_string_utf8(env, post->json.c_str(), post->json.size(), &args[2]);
+    napi_call_function(env, undefined, jsCallback, 3, args, nullptr);
+}
+
+void CallJsClipboard(napi_env env, napi_value jsCallback, void*, void* data) {
+    std::unique_ptr<EventPost> post(static_cast<EventPost*>(data));
+    if (!post || env == nullptr || jsCallback == nullptr) return;
+    const std::string session = std::to_string(post->session);
+    std::string text;
+    if (!GetString(post->json, "text", &text)) text = post->json;
+    napi_value args[2] = {};
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    napi_create_string_utf8(env, session.c_str(), session.size(), &args[0]);
+    napi_create_string_utf8(env, text.c_str(), text.size(), &args[1]);
+    napi_call_function(env, undefined, jsCallback, 2, args, nullptr);
+}
+
+void PostEvent(napi_threadsafe_function* slot, uint64_t session, const char* json, const char* name) {
+    if (slot == nullptr || json == nullptr) return;
+    napi_threadsafe_function tsfn = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_tsfn_mu);
+        tsfn = *slot;
+        if (tsfn != nullptr && napi_acquire_threadsafe_function(tsfn) != napi_ok) tsfn = nullptr;
+    }
+    if (tsfn == nullptr) return;
+    auto* post = new (std::nothrow) EventPost();
+    if (post == nullptr) {
+        napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+        return;
+    }
+    post->session = session;
+    post->json = json;
+    const napi_status status = napi_call_threadsafe_function(tsfn, post, napi_tsfn_nonblocking);
+    if (status != napi_ok) delete post;
+    (void)name;
+    napi_release_threadsafe_function(tsfn, napi_tsfn_release);
+}
+
+void EngineEventCallback(uint64_t session, const char* json, void*) {
+    PostEvent(&g_state_tsfn, session, json, "state");
+}
+
+void CleanupHook(void*) {
+    napi_threadsafe_function state = nullptr;
+    napi_threadsafe_function clipboard = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_tsfn_mu);
+        state = g_state_tsfn;
+        clipboard = g_clipboard_tsfn;
+        g_state_tsfn = nullptr;
+        g_clipboard_tsfn = nullptr;
+    }
+    if (state != nullptr) napi_release_threadsafe_function(state, napi_tsfn_release);
+    if (clipboard != nullptr) napi_release_threadsafe_function(clipboard, napi_tsfn_release);
+}
+
+struct AsyncRequest {
+    napi_async_work work = nullptr;
+    napi_deferred deferred = nullptr;
+    std::string result;
+    virtual ~AsyncRequest() = default;
+    virtual std::string Run() = 0;
+};
+
+void Execute(napi_env, void* data) {
+    auto* request = static_cast<AsyncRequest*>(data);
+    request->result = request->Run();
+}
+
+void Complete(napi_env env, napi_status status, void* data) {
+    std::unique_ptr<AsyncRequest> request(static_cast<AsyncRequest*>(data));
+    std::string out = request->result;
+    if (status != napi_ok || out.empty()) {
+        out = "{\"ok\":false,\"code\":\"internal_error\",\"payload\":\"\"}";
+    }
+    if (env != nullptr && request->deferred != nullptr) {
+        napi_value value = nullptr;
+        if (napi_create_string_utf8(env, out.c_str(), out.size(), &value) != napi_ok) {
+            const char* fallback = "{\"ok\":false,\"code\":\"internal_error\",\"payload\":\"\"}";
+            napi_create_string_utf8(env, fallback, NAPI_AUTO_LENGTH, &value);
+        }
+        napi_resolve_deferred(env, request->deferred, value);
+    }
+    if (env != nullptr && request->work != nullptr) napi_delete_async_work(env, request->work);
+}
+
+napi_value StartAsync(napi_env env, AsyncRequest* request) {
+    napi_value promise = nullptr;
+    if (napi_create_promise(env, &request->deferred, &promise) != napi_ok) {
+        delete request;
+        return nullptr;
+    }
+    napi_value name = nullptr;
+    napi_create_string_utf8(env, "ownmeshremote", NAPI_AUTO_LENGTH, &name);
+    if (napi_create_async_work(env, nullptr, name, Execute, Complete, request, &request->work) != napi_ok ||
+        napi_queue_async_work(env, request->work) != napi_ok) {
+        if (request->work != nullptr) napi_delete_async_work(env, request->work);
+        delete request;
+        return nullptr;
+    }
+    return promise;
+}
+
+class OpenWork : public AsyncRequest {
+public:
+    std::string request;
+    std::string Run() override {
+        if (request.empty() || request.size() > kMaxRequestJson) return BridgeFail("invalid_request");
+        bool present = false;
+        bool isString = false;
+        size_t valueStart = 0;
+        size_t valueEnd = 0;
+        std::string password;
+        if (!FindTopLevelField(request, "desktop_password", &valueStart, &valueEnd, &password, &present, &isString)) {
+            return BridgeFail("invalid_request");
+        }
+        if (present && !isString) return BridgeFail("invalid_request");
+        const bool hasPassword = present && !password.empty();
+        const char* openRequest = "{\"v\":1,\"op\":\"open\",\"params\":{\"kind\":\"rfb\"}}";
+        char* openResult = nullptr;
+        const uint64_t handle = mesh_open(openRequest, -1, &openResult);
+        if (handle == 0) {
+            const std::string code = openResult != nullptr ? GoCode(openResult) : "internal_error";
+            if (openResult != nullptr) mesh_free(openResult);
+            return BridgeFail(code);
+        }
+        if (openResult != nullptr) {
+            if (!GoIsOk(openResult)) {
+                const std::string code = GoCode(openResult);
+                mesh_free(openResult);
+                char* closed = mesh_close(handle);
+                if (closed != nullptr) mesh_free(closed);
+                return BridgeFail(code);
+            }
+            mesh_free(openResult);
+        }
+        char* cbResult = mesh_set_callback(handle, EngineEventCallback, nullptr);
+        if (cbResult != nullptr) mesh_free(cbResult);
+        SessionRecord record;
+        record.handle = handle;
+        record.params = request;
+        record.opened = false;
+        if (!hasPassword) {
+            {
+                std::lock_guard<std::mutex> lock(g_sessions_mu);
+                g_sessions[handle] = record;
+            }
+            return BridgeFailPayload("password_required", PayloadJson(handle, 0, 0, ""));
+        }
+        const std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + request + "}";
+        char* raw = mesh_call(handle, call.c_str(), -1);
+        const std::string response = raw != nullptr ? raw : "";
+        if (raw != nullptr) mesh_free(raw);
+        if (!GoIsOk(response)) {
+            const std::string code = GoCode(response);
+            char* closed = mesh_close(handle);
+            if (closed != nullptr) mesh_free(closed);
+            return BridgeFail(code);
+        }
+        int32_t width = 0;
+        int32_t height = 0;
+        std::string title;
+        ReadOpenResult(response, &width, &height, &title);
+        record.opened = true;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            g_sessions[handle] = record;
+        }
+        return BridgeOk(PayloadJson(handle, width, height, title));
+    }
+};
+
+class SubmitPasswordWork : public AsyncRequest {
+public:
+    std::string sessionText;
+    std::string password;
+    bool remember = false;
+    std::string Run() override {
+        uint64_t handle = 0;
+        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
+        SessionRecord record;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            const auto it = g_sessions.find(handle);
+            if (it == g_sessions.end()) return BridgeFail("session_not_found");
+            if (it->second.opened) return BridgeFail("invalid_request");
+            record = it->second;
+        }
+        if (password.empty()) return BridgeFail("password_required");
+        std::string params;
+        if (!SetTopLevelStringField(record.params, "desktop_password", password, &params)) {
+            return BridgeFail("invalid_request");
+        }
+        std::fill(password.begin(), password.end(), '\0');
+        const std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + params + "}";
+        char* raw = mesh_call(handle, call.c_str(), -1);
+        const std::string response = raw != nullptr ? raw : "";
+        if (raw != nullptr) mesh_free(raw);
+        std::fill(params.begin(), params.end(), '\0');
+        if (!GoIsOk(response)) {
+            const std::string code = GoCode(response);
+            {
+                std::lock_guard<std::mutex> lock(g_sessions_mu);
+                g_sessions.erase(handle);
+            }
+            char* closed = mesh_close(handle);
+            if (closed != nullptr) mesh_free(closed);
+            return BridgeFail(code);
+        }
+        int32_t width = 0;
+        int32_t height = 0;
+        std::string title;
+        ReadOpenResult(response, &width, &height, &title);
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            auto it = g_sessions.find(handle);
+            if (it != g_sessions.end()) {
+                it->second.opened = true;
+                std::fill(it->second.params.begin(), it->second.params.end(), '\0');
+                it->second.params.clear();
+            }
+        }
+        (void)remember;
+        return BridgeOk(PayloadJson(handle, width, height, title));
+    }
+};
+
+class CloseWork : public AsyncRequest {
+public:
+    std::string sessionText;
+    std::string Run() override {
+        uint64_t handle = 0;
+        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
+        bool found = false;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            const auto it = g_sessions.find(handle);
+            if (it != g_sessions.end()) {
+                std::fill(it->second.params.begin(), it->second.params.end(), '\0');
+                g_sessions.erase(it);
+                found = true;
+            }
+        }
+        PresenterStopSession(handle);
+        if (!found) return BridgeOk("{\"closed\":true}");
+        const char* closeRequest = "{\"v\":1,\"op\":\"rfb.close\"}";
+        char* closedOp = mesh_call(handle, closeRequest, -1);
+        if (closedOp != nullptr) mesh_free(closedOp);
+        char* closed = mesh_close(handle);
+        if (closed != nullptr) mesh_free(closed);
+        return BridgeOk("{\"closed\":true}");
+    }
+};
+
+class PixelFormatWork : public AsyncRequest {
+public:
+    std::string sessionText;
+    std::string Run() override {
+        uint64_t handle = 0;
+        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
+        if (!SessionExists(handle)) return BridgeFail("session_not_found");
+        static const uint8_t canonical[20] = {
+            0x00, 0x00, 0x00, 0x00, 0x20, 0x18, 0x00, 0x01, 0x00, 0xff,
+            0x00, 0xff, 0x00, 0xff, 0x10, 0x08, 0x00, 0x00, 0x00, 0x00,
+        };
+        const std::string hex = kCanonicalPixelFormatHex;
+        if (hex.size() != 40) return BridgeFail("invalid_request");
+        for (size_t i = 0; i < sizeof(canonical); ++i) {
+            const auto hexNibble = [](char c) -> int {
+                if (c >= '0' && c <= '9') return c - '0';
+                if (c >= 'a' && c <= 'f') return c - 'a' + 10;
+                return -1;
+            };
+            const int hi = hexNibble(hex[i * 2]);
+            const int lo = hexNibble(hex[i * 2 + 1]);
+            if (hi < 0 || lo < 0 || canonical[i] != static_cast<uint8_t>((hi << 4) | lo)) {
+                return BridgeFail("invalid_request");
+            }
+        }
+        return BridgeOk("{\"pixel_format_hex\":\"" + hex + "\"}");
+    }
+};
+
+class OfferEncodingsWork : public AsyncRequest {
+public:
+    std::string sessionText;
+    std::vector<int32_t> encodings;
+    std::string Run() override {
+        uint64_t handle = 0;
+        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
+        if (!SessionExists(handle)) return BridgeFail("session_not_found");
+        if (encodings.size() != sizeof(kCanonicalEncodings) / sizeof(kCanonicalEncodings[0])) {
+            return BridgeFail("invalid_request");
+        }
+        for (size_t i = 0; i < encodings.size(); ++i) {
+            if (encodings[i] != kCanonicalEncodings[i]) return BridgeFail("invalid_request");
+        }
+        return BridgeOk("{\"encodings_hex\":\"" + std::string(kCanonicalEncodingsHex) +
+                        "\",\"encodings\":[0,1,5,7,-223,-308,-312]}");
+    }
+};
+
+class CadenceWork : public AsyncRequest {
+public:
+    std::string sessionText;
+    int32_t updatesPerSecond = 0;
+    std::string Run() override {
+        uint64_t handle = 0;
+        if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
+        if (updatesPerSecond != 15 && updatesPerSecond != 30 && updatesPerSecond != 60) {
+            return BridgeFail("invalid_request");
+        }
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            auto it = g_sessions.find(handle);
+            if (it == g_sessions.end()) return BridgeFail("session_not_found");
+            it->second.requested_fps = updatesPerSecond;
+        }
+        return BridgeOk("{\"updates_per_second\":" + std::to_string(updatesPerSecond) + "}");
+    }
+};
+
+class RfbOpWork : public AsyncRequest {
+public:
+    uint64_t handle = 0;
+    std::string request;
+    std::string Run() override {
+        if (!SessionExists(handle)) return BridgeFail("session_not_found");
+        char* raw = mesh_call(handle, request.c_str(), -1);
+        const std::string response = raw != nullptr ? raw : "";
+        if (raw != nullptr) mesh_free(raw);
+        if (!GoIsOk(response)) return BridgeFail(GoCode(response));
+        return BridgeOk("{}");
+    }
+};
+
+class VerifyBundleWork : public AsyncRequest {
+public:
+    std::string raw;
+    std::string fingerprint;
+    int64_t nowMs = 0;
+    std::string Run() override {
+        if (raw.empty() || raw.size() > 8192 || fingerprint.size() != 64) return BridgeFail("invalid_request");
+        char* response = mesh_verify_bundle(reinterpret_cast<const uint8_t*>(raw.data()), raw.size(),
+                                            fingerprint.c_str(), fingerprint.size(), nowMs);
+        const std::string result = response != nullptr ? response : "";
+        if (response != nullptr) mesh_free(response);
+        if (!GoIsOk(result)) return BridgeFail(GoCode(result));
+        return BridgeOk(result);
+    }
+};
+
+class UnsupportedWork : public AsyncRequest {
+public:
+    std::string Run() override { return BridgeFail("unsupported"); }
+};
+
+int ParseArgCount(napi_env env, napi_callback_info info, napi_value* args, size_t expected) {
+    size_t count = expected;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != expected) return -1;
+    return static_cast<int>(count);
+}
+
+napi_value EngineInfo(napi_env env, napi_callback_info info) {
+    napi_value ignored = nullptr;
+    size_t count = 1;
+    if (napi_get_cb_info(env, info, &count, &ignored, nullptr, nullptr) != napi_ok) {
+        napi_value result = nullptr;
+        napi_create_string_utf8(env, "{\"ok\":false,\"code\":\"invalid_request\",\"payload\":\"\"}",
+                                NAPI_AUTO_LENGTH, &result);
+        return result;
+    }
+    char* version = mesh_version();
+    std::string payload;
+    if (version != nullptr) {
+        payload = "{\"linked\":true,\"engineVersion\":\"" + JsonEscape(version) +
+                  "\",\"protocolVersion\":\"1\",\"detail\":\"ownmesh_remote_napi/1\"}";
+        mesh_free(version);
+    } else {
+        payload = "{\"linked\":false,\"engineVersion\":\"\",\"protocolVersion\":\"\",\"detail\":\"mesh_version_failed\"}";
+    }
+    const std::string out = BridgeOk(payload);
+    napi_value result = nullptr;
+    napi_create_string_utf8(env, out.c_str(), out.size(), &result);
+    return result;
+}
+
+napi_value TrustVerifyBundle(napi_env env, napi_callback_info info) {
+    napi_value args[3] = {};
+    if (ParseArgCount(env, info, args, 3) != 3) return nullptr;
+    auto* work = new (std::nothrow) VerifyBundleWork();
+    double now = 0;
+    if (work == nullptr || !ReadString(env, args[0], &work->raw, 8192) ||
+        !ReadString(env, args[1], &work->fingerprint, 64) ||
+        napi_get_value_double(env, args[2], &now) != napi_ok || !(now >= 1.0 && now <= 253402300799999.0)) {
+        delete work;
+        return nullptr;
+    }
+    const int64_t whole = static_cast<int64_t>(now);
+    if (static_cast<double>(whole) != now) {
+        delete work;
+        return nullptr;
+    }
+    work->nowMs = whole;
+    return StartAsync(env, work);
+}
+
+napi_value TrustUnsupported(napi_env env, napi_callback_info info) {
+    (void)info;
+    return StartAsync(env, new (std::nothrow) UnsupportedWork());
+}
+
+napi_value RemoteOpen(napi_env env, napi_callback_info info) {
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) != 1) return nullptr;
+    auto* work = new (std::nothrow) OpenWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->request)) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteClose(napi_env env, napi_callback_info info) {
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) != 1) return nullptr;
+    auto* work = new (std::nothrow) CloseWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32)) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteSubmitPassword(napi_env env, napi_callback_info info) {
+    napi_value args[3] = {};
+    if (ParseArgCount(env, info, args, 3) != 3) return nullptr;
+    auto* work = new (std::nothrow) SubmitPasswordWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32) ||
+        !ReadString(env, args[1], &work->password, 4096) ||
+        !ReadBoolOrUndefined(env, args[2], &work->remember)) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteSetPixelFormatCanonical(napi_env env, napi_callback_info info) {
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) != 1) return nullptr;
+    auto* work = new (std::nothrow) PixelFormatWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32)) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteOfferEncodings(napi_env env, napi_callback_info info) {
+    napi_value args[2] = {};
+    if (ParseArgCount(env, info, args, 2) != 2) return nullptr;
+    auto* work = new (std::nothrow) OfferEncodingsWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32)) {
+        delete work;
+        return nullptr;
+    }
+    uint32_t length = 0;
+    if (napi_get_array_length(env, args[1], &length) != napi_ok || length > kMaxEncodings) {
+        delete work;
+        return nullptr;
+    }
+    work->encodings.reserve(length);
+    for (uint32_t i = 0; i < length; ++i) {
+        napi_value item = nullptr;
+        int32_t value = 0;
+        if (napi_get_element(env, args[1], i, &item) != napi_ok ||
+            napi_get_value_int32(env, item, &value) != napi_ok) {
+            delete work;
+            return nullptr;
+        }
+        work->encodings.push_back(value);
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteSetRequestedCadence(napi_env env, napi_callback_info info) {
+    napi_value args[2] = {};
+    if (ParseArgCount(env, info, args, 2) != 2) return nullptr;
+    auto* work = new (std::nothrow) CadenceWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32) ||
+        napi_get_value_int32(env, args[1], &work->updatesPerSecond) != napi_ok) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+napi_value RemoteInputOp(napi_env env, napi_callback_info info, const char* op, const char* params) {
+    napi_value args[4] = {};
+    size_t expected = 1;
+    if (std::strcmp(op, "rfb.pointer") == 0) {
+        expected = 4;
+    } else if (std::strcmp(op, "rfb.key") == 0) {
+        expected = 3;
+    } else if (std::strcmp(op, "rfb.clipboard.send") == 0) {
+        expected = 2;
+    } else if (std::strcmp(op, "rfb.display") == 0) {
+        expected = 2;
+    }
+    if (ParseArgCount(env, info, args, expected) != static_cast<int>(expected)) return nullptr;
+    uint64_t handle = 0;
+    std::string sessionText;
+    if (!ReadString(env, args[0], &sessionText, 32) || !ParseHandle(sessionText, &handle)) return nullptr;
+    std::string paramsJson(params);
+    if (std::strcmp(op, "rfb.pointer") == 0) {
+        int32_t buttons = 0;
+        int32_t x = 0;
+        int32_t y = 0;
+        if (napi_get_value_int32(env, args[1], &buttons) != napi_ok ||
+            napi_get_value_int32(env, args[2], &x) != napi_ok ||
+            napi_get_value_int32(env, args[3], &y) != napi_ok) {
+            return nullptr;
+        }
+        paramsJson = "{\"buttons\":" + std::to_string(buttons) + ",\"x\":" + std::to_string(x) +
+                     ",\"y\":" + std::to_string(y) + "}";
+    } else if (std::strcmp(op, "rfb.key") == 0) {
+        int32_t keysym = 0;
+        bool down = false;
+        if (napi_get_value_int32(env, args[1], &keysym) != napi_ok ||
+            napi_get_value_bool(env, args[2], &down) != napi_ok) {
+            return nullptr;
+        }
+        paramsJson = "{\"keysym\":" + std::to_string(keysym) + ",\"down\":" +
+                     (down ? "true" : "false") + "}";
+    } else if (std::strcmp(op, "rfb.clipboard.send") == 0) {
+        std::string text;
+        if (!ReadString(env, args[1], &text, 65536)) return nullptr;
+        paramsJson = "{\"text\":\"" + JsonEscape(text) + "\"}";
+    } else if (std::strcmp(op, "rfb.display") == 0) {
+        int32_t display = 0;
+        if (napi_get_value_int32(env, args[1], &display) != napi_ok) return nullptr;
+        paramsJson = "{\"display_index\":" + std::to_string(display) + "}";
+    }
+    auto* work = new (std::nothrow) RfbOpWork();
+    if (work == nullptr) return nullptr;
+    work->handle = handle;
+    work->request = std::string("{\"v\":1,\"op\":\"") + op + "\",\"params\":" + paramsJson + "}";
+    return StartAsync(env, work);
+}
+
+napi_value RemotePointer(napi_env env, napi_callback_info info) {
+    return RemoteInputOp(env, info, "rfb.pointer", "{}");
+}
+
+napi_value RemoteKey(napi_env env, napi_callback_info info) {
+    return RemoteInputOp(env, info, "rfb.key", "{}");
+}
+
+napi_value RemoteClipboardSend(napi_env env, napi_callback_info info) {
+    return RemoteInputOp(env, info, "rfb.clipboard.send", "{}");
+}
+
+napi_value RemoteClipboardReceive(napi_env env, napi_callback_info info) {
+    return RemoteInputOp(env, info, "rfb.clipboard.fetch", "{}");
+}
+
+napi_value RemoteSelectDisplay(napi_env env, napi_callback_info info) {
+    return RemoteInputOp(env, info, "rfb.display", "{}");
+}
+
+napi_value RemoteFrameStatsNapi(napi_env env, napi_callback_info info) {
+    uint64_t handle = 0;
+    std::string sessionText;
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) != 1 || !ReadString(env, args[0], &sessionText, 32) ||
+        !ParseHandle(sessionText, &handle) || !SessionExists(handle)) {
+        const std::string out = BridgeFail("session_not_found");
+        napi_value result = nullptr;
+        napi_create_string_utf8(env, out.c_str(), out.size(), &result);
+        return result;
+    }
+    // Delegate to the presenter helper which returns a complete bridge envelope.
+    (void)handle;
+    return ::RemoteFrameStats(env, info);
+}
+
+napi_value RegisterCallbacks(napi_env env, napi_callback_info info) {
+    napi_value args[2] = {};
+    size_t count = 2;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count < 1 || count > 2) {
+        return nullptr;
+    }
+    napi_valuetype stateType = napi_undefined;
+    if (napi_typeof(env, args[0], &stateType) != napi_ok || stateType != napi_function) return nullptr;
+    napi_value nameState = nullptr;
+    napi_create_string_utf8(env, "ownmeshremote.state", NAPI_AUTO_LENGTH, &nameState);
+    napi_threadsafe_function state = nullptr;
+    if (napi_create_threadsafe_function(env, args[0], nullptr, nameState, 0, 1, nullptr, nullptr, nullptr,
+                                        CallJsState, &state) != napi_ok) {
+        return nullptr;
+    }
+    napi_threadsafe_function clipboard = nullptr;
+    if (count == 2) {
+        napi_valuetype clipboardType = napi_undefined;
+        if (napi_typeof(env, args[1], &clipboardType) == napi_ok && clipboardType == napi_function) {
+            napi_value nameClipboard = nullptr;
+            napi_create_string_utf8(env, "ownmeshremote.clipboard", NAPI_AUTO_LENGTH, &nameClipboard);
+            if (napi_create_threadsafe_function(env, args[1], nullptr, nameClipboard, 0, 1, nullptr, nullptr,
+                                                nullptr, CallJsClipboard, &clipboard) != napi_ok) {
+                napi_release_threadsafe_function(state, napi_tsfn_release);
+                return nullptr;
+            }
+        }
+    }
+    napi_threadsafe_function oldState = nullptr;
+    napi_threadsafe_function oldClipboard = nullptr;
+    {
+        std::lock_guard<std::mutex> lock(g_tsfn_mu);
+        oldState = g_state_tsfn;
+        oldClipboard = g_clipboard_tsfn;
+        g_state_tsfn = state;
+        g_clipboard_tsfn = clipboard;
+    }
+    if (oldState != nullptr) napi_release_threadsafe_function(oldState, napi_tsfn_release);
+    if (oldClipboard != nullptr) napi_release_threadsafe_function(oldClipboard, napi_tsfn_release);
+    if (!g_cleanup_hook_added && napi_add_env_cleanup_hook(env, CleanupHook, nullptr) == napi_ok) {
+        g_cleanup_hook_added = true;
+    }
+    napi_value undefined = nullptr;
+    napi_get_undefined(env, &undefined);
+    return undefined;
+}
+
+napi_value FilesUnsupported(napi_env env, napi_callback_info info) {
+    (void)info;
+    return StartAsync(env, new (std::nothrow) UnsupportedWork());
+}
+
+napi_value Init(napi_env env, napi_value exports) {
+    const napi_property_descriptor properties[] = {
+        {"engineInfo", nullptr, EngineInfo, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"trustVerifyBundle", nullptr, TrustVerifyBundle, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"trustVerifyInventory", nullptr, TrustUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"trustSignPairingChallenge", nullptr, TrustUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteOpen", nullptr, RemoteOpen, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteClose", nullptr, RemoteClose, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteSetPixelFormatCanonical", nullptr, RemoteSetPixelFormatCanonical, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteOfferEncodings", nullptr, RemoteOfferEncodings, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteSetRequestedCadence", nullptr, RemoteSetRequestedCadence, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remotePointer", nullptr, RemotePointer, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteKey", nullptr, RemoteKey, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteClipboardSend", nullptr, RemoteClipboardSend, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteClipboardReceive", nullptr, RemoteClipboardReceive, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteSelectDisplay", nullptr, RemoteSelectDisplay, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteSubmitPassword", nullptr, RemoteSubmitPassword, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"registerCallbacks", nullptr, RegisterCallbacks, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remoteFrameStats", nullptr, RemoteFrameStatsNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"attachSurface", nullptr, AttachSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"surfaceStatus", nullptr, SurfaceStatus, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"detachSurface", nullptr, DetachSurface, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesBeginUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesResumeUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesCommitUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesAbortUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesTransferStatus", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesListRemote", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+    };
+    if (napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) != napi_ok) {
+        return nullptr;
+    }
+    return exports;
+}
+
+napi_module module = {1, 0, nullptr, Init, "ownmeshremote", nullptr, {nullptr}};
+}  // namespace
+
+extern "C" __attribute__((constructor)) void RegisterOwnMeshRemote() {
+    napi_module_register(&module);
+}

@@ -277,8 +277,11 @@ and separate unsigned verifier HAP. The complete proposed NAPI surface is in
   signature verification. The default provider is null. The optional build binds
   the native verifier to the user's original locator and requires a matching
   eligible signer. It refuses unanchored manual imports and trust replacement.
-- The broader `NativeBridge` remains disconnected in both builds. File descriptors,
-  remote sessions, callbacks and frame transfer are outside the verifier interface.
+- The default HAP keeps `NotLinkedNativeBridge` (fail-closed). `NapiNativeBridge`,
+  `RemoteSurface` and the 8.5b pull-model remote flow are implemented in the
+  repository, while the NAPI module import is injected only in isolated native
+  test builds; file descriptors, input/clipboard ops and files remain outside the
+  8.5b surface.
 - Trust verification (`trustVerifyBundle`, `trustVerifyInventory`,
   `trustSignPairingChallenge`) is mandatory for onboarding and inventory-based
   security decisions; the ArkTS structural validator is a pre-check, never a substitute.
@@ -287,6 +290,46 @@ and separate unsigned verifier HAP. The complete proposed NAPI surface is in
   snapshot/lock contract; the UI process never loads the kernel library.
 - HUKS P-256 pairing and SSH sign-only keys are not implemented; the sign-in buttons
   that depend on them are disabled with explicit copy.
+
+### 8.5b RFB NAPI adapter and presenter (W11/W12/W13)
+
+Go target decision (probed with minimal C ABI link builds): both `GOOS=openharmony`
+with the pinned `ohos-go` fork and `GOOS=linux` with the OHOS sysroot link clean
+libraries for arm64-v8a and x86_64. The product NAPI build uses
+**`GOOS=openharmony`** with the pinned fork (`tools/native-lock.json`), matching
+the sibling project's verified target; `GOOS=linux` remains only the legacy smoke
+probe in `check-native-abi.py`. Details are in
+[entry/src/main/cpp/README.md](entry/src/main/cpp/README.md).
+
+```powershell
+# Build libmeshremote.so + libownmeshremote.so (+ toolchain libc++_shared.so).
+# Output stays outside app source; the default HAP remains native-free.
+powershell -File tools/build-native.ps1 -Abi x86_64 -Out D:/Project/.cache/mobile-design-scratch/harmony/libs
+# Fixture-tagged test build (must not be used for release):
+powershell -File tools/build-native.ps1 -Abi x86_64 -Tags rfbfixture -Out D:/Project/.cache/mobile-design-scratch/harmony/libs-fixture
+```
+
+The NAPI shim (`entry/src/main/cpp/ownmesh_napi.cpp`) uses
+`napi_async_work` for control calls and `napi_threadsafe_function` for engine
+events, sends unified `open` then `rfb.open`, and maps `remoteSubmitPassword`
+to `desktop_password` (`remember` ignored in 8.5b). The presenter
+(`presenter.cpp`/`presenter.h`) pulls frames with `mesh_poll_frame` /
+`mesh_copy_frame`, copies RGBA8888 rows by stride into an `OH_NativeWindow`
+`RGBA_8888` buffer, and exposes only stats (sequence/size/CRC32/center) to
+ArkTS. `Index.d.ts` documents the pull contract (old ArrayBuffer push callback
+removed; RGBX comment corrected to RGBA). The Go C ABI exports 10 `mesh_*`
+symbols (the nine in `cabi/main_cgo.go` plus `mesh_verify_bundle` in
+`cabi/trust_cgo.go`); no other dynamic export is kept.
+
+`tools/build-rfb-fixture-hap.py` stages a disposable HAP with the prebuilt
+libraries and `tools/rfb-fixture-page.ets` (using the repo `NapiNativeBridge`,
+`RemoteSurface` and isolated import). `tools/emulator-rfb-test.py` drives the
+host `rfbfixture` over `hdc rport tcp:5901 tcp:5901` on the 6.1.1 (API 24)
+emulator, checks the device `offer`/`pf`/`crc` line, samples the XComponent
+screenshot, verifies the wire trace and writes raw evidence plus `SHA256SUMS`.
+The default HAP still contains no `.so` files; only the disposable fixture HAP
+packages x86_64 `libmeshremote.so`, `libownmeshremote.so` and
+`libc++_shared.so`.
 
 ## Preview data mode (design review only)
 

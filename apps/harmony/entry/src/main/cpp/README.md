@@ -13,6 +13,91 @@ with `native_not_linked`) and `services/VpnController.ets`
 
 Source of truth: `packages/remote-go` (ADR-0006, `docs/design/09` §2.2).
 
+### Go target decision (W11 probe)
+
+Two minimal C ABI link probes were run with the DevEco native SDK 26.0.1.130 and
+the pinned toolchain in `tools/native-lock.json`:
+
+1. `GOOS=openharmony` with the pinned `ohos-go` fork
+   (`19667c7abfc332f848b5bd1f293e4aeb0e9991a9`, `go1.26.5`) and `GOARCH` arm64/amd64.
+2. `GOOS=linux` with host Go 1.24.5 and the OHOS sysroot clang
+   (`-target <arch>-linux-ohos --sysroot=... -D__MUSL__`).
+
+Both probes linked clean shared libraries for arm64-v8a and x86_64 and passed the
+previous ELF checks (`check-native-abi.py` with and without `--ohos-go`). The
+product NAPI build (`tools/build-native.ps1`) selects **`GOOS=openharmony`**:
+the fork carries the OpenHarmony target metadata and runtime support expected by
+the OHOS loader/musl, it is pinned in `tools/native-lock.json`, and the sibling
+project already used it for device libraries. The Linux+sysroot path remains
+only as the legacy smoke probe in `check-native-abi.py`; it is not used for the
+product NAPI module. On the HarmonyOS 6.1.1 (API 24) x86_64 emulator the
+`GOOS=openharmony` fixture build loaded through NAPI and presented the RFB first
+frame (see the evidence notes below).
+
+### NAPI adapter and native presenter (8.5b)
+
+Sources in this directory:
+
+- `ownmesh_napi.cpp`: thin NAPI adapter over `include/ownmesh.h`. Control calls
+  (`remoteOpen`, `remoteSubmitPassword`, `remoteClose`, pixel-format/encodings
+  assertions, input/trust calls) run on `napi_async_work` and resolve JSON
+  envelopes; engine callbacks (`first_frame`, `frame`, `error`, `closed`) cross
+  to ArkTS through `napi_threadsafe_function`. `remoteOpen` sends unified
+  `{"op":"open"}` then `rfb.open`; a missing password keeps the session pending
+  and `remoteSubmitPassword` completes `rfb.open` with `desktop_password`
+  (`remember` ignored in 8.5b). `remoteSetPixelFormatCanonical` and
+  `remoteOfferEncodings` only assert the canonical 20-byte format and
+  `[0,1,5,7,-223,-308,-312]`; Go's `Handshake` still emits the wire bytes.
+- `presenter.cpp` / `presenter.h`: single producer thread using the pull model
+  (`mesh_poll_frame` then `mesh_copy_frame`), copying RGBA8888 rows by surface
+  stride into `OH_NativeWindow` / `NATIVEBUFFER_PIXEL_FMT_RGBA_8888` buffers.
+  `attachSurface` / `surfaceStatus` / `detachSurface` / `remoteFrameStats`
+  expose only handles and frame statistics (sequence, size, CRC32, center
+  pixel) to ArkTS; pixels never cross JSON or the JS heap. No C ABI export was
+  added.
+- `types/libownmeshremote/Index.d.ts`: contract updated to the pull-mode API
+  (RGBA8888, async control calls, presenter functions). The old push-style
+  frame callback is removed; `onFrame` ArrayBuffer delivery is not declared or
+  implemented in 8.5b.
+- `tools/build-native.ps1`: builds `libmeshremote.so` (Go c-shared with
+  `-s -w -linkmode external`, `-Wl,--version-script` exporting only `mesh_*`,
+  SONAME `libmeshremote.so`, 16 KiB pages, RELRO/NOW/noexecstack) and
+  `libownmeshremote.so` (NDK clang++, linking `libmeshremote.so`,
+  `libace_napi.z.so`, `libnative_window.so`, `libnative_buffer.so`) plus the
+  toolchain `libc++_shared.so` into an output directory. It checks the pinned
+  `ohos-go` commit/tree/cleanliness and NDK hashes, and rejects a production
+  build containing `rfbfixture` or the fixture marker, while requiring the
+  marker in `-Tags rfbfixture` builds.
+
+The actual C ABI exports **10** `mesh_*` symbols:
+`mesh_version`, `mesh_free`, `mesh_open`, `mesh_call`, `mesh_set_callback`,
+`mesh_poll_frame`, `mesh_copy_frame`, `mesh_close`, `mesh_engine_destroy` (the
+nine `//export` entries in `cabi/main_cgo.go`) plus `mesh_verify_bundle`
+(`cabi/trust_cgo.go`), required by the existing trust bridge and
+`check-native-abi.py`. The version script exports no non-`mesh_*` symbol. The
+8.5b spec's "9" count predates/inadvertently omits `mesh_verify_bundle`; the
+actual audited count is 10.
+
+Build command (from the repository root, output outside the app source):
+
+```powershell
+powershell -File apps/harmony/tools/build-native.ps1 -Abi x86_64 `
+  -Out D:/Project/.cache/mobile-design-scratch/harmony/libs
+# fixture test build (isolated output; never the default HAP):
+powershell -File apps/harmony/tools/build-native.ps1 -Abi x86_64 -Tags rfbfixture `
+  -Out D:/Project/.cache/mobile-design-scratch/harmony/libs-fixture
+```
+
+The default HAP still builds with no `externalNativeOptions`, no
+`libownmeshremote.so` dependency and no `.so` files. `tools/build-rfb-fixture-hap.py`
+stages a disposable project copy with the prebuilt x86_64 libraries, the NAPI
+type dependency and `tools/rfb-fixture-page.ets`, audits the packaged library
+hashes/marker, and reuses `kernel_case.notices` / `ohos_build.sha` with the
+existing `tools/native-lock.json` pins. `tools/emulator-rfb-test.py` drives the
+host `rfbfixture` over `hdc rport tcp:5901 tcp:5901`, asserts the device text
+line (`offer`, `pf`, `crc`), samples the XComponent screenshot, checks the wire
+trace and writes evidence with `SHA256SUMS`.
+
 ### Standalone Linux link probe
 
 From `apps/harmony`, set `DEVECO_STUDIO_HOME` or `DEVECO_SDK_HOME` and put Go 1.24.5
@@ -33,10 +118,10 @@ returns null on an unsupported version. Both methods free Go-owned C strings wit
 The script checks both ELF machines, C exports, NAPI registration imports,
 the dependency allowlist, SONAME, absence of RPATH/RUNPATH and text relocations,
 non-executable stack, RELRO and 16 KiB LOAD alignment. Windows-hosted DevEco
-OHOS Clang 15.0.4 and Go 1.24.5 passed for arm64-v8a and x86_64. The Go target
-is Linux with the OHOS sysroot. The OHOS loader, libc, Go runtime TLS and signal
-handling still require device tests. Neither module was loaded on HarmonyOS.
-The HAP builder never reads outputs from this probe.
+OHOS Clang 15.0.4 and Go 1.24.5 passed for arm64-v8a and x86_64. This legacy
+probe uses Linux with the OHOS sysroot; it does not exercise the OHOS loader,
+libc, Go runtime TLS or signals. The product NAPI build above uses
+`GOOS=openharmony`. The HAP builder never reads outputs from this probe.
 
 ### OpenHarmony target toolchain
 
@@ -96,15 +181,20 @@ fingerprint and existing-trust replacement are disabled in this limited build.
 It cannot advance inventory authority state or clear tombstones. The unlinked
 VPN blocks subscription consumption and storage even after successful verification.
 
-### Product integration still required
+### Product integration status
 
 1. Go builds `internal/{protocol,transport,trust,ssh,rfb,files,clipboard,rotate}` into
    one C ABI library per ABI with `-buildmode=c-shared`, pinned NDK clang, `-trimpath`,
    stripped symbols, 64-bit only, page-aligned with `-Wl,-z,max-page-size=16384`.
+   **Done (W11)** by `tools/build-native.ps1` for arm64-v8a and x86_64 with
+   `GOOS=openharmony`.
 2. A thin C++ NAPI shim links that library and exports the functions declared in
    `types/libownmeshremote/Index.d.ts`. JSON envelopes for low-frequency control
    (open, clipboard, file ops, trust) and compact binary layouts for pointer/key/frame
-   hot paths.
+   hot paths. **8.5b (W11)** implements the RFB open/close/assert/callback/presenter
+   surface plus trust bundle verification; inventory/signing and files functions
+   resolve `unsupported` until their C ABI exists, and input ops remain
+   unregistered in Go.
 3. C ABI rules: opaque handle + generation; Go pointers never cross the boundary;
    caller-owned buffers carry explicit length and free functions; callbacks are
    registered once, run on engine threads, never under engine locks, and are rejected
@@ -112,14 +202,16 @@ VPN blocks subscription consumption and storage even after successful verificati
    message/frame sizes are bounded; shutdown is idempotent.
 4. File descriptors are **borrowed** by the engine (it duplicates them internally);
    the ArkTS/native caller closes its own fd on success, failure, and cancellation.
-5. Wiring checklist (not done yet):
-   - package both the complete product NAPI adapter and its Go dependency for
-     `arm64-v8a` (release) and `x86_64` (debug) after native acceptance;
-   - add `"libownmeshremote.so": "file:./src/main/cpp/types/libownmeshremote"` to
-     `entry/oh-package.json5` and a NAPI-backed `NativeBridge` implementation, then call
-     `setNativeBridge(...)` from `EntryAbility`/store initialization;
-   - run the NAPI boundary tests and HAP content check; until then the bridge stays
-     not linked and every trust/remote/files path fails closed.
+5. Wiring status:
+   - the default HAP remains native-free and keeps `NotLinkedNativeBridge`
+     (fail-closed). `NapiNativeBridge`, `RemoteSurface` and the ArkTS remote
+     session flow are implemented in the repo but the NAPI module import is only
+     injected in the isolated fixture build;
+   - the fixture HAP packages x86_64 `libmeshremote.so`, `libownmeshremote.so`
+     and `libc++_shared.so`, checked byte-for-byte after packaging;
+   - emulator evidence for the disposable fixture build covers the RFB first
+     frame; release packaging/signing, real-device runs, input/clipboard/files
+     ops and the unlinked default HAP wiring remain future work.
 
 Trust verification for onboarding (`trustVerifyBundle`) is mandatory: the ArkTS
 validator checks structure, locator binding, canonical fingerprint, lifetime, and
