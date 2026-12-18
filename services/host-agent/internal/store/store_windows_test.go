@@ -8,6 +8,7 @@ import (
 	"bytes"
 	"errors"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -86,12 +87,17 @@ func assertRestrictedDACL(t *testing.T, path string, isDir bool) {
 		{name: "Administrators", sid: testWellKnownSID(t, windows.WinBuiltinAdministratorsSid)},
 		{name: "current user", sid: testTokenUserSID(t)},
 	}
+	ownerRights, err := windows.StringToSid("S-1-3-4")
+	if err != nil {
+		t.Fatalf("owner-rights SID: %v", err)
+	}
 	forbidden := []*principal{
 		{name: "Users", sid: testWellKnownSID(t, windows.WinBuiltinUsersSid)},
 		{name: "Everyone", sid: testWellKnownSID(t, windows.WinWorldSid)},
 		{name: "Authenticated Users", sid: testWellKnownSID(t, windows.WinAuthenticatedUserSid)},
 		{name: "Anonymous", sid: testWellKnownSID(t, windows.WinAnonymousSid)},
 	}
+	ownerRightsSeen := false
 	for i := uint32(0); i < uint32(dacl.AceCount); i++ {
 		var ace *windows.ACCESS_ALLOWED_ACE
 		if err := windows.GetAce(dacl, i, &ace); err != nil {
@@ -111,13 +117,22 @@ func assertRestrictedDACL(t *testing.T, path string, isDir bool) {
 		} else if ace.Header.AceFlags&inheritFlags != 0 {
 			t.Fatalf("%s file ACE %d has inheritance flags=0x%x", path, i, ace.Header.AceFlags)
 		}
-		requiredAccess := uint32(windows.FILE_READ_DATA | windows.FILE_WRITE_DATA | windows.DELETE)
-		if uint32(ace.Mask)&requiredAccess != requiredAccess {
-			t.Fatalf("%s ACE %d mask=0x%x lacks read/write/delete access", path, i, ace.Mask)
-		}
 		sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
 		if !sid.IsValid() {
 			t.Fatalf("%s ACE %d has an invalid SID", path, i)
+		}
+		if sid.Equals(ownerRights) {
+			if uint32(ace.Mask)&windows.WRITE_DAC != 0 ||
+				uint32(ace.Mask)&windows.FILE_WRITE_DATA != 0 ||
+				uint32(ace.Mask)&windows.DELETE != 0 {
+				t.Fatalf("%s OWNER RIGHTS ACE %d grants excessive rights mask=0x%x", path, i, ace.Mask)
+			}
+			ownerRightsSeen = true
+			continue
+		}
+		requiredAccess := uint32(windows.FILE_READ_DATA | windows.FILE_WRITE_DATA | windows.DELETE)
+		if uint32(ace.Mask)&requiredAccess != requiredAccess {
+			t.Fatalf("%s ACE %d mask=0x%x lacks read/write/delete access", path, i, ace.Mask)
 		}
 		for _, f := range forbidden {
 			if sid.Equals(f.sid) {
@@ -139,6 +154,9 @@ func assertRestrictedDACL(t *testing.T, path string, isDir bool) {
 		if !a.seen {
 			t.Fatalf("%s is missing allow ACE for %s (%s)", path, a.name, a.sid.String())
 		}
+	}
+	if !ownerRightsSeen {
+		t.Fatalf("%s is missing restricted OWNER RIGHTS ACE", path)
 	}
 }
 
@@ -400,5 +418,99 @@ func TestWindowsSyncDirFlushesDirectory(t *testing.T) {
 	// A no-op implementation would return nil here.
 	if err := SyncDir(filepath.Join(dir, "missing-dir")); err == nil {
 		t.Fatal("SyncDir on a missing directory returned nil")
+	}
+}
+
+func testDACLDescriptorString(t *testing.T, path string) string {
+	t.Helper()
+	sd, err := windows.GetNamedSecurityInfo(path, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		t.Fatalf("GetNamedSecurityInfo(%s): %v", path, err)
+	}
+	return sd.String()
+}
+
+func testMakeJunction(t *testing.T, link, target string) {
+	t.Helper()
+	out, err := exec.Command("cmd", "/c", "mklink", "/J", link, target).CombinedOutput()
+	if err != nil {
+		t.Fatalf("mklink /J %s -> %s: %v: %s", link, target, err, out)
+	}
+	t.Cleanup(func() { _ = os.Remove(link) })
+}
+
+func TestWindowsReparsePointDirectoryRejectedWithoutTargetChanges(t *testing.T) {
+	base := t.TempDir()
+	victim := filepath.Join(base, "victim")
+	if err := os.MkdirAll(victim, 0o700); err != nil {
+		t.Fatalf("MkdirAll(victim): %v", err)
+	}
+	before := testDACLDescriptorString(t, victim)
+	link := filepath.Join(base, "link")
+	testMakeJunction(t, link, victim)
+
+	if err := EnsureDir(link, 0o700); err == nil || !errors.Is(err, errReparsePoint) {
+		t.Fatalf("EnsureDir(junction) error = %v, want reparse-point rejection", err)
+	}
+	if err := EnsureDir(filepath.Join(link, "OwnMesh"), 0o700); err == nil || !errors.Is(err, errReparsePoint) {
+		t.Fatalf("EnsureDir(junction child) error = %v, want reparse-point rejection", err)
+	}
+	if err := WriteFileAtomic(filepath.Join(link, "state.json"), []byte("x"), 0o600); err == nil || !errors.Is(err, errReparsePoint) {
+		t.Fatalf("WriteFileAtomic(junction child) error = %v, want reparse-point rejection", err)
+	}
+	if after := testDACLDescriptorString(t, victim); after != before {
+		t.Fatalf("victim DACL changed through junction: before=%s after=%s", before, after)
+	}
+	entries, err := os.ReadDir(victim)
+	if err != nil {
+		t.Fatalf("ReadDir(victim): %v", err)
+	}
+	if len(entries) != 0 {
+		t.Fatalf("junction operations created entries in victim: %v", entries)
+	}
+}
+
+func TestWindowsDirectoryOwnerValidationAndFailClosed(t *testing.T) {
+	allowed := []*windows.SID{
+		testWellKnownSID(t, windows.WinLocalSystemSid),
+		testWellKnownSID(t, windows.WinBuiltinAdministratorsSid),
+		testTokenUserSID(t),
+	}
+	for _, sid := range allowed {
+		if err := validateDirectoryOwner(sid); err != nil {
+			t.Fatalf("validateDirectoryOwner(%s) = %v, want nil", sid, err)
+		}
+	}
+	untrusted := testWellKnownSID(t, windows.WinBuiltinUsersSid)
+	if err := validateDirectoryOwner(untrusted); !errors.Is(err, errDirectoryOwnerUntrusted) {
+		t.Fatalf("validateDirectoryOwner(Users) = %v, want errDirectoryOwnerUntrusted", err)
+	}
+	if err := validateDirectoryOwner(nil); !errors.Is(err, errDirectoryOwnerUntrusted) {
+		t.Fatalf("validateDirectoryOwner(nil) = %v, want errDirectoryOwnerUntrusted", err)
+	}
+
+	// The real local directory owner is the current process user, so inject an
+	// untrusted owner descriptor to exercise the handle-based fail-closed path
+	// and verify the DACL is not mutated before ownership is accepted.
+	untrustedSD, err := windows.SecurityDescriptorFromString("O:BUD:P(A;;FA;;;SY)(A;;FA;;;BA)")
+	if err != nil {
+		t.Fatalf("SecurityDescriptorFromString(untrusted owner): %v", err)
+	}
+	base := t.TempDir()
+	dir := filepath.Join(base, "owned")
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		t.Fatalf("MkdirAll(owned): %v", err)
+	}
+	before := testDACLDescriptorString(t, dir)
+	original := getSecurityInfoForHandle
+	getSecurityInfoForHandle = func(windows.Handle, windows.SE_OBJECT_TYPE, windows.SECURITY_INFORMATION) (*windows.SECURITY_DESCRIPTOR, error) {
+		return untrustedSD, nil
+	}
+	defer func() { getSecurityInfoForHandle = original }()
+	if err := EnsureDir(dir, 0o700); err == nil || !errors.Is(err, errDirectoryOwnerUntrusted) {
+		t.Fatalf("EnsureDir(untrusted owner) error = %v, want errDirectoryOwnerUntrusted", err)
+	}
+	if after := testDACLDescriptorString(t, dir); after != before {
+		t.Fatalf("DACL changed despite untrusted owner: before=%s after=%s", before, after)
 	}
 }

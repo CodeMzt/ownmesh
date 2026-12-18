@@ -17,6 +17,15 @@ import (
 	"golang.org/x/sys/windows"
 )
 
+var (
+	errReparsePoint            = errors.New("store: path contains a reparse point")
+	errDirectoryOwnerUntrusted = errors.New("store: directory owner is not trusted")
+)
+
+// getSecurityInfoForHandle is a test seam for verifying fail-closed handling
+// of a pre-existing directory whose owner is an untrusted SID.
+var getSecurityInfoForHandle = windows.GetSecurityInfo
+
 // ensureDirPlatform creates dir (and any missing parents) with a protected
 // restricted DACL, then re-applies that DACL to dir itself so an existing
 // directory with a broader inherited ACL is tightened as well.
@@ -95,6 +104,11 @@ func restrictedSDDL(inherit bool) (string, error) {
 		}
 		fmt.Fprintf(&b, "(A;%s;FA;;;%s)", aceFlags, s)
 	}
+	// Restrict implicit owner rights too: ownership alone must not grant
+	// WRITE_DAC or data write/delete access.  The process principal still has
+	// its explicit FA ACE above; untrusted owners are rejected before this
+	// DACL is applied.
+	fmt.Fprintf(&b, "(A;%s;0x00120080;;;S-1-3-4)", aceFlags)
 	return b.String(), nil
 }
 
@@ -126,38 +140,155 @@ func createDirRestricted(path string) error {
 
 func mkdirAllRestricted(dir string) error {
 	clean := filepath.Clean(dir)
-	st, err := os.Stat(clean)
-	if err == nil {
-		if !st.IsDir() {
-			return &os.PathError{Op: "mkdir", Path: clean, Err: syscall.ENOTDIR}
-		}
-		return nil
-	}
-	if !errors.Is(err, os.ErrNotExist) {
+	if err := rejectReparsePath(clean); err != nil {
 		return err
 	}
 	parent := filepath.Dir(clean)
 	if parent == clean {
-		return err
+		return nil
 	}
 	if err := mkdirAllRestricted(parent); err != nil {
 		return err
 	}
 	if err := createDirRestricted(clean); err != nil {
 		if errors.Is(err, windows.ERROR_ALREADY_EXISTS) {
-			if st, serr := os.Stat(clean); serr == nil {
-				if st.IsDir() {
-					return nil
-				}
-				return &os.PathError{Op: "mkdir", Path: clean, Err: syscall.ENOTDIR}
+			h, oerr := openDirectoryNoReparse(clean, windows.FILE_READ_ATTRIBUTES)
+			if oerr != nil {
+				return oerr
 			}
+			_ = windows.CloseHandle(h)
+			return nil
 		}
 		return &os.PathError{Op: "mkdir", Path: clean, Err: err}
 	}
 	return nil
 }
 
+// rejectReparsePath rejects symlink/junction/reparse points at every existing
+// path component from the volume root down through path itself.  Missing
+// trailing components are fine (they will be created), and callers still
+// operate on an OPEN_REPARSE_POINT directory handle for security changes.
+func rejectReparsePath(path string) error {
+	abs, err := filepath.Abs(path)
+	if err != nil {
+		return err
+	}
+	vol := filepath.VolumeName(abs)
+	root := vol + string(filepath.Separator)
+	rest := strings.TrimLeft(strings.TrimPrefix(abs, vol), `\/`)
+	if rest == "" {
+		return nil
+	}
+	current := root
+	for _, part := range strings.Split(rest, string(filepath.Separator)) {
+		if part == "" || part == "." {
+			continue
+		}
+		current = filepath.Join(current, part)
+		p, err := windows.UTF16PtrFromString(current)
+		if err != nil {
+			return &os.PathError{Op: "open", Path: current, Err: err}
+		}
+		h, err := windows.CreateFile(
+			p,
+			windows.FILE_READ_ATTRIBUTES,
+			windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+			nil,
+			windows.OPEN_EXISTING,
+			windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+			0,
+		)
+		if err != nil {
+			if errors.Is(err, windows.ERROR_FILE_NOT_FOUND) || errors.Is(err, windows.ERROR_PATH_NOT_FOUND) {
+				return nil
+			}
+			return &os.PathError{Op: "open", Path: current, Err: err}
+		}
+		var info windows.ByHandleFileInformation
+		infoErr := windows.GetFileInformationByHandle(h, &info)
+		_ = windows.CloseHandle(h)
+		if infoErr != nil {
+			return &os.PathError{Op: "open", Path: current, Err: infoErr}
+		}
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+			return &os.PathError{Op: "open", Path: current, Err: errReparsePoint}
+		}
+		if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+			return &os.PathError{Op: "open", Path: current, Err: syscall.ENOTDIR}
+		}
+	}
+	return nil
+}
+
+func openDirectoryNoReparse(path string, access uint32) (windows.Handle, error) {
+	p, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	h, err := windows.CreateFile(
+		p,
+		access,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		nil,
+		windows.OPEN_EXISTING,
+		windows.FILE_FLAG_BACKUP_SEMANTICS|windows.FILE_FLAG_OPEN_REPARSE_POINT,
+		0,
+	)
+	if err != nil {
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	var info windows.ByHandleFileInformation
+	if err := windows.GetFileInformationByHandle(h, &info); err != nil {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: err}
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: errReparsePoint}
+	}
+	if info.FileAttributes&windows.FILE_ATTRIBUTE_DIRECTORY == 0 {
+		_ = windows.CloseHandle(h)
+		return windows.InvalidHandle, &os.PathError{Op: "open", Path: path, Err: syscall.ENOTDIR}
+	}
+	return h, nil
+}
+
+func validateDirectoryOwner(owner *windows.SID) error {
+	if owner == nil {
+		return errDirectoryOwnerUntrusted
+	}
+	sids, err := restrictedPrincipalSIDs()
+	if err != nil {
+		return err
+	}
+	for _, sid := range sids {
+		if owner.Equals(sid) {
+			return nil
+		}
+	}
+	return fmt.Errorf("%w: %s", errDirectoryOwnerUntrusted, owner.String())
+}
+
 func tightenDirDACL(dir string) error {
+	if err := rejectReparsePath(dir); err != nil {
+		return err
+	}
+	h, err := openDirectoryNoReparse(dir, windows.READ_CONTROL|windows.WRITE_DAC)
+	if err != nil {
+		return err
+	}
+	defer windows.CloseHandle(h)
+	sdInfo, err := getSecurityInfoForHandle(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return err
+	}
+	owner, _, err := sdInfo.Owner()
+	if err != nil {
+		return err
+	}
+	if err := validateDirectoryOwner(owner); err != nil {
+		return err
+	}
 	sd, err := restrictedSecurityDescriptor(true)
 	if err != nil {
 		return err
@@ -169,8 +300,8 @@ func tightenDirDACL(dir string) error {
 	if dacl == nil {
 		return errors.New("store: restricted security descriptor has an empty DACL")
 	}
-	err = windows.SetNamedSecurityInfo(
-		dir,
+	err = windows.SetSecurityInfo(
+		h,
 		windows.SE_FILE_OBJECT,
 		windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION,
 		nil, nil, dacl, nil,
@@ -184,6 +315,9 @@ func tightenDirDACL(dir string) error {
 // so the file never exists with a broader or inherited ACL before content is
 // written.
 func createRestrictedTemp(dir string) (*os.File, string, error) {
+	if err := rejectReparsePath(dir); err != nil {
+		return nil, "", err
+	}
 	sd, err := restrictedSecurityDescriptor(false)
 	if err != nil {
 		return nil, "", err
@@ -239,6 +373,12 @@ func writeAndSyncTemp(f *os.File, data []byte) error {
 }
 
 func moveFileReplace(from, to string) error {
+	if err := rejectReparsePath(filepath.Dir(from)); err != nil {
+		return err
+	}
+	if err := rejectReparsePath(filepath.Dir(to)); err != nil {
+		return err
+	}
 	fromPtr, err := windows.UTF16PtrFromString(from)
 	if err != nil {
 		return err
@@ -262,7 +402,7 @@ func writeFileAtomicPlatform(path string, data []byte, perm os.FileMode) error {
 // injectable temp write step for failure-path tests.
 func writeFileAtomicWindowsWith(path string, data []byte, perm os.FileMode, writeTemp func(*os.File, []byte) error) error {
 	dir := filepath.Dir(path)
-	if err := mkdirAllRestricted(dir); err != nil {
+	if err := ensureDirPlatform(dir, 0o700); err != nil {
 		return fmt.Errorf("store: create dir: %w", err)
 	}
 	tmp, tmpName, err := createRestrictedTemp(dir)
@@ -303,6 +443,9 @@ func writeFileAtomicWindowsWith(path string, data []byte, perm os.FileMode, writ
 // flushed with FlushFileBuffers before close (os.File.Sync) and replacement
 // uses MOVEFILE_WRITE_THROUGH.
 func SyncDir(dir string) error {
+	if err := rejectReparsePath(dir); err != nil {
+		return err
+	}
 	p, err := windows.UTF16PtrFromString(dir)
 	if err != nil {
 		return &os.PathError{Op: "open", Path: dir, Err: err}
