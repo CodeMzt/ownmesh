@@ -357,11 +357,11 @@ func serveFixtureConn(conn net.Conn, cfg fixtureConfig, credential [vnc.Credenti
 			if !frameSent {
 				frameSent = true
 				if err := writeAll(conn, frame); err != nil {
-					return tr, err
+					return tr, nil // client disconnected
 				}
 			} else {
 				if err := writeAll(conn, []byte{0, 0, 0, 0}); err != nil {
-					return tr, err
+					return tr, nil // client disconnected
 				}
 			}
 			continue

@@ -115,6 +115,7 @@ android {
     sourceSets["main"].java.srcDir(if (nativeMode == "full") "src/libbox/java" else "src/noLibbox/java")
     if (nativeMode == "full") sourceSets["androidTest"].java.srcDir("src/libboxAndroidTest/java")
     sourceSets["androidTest"].assets.srcDir("src/test/resources/vectors")
+    sourceSets["androidTest"].assets.srcDir(rootProject.file("../../packages/remote-go/internal/rfb/testdata/vectors"))
     if (offlineTun) {
         sourceSets["debug"].manifest.srcFile("src/tunProbe/AndroidManifest.xml")
         sourceSets["debug"].java.srcDir("src/tunProbe/java")
