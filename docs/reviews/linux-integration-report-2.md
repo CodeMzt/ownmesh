@@ -1,5 +1,14 @@
 # Linux 集成验证报告 2（ma-work / ma-moushen）
 
+> **后续 R13 更新：** 本报告为 2026-12-15 的历史运行记录，以下结果/边界（包括
+> “真实 ACME/TSIG 未重跑”“Caddy 自定义镜像/ACME 未验证”等）保持当时语气。后续
+> [R13 单机公网 ACME 证据](r13-public-acme-evidence.md) 记录单机公网 ACME DNS-01
+> （RFC 2136）真实 Let's Encrypt 通配符证书、同机 Knot DNS 3.3.4/TSIG、公网 VPS
+> 重启 fail-closed/persistent 与外部 HY2 public TLS；边界为 single-host、R9
+> 未签名本地镜像经一次性回环 registry（非 signed release）、一次 production
+> 签发/未测自动续期、DNS 同机（无 secondary NS）；split 公网 ACME、ACME 续期、
+> DNS 冗余/独立故障域与 signed release 仍 open。
+
 - 执行日期（远程时间）：2026-12-15 01:51–02:21 +08:00
 - 执行人：`integration-linux-2`
 - 目标：在 Linux 工位机 `ma-work` 上同步最新仓库快照到 `~/ownmesh-ci/repo2`，只读复验 lead 修复项 1–6；仅写远程日志 `~/ownmesh-ci/logs2/` 与本地本报告文件，未修改仓库其他文件。

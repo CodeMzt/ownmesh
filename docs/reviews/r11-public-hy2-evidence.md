@@ -15,6 +15,23 @@ ACME/DNS, VPS reboot/tmpfiles boot ordering, a signed release and the other
 boundaries below. M0.5 remains OPEN and M1 E1–E11 evidence awaits maintainer
 review.
 
+**Later R13 update.** [R13](r13-public-acme-evidence.md) records single-host
+public VPS ACME DNS-01 (RFC 2136) production wildcard issuance for
+`*.om.maziteng.cn`, Knot DNS 3.3.4 on the same VPS with TSIG signed-TXT-only
+`_acme-challenge` ACL and recursion REFUSED/AXFR failing, default-system-trust
+public TLS/vhosts, external HY2 over public TLS, and public VPS reboot #1
+fail-closed/#2 persistent. R13 boundaries: single-host only; split profile
+public ACME untested; R9 unsigned local images via one-time loopback registry
+(not GHCR/signed release); one production issuance/no renewal test; DNS same
+VPS/no secondary NS/shared failure domain; external HY2 client Linux hysteria
+2.x only/no UDP probes beyond 443; deployment remains running. Split public
+ACME, split production host-network/systemd, split external HY2/SOCKS, ACME
+renewal, DNS redundancy/independent failure domain and signed release remain
+open. Findings 1–4 are pending task H (not fixed by R13 docs); re-confirmed R11
+defects 1/2/3/5 were handled by task F `c34ada3`. Main row statuses stay
+unchanged; the R11 run recorded below remains point-in-time with internal CA
+and container restarts only.
+
 No local paths, machine names, agent identifiers, real public IP addresses,
 credentials or subscription tokens are recorded here. The evidence directory is
 repository-external and read-only; this document references it and does not copy
@@ -149,16 +166,27 @@ or modify it.
 
 ## 4. Boundaries (not covered or not closed)
 
-- **ACME is not verified.** Only the internal CA was used. Caddy supports only
+- **ACME is not verified in R11.** Only the internal CA was used. Caddy supports only
   DNS-01 via RFC 2136 under `tls.provider=acme`; no DNS write service/TSIG
   credential was available and HTTP-01/TLS-ALPN are explicitly disabled in the
-  rendered config. ACME issuance, renewal and DNS-01 are unverified.
+  rendered config. ACME issuance, renewal and DNS-01 are unverified in R11.
+  **Later R13 update:** R13 records single-host public ACME DNS-01 issuance,
+  default-system-trust TLS/vhosts and public VPS reboot fail-closed/persistent;
+  ACME renewal, DNS redundancy/independent failure domain, split public ACME and
+  signed release remain open (single-host only; unsigned R9 local images via
+  one-time loopback registry; one production issuance/no renewal test; DNS on
+  the same VPS with no secondary NS).
 - **Unsigned local build.** The lock is the unsigned public-acceptance variant
   `isolated-r9-unsigned-public-r11` (`resolved=false`); not a signed release and
   not a published-registry cold start. Runtime depends on digest references
   already in the VPS Docker store.
-- **Only container restarts.** Only Caddy and egress-proxy were restarted. A VPS
-  reboot, tmpfiles boot ordering and systemd reboot persistence were not tested.
+- **Only container restarts in R11.** Only Caddy and egress-proxy were restarted. A VPS
+  reboot, tmpfiles boot ordering and systemd reboot persistence were not tested
+  in R11. **Later R13 update:** R13 records public VPS reboot #1 fail-closed
+  (egress nft table not persisted, `firewall: invalid verifier reply`, UDP 443
+  unbound, registration `degraded`) and #2 active with a no-`flush ruleset`
+  include plus `nftables.service` (65 s, 6/6 healthy, 0 failed units, same
+  certificate serial, same `registered_at`, 10 audit entries); single-host only.
 - **No external Tailscale/Headscale join validation.** Join/DERP/STUN from an
   external Tailscale/Headscale client was not verified; the overlay management
   and registration flow used control-plane UDS plus X-Forwarded-For.
@@ -223,7 +251,10 @@ the Caddy-side evidence.
 ## 6. Known defects and follow-ups found by R11 (not fixed in this commit)
 
 These are recorded as open follow-ups. R11 did not modify design, contracts or
-code, and no fix is claimed.
+code, and no fix is claimed. **Later R13 update:** while preparing R13, defects
+1/2/3/5 were re-confirmed and addressed by commit `c34ada3` (task F); this
+section remains the R11 point-in-time record (defect 4 is the design-layer
+masquerade fact above).
 
 1. **`proxy_only` subscription profile HY2 endpoint is wrong (demonstrated).**
    `services/control-plane/app/services/bundles.py:505-511`
@@ -269,10 +300,25 @@ code, and no fix is claimed.
 - **Main status stays unchanged:** #6, #8.4 and #8.6 remain **PARTIAL/BLOCKED**,
   and G3-06 remains **PARTIAL/BLOCKED**. Still open: split production
   host-network/systemd full acceptance, overlay SOCKS/UDP relay data path,
-  ACME/DNS-01, VPS reboot/tmpfiles boot ordering, split public Caddy h1/h2 + HY2
+  split public ACME, ACME renewal, DNS redundancy/independent failure domain,
+  split VPS reboot/tmpfiles boot ordering, split public Caddy h1/h2 + HY2
   coexistence, signed release/digest cold start and other remaining items.
+  **Later R13 update:** [R13](r13-public-acme-evidence.md) records single-host
+  public ACME DNS-01 (Let's Encrypt production wildcard for `*.om.maziteng.cn`,
+  Knot 3.3.4 same VPS, TSIG signed-TXT-only `_acme-challenge` ACL, `admin`/
+  `internal` not published), default-system-trust public TLS/vhosts, external
+  HY2 over public TLS and public VPS reboot #1 fail-closed/#2 persistent; it
+  does not close split public ACME, split production host-network/systemd,
+  split external HY2/SOCKS, ACME renewal, DNS redundancy/independent failure
+  domain or signed release. R13 boundaries: single-host only, R9 unsigned local
+  images via one-time loopback registry (not GHCR/signed release), one
+  production issuance/no renewal test, DNS same VPS/no secondary NS/shared
+  failure domain, external HY2 Linux hysteria 2.x only/no UDP probes beyond
+  443, deployment remains running; findings 1–4 pending task H.
 - **G3-06:** R11 is added as evidence with the explicit single-host boundary,
-  overlay SOCKS not verified, and ACME not verified. G3-04 remains
+  overlay SOCKS not verified, and ACME not verified in R11 (R13 later records
+  single-host public ACME DNS-01; split public ACME and split external HY2/Caddy
+  coexistence remain open). G3-04 remains
   **PARTIAL/BLOCKED**; R11's production firewall socket/nft/public-port
   verification is a single-host supplement, while the split production firewall
   remains open.
@@ -306,25 +352,40 @@ code, and no fix is claimed.
   “UDP 443 不可有任何 QUIC 应答”的更严格网络级验收口径则不满足（已有 404），
   建议后续设计文字明确“Caddy 无 HTTP/3/UDP443；Hysteria masquerade 可应答
   QUIC 探测”。未修改设计文档。
-- **已知缺陷/后续（本提交未修复）：** ① `proxy_only` 订阅 profile 的 HY2
+- **已知缺陷/后续（本提交未修复；R13 重确认后缺陷 1/2/3/5 已由任务 F
+  `c34ada3` 处理，R11 原文保留为历史记录）：** ① `proxy_only` 订阅 profile 的 HY2
   endpoint 错误（`bundles.py:505-511` 用 overlay IPv4 且硬编码 443，R11 客户端
   使用部署真实公网主机 + SPKI pin）；② overlay/desktop final profile 不输出
   egress 用户名/密码（`bundles.py:546-611`，HY2/SOCKS 认证需要
   `device_id:credential`）；③ 自托管/排障/meshctl 文档仍称 egress join 为
   stub/占位；⑤ 非签名 lock 的 CFG092 文案把真实 digest 称为 synthetic
   placeholders（轻微）。证据第 4 项 masquerade 为设计层事实（见上）。
-- **边界：** ACME 未验证（仅 internal CA；Caddy 仅支持 DNS-01 RFC 2136，无 DNS
-  写入服务/TSIG；HTTP-01/TLS-ALPN disabled）；镜像未签名、本地构建；仅
+- **边界：** R11 本轮仅 internal CA、ACME 未验证（Caddy 仅支持 DNS-01 RFC 2136，
+  无 DNS 写入服务/TSIG；HTTP-01/TLS-ALPN disabled）；镜像未签名、本地构建；R11 仅
   Caddy/egress-proxy 重启，未做 VPS 重启/tmpfiles boot ordering；未从外部
   Tailscale/Headscale 客户端验证 join/DERP/STUN；通配 DNS 使 admin/internal
   也有公网 A 记录（Caddy remote_ip 规则外部 404，但 DNS 记录未消除）；公共
   数据面仅验证 HY2，SOCKS/GOST 未从 overlay 客户端验证；某一外部点 H3 因
   Python 3.10 未执行，由本地 Windows 外部点补充；旧 VPS 服务按授权清理/停止
   未恢复、旧 UFW 规则保留；仅 single-host 非 split；未覆盖其他 M0.5 行。
+  **后续 R13 更新：** R13 记录单机公网 ACME DNS-01（Let's Encrypt production
+  wildcard `*.om.maziteng.cn`，同机 Knot DNS 3.3.4，TSIG 仅签名 TXT
+  `_acme-challenge`，递归 REFUSED/AXFR 失败，`admin`/`internal` 不发布）、默认
+  系统信任公网 TLS/vhost、外部 HY2 public TLS，以及公网 VPS 重启 #1 fail-closed
+  （nft 未持久化、`firewall: invalid verifier reply`、UDP 443 无监听、
+  registration `degraded`）/#2 persistent（无 `flush ruleset` include +
+  `nftables.service`，65 s、6/6 healthy、0 failed units、同一证书 serial、同
+  `registered_at`、审计 10 条）。边界：仅 single-host；split profile + public
+  ACME 未测；R9 未签名本地镜像经一次性回环 registry（非 GHCR/signed release）；
+  仅一次 production 签发、未测续期；DNS 同机无 secondary NS/共享故障域；外部
+  HY2 客户端仅 Linux hysteria 2.x、未探 UDP 443 之外端口；部署仍运行；发现 1–4
+  待任务 H（本文不声称已修），R11 缺陷 1/2/3/5 已由任务 F `c34ada3` 处理。
 - **状态：** R11 完成 #6/#8.4/#8.6 与 G3-06 的外部公网 HY2/公网共存**子项**
   证据；但 #6/#8.4/#8.6 与 G3-06 **主状态保持 PARTIAL/BLOCKED**（split 生产
-  host-network/systemd、overlay SOCKS/UDP relay、ACME/DNS、VPS 重启/boot
-  ordering、签名 release 等仍 open）。G3-04 保持 PARTIAL/BLOCKED，R11 仅为
+  host-network/systemd、overlay SOCKS/UDP relay、split 公网 ACME、ACME 续期、
+  DNS 冗余/独立故障域、split VPS 重启/boot ordering、签名 release 等仍 open；
+  R13 后续记录单机公网 ACME DNS-01、公网 VPS 重启 fail-closed/persistent 与外部
+  HY2 public TLS）。G3-04 保持 PARTIAL/BLOCKED，R11 仅为
   单主机生产 firewall socket/nft/公网端口补证，split production firewall 仍
   open。M0.5 OPEN；M1 待维护者复核。
 - **证据哈希：** `RESULT.md` SHA-256

@@ -8,12 +8,21 @@ clean source archive, and `run8` completed the full split first-boot sequence en
 to end in an isolated KVM guest with two empty engines linked by veth and no
 `FB010`. **This record does not close #1b/G2-07 (or #6/#8.4/G2-06/G2-07) by
 itself:** production host-network/systemd acceptance, Compose ordering across a
-real reboot, public DNS/ACME, external internet DERP, split public HY2, overlay
-SOCKS/UDP relay, VPS reboot/boot ordering and a published digest-pinned unsigned
+real reboot, split public ACME, ACME renewal, DNS redundancy/independent failure
+domain, external internet DERP, split public HY2, overlay
+SOCKS/UDP relay, split VPS reboot/boot ordering and a published digest-pinned unsigned
 release image cold start remain open. R11 subsequently records single-host public
 HY2 acceptance on these R9 digests ([R11 evidence](r11-public-hy2-evidence.md)),
-with internal CA/ACME unverified, unsigned variant and single-host boundaries; it
-does not close this record's gaps. [R12](r12-split-reboot-evidence.md) later
+with internal CA only at R11 (no ACME), unsigned variant and single-host
+boundaries; it does not close this record's gaps. [R13](r13-public-acme-evidence.md)
+later records single-host public ACME DNS-01 on these R9 unsigned local images
+(served once through a one-time loopback registry, not GHCR/signed release),
+public VPS reboot fail-closed/persistent and external HY2 over public TLS, with
+single-host only, one production issuance/no renewal test, DNS same VPS/no
+secondary NS/shared failure domain, external HY2 Linux hysteria 2.x only/no UDP
+probes beyond 443 and findings 1–4 pending task H; it does not close this
+record's split/renewal/DNS-redundancy/signed-release gaps.
+[R12](r12-split-reboot-evidence.md) later
 records isolated KVM two-guest split active+firewall/reboot/outage bounded PASS
 (not production host-network/systemd, no split external HY2/Caddy coexistence,
 no fresh registration under outage; findings 1–6 unfixed); statuses remain
@@ -151,13 +160,18 @@ results are not judged in this record.
 - Owned-guest/systemd complete first boot is still missing; the explicit
   guest-init prerequisites are not a code exemption. A published digest-pinned
   unsigned release image cold start, Compose ordering across a real reboot,
-  public DNS/ACME, external internet DERP and split public HY2 remain unrecorded;
+  split public ACME, ACME renewal, DNS redundancy/independent failure domain,
+  external internet DERP and split public HY2 remain unrecorded;
   single-host public HY2 acceptance on these R9 digests is recorded separately by
-  [R11](r11-public-hy2-evidence.md) (internal CA, unsigned variant, single-host);
-  R12 adds isolated KVM two-guest split active+firewall/reboot/outage bounded
-  PASS only (isolated KVM/private L2, no production host-network/systemd, no
-  split external HY2/Caddy coexistence or fresh registration under outage,
-  findings 1–6 unfixed).
+  [R11](r11-public-hy2-evidence.md) (internal CA only at R11, unsigned variant,
+  single-host) and single-host public ACME DNS-01, public VPS reboot
+  fail-closed/persistent and external HY2 over public TLS by
+  [R13](r13-public-acme-evidence.md) (R9 unsigned local images via one-time
+  loopback registry, one issuance/no renewal test, DNS same VPS/no secondary NS,
+  findings 1–4 pending task H); R12 adds isolated KVM two-guest split
+  active+firewall/reboot/outage bounded PASS only (isolated KVM/private L2, no
+  production host-network/systemd, no split external HY2/Caddy coexistence or
+  fresh registration under outage, findings 1–6 unfixed).
 - Therefore R9 is focused progress, not full production acceptance:
   #1b/G2-07 are not closed and remain OPEN/PARTIAL; #6/#8.4/G2-06/G2-07 remain
   PARTIAL/BLOCKED; #1a stays PARTIAL; M0.5 stays OPEN.
@@ -197,8 +211,12 @@ results are not judged in this record.
   验证 systemd firewall verifier）；仅 phase-0 cold start，host reboot persistence
   由 R8 早镜像覆盖未重复；owned-guest/systemd 完整首启仍缺。后续 R11 使用这批
   R9 digest 记录单机公网 HY2 验收 PASS（[R11 证据](r11-public-hy2-evidence.md)；
-  仅 internal CA、未签名变体、单机边界；ACME/DNS、split 公网 HY2、overlay SOCKS、
-  VPS 重启/boot ordering 与签名 release 仍 open）。**不关闭
+  R11 仅 internal CA、未签名变体、单机边界），R13 使用同批 R9 未签名本地镜像经
+  一次性回环 registry 记录单机公网 ACME DNS-01 PASS (bounded)（[R13 证据](r13-public-acme-evidence.md)：
+  默认信任公网 TLS、公网 VPS 重启 fail-closed/persistent、外部 HY2 public TLS；
+  仅 single-host、一次签发/未测续期、DNS 同机无 secondary NS、发现 1–4 待任务 H）；
+  split 公网 ACME、ACME 续期、DNS 冗余/独立故障域、split 公网 HY2、overlay SOCKS、
+  split VPS 重启/boot ordering 与签名 release 仍 open。**不关闭
   #1b/G2-07**：#1b 仍 OPEN，G2-06/G2-07 及 #6/#8.4/#8.6 与 G3-06 仍
   PARTIAL/BLOCKED，G3-04 仍 PARTIAL/BLOCKED（R11 单机 firewall 补证），#1a
   PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。R12 后续记录隔离 KVM 双 guest

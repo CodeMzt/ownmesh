@@ -1,5 +1,14 @@
 # Linux 集成验证 3 · M0.5 单机控制链路
 
+> **后续 R13 更新：** 本轮（2026-12-14）为历史运行记录，内部 CA 与“尚未验证公开
+> ACME DNS 更新”等边界保持当时语气。后续
+> [R13 单机公网 ACME 证据](r13-public-acme-evidence.md) 记录单机公网 ACME DNS-01
+> （RFC 2136）真实 Let's Encrypt 通配符证书、默认系统信任公网 TLS、公网 VPS 重启
+> fail-closed/persistent 与外部 HY2 public TLS；边界为 single-host、R9 未签名本地
+> 镜像经一次性回环 registry（非 signed release）、一次 production 签发/未测自动
+> 续期、DNS 同机（无 secondary NS）；split 公网 ACME、split 生产
+> host-network/systemd、ACME 续期、DNS 冗余/独立故障域与 signed release 仍 open。
+
 2026-12-14（America/Chicago，UTC 次日）。起点为 `8c30437`。复现脚本见
 [`tools/smoke_compose.py`](../../tools/smoke_compose.py)。本轮通过隔离环境下的控制链路验收，完整 M0.5 门禁仍未通过。
 
@@ -51,6 +60,6 @@ OWNMESH_SMOKE_TUN=1 python3 tools/smoke_compose.py
 ## 边界
 
 - 两个独立的客户端进程共享隔离网络命名空间。测试直接调用控制面设备服务执行 enroll 与 recheck，未覆盖管理员首次引导、用户扫码取订阅、跨主机传输、独立 DERP 中继或掉线重连。
-- 测试替代了发行版 overlay-client 包装器，省略 egress-proxy。尚未验证 HY2/GOST 转发、端到端流量采集、配额、公开 ACME DNS 更新、完整主机防火墙、分离部署及长期运行。
+- 测试替代了发行版 overlay-client 包装器，省略 egress-proxy。尚未验证 HY2/GOST 转发、端到端流量采集、配额、公开 ACME DNS 更新（历史边界；后续 [R13](r13-public-acme-evidence.md) 已记录单机公网 ACME DNS-01，仍保留 single-host、未测续期、DNS 同机与 R9 未签名本地镜像边界）、完整主机防火墙、分离部署及长期运行。
 - 隔离测试只验证启动后的拒绝行为。加密备份还原、密钥轮换、状态对账和解除隔离仍需完整演练。
 - 发布镜像锁仍为合成示例。未生成可发布的签名、SBOM、安装包或真机验收证据。

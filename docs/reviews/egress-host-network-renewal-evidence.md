@@ -40,9 +40,17 @@ in this run; the run used nftables 1.0.6. The private internal bridge has no
 external network path, so public external HY2, public DNS/ACME and real external
 network paths were not exercised in this run; the later
 [R11 public HY2 evidence](r11-public-hy2-evidence.md) records single-host public
-external HY2 acceptance (internal-CA/ACME, unsigned-build, overlay SOCKS/UDP
-relay, split production, VPS reboot/boot ordering and signed-release boundaries
-remain). The later
+external HY2 acceptance (R11 used internal CA only; overlay SOCKS/UDP relay,
+split production, split public ACME, ACME renewal, DNS redundancy/independent
+failure domain, split VPS reboot/boot ordering and signed-release boundaries
+remain), and [R13](r13-public-acme-evidence.md) later records single-host public
+ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2 over
+public TLS (single-host only, R9 unsigned local images, one issuance/no renewal
+test, DNS same VPS/no secondary NS/shared failure domain, external HY2 Linux
+hysteria 2.x only/no UDP probes beyond 443; split public ACME, split production
+host-network/systemd, split external HY2/SOCKS, ACME renewal, DNS
+redundancy/independent failure domain and signed release remain open; findings
+1–4 pending task H). The later
 [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
 firewall verifier in an isolated KVM guest, replacing this run's accept-loop and
@@ -145,10 +153,15 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   and real external reachability were unverified in this run; only the private
   `--internal` bridge was present. The later
   [R11 evidence](r11-public-hy2-evidence.md) records single-host public HY2
-  acceptance; R12 later records isolated KVM two-guest split
-  active+firewall/reboot/outage bounded PASS; public DNS/ACME, split production
-  host-network/systemd, split external HY2/Caddy coexistence, overlay SOCKS/UDP
-  relay, VPS reboot/boot ordering and signed release remain open.
+  acceptance and [R13](r13-public-acme-evidence.md) records single-host public
+  ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2 over
+  public TLS (single-host, R9 unsigned local images, one issuance/no renewal,
+  DNS same VPS/no secondary NS; findings 1–4 pending task H); R12 later records
+  isolated KVM two-guest split active+firewall/reboot/outage bounded PASS; split
+  public ACME, ACME renewal, DNS redundancy/independent failure domain, split
+  production host-network/systemd, split external HY2/Caddy coexistence, overlay
+  SOCKS/UDP relay, split VPS reboot/boot ordering and signed release remain
+  open.
 - This run used nftables 1.0.6. The later R6 isolated KVM run exercises Ubuntu
   Jammy nftables/libnftables1 `1.0.2-1ubuntu3.1` with native `nftables.service`
   and the same explicit-range equivalence normalization; it is a focused verifier
@@ -176,11 +189,17 @@ Follow-up live isolated single-host host-network security-matrix evidence on
 `bd83d34` (G2-02, G2-05, G2-09, G3-04, G3-06) is recorded in
 [host-network-security-evidence.md](host-network-security-evidence.md). It closes
 G2-02 and G2-09 for the isolated single-host scope, while G2-05, G3-04 and G3-06
-remain PARTIAL/BLOCKED for split production host-network and remaining
-ACME/DNS/overlay-SOCKS/reboot/signed-release boundaries; the later
+remain PARTIAL/BLOCKED for split production host-network and remaining split
+public ACME/ACME renewal/DNS redundancy/overlay-SOCKS/split-reboot/signed-release
+boundaries; the later
 [R11 evidence](r11-public-hy2-evidence.md) records single-host public HY2
-acceptance (ACME/DNS-01, split production, overlay SOCKS/UDP relay, VPS
-reboot/boot ordering and signed release remain open); M0.5 #6 stays PARTIAL/BLOCKED
+acceptance (R11 internal CA only; split public ACME, ACME renewal, DNS
+redundancy/independent failure domain, split production, overlay SOCKS/UDP
+relay, split VPS reboot/boot ordering and signed release remain open), and
+[R13](r13-public-acme-evidence.md) records single-host public ACME DNS-01,
+public VPS reboot fail-closed/persistent and external HY2 over public TLS
+(single-host, R9 unsigned local images, one issuance/no renewal, DNS same
+VPS/no secondary NS); M0.5 #6 stays PARTIAL/BLOCKED
 and the M0.5 gate remains OPEN.
 The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 supplements the native systemd socket activation and Jammy nftables 1.0.2
@@ -194,11 +213,28 @@ R11 subsequently records a single-host public cloud VPS acceptance PASS on fixed
 R9 digests ([R11 public HY2 evidence](r11-public-hy2-evidence.md)): real external
 HY2 authentication/egress, wrong/revoked credential denial, Caddy h1/h2, external
 port probes, systemd firewall socket + nft, production UIDs and Caddy/egress-proxy
-restart retest. It keeps the boundaries ACME/internal CA only, unsigned local
-build, no VPS reboot/tmpfiles boot ordering, no external Tailscale/DERP/STUN,
-overlay SOCKS/GOST unverified from an overlay client, wildcard admin/internal DNS
-records not removed and single-host only; #6/#8.4/#8.6 and G3-06 remain
-PARTIAL/BLOCKED. R12 subsequently records isolated KVM two-guest split
-active+firewall/reboot/outage PASS (bounded) on `ce79a32d` with audit unchanged
-and no re-registration, but not production host-network/systemd, not split
-external HY2/Caddy coexistence and with findings 1–6 unfixed.
+restart retest. R11 keeps the point-in-time boundaries internal CA only (no
+ACME in R11), unsigned local build, no VPS reboot/tmpfiles boot ordering, no
+external Tailscale/DERP/STUN, overlay SOCKS/GOST unverified from an overlay
+client, wildcard admin/internal DNS records not removed and single-host only;
+#6/#8.4/#8.6 and G3-06 remain PARTIAL/BLOCKED. R12 subsequently records isolated
+KVM two-guest split active+firewall/reboot/outage PASS (bounded) on `ce79a32d`
+with audit unchanged and no re-registration, but not production
+host-network/systemd, not split external HY2/Caddy coexistence and with findings
+1–6 unfixed. R13 subsequently records single-host public ACME DNS-01 (Let's
+Encrypt production wildcard for `*.om.maziteng.cn`, Knot 3.3.4 same VPS with
+TSIG signed-TXT-only `_acme-challenge` ACL, recursion REFUSED/AXFR failing,
+`admin`/`internal` not published), default-system-trust public TLS/vhosts,
+external HY2 over public TLS and public VPS reboot #1 fail-closed/#2 persistent
+(65 s, 6/6 healthy, 0 failed units, same certificate serial, same
+`registered_at`, 10 audit entries). R13 boundaries: single-host only; split
+profile public ACME untested; R9 unsigned local images via one-time loopback
+registry (not GHCR/signed release); one production issuance/no renewal test; DNS
+same VPS/no secondary NS/shared failure domain; external HY2 client Linux
+hysteria 2.x only/no UDP probes beyond 443; deployment remains running; findings
+1–4 pending task H (not fixed by R13 docs), re-confirmed R11 defects 1/2/3/5
+handled by task F `c34ada3`. Split public ACME, ACME renewal, DNS
+redundancy/independent failure domain, split production host-network/systemd,
+split external HY2/Caddy coexistence, overlay SOCKS/UDP relay, split VPS
+reboot/boot ordering and signed release remain open; #6/#8.4/#8.6 and G3-06
+stay PARTIAL/BLOCKED.

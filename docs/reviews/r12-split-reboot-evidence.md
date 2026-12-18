@@ -9,6 +9,17 @@ rows #6/#8.4/#8.6 and G3-04/G3-06 stay **PARTIAL/BLOCKED**; G2-06/G2-07 stay
 **PARTIAL/BLOCKED**; M0.5 remains **OPEN** and M1 E1–E11 evidence still owes
 maintainer review/sign-off. R12 records six findings for the repository but
 does not fix them (no code, design or contract change is claimed here).
+**Later R13 update:** [R13](r13-public-acme-evidence.md) records single-host
+public ACME DNS-01 (RFC 2136), public VPS reboot fail-closed/persistent and
+external HY2 over public TLS; R12's own boundaries below remain point-in-time
+(isolated KVM, internal CA, no ACME, split external HY2 not run), and R13 does
+not close split public ACME, split production host-network/systemd, split
+external HY2/SOCKS, split Caddy+HY2 coexistence, ACME renewal, DNS
+redundancy/independent failure domain or signed release (R13 is single-host
+only, R9 unsigned local images via one-time loopback registry, one production
+issuance/no renewal test, DNS same VPS/no secondary NS, external HY2 Linux
+hysteria 2.x only/no UDP probes beyond 443, findings 1–4 pending task H). Main
+row statuses are unchanged.
 The evidence is repository-external and read-only; this document references it
 and does not modify it. No local paths, machine names, operator/agent
 identifiers, credential values or real public IP addresses are recorded here;
@@ -178,7 +189,9 @@ criteria 1–9, unchanged.
   SOCKS/traffic/metrics." R12 adds isolated split active+firewall/reboot/outage
   evidence, but not production hardware/real network, split external HY2
   auth/egress or the split full proxy deny matrix, and it does not re-verify
-  split overlay-only SOCKS/traffic/metrics endpoints. The row stays
+  split overlay-only SOCKS/traffic/metrics endpoints. R13 later adds single-host
+  public ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2
+  over public TLS evidence only; it does not close this row. The row stays
   PARTIAL/BLOCKED.
 - **#8.4 (stays PARTIAL/BLOCKED).** Authority clause (G3 case 4): "egress
   firewall with production UIDs/rules, public proxy auth, and rejection of
@@ -192,7 +205,10 @@ criteria 1–9, unchanged.
   internal listeners stay overlay-only." R12 shows the split control Caddy
   containers healthy and egress HY2 pin staged/active across reboots, but the
   split external HY2 client/Caddy coexistence path was not run; only R11
-  records single-host public HY2. The row stays PARTIAL/BLOCKED.
+  records single-host public HY2 and R13 later records single-host public ACME
+  DNS-01, public TLS/vhosts, external HY2 over public TLS and reboot persistence
+  evidence (split external HY2/Caddy coexistence remains unverified). The row
+  stays PARTIAL/BLOCKED.
 - **G3-04/G3-06 (stay PARTIAL/BLOCKED)** and **G2-06/G2-07 (stay
   PARTIAL/BLOCKED)**: R12 is added as bounded split active/firewall/reboot/
   outage evidence; production host-network/systemd, split external HY2/Caddy
@@ -277,14 +293,17 @@ All values are from the verified `SHA256SUMS` manifest:
   config 不得放 `/etc/ownmesh`（BOOT013 backup-key 目录），guest busybox 不支持
   `install -o`，egress-ctl 用 cp/chown/chmod。
 - **边界：** 隔离 KVM 非生产硬件；underlay 为私有 L2 链路，无 NAT/Internet 路径；
-  仅 internal CA、无 ACME；未在 eth1 上运行外部 HY2 客户端（公网 HY2 仅由 R11
-  单机覆盖，split-profile 外部 HY2/SOCKS 路径仍 open）；硬断电仅偶然发生（`sync`
+  仅 internal CA、无 ACME（单机公网 ACME DNS-01 后续由 R13 记录）；未在 eth1 上
+  运行外部 HY2 客户端（公网 HY2 仅由 R11 单机覆盖；R13 后续记录单机公网 ACME
+  DNS-01、公网 VPS 重启 fail-closed/persistent 与外部 HY2 public TLS，仍不覆盖
+  split external HY2/Caddy 共存，split-profile 外部 HY2/SOCKS 路径仍 open）；硬断电仅偶然发生（`sync`
   后、systemd-shutdown 安装前 kill guest）并恢复，非脚本化测试；T2 未走
   pending→retry→active（egress-ctl 跨重启保留注册状态），未做 outage 下全新注册
   测试；未覆盖生产 host-network/systemd、生产 Compose ordering/reboot、split
   Caddy h1 h2 + 公网 HY2 共存、split 外部 HY2 认证/egress、split 完整 deny matrix/
-  公网 proxy auth、split overlay-only SOCKS/traffic/metrics；无真实公网/DNS/ACME/
-  DERP、无签名 release、无 24 h soak/备份恢复/移动端。
+  公网 proxy auth、split overlay-only SOCKS/traffic/metrics；R12 无真实公网/DNS/
+  ACME/DERP（单机公网 ACME DNS-01、公网 VPS 重启与外部 HY2 public TLS 后续由 R13
+  记录）、无签名 release、无 24 h soak/备份恢复/移动端。
 - **状态：** 不关闭任何主状态：**#1b 仍 OPEN**（authority clause 还缺 clean split
   pending→register failure/retry、生产 host-network/systemd 与 Compose
   ordering/reboot、split Caddy h1h2 + 公网 HY2 共存）；**#6/#8.4/#8.6 与 G3-04/

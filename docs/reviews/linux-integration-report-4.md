@@ -1,5 +1,15 @@
 # Linux 集成复验 4 · 双 TUN、出口数据与实时流量
 
+> **后续 R13 更新：** 本轮（2026-12-15 UTC）为历史运行记录；本报告“不涵盖公网
+> ACME”等范围边界保持当时语气。后续
+> [R13 单机公网 ACME 证据](r13-public-acme-evidence.md) 记录单机公网 ACME DNS-01
+> （RFC 2136）真实 Let's Encrypt 通配符证书、默认系统信任公网 TLS、公网 VPS 重启
+> fail-closed/persistent 与外部 HY2 public TLS；边界为 single-host、R9 未签名本地
+> 镜像经一次性回环 registry（非 signed release）、一次 production 签发/未测自动
+> 续期、DNS 同机（无 secondary NS）；split 公网 ACME、split 生产
+> host-network/systemd、split external HY2/SOCKS、ACME 续期、DNS 冗余/独立故障域
+> 与 signed release 仍 open。
+
 本轮在 2026-12-15 UTC 使用隔离的 Linux amd64 Docker 环境执行。下表主体对应设备写入幂等改造后的 `fa83d6a` 批次短测；另有一轮基于 `3d8fef1` 的 172 文件同字节清单的一小时长测与同轮加密恢复，见下文。每轮创建独立 Compose 项目、临时密钥和状态目录。没有发布主机端口，没有修改主机路由或防火墙。服务共用项目中的 Headscale 网络命名空间，第一台客户端使用独立命名空间。两台客户端都使用真实 TUN，底层桥接网络设置为 `internal`。测试进程会先检查 IPv4 和 IPv6 均没有默认路由。
 
 ## 实测结果
@@ -78,4 +88,4 @@ python3 -Bu tools/smoke_compose.py
 
 校验器在临时容器内通过 Unix socket 启动真实的一次性进程。主机 socket 单元的静态检查使用 systemd 249，将 ExecStart 可执行文件路径定向到临时目录中提取的相同二进制。未在使用中的工作机安装、激活主机单元或改写主机安全策略。
 
-本报告不涵盖公网 ACME、生产主机的 DNS 和路由、异机出口、真实故障切换、端到端证书轮换、IPv6 真实数据转发、原生 Windows WFP、移动真机或 24 小时稳定性；也不覆盖守卫的应用 socket 强制关闭或重启持久化。测试镜像没有发布签名，不得将本地镜像 ID 当作仓库 manifest digest。
+本报告不涵盖公网 ACME（历史范围；后续 [R13](r13-public-acme-evidence.md) 记录单机公网 ACME DNS-01，仍保留 single-host/未测续期/DNS 同机/R9 未签名本地镜像边界）、生产主机的 DNS 和路由、异机出口、真实故障切换、端到端证书轮换、IPv6 真实数据转发、原生 Windows WFP、移动真机或 24 小时稳定性；也不覆盖守卫的应用 socket 强制关闭或重启持久化。测试镜像没有发布签名，不得将本地镜像 ID 当作仓库 manifest digest。

@@ -51,8 +51,10 @@ root accept-loop/systemd simulation/private-bridge/public-external boundaries), 
 isolated single-host host-network security-matrix run
 ([host-network-security-evidence.md](host-network-security-evidence.md): G2-02 closed,
 G2-09 closed per its authority clause, G2-05/G3-04/G3-06 still PARTIAL/BLOCKED for
-pinned-version/ACME-DNS/overlay-SOCKS/reboot/signed-release/split boundaries; R11
-records single-host public HY2 acceptance), the focused
+pinned-version/split public ACME/ACME renewal/DNS redundancy/overlay-SOCKS/
+split-reboot/signed-release/split boundaries; R11 records single-host public HY2
+acceptance and R13 records single-host public ACME DNS-01, public VPS reboot
+fail-closed/persistent and external HY2 over public TLS), the focused
 [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 (native systemd socket activation and Ubuntu Jammy nftables 1.0.2 firewall verifier in
 isolated KVM; the earlier accept-loop/1.0.6 verifier boundary is superseded at that
@@ -62,9 +64,10 @@ first-frame evidence
 remain PARTIAL pending the real host-guard/TightVNC trace) and the
 [R11 public HY2 evidence](r11-public-hy2-evidence.md) (single-host public cloud VPS
 acceptance PASS on fixed R9 digests: real external HY2 auth/egress, wrong/revoked
-denial, Caddy h1/h2, systemd firewall socket+nft, restart retest; internal CA/ACME
-unverified, unsigned variant, single-host not split, Hysteria default-masquerade QUIC
-404 design-layer fact, unfixed defects 1/2/3/5). The later
+denial, Caddy h1/h2, systemd firewall socket+nft, restart retest; internal CA only at
+R11 (no ACME), unsigned variant, single-host not split, Hysteria default-masquerade
+QUIC 404 design-layer fact, R11 defects 1/2/3/5 later handled by task F `c34ada3`).
+The later
 [R12 split reboot evidence](r12-split-reboot-evidence.md) records isolated KVM
 two-guest split-profile reboot/outage **PASS (bounded)** on `ce79a32d`:
 egress join/registration active with node 2, `registered_at 1797613579`, HY2 pin
@@ -79,13 +82,33 @@ isolated KVM/private L2 link, no production host-network/systemd, internal CA/no
 ACME, external HY2 client over eth1 not run (R11 single-host public HY2 only),
 split external HY2/SOCKS path open, hard power loss incidental, T2 did not
 exercise pending→retry→active/fresh registration under outage, and no split
-Caddy h1 h2 + public HY2 coexistence or split full deny matrix. **Statuses
+Caddy h1 h2 + public HY2 coexistence or split full deny matrix. The later
+[R13 public ACME evidence](r13-public-acme-evidence.md) records single-host
+public VPS ACME DNS-01 (RFC 2136) acceptance **PASS (bounded)** on 2026-12-18
+UTC: real Let's Encrypt production wildcard for `*.om.maziteng.cn` (issuer LE
+YE1, serial `06A4EEE8B8898D7E333BCE10B747EFD50DAC`, notAfter 2027-03-18; staging
++ production, only wildcard, one production issuance), Knot DNS 3.3.4 same VPS
+with TSIG signed-TXT-only `_acme-challenge` ACL and recursion REFUSED/AXFR
+failing (`admin`/`internal` not published), default-system-trust public
+TLS/vhosts, bootstrap/first-boot 4/4 core healthy, egress join active/doctor
+14/14, default-trust subscription with matching SPKI pin, external Linux
+hysteria 2.x client over public UDP 443, and public VPS reboot #1 fail-closed/#2
+persistent (65 s, 6/6 healthy, registration active, 0 failed units, same cert
+serial, same `registered_at`, 10 audit entries; `/etc/nftables.conf` include
+without `flush ruleset` + `nftables.service`). R13 boundaries: single-host only;
+split profile public ACME untested; R9 unsigned local images via one-time
+loopback registry (not GHCR/signed release); one production issuance/no renewal
+test; DNS same VPS/no secondary NS/shared failure domain; external HY2 client
+Linux hysteria 2.x only/no UDP probes beyond 443; deployment remains running;
+findings 1–4 pending task H (not fixed by R13 docs). **Statuses
 unchanged:** #1b stays OPEN; #6/#8.4/#8.6 and G3-06 remain
 PARTIAL/BLOCKED for production host-network/systemd, split external HY2/Caddy
-coexistence, split full deny matrix, overlay SOCKS/UDP relay, ACME/DNS-01,
-VPS reboot/boot ordering and signed release; G3-04 remains PARTIAL/BLOCKED
-with R11 as a single-host firewall supplement and R12 as isolated-KVM split
-bounded evidence; G2-06/G2-07 remain PARTIAL/BLOCKED. M0.5 gate remains OPEN — do not claim
+coexistence, split full deny matrix, overlay SOCKS/UDP relay, split public ACME,
+ACME renewal, DNS redundancy/independent failure domain, split VPS reboot/boot
+ordering and signed release; G3-04 remains PARTIAL/BLOCKED
+with R11 as a single-host firewall supplement, R12 as isolated-KVM split
+bounded evidence and R13 as single-host ACME/public-reboot/external-HY2 sub-item
+evidence; G2-06/G2-07 remain PARTIAL/BLOCKED. M0.5 gate remains OPEN — do not claim
 M0.5 pass.
 No machine names or local paths are recorded here.
 
@@ -203,10 +226,13 @@ No machine names or local paths are recorded here.
   only, hysteria `0.0.0.0:443/udp`), real HY2/GOST client auth, Caddy HTTPS `h1 h2` 200
   and post-Caddy-restart HY2 retest. G2-05 stays PARTIAL/BLOCKED for the Tailscale
   1.88.1 cached vs 1.88.4 contract drift and external internet DERP; G3-04/G3-06 stay
-  PARTIAL/BLOCKED for split production host-network and remaining
-  ACME/DNS/overlay-SOCKS/reboot/signed-release boundaries; single-host public HY2
-  acceptance is recorded by [R11](r11-public-hy2-evidence.md); #6 remains
-  PARTIAL/BLOCKED and M0.5 stays OPEN.
+  PARTIAL/BLOCKED for split production host-network and remaining split public
+  ACME/ACME renewal/DNS redundancy/overlay-SOCKS/split-reboot/signed-release
+  boundaries; single-host public HY2 acceptance is recorded by
+  [R11](r11-public-hy2-evidence.md), and single-host public ACME DNS-01, public VPS
+  reboot fail-closed/persistent and external HY2 over public TLS by
+  [R13](r13-public-acme-evidence.md); #6 remains PARTIAL/BLOCKED and M0.5 stays
+  OPEN.
 - [R11 public HY2 evidence](r11-public-hy2-evidence.md): single-host public cloud VPS
   acceptance **PASS with boundaries/defects** on fixed R9 offline digests
   (control-plane `b8e1085b…f07e`, Caddy `44718e8c…5012`, egress-dataplane
@@ -225,20 +251,22 @@ No machine names or local paths are recorded here.
   external UDP-443 HTTP/3 probes with a self-signed QUIC `404 page not found` (not
   Caddy): recorded as a design-layer fact/assessment (not a violation of current
   design 10/G3-06 wording; a strict "no QUIC response" criterion would not be met).
-  Boundaries: ACME unverified (internal CA only; DNS-01 rfc2136 without DNS write
+  Boundaries: R11 used internal CA only (no ACME; DNS-01 rfc2136 without DNS write
   service/TSIG; HTTP-01/TLS-ALPN disabled), unsigned local build, no VPS
   reboot/tmpfiles boot ordering, no external Tailscale/DERP/STUN, wildcard
   admin/internal DNS A records remain despite Caddy remote_ip 404, public data plane
   HY2 only (overlay SOCKS/GOST unverified), one vantage's H3 probe supplemented by
   the local Windows external point, old VPS services cleaned/stopped per
   authorization with old UFW rules retained, single-host not split, other M0.5 rows
-  not covered. Unfixed follow-ups 1/2/3/5 in R11 §6: proxy_only HY2 endpoint uses
+  not covered. R11 follow-ups 1/2/3/5 in R11 §6 (proxy_only HY2 endpoint uses
   overlay IPv4/hard-coded 443; generic overlay/desktop final profile omits egress
   username/password; stale self-hosting/troubleshooting/meshctl egress-join docs;
-  misleading CFG092 "synthetic placeholders" warning. R11 completes only the
+  misleading CFG092 "synthetic placeholders" warning) were re-confirmed while
+  preparing R13 and handled by task F `c34ada3`. R11 completes only the
   external public HY2/public-coexistence sub-item evidence; #6/#8.4/#8.6 and G3-06
   remain PARTIAL/BLOCKED for split production host-network/systemd, overlay
-  SOCKS/UDP relay, ACME/DNS-01, VPS reboot/boot ordering and signed release; G3-04
+  SOCKS/UDP relay, split public ACME, ACME renewal, DNS redundancy/independent
+  failure domain, split VPS reboot/boot ordering and signed release; G3-04
   remains PARTIAL/BLOCKED with R11 as a single-host firewall supplement. These are
   M0.5 items, not new M1 exit evidence.
 - [R12 split reboot evidence](r12-split-reboot-evidence.md): isolated KVM
@@ -273,6 +301,43 @@ No machine names or local paths are recorded here.
   #6/#8.4/#8.6 and G3-04/G3-06 PARTIAL/BLOCKED; G2-06/G2-07 PARTIAL/BLOCKED;
   M0.5 OPEN; M1 E1–E11 evidence awaits maintainer review. These are M0.5 items,
   not new M1 exit evidence.
+- [R13 public ACME evidence](r13-public-acme-evidence.md): single-host public VPS
+  ACME DNS-01 (RFC 2136) acceptance **PASS (bounded)** on 2026-12-18 UTC (source
+  archive `854c37d`, functional code `237fdcb`; fixed R9 digests control-plane
+  `b8e1085b…f07e`, Caddy `44718e8c…5012`, egress-dataplane `caf27aec…5bf28`,
+  Headscale `9e3d3057…1fe0`, overlay `1ea8638a…3834`; R9 unsigned local images
+  served once through a one-time loopback registry, not GHCR/signed release).
+  `RESULT.md` 7,459 bytes SHA-256
+  `5631214c16b36979daa2b5ca3735a27495c76c7613cf0ed9350e3c0060321c87`;
+  `SHA256SUMS` 2,059 bytes SHA-256
+  `f3554e50718d2244cc6630989321e4e78be8b56e207559cdb3b6d9633896b7eb` (22
+  files, `sha256sum -c` all entries OK). Real Let's Encrypt staging `(STAGING)
+  Baloney Bulgur YE2` and production wildcard `CN=*.om.maziteng.cn`, issuer Let's
+  Encrypt YE1, serial `06A4EEE8B8898D7E333BCE10B747EFD50DAC`, notAfter
+  2027-03-18, only wildcard/no per-host orders, one production issuance; Knot DNS
+  3.3.4 same VPS with TSIG signed-TXT-only `_acme-challenge` ACL and recursion
+  REFUSED/AXFR failing (`admin`/`internal` not published); default-system-trust
+  public TLS/vhosts; bootstrap/first-boot 4/4 core healthy after moving the R11
+  admin password out of `/etc/ownmesh`; egress join active/HY2 pin staged/doctor
+  14/14; default-trust subscription with matching SPKI pin; external Linux
+  hysteria 2.x client over public UDP 443 (wrong password `auth error, HTTP 404`
+  and no SOCKS listener); external TCP only 22/53/80/443 open (no UDP probes
+  beyond 443). Public VPS reboot #1 without persisted nft failed closed
+  (`firewall: invalid verifier reply`, 18 restarts, UDP 443 unbound, registration
+  `degraded`); with a no-`flush ruleset` include and `nftables.service`, reboot #2
+  recovered in 65 s with 6/6 healthy, registration active, same cert serial,
+  0 failed units, same `registered_at`, 10 audit entries. Boundaries: single-host
+  only; split profile public ACME untested; split production host-network/systemd,
+  split external HY2/SOCKS and split Caddy+HY2 coexistence unverified; R9 unsigned
+  local images via one-time loopback registry (not GHCR/signed release); one
+  issuance/no renewal test; DNS same VPS/no secondary NS/shared failure domain;
+  external HY2 client Linux hysteria 2.x only/no UDP probes beyond 443; deployment
+  remains running. Findings 1–4 pending task H (not fixed by R13 docs); re-confirmed
+  R11 defects 1/2/3/5 handled by task F `c34ada3`. Status unchanged: #1b OPEN;
+  #6/#8.4/#8.6 and G3-04/G3-06 PARTIAL/BLOCKED; G2-06/G2-07 PARTIAL/BLOCKED;
+  G2-09 keeps its existing isolated-scope CLOSED (Caddy-only DNS secret `0400
+  20001:20001` confirmation; renewal unexercised); M0.5 OPEN; M1 E1–E11 awaits
+  maintainer review. These are M0.5 items, not new M1 exit evidence.
 - Focused [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md):
   repository-external read-only isolated non-root QEMU 6.2.0 KVM guest (Linux
   `6.8.0-149-generic`, `-nic none`, only `lo`, no disk/host mounts; minimal root real
@@ -304,7 +369,9 @@ No machine names or local paths are recorded here.
   focused native systemd socket activation + nftables 1.0.2 firewall verifier
   supplement only; not full two-host clean split, Compose ordering, real
   network/service/reboot, full systemd stack deployment, external internet
-  DERP/ACME/DNS or split public HY2 (single-host public HY2 is recorded by R11) or
+  DERP/ACME/DNS or split public HY2 (single-host public HY2 is recorded by R11;
+  single-host public ACME DNS-01, public VPS reboot fail-closed/persistent and
+  external HY2 over public TLS by R13) or
   digest-pinned unsigned release/digest cold start; R12 later records isolated
   KVM two-guest split active+firewall/reboot/outage bounded PASS, still not
   production host-network/systemd, not split external HY2/Caddy coexistence and
@@ -443,13 +510,18 @@ No machine names or local paths are recorded here.
   [R10 selftest](windows-suspend-r10-selftest-evidence.md) non-suspend control PASS
   16/16 retained (#3b/#8.7 remain PARTIAL/BLOCKED for their remaining items);
   [R11](r11-public-hy2-evidence.md) records single-host public HY2 acceptance PASS
-  on fixed R9 digests (ACME/DNS-01, split production host-network, overlay
-  SOCKS/UDP relay, VPS reboot/boot ordering and signed release remain open;
-  #6/#8.4/#8.6 and G3-06 stay PARTIAL/BLOCKED, G3-04 single-host supplement);
+  on fixed R9 digests (split public ACME, ACME renewal, DNS redundancy/independent
+  failure domain, split production host-network, overlay SOCKS/UDP relay, split
+  VPS reboot/boot ordering and signed release remain open; #6/#8.4/#8.6 and G3-06
+  stay PARTIAL/BLOCKED, G3-04 single-host supplement);
   [R12](r12-split-reboot-evidence.md) adds isolated KVM two-guest split
   active+firewall/reboot/outage bounded PASS (not production host-network/systemd,
   no split external HY2/Caddy coexistence, no fresh registration under outage,
-  findings 1–6 unfixed), leaving #1b OPEN and #6/#8.4/#8.6/G2-06/G2-07/G3-04/G3-06
+  findings 1–6 unfixed), and [R13](r13-public-acme-evidence.md) adds single-host
+  public ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2
+  over public TLS evidence (single-host, R9 unsigned local images, one
+  issuance/no renewal, DNS same VPS/no secondary NS; findings 1–4 pending task H,
+  not fixed by R13 docs), leaving #1b OPEN and #6/#8.4/#8.6/G2-06/G2-07/G3-04/G3-06
   PARTIAL/BLOCKED.
 - **WS8:** maintain this evidence index and the M0.5 review; do not promote M0.5. Formal
   release signing, SBOM/provenance, 24 h soak and mobile hardware are later gates, not M1

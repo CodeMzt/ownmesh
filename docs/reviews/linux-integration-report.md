@@ -1,5 +1,15 @@
 # Linux 集成验证报告（ma-work / ma-moushen）
 
+> **后续 R13 更新：** 本报告为 2026-12-15 的历史运行记录，以下结果/边界保持当时
+> 语气。后续 [R13 单机公网 ACME 证据](r13-public-acme-evidence.md) 记录单机公网
+> ACME DNS-01（RFC 2136）真实 Let's Encrypt 通配符证书、默认系统信任公网 TLS、
+> 公网 VPS 重启 fail-closed/persistent 与外部 HY2 public TLS，因此本报告中
+> “ACME 未验证/ACME 沙箱未跑”等表述仅代表该历史轮次；R13 边界仍为 single-host、
+> R9 未签名本地镜像经一次性回环 registry（非 signed release）、仅一次 production
+> 签发/未测自动续期、DNS 与服务同机（无 secondary NS）、外部 HY2 仅 Linux
+> hysteria 2.x；split 公网 ACME、split 生产 host-network/systemd、split external
+> HY2/SOCKS、ACME 续期、DNS 冗余/独立故障域与 signed release 仍 open。
+
 - 执行日期（远程时间）：2026-12-15 +08:00
 - 执行人：`dev-integration-linux`（只读本地仓库，仅新增本报告文件）
 - 目标：在 Linux 工位机 `ma-work` 上做真实、可复现的集成/发布前验证；失败与阻塞如实记录。
@@ -297,7 +307,9 @@ pinned Headscale v0.27.0 真实容器 `/health` 与 API 验证，以及 Caddy �
   以及会触碰 `/run/ownmesh` / 真实网络/防火墙等因素；未调用 `host-prep.sh`、未应用 `firewall.nft`、
   未触碰系统目录或组配置。
 - 未验证真实 Tailscale/sing-box join、DERP 数据面、Hysteria 2/GOST 代理、ACME DNS-01、
-  Caddy 监听、overlay 镜像、Android/Harmony/Desktop 构建（本轮范围外）。
+  Caddy 监听、overlay 镜像、Android/Harmony/Desktop 构建（本轮范围外）。后续
+  [R13](r13-public-acme-evidence.md) 已记录单机公网 ACME DNS-01、公网 VPS 重启与
+  外部 HY2 public TLS；单机/R9 未签名本地镜像/一次签发未测续期/DNS 同机边界仍保留。
 - Rust 未在远程验证（无工具链；本地 78 tests 由主流程记录）。
 - `tools/check_repo.py` 附带报 50 个失败（可见失败为既有资产位置规则），与本轮 Linux 集成无关，未修改。
 

@@ -134,8 +134,10 @@
   `edbd135363db94093b03020acb1ccf8096164f939c883a01472aafca03b5ad3e`。旧边界
   “root accept-loop 模拟 systemd socket activation / 默认 nftables 1.0.2 未重测”
   已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
-  网络/服务/reboot、完整 systemd 全栈部署、ACME/DNS-01、split 公网 HY2、overlay
-  SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned 未签名 release/digest
+  网络/服务/reboot、完整 systemd 全栈部署、split 公网 ACME、ACME 续期、DNS 冗余/
+  独立故障域（单机公网 ACME DNS-01、公网 VPS 重启 fail-closed/persistent 与外部
+  HY2 public TLS 已由 R13 记录）、split 公网 HY2、overlay
+  SOCKS/UDP relay、split VPS 重启/boot ordering 与 digest-pinned 未签名 release/digest
   冷启动仍未覆盖（单机公网 HY2 验收已由 R11 记录；R12 另记录隔离 KVM 双 guest
   split active+firewall/reboot/outage bounded PASS，但非生产
   host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
@@ -180,8 +182,10 @@
   PASS，仍非生产 host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下
   全新注册）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
   preflight 已在 R9 显式前提通过，但 owned guest/systemd 完整首启仍缺（initramfs
-  归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序、ACME/DNS-01、
-  split 公网 HY2、overlay SOCKS/UDP relay、VPS 重启/boot ordering 与 digest-pinned
+  归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序、split 公网 ACME、
+  ACME 续期、DNS 冗余/独立故障域（单机公网 ACME DNS-01、公网 VPS 重启
+  fail-closed/persistent 与外部 HY2 public TLS 已由 R13 记录）、
+  split 公网 HY2、overlay SOCKS/UDP relay、split VPS 重启/boot ordering 与 digest-pinned
   未签名 release/digest 冷启动仍未覆盖（单机公网 HY2 已由 R11 记录，见下）。R10 记录真实 Windows suspend/
   resume run `suspend` PASS（用户手动 S0 Modern Standby，393.2 s 挂起间隙，跨租约
   截止关闭旧通道且恢复后 8 次 I/O 全部失败，新租约/新会话成功，离线重分析 8/8 PASS；
@@ -203,14 +207,16 @@
   egress-proxy 重启后复测通过。Hysteria v2.14.0 默认 masquerade 对外部 UDP 443
   HTTP/3 探测返回 Hysteria 自签证书下的 QUIC `404 page not found`（不是 Caddy）：
   按设计/G3-06 原文不违反，已作为设计层事实记录；严格“无 QUIC 应答”口径则不满足。
-  边界：ACME 未验证（仅 internal CA）、镜像未签名/本地构建、未做 VPS 重启/tmpfiles
-  boot ordering、未从外部 Tailscale/Headscale 客户端验证 join/DERP/STUN、通配 DNS
+  边界：R11 本轮仅 internal CA、ACME 未验证（R13 后续记录单机公网 ACME DNS-01，
+  见下）、镜像未签名/本地构建、R11 未做 VPS 重启/tmpfiles
+  boot ordering（R13 后续记录公网 VPS 重启 #1 fail-closed/#2 persistent）、未从外部
+  Tailscale/Headscale 客户端验证 join/DERP/STUN、通配 DNS
   导致 admin/internal 公网 A 记录未消除、公共数据面仅验证 HY2（overlay SOCKS/GOST
   未验证）、某一外部点 H3 由本地 Windows 外部点补充、仅 single-host 非 split；
-  未修复缺陷 1/2/3/5 见 R11 §6。**状态：** R11 完成 #6/#8.4/#8.6 与 G3-06 的外部
+  R11 缺陷 1/2/3/5 后由任务 F `c34ada3` 处理。**状态：** R11 完成 #6/#8.4/#8.6 与 G3-06 的外部
   公网 HY2/公网共存子项证据，但 #6/#8.4/#8.6 与 G3-06 主状态保持
-  PARTIAL/BLOCKED（split 生产 host-network/systemd、overlay SOCKS、ACME/DNS、
-  VPS 重启/boot ordering、签名 release 等仍 open）；G3-04 保持 PARTIAL/BLOCKED
+  PARTIAL/BLOCKED（split 生产 host-network/systemd、overlay SOCKS、split 公网
+  ACME、ACME 续期、DNS 冗余/独立故障域、split VPS 重启/boot ordering、签名 release 等仍 open）；G3-04 保持 PARTIAL/BLOCKED
   （R11 仅单主机 firewall 补证）；M0.5 OPEN，M1 待维护者复核。
 * R12 隔离 KVM split 重启/故障验收：
   [r12-split-reboot-evidence.md](r12-split-reboot-evidence.md)。仓库外只读证据：
@@ -233,13 +239,43 @@
   findings 1–6 仅记录未修复（egress-ctl 不随新 join token 重启；split DNS/hosts
   快照未文档化；split drop-in 手工；boot 时 egress-ctl bind 崩溃循环；boot
   degraded flap；config 不得在 `/etc/ownmesh`/busybox `install -o` 限制）。边界：
-  隔离 KVM 非生产硬件；私有 L2 无 NAT/互联网；仅 internal CA/无 ACME；eth1
+  隔离 KVM 非生产硬件；私有 L2 无 NAT/互联网；仅 internal CA/无 ACME（单机公网
+  ACME DNS-01 另由 R13 记录）；eth1
   外部 HY2 客户端未跑（公网 HY2 仅 R11 单机），split external HY2/SOCKS 路径
   open；硬断电仅偶然；T2 未走 pending→retry→active/outage 下全新注册；未覆盖
   生产 host-network/systemd、split Caddy h1 h2+公网 HY2 共存、split 外部
   HY2/full deny matrix、split overlay-only SOCKS/traffic/metrics。**状态：**
   #1b 保持 OPEN；#6/#8.4/#8.6 与 G3-04/G3-06、G2-06/G2-07 仍
   PARTIAL/BLOCKED；M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
+* R13 单机公网 ACME DNS-01 验收：
+  [r13-public-acme-evidence.md](r13-public-acme-evidence.md)。仓库外只读证据：
+  2026-12-18 UTC 单台公网 VPS，固定 R9 digest（control-plane `b8e1085b…f07e`、
+  Caddy `44718e8c…5012`、egress-dataplane `caf27aec…5bf28`、Headscale
+  `9e3d3057…1fe0`、overlay `1ea8638a…3834`；源码 `854c37d`/功能代码 `237fdcb`；
+  R9 未签名本地镜像经一次性回环 registry，非 GHCR/signed release）。`RESULT.md`
+  7,459 bytes，SHA-256
+  `5631214c16b36979daa2b5ca3735a27495c76c7613cf0ed9350e3c0060321c87`；
+  `SHA256SUMS` 2,059 bytes，SHA-256
+  `f3554e50718d2244cc6630989321e4e78be8b56e207559cdb3b6d9633896b7eb`；22 项
+  清单 `sha256sum -c` 全部 OK。**PASS (bounded)**：真实 Let's Encrypt production
+  wildcard `*.om.maziteng.cn`（issuer YE1、serial
+  `06A4EEE8B8898D7E333BCE10B747EFD50DAC`、notAfter 2027-03-18；staging+production，
+  仅 wildcard 单订单、一次 production 签发）；同机 Knot DNS 3.3.4（TSIG 仅签名
+  TXT 更新 `_acme-challenge`、递归 REFUSED、AXFR 失败、`admin`/`internal` 不发布）；
+  默认系统信任公网 TLS/vhost、bootstrap/first-boot 4/4 core healthy、默认信任
+  订阅 SPKI pin 匹配、外部 Linux hysteria 2.x 经公网 UDP 443（错误口令 404 且无
+  SOCKS listener）、外部 TCP 仅 22/53/80/443 开放；公网 VPS 重启 #1
+  fail-closed（`firewall: invalid verifier reply`、UDP 443 无监听、registration
+  `degraded`）/#2 persistent（65 s、6/6 healthy、registration active、0 failed
+  units、同一证书 serial、同 `registered_at`、审计 10 条；无 `flush ruleset`
+  include + `nftables.service`）。**边界：** 仅 single-host；split profile +
+  public ACME 未测；R9 未签名本地镜像经一次性回环 registry（非 GHCR/signed
+  release）；一次签发/未测自动续期；DNS 与服务同机共享故障域、无 secondary NS；
+  外部 HY2 客户端仅 Linux hysteria 2.x、未探 UDP 443 之外端口；部署仍运行；发现
+  1–4 待任务 H（本文不声称已修），R11 缺陷 1/2/3/5 已由任务 F `c34ada3` 处理。
+  **状态不变：** #1b OPEN；#6/#8.4/#8.6 与 G3-04/G3-06、G2-06/G2-07 仍
+  PARTIAL/BLOCKED；G2-09 保持既有隔离单机 CLOSED scope；M0.5 OPEN，M1 E1–E11
+  待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 

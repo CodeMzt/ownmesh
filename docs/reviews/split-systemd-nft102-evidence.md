@@ -99,16 +99,25 @@ drop-counter cases behave as designed.
 - Not real external networking or services: external internet DERP, ACME/public
   DNS and public HY2 are not covered by this run, and no real reboot/OS restart
   test is recorded. The later [R11 evidence](r11-public-hy2-evidence.md) records
-  single-host public HY2 acceptance; DERP/ACME/DNS, split production, overlay
-  SOCKS/UDP relay, VPS reboot/boot ordering and signed release remain open.
+  single-host public HY2 acceptance and [R13](r13-public-acme-evidence.md) records
+  single-host public ACME DNS-01, public VPS reboot fail-closed/persistent and
+  external HY2 over public TLS (single-host only, R9 unsigned local images via
+  one-time loopback registry, one issuance/no renewal test, DNS same VPS/no
+  secondary NS; findings 1–4 pending task H); split public ACME, ACME renewal,
+  DNS redundancy/independent failure domain, external DERP, split production,
+  overlay SOCKS/UDP relay, split VPS reboot/boot ordering and signed release
+  remain open.
 - Not a real full systemd stack deployment; only the native socket-activated
   firewall verifier path is exercised.
 - Not a digest-pinned unsigned release/digest cold start.
 - M0.5 remains OPEN. #1a stays PARTIAL and #1b is OPEN; #6/#8.4/#8.6 and
   G3-04/G3-06 remain PARTIAL/BLOCKED for the remaining clean split production,
-  Compose ordering, real network/reboot, ACME/DNS, overlay SOCKS/UDP relay, VPS
+  Compose ordering, real network/reboot, split public ACME, ACME renewal, DNS
+  redundancy/independent failure domain, overlay SOCKS/UDP relay, split VPS
   reboot/boot ordering, signed-release and external-network gaps (single-host
-  public HY2 acceptance is recorded by [R11](r11-public-hy2-evidence.md)); G2-09
+  public HY2 acceptance is recorded by [R11](r11-public-hy2-evidence.md) and
+  single-host public ACME DNS-01/public VPS reboot/external HY2 over public TLS
+  by [R13](r13-public-acme-evidence.md)); G2-09
   keeps its existing isolated-scope CLOSED status. `a55e2b3` supersedes the earlier Caddy xcaddy prefetch boundary
   and `c67e78d` adds preflight `FB015`/`FB016` with owned-guest/systemd full first
   boot still missing. The later [R9 evidence](r9-offline-images-firstboot-evidence.md)
@@ -169,10 +178,12 @@ The recorded code CI baseline remains `1080dc4` with public CI run
 - **边界：** 仅原生 systemd socket activation 与 nftables 1.0.2 firewall verifier
   聚焦补证；不是完整两主机 clean split、Compose 排序、真实联网/服务/reboot，不报整
   门禁通过；不覆盖外部互联网 DERP/ACME/公网 HY2、真实 systemd 全栈部署、pinned
-  release digest 冷启动（单机公网 HY2 验收另由 R11 记录；R12 后续记录隔离 KVM
-  双 guest split active+firewall/reboot/outage bounded PASS，但非生产
+  release digest 冷启动（单机公网 HY2 验收另由 R11 记录；单机公网 ACME DNS-01、
+  公网 VPS 重启 fail-closed/persistent 与外部 HY2 public TLS 由 R13 记录，边界为
+  single-host、R9 未签名本地镜像、一次签发/未测续期、DNS 同机；R12 后续记录隔离
+  KVM 双 guest split active+firewall/reboot/outage bounded PASS，但非生产
   host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
-  findings 1–6 未修复；split/ACME/DNS/overlay SOCKS/VPS 重启/签名 release 仍
-  open，主状态不变）。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
+  findings 1–6 未修复；split 公网 ACME/ACME 续期/DNS 冗余/overlay SOCKS/split VPS
+  重启/签名 release 仍 open，主状态不变）。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
   run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。
