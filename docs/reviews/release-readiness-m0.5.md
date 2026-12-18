@@ -9,7 +9,8 @@ while tests are still being added; they are not final counts or release criteria
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
-successful**.
+successful**. `aaf19a2` is pushed; its CI result has not been evaluated and is
+not claimed as passing.
 
 ### Release checks required by M0.5 #8.7
 
@@ -47,6 +48,7 @@ Related evidence:
 [host-network security evidence](host-network-security-evidence.md),
 [profiles live evidence](m0.5-profiles-live-evidence.md),
 [original containerboot evidence](m0.5-original-containerboot-evidence.md),
+[clean split original-image evidence](m0.5-clean-split-original-images-evidence.md),
 [split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md),
 [client integration record](client-integration.md),
 [host-key overlap window evidence](g3-03-overlap-window-evidence.md),
@@ -135,7 +137,24 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   UID/capability/read-only-root/TUN checks, restart identity persistence); it eliminates
   the offline-equivalent `containerboot` wrapper gap at component level, but is not real
   host network/systemd/full Compose, Caddy/HY2/split or a signed release/digest cold start.
-  Still required on clean hosts: clean split fresh-machine
+  The later [R8 clean split original-image evidence](m0.5-clean-split-original-images-evidence.md)
+  records two fresh isolated Docker 29.1.3/Compose 5.8.1 engines pulling official
+  Headscale 0.27.0 and the R5 original Tailscale 1.88.4 wrapper by digest; `run2`
+  passed with `meshctl bootstrap` Compose byte-match, original `containerboot` on
+  both split nodes (Running, UID 20003, only `NET_ADMIN`, internal-CA TLS), egress
+  join phase1 `overlay_ready`, HMAC `EGH037`/wrong address `EGJ020`, TSMP IPv4/IPv6,
+  force-recreate identity/IP preservation and an unused invalid auth file (`run1`
+  was a Headscale CLI empty-DB `nodes list -o json` fixture assertion, isolated and
+  not counted). Core-start stopped at `FB010` because production
+  control-plane/Caddy/egress images do not exist; the overlays were fixture-started
+  separately and this is not the full first-boot order. `aaf19a2` pins the official
+  python/caddy/golang/debian base-image index digests and adds the 26-package
+  control-plane `requirements.lock` with PyPI SHA-256 hashes (26 wheel hashes
+  verified with bookworm/Python 3.12 platform tags; `check_repo.py`/
+  `check_contracts.py` passed; CI result not judged). Building those production
+  images and completing the full first-boot sequence remain R9 work, with the Caddy
+  xcaddy module prefetch/verification as an R9 isolated boundary. Still required on
+  clean hosts: production images and full first-boot (R9 pending), clean split fresh-machine
   pending→register→active/restart retry, a signed pinned-release empty-host image/digest
   cold start, full clean-host generated host-network templates with production systemd
   boot ordering and full systemd stack deployment, split topology and Compose ordering,
@@ -222,10 +241,17 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   jobs successful**. Boundaries: the R7 window uses logical time rather than a real seven-day
   elapsed wait; it is not a system reboot, Windows ACL/durability test, installer
   in-place re-registration or real password change; the clean external
-  target-authority re-verification is pending/not delivered. `retire_host_key`
+  target-authority re-verification on clean `fab61c2` has passed (six scenarios /
+  11 expected rejections with unchanged full-table snapshots, 14 allowed operations
+  with `inventory_rev` +1 and `policy_rev` unchanged, and the real
+  `7574d3c`→`05e32e7`→`fab61c2` `0003`→`0004` migration chain with `inventory_rev`
+  4→5, policy unchanged, control unchanged, idempotent and old ETag 200→new 304).
+  Real 30-day/180-day wall-clock waits were not performed. `retire_host_key`
   updates DB state only and operators still destroy the old
   `secrets/signing/<purpose>-<kid>.key` file; `meshctl keys rotate` does not modify
   `control.db`. #8.3 focused restart stays CLOSED; full G3-03 and #3 stay PARTIAL.
+  `aaf19a2` is pushed but its CI result has not been evaluated and is not claimed
+  as passing.
 - **Packaging and governance.** Image lock digests are synthetic, `security/release-keys.json`
   has no trusted publishing keys, and no release manifest/SBOM/provenance exists. Complete
   full-package notices, corresponding source, SBOM, provenance, offline signing,
@@ -266,7 +292,8 @@ production-network or release-signing gates.
   真实 Xvfb/WebKitGTK 桌面 GUI E2E）。`6092a8e` 的 run `50111738052` 因 desktop job
   外部步骤卡住被取消，不宣称通过；其代码包含在 `1080dc4` 并由 `50115584042` 验证。
   `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run `50120661070`
-  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**。历史
+  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` 已推送
+  但 CI 结果未判定，不宣称通过。历史
   `14a9d5c`/`50104012070` 13/13、`7574d3c`/`50108850756` 13/13、`84ff5ef`/
   `50100614277` 12/13（desktop pacing，已由 `7574d3c` 修复验证）、`bd83d34`/
   `50087291693` 13/13、`37648b1`/`50096036906` 13/13、`7a4404d`/`50097542676` 13/13、
@@ -276,7 +303,10 @@ production-network or release-signing gates.
   输入，与 `05e32e7` 无 diff；逻辑时间边界非真实 7 天等待；含 clean `7574d3c`
   `0002→0003` 两库迁移）；目标权威转换缺陷反证与 `fab61c2` 修复见
   [authority-overlap-evidence.md](authority-overlap-evidence.md)（本地自动化通过，
-  clean 外部复验 pending/未交付，不宣称通过）。设计 02 英文/中文公告数组文字已统一
+  clean `fab61c2` 外部复验已通过：6 场景 11 次预期拒绝且全表快照前后相等、14 次允许
+  操作 `inventory_rev` 恰 +1/`policy_rev` 不变、真实
+  `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过且 `inventory_rev` 4→5、旧 ETag
+  200→新 304；真实 30/180 天墙钟等待与旧私钥运维销毁仍未做）。设计 02 英文/中文公告数组文字已统一
   为 announced pending + active + retiring（pending 仅在满 7 天且 ≥2 poll intervals
   后激活；retired 移出公告与签名者）。#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3
   保持 PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
@@ -290,7 +320,15 @@ production-network or release-signing gates.
   这消除了组件层“原版 containerboot/离线等价 wrapper”缺口，但 #1/G2-06/G2-07 仍
   PARTIAL/BLOCKED：非真实宿主网络/systemd/完整 Compose、无 Caddy/HY2/跨 split、非签名
   release/digest 冷启动；剩余为接入完整 clean split/生产 host-network/systemd/外部网络
-  验收。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
+  验收。后续 [R8 clean split 原版镜像证据](m0.5-clean-split-original-images-evidence.md)
+  已在隔离 KVM 两套全新空 Docker 29.1.3/Compose 5.8.1 引擎中按 digest 拉取官方
+  Headscale 0.27.0 与原版 Tailscale 1.88.4 wrapper；run2 PASS（bootstrap Compose
+  逐字节一致、原版 containerboot 双节点 UID 20003/仅 `NET_ADMIN`/内部 CA TLS、
+  egress join `overlay_ready`、`EGH037`/`EGJ020`、TSMP IPv4/IPv6、force-recreate
+  保持身份/IP）；但 core-start 因正式 control-plane/Caddy/egress 镜像缺失停在
+  `FB010`，overlay 为夹具单独启动，不是完整 first-boot 顺序。`aaf19a2` 已固定基础
+  镜像 index digest 与 26 包 `requirements.lock`（CI 结果未判定）；R9（Caddy xcaddy
+  模块预取/校验、正式镜像构建与完整 first-boot）仍未完成。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
   已在隔离 KVM 中记录原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2
   firewall verifier 实跑通过（真实 PID1 systemd `249.11-0ubuntu3.23`、
   `nftables.service`、nftables/libnftables1 `1.0.2-1ubuntu3.1`、仓库原版

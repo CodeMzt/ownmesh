@@ -1,13 +1,19 @@
 # Target-authority overlap and retirement evidence
 
 **Scope and status:** this record covers the R7 counterproof of issuer-side
-target-authority transition defects and the fix in `fab61c2`. The counterproof
-logs are not PASS evidence for the defective behavior; they are the reproduction
-that motivated the fix. Local automated verification of `fab61c2` passed. A clean
-external authority re-verification has not been delivered yet and is pending;
-this record does not claim that external re-verification passed. Full G3-03 and #3
-remain PARTIAL, #8.3 focused restart remains CLOSED, M0.5 remains OPEN and M1
-E1–E11 evidence awaits maintainer review.
+target-authority transition defects, the fix in `fab61c2`, and the clean
+external authority re-verification on clean `fab61c2` (repository-external
+read-only evidence). The R7 counterproof logs are not PASS evidence for the
+defective behavior; they are the reproduction that motivated the fix. Local
+automated verification of `fab61c2` passed. The clean external re-verification
+passed with no product failure found: six scenarios produced 11 expected
+rejections (exit 2, full-table DB snapshots unchanged before/after) and 14
+allowed transitions advanced `inventory_rev` by exactly one while leaving
+`policy_rev` unchanged; the real `7574d3c`→`05e32e7`→`fab61c2` migration chain
+also passed. Real 30-day/180-day wall-clock waits were not performed and old
+private-key files still require operator destruction. Full G3-03 and #3 remain
+PARTIAL, #8.3 focused restart remains CLOSED, M0.5 remains OPEN and M1 E1–E11
+evidence awaits maintainer review.
 
 ## Counterproof on the pre-fix code
 
@@ -78,9 +84,50 @@ At `fab61c2`:
 - `tools/check_contracts.py` **5972 checks OK**;
 - `tools/vectors/build_vectors.py --check` up to date.
 
-The post-fix clean external authority re-verification is still in progress / not
-delivered and is not claimed as passing. In particular, the counterproof log
-above is pre-fix evidence, not re-run PASS evidence.
+The post-fix clean external authority re-verification on clean `fab61c2` has
+passed as recorded below. The R7 counterproof log above remains pre-fix
+evidence, not re-run PASS evidence.
+
+## Clean external re-verification (R8)
+
+Repository-external read-only evidence exercised clean `fab61c2` with six
+independently created temporary databases (real Alembic setup, real Ed25519
+keys/certificates, real FastAPI inventory routes and real CLI subprocesses).
+Every denied command compared a full database snapshot of all tables
+(`signing_keys` including state/timestamps/public keys, `target_certificates`,
+`audit_log`, `inventory_documents`, `inventory_rev`/`policy_rev`) before and
+after:
+
+- 6 scenarios produced **11 expected rejections**, all exit 2 with identical
+  before/after database snapshots; **no product failure was found**.
+- **14 allowed** announce/promote/transition operations each advanced
+  `inventory_rev` by exactly **+1** and left `policy_rev` unchanged.
+- Natural-clock and injected-logical-time boundaries verified: `<30d` rejected;
+  30 days without certificate reissue rejected (`active target certificate`);
+  after reissue, 30 days allowed `verify_only`; a revoked but unexpired
+  certificate blocked `retired` at `not_after−1`; exact `not_after` allowed
+  `retired`; direct `retiring`→`retired` was rejected.
+- Real legacy chain `7574d3c`→`05e32e7`(0003, `retiring_since` NULL)→`fab61c2`
+  (0004): migration `0004` backfilled `retiring_since` with migration time
+  strictly greater than `created_at` (never `created_at`), advanced
+  `inventory_rev` 4→5 and left `policy_rev` unchanged; a control database with
+  no retiring target-authority row was unchanged; repeated upgrade was
+  idempotent; the old inventory ETag changed from 200 to the new ETag 304.
+
+Retained clean-run log hashes (distinct from the R7 counterproof log hash
+above): `authority1/authority.py.log` SHA-256
+`2639a928b102fa844ee7576e1ed1c17033221647768e67e67fa6521e004c8fac`,
+`migration1/legacy.py.log` `7a94ac62eadc9a9f4bb9a9bd50356b71475652ddf9c5d0659802784338fe0518`,
+`migration1/mid.py.log` `1e63da16ed08d8540836ad8d64a99f8967fe0eb355a6f9b0f81b7069805d9636`,
+`migration1/upgrade.py.log` `f1cf6fd1ca1a616dafc597549a4170b150f7bef7b40848ab58323417ffbddb58`.
+
+Boundaries of this clean re-verification: exact boundary cases used logical
+time injected inside the child process while natural-clock cases were also
+run; there was no system-clock change, network, SSH or external listener. It
+did not repeat R7 host-agent Windows/SSH or `meshctl` file CLI scenarios, and
+did not perform real 30-day/180-day waits, automatic scheduling, long-running
+processes, network, installer, system reboot, backup/restore or ACL testing.
+It does not claim a wider M0.5, G3-02 or G3-03 overall pass.
 
 ## Design consistency
 
@@ -95,30 +142,37 @@ clause changed.
 ## Boundaries and status
 
 - Real 30-day and 180-day elapsed waits were not performed; boundary behavior is
-  covered by logical-time tests and DB/CLI checks only.
+  covered by logical-time and natural-clock boundary tests plus DB/CLI checks.
 - Old authority private-key files are not deleted by DB transitions; operators
   must destroy them.
-- `meshctl` does not modify `control.db`, and an external clean re-verification of
-  the fixed control-plane code remains pending.
+- `meshctl` does not modify `control.db`. The clean external re-verification on
+  clean `fab61c2` passed for the six scenarios, 14 allowed transitions and the
+  real `0003`→`0004` migration chain recorded above.
 - G3-02 client catch-up/MUST dual-sign behavior remains CLOSED; this fix adds
   server-side transition preconditions around that behavior. Full G3-03 and #3
   remain PARTIAL because Windows ACL/durability, real suspend, real elapsed waits
-  and the external authority re-verification are still open.
+  and old-key destruction remain open.
 
 ## CI facts
 
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
 - `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
 - `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
+- `aaf19a2` is pushed; its CI result has not been evaluated and is not claimed
+  as passing.
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13**; `6092a8e` run `50111738052` was cancelled and is not claimed.
 
 ## 简短中文索引
 
-- **状态：** 记录 R7 对 target-authority 转换缺陷的反证与 `fab61c2` 修复。反证日志
+- **状态：** 记录 R7 对 target-authority 转换缺陷的反证、`fab61c2` 修复与 clean
+  `fab61c2` 上的 clean 外部 authority 复验。反证日志
   `authority1/authority.py.log` SHA-256 `44b96459…d600` 不作为 PASS；修复后本地自动化
-  通过，**clean 外部 authority 复验尚在进行/未交付，不宣称通过**。完整 G3-03 与 #3
-  仍 PARTIAL，#8.3 聚焦重启保持 CLOSED，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
+  通过，**clean 外部复验已通过**（仓库外只读证据）：6 场景 11 次预期拒绝均 exit 2 且
+  全表快照前后相等，14 次允许操作 `inventory_rev` 恰 +1、`policy_rev` 不变；真实
+  `7574d3c→05e32e7(0003, retiring_since NULL)→fab61c2(0004)` 迁移链通过。未发现产品
+  失败；真实 30/180 天墙钟等待未做、旧私钥仍需运维销毁。完整 G3-03 与 #3 仍
+  PARTIAL，#8.3 聚焦重启保持 CLOSED，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
 - **反证 6 场景：** (1) <60 s 且存在 >100 天有效活跃 K0 证书时，retiring K0→verify_only
   退出 0（rev 4→5）；(2) 库存仅 K1 签名导致 K0-only 客户端
   `no_pre_existing_eligible_signer`；(3) 再 retired（rev 5→6）导致已学 K1 客户端
@@ -140,8 +194,24 @@ clause changed.
 - **验证：** control-plane ruff+pytest 全过（2 skipped）、meshctl pytest 通过、tools
   **152 passed**、`check_repo.py` **23514 checks OK**、`check_contracts.py` **5972
   checks OK**、vectors up to date。
+- **clean 外部复验（R8，clean `fab61c2`）：** 6 个独立临时库（真实 Alembic/Ed25519/
+  FastAPI/CLI）；11 次拒绝均 exit 2 且所有表快照前后相同，14 次允许操作
+  `inventory_rev` 恰 +1、`policy_rev` 不变；`<30d` 拒、30d 未换证拒（active target
+  certificate）、换证后 30d 允许 `verify_only`、revoked 未过期证在 `not_after-1` 阻止
+  `retired`、精确 `not_after` 允许、`retiring→retired` 直达拒。真实旧链
+  `7574d3c→05e32e7(0003, retiring_since NULL)→fab61c2(0004)`：回填取迁移时刻
+  > `created_at`，`inventory_rev` 4→5、`policy_rev` 不变；无 retiring 对照库不变、
+  幂等；旧 ETag 200→新 ETag 304。日志摘要：`authority1/authority.py.log`
+  `2639a928…8fac`、`migration1/legacy.py.log` `7a94ac62…0518`、
+  `migration1/mid.py.log` `1e63da16…9636`、`migration1/upgrade.py.log`
+  `f1cf6fd1…db58`。边界：精确边界注入逻辑时间、自然时钟场景同跑；未改系统时钟、
+  无网络/SSH；未重复 R7 主机侧/meshctl 文件场景；未做真实 30/180 天等待/长进程/
+  安装器/重启/备份/ACL。
 - **设计文字：** 英文/中文设计 02 公告数组已统一为 announced pending（无 status、
   永不签名）+ active + retiring；pending 满 7 d 且 ≥2 poll intervals 后激活；retired
   移出公告与签名者（以 §7.5 特定轮换规则为准）。
 - **边界：** 未做真实 30 天/180 天等待，仅逻辑时间/测试边界覆盖；旧私钥文件仍需运维
-  销毁；meshctl 不改 DB；clean 外部复验 pending。
+  销毁；meshctl 不改 DB；clean 外部复验已在 clean `fab61c2` 通过（六场景/14 次允许
+  操作/0003→0004 真实迁移链），但未覆盖真实 30/180 天等待、长进程/安装器/重启/ACL。
+- **CI：** `05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均 **13/13 全部
+  成功**；`aaf19a2` 已推送但 CI 结果未判定，不宣称通过。

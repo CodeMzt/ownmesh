@@ -13,8 +13,10 @@ remains CLOSED, full G3-03 and #3 remain PARTIAL, M0.5 remains OPEN, and M1
 E1–E11 evidence still awaits maintainer review.
 
 The target-authority preconditions fixed later in `fab61c2` are recorded in
-[authority overlap evidence](authority-overlap-evidence.md). The R7 inputs predate
-that fix and are not a clean external re-verification of it. The design 02
+[authority overlap evidence](authority-overlap-evidence.md), together with the
+clean external re-verification on clean `fab61c2` (passed with real
+`7574d3c`→`05e32e7`→`fab61c2` migration evidence). The R7 inputs predate that fix
+and are not that re-verification. The design 02
 announcement-array wording has been unified in both languages: announced
 `pending` keys (pre-announced, no status field, never signers) plus `active` and
 `retiring` keys are announced; `pending` activates only after at least 7 days and

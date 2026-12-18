@@ -21,7 +21,12 @@ host-key pre-announcement/overlap fix and the desktop GUI E2E). Later CI facts:
 OPEN; the focused #8.3 restart case remains CLOSED and full G3-03 remains PARTIAL;
 #3 remains PARTIAL. The target-authority precondition fix in `fab61c2` is recorded
 in [authority overlap evidence](authority-overlap-evidence.md); its clean external
-re-verification is pending/not delivered.
+re-verification on clean `fab61c2` has passed (6 scenarios / 11 expected rejections
+with unchanged full-table snapshots, 14 allowed transitions with `inventory_rev`
++1 and `policy_rev` unchanged, and the real `7574d3c`→`05e32e7`→`fab61c2`
+`0003`→`0004` migration chain including `inventory_rev` 4→5 and old ETag
+200→new ETag 304). Real 30-day/180-day elapsed waits and old authority private-key
+destruction remain open boundaries; full G3-03/#3 stay PARTIAL.
 The clean `14a9d5c` CI run `50104012070` completed **13/13**; the noVNC pacing
 fix commit `7574d3c` CI run `50108850756` also completed **13/13**.
 
@@ -149,7 +154,11 @@ run `50115584042` completed **13/13 all jobs successful**.
   run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run `50119068907` 为
   **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均已完成
   **13/13 全部成功**。目标权威前置条件修复见
-  [authority overlap evidence](authority-overlap-evidence.md)，其 clean 外部复验 pending/未交付。
+  [authority overlap evidence](authority-overlap-evidence.md)，其 clean `fab61c2` 外部复验
+  已通过（6 场景 11 次预期拒绝且全表快照前后不变、14 次允许操作 `inventory_rev`
+  恰 +1/`policy_rev` 不变、真实 `7574d3c→05e32e7→fab61c2` 的 `0003→0004` 迁移链
+  通过且 `inventory_rev` 4→5、旧 ETag 200→新 304）；真实 30/180 天等待与旧私钥
+  运维销毁仍是开放边界，完整 G3-03/#3 保持 PARTIAL。
 - **真实窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
   P-256 证明、fake Headscale、临时 DB/SFTP；3/3 固定结果一致。激活后 +604799 s
   旧主机用 K0 验双签并学习 K1；+604800 s 人工退役；+604801 s 重启用只读 K1 验签

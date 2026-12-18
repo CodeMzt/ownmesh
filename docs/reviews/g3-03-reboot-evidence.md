@@ -9,8 +9,12 @@ issuer-side 7-day pre-announcement/retirement fix in `6092a8e`, while the
 [host-key window R7 evidence](host-key-window-r7-evidence.md) records a post-fix
 host-side run on clean `e8430d4` inputs (logical time, not a real seven-day wait).
 The target-authority precondition fix in `fab61c2` is recorded in
-[authority overlap evidence](authority-overlap-evidence.md) and its clean external
-re-verification is pending. Full G3-03 remains partial. Do not infer a Windows OS
+[authority overlap evidence](authority-overlap-evidence.md), together with its
+clean external re-verification on clean `fab61c2` (passed: 6 scenarios / 11
+expected rejections with unchanged full-table snapshots, 14 allowed operations
+with `inventory_rev` +1 / `policy_rev` unchanged, and the real
+`7574d3c`→`05e32e7`→`fab61c2` `0003`→`0004` migration chain; real 30/180-day
+elapsed waits remain open). Full G3-03 remains partial. Do not infer a Windows OS
 restart, Windows service ACL enforcement, a real suspend/resume or a real 7-day
 elapsed wait.
 
@@ -411,7 +415,9 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   迁移（`migration1/upgrade.py.log` `b0df47ea…b493`、CLI 矩阵 `9d4c920a…` 21/21）；
   `windows1` 因设备动作仅变 policy 与错误期望不符而中止，已隔离不计。目标权威前置
   条件修复见 [authority overlap evidence](authority-overlap-evidence.md)，clean 外部复验
-  pending/未交付。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
+  已在 clean `fab61c2` 通过（6 场景 11 次预期拒绝/全表快照不变、14 次允许操作
+  `inventory_rev` 恰 +1/`policy_rev` 不变、真实 `0003→0004` 迁移链），真实
+  30/180 天等待仍未做。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
   注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
   不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` 的 run
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在

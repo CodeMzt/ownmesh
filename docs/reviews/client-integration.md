@@ -47,9 +47,12 @@
   旧 ETag 200→新 304，以及 clean `7574d3c` `0002→0003` 两库迁移（4 旧行按迁移时刻
   起算、rev 4→5、seq 1→2、CLI 21/21），详见
   [host-key window R7 evidence](host-key-window-r7-evidence.md)。目标权威前置条件修复
-  见 [authority overlap evidence](authority-overlap-evidence.md)。#8.3 聚焦重启保持
+ 见 [authority overlap evidence](authority-overlap-evidence.md)。#8.3 聚焦重启保持
   关闭，完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（逻辑时间推进非真实 7 天等待、未
-  证明 Windows ACL/OS suspend/真实密码修改、clean 外部 authority 复验 pending 等边界）。
+  证明 Windows ACL/OS suspend/真实密码修改等边界；clean `fab61c2` 外部 authority
+  复验已通过：6 场景 11 次预期拒绝且全表快照前后相等、14 次允许操作 `inventory_rev`
+  恰 +1/`policy_rev` 不变、真实 `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过；
+  真实 30/180 天墙钟等待与旧私钥运维销毁仍未做）。
 * 修补版 noVNC 的请求节奏修复已在 `7574d3c` 提交：`core/rfb.js` 跟踪 last-sent；
   pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
   返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
@@ -83,7 +86,8 @@
   `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
   `50120661070` 与 `fab61c2` 的 run `50122989248` 均已 **13/13 全部成功**；
   `fab61c2` 的目标权威前置条件修复见
-  [authority overlap evidence](authority-overlap-evidence.md)。
+  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` 已推送但
+  CI 结果未判定，不宣称通过。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
   [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
@@ -117,6 +121,31 @@
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
   已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。
+* R8 clean split 原版镜像证据：
+  [m0.5-clean-split-original-images-evidence.md](m0.5-clean-split-original-images-evidence.md)。
+  仓库外只读证据：clean `fab61c2` 源码，隔离 KVM `-nic none`、两套全新空 Docker
+  29.1.3/Compose 5.8.1 引擎，经一次性 loopback registry 按 digest 拉取官方
+  Headscale 0.27.0（amd64 `9e3d3057…1fe0`）与 R5 原版 Tailscale 1.88.4 overlay
+  wrapper（manifest `1ea8638a…3834`，config `030ddf35…ce40`，10 层）；31 项
+  `SHA256SUMS` 自身 `03912e9a…`。`run2` PASS：`meshctl bootstrap` 生成的
+  split-control/split-egress Compose 与仓库逐字节一致（`f0a29e30…`/`a968a9a0…`）；
+  first-boot Headscale healthy、UID 20002、API key 验证通过，随后 core-start 因缺少
+  正式 control-plane/Caddy/egress 镜像停在 `FB010`；原版 containerboot 双节点
+  Running、UID 20003、仅 `NET_ADMIN`、内部 CA TLS；egress join phase1
+  `overlay_ready`；HMAC 篡改 `EGH037`、错地址 `EGJ020`；TSMP IPv4/IPv6；force-recreate
+  后身份/IP 不变且无效 auth 文件未用；远端清理复查。`run1` 为夹具误设 Headscale
+  0.27 CLI 空库 `nodes list -o json` 返回 `[]`（实际 `null`；产品走 HTTP API 返回空
+  数组，不受影响），已隔离不计。**边界/R9：** 仓库此前无正式发布镜像流水线，
+  `ci.yml` 只建测试镜像，三个 Dockerfile 基础镜像原为浮动 tag；`aaf19a2` 已固定
+  python/caddy builder+caddy/golang/debian 官方 index digest，新增 control-plane
+  `requirements.lock`（26 个 runtime 包精确版本 + PyPI SHA-256，按 bookworm/Python
+  3.12 平台标签验证 26 个 wheel 哈希），Dockerfile 改用
+  `pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock`；
+  `check_repo.py`/`check_contracts.py` 通过；`aaf19a2` 已推送但 CI 结果未判定，
+  不宣称通过。正式 control-plane/Caddy/egress 镜像构建与完整 first-boot 待 R9，
+  Caddy xcaddy 模块预取/校验仍为 R9 隔离边界；生产 host-network/systemd/Compose
+  顺序/真实外部网络与 pinned release digest 冷启动仍未覆盖。#1/G2-06/G2-07 保持
+  PARTIAL/BLOCKED，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。
 
