@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"io"
 	"sync"
 
@@ -31,6 +32,23 @@ type CallbackEvent struct {
 	Sequence uint64
 	Width    int
 	Height   int
+}
+
+// EventJSON encodes the stable callback event JSON payload. event mirrors kind
+// for compatibility with clients that read the newer key.
+func (ev CallbackEvent) EventJSON() ([]byte, error) {
+	return json.Marshal(struct {
+		Handle   uint64 `json:"handle"`
+		Kind     string `json:"kind"`
+		Event    string `json:"event"`
+		Code     string `json:"code"`
+		Sequence uint64 `json:"sequence"`
+		Width    int    `json:"width"`
+		Height   int    `json:"height"`
+	}{
+		Handle: ev.Handle, Kind: ev.Kind, Event: ev.Kind, Code: ev.Code,
+		Sequence: ev.Sequence, Width: ev.Width, Height: ev.Height,
+	})
 }
 
 // Callback receives engine events. Panics inside callbacks are recovered.
@@ -75,17 +93,18 @@ type queuedEvent struct {
 // Session is one opaque engine session. Handle encodes slot index and
 // generation so use-after-destroy and reused slots are detected.
 type Session struct {
-	engine    *Engine
-	idx       int
-	handle    uint64
-	callMu    sync.Mutex
-	destroyed bool
-	opened    map[string]any
-	frames    *FrameStore
-	cbMu      sync.Mutex
-	cb        Callback
-	queueMu   sync.Mutex
-	queue     []queuedEvent
+	engine         *Engine
+	idx            int
+	handle         uint64
+	callMu         sync.Mutex
+	destroyed      bool
+	opened         map[string]any
+	frames         *FrameStore
+	firstPublished bool
+	cbMu           sync.Mutex
+	cb             Callback
+	queueMu        sync.Mutex
+	queue          []queuedEvent
 }
 
 // EngineOption customizes an Engine.
@@ -464,6 +483,11 @@ func (e *Engine) PublishFrame(handle uint64, w, h int, rgba []byte, dirty []Rect
 	}
 	s.callMu.Lock()
 	destroyed := s.destroyed
+	kind := "frame"
+	if !destroyed && !s.firstPublished {
+		s.firstPublished = true
+		kind = "first_frame"
+	}
 	s.callMu.Unlock()
 	if destroyed {
 		return 0, fail(CodeHandleStale, "session is closed")
@@ -472,7 +496,7 @@ func (e *Engine) PublishFrame(handle uint64, w, h int, rgba []byte, dirty []Rect
 	cb := s.cb
 	s.cbMu.Unlock()
 	if cb != nil {
-		invokeCallback(cb, CallbackEvent{Handle: handle, Kind: "frame", Sequence: seq, Width: w, Height: h})
+		invokeCallback(cb, CallbackEvent{Handle: handle, Kind: kind, Sequence: seq, Width: w, Height: h})
 	}
 	return seq, nil
 }

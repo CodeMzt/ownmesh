@@ -635,14 +635,16 @@ func TestEngineFrames(t *testing.T) {
 		t.Fatalf("empty poll = %+v %v", meta, err)
 	}
 	var cbSeqs []uint64
+	var cbKinds []string
 	if !envOK(t, e.SetCallback(h, func(ev CallbackEvent) {
-		if ev.Kind == "frame" {
+		if ev.Kind == "frame" || ev.Kind == "first_frame" {
 			// PollFrame inside a frame callback must not deadlock.
 			m, perr := e.PollFrame(ev.Handle, 0)
 			if perr != nil || m.Sequence != ev.Sequence || m.Width != ev.Width || m.Height != ev.Height {
 				t.Errorf("callback poll mismatch: %+v %v", m, perr)
 			}
 			cbSeqs = append(cbSeqs, ev.Sequence)
+			cbKinds = append(cbKinds, ev.Kind)
 		}
 	})) {
 		t.Fatal("set callback failed")
@@ -652,8 +654,8 @@ func TestEngineFrames(t *testing.T) {
 	if err != nil || seq != 1 {
 		t.Fatalf("publish: seq=%d err=%v", seq, err)
 	}
-	if len(cbSeqs) != 1 || cbSeqs[0] != 1 {
-		t.Fatalf("frame callback seqs = %v", cbSeqs)
+	if len(cbSeqs) != 1 || cbSeqs[0] != 1 || len(cbKinds) != 1 || cbKinds[0] != "first_frame" {
+		t.Fatalf("frame callback seqs = %v kinds = %v", cbSeqs, cbKinds)
 	}
 	meta, err = e.PollFrame(h, 0)
 	if err != nil || !meta.Pending || meta.Sequence != 1 || meta.Width != 2 || meta.Height != 2 || len(meta.Dirty) != 1 || meta.Dirty[0] != dirty[0] {
@@ -685,6 +687,9 @@ func TestEngineFrames(t *testing.T) {
 	seq2, err := e.PublishFrame(h, 1, 1, []byte{9, 8, 7, 255}, nil)
 	if err != nil || seq2 != 2 {
 		t.Fatalf("second publish: %d %v", seq2, err)
+	}
+	if len(cbSeqs) != 2 || cbSeqs[1] != 2 || len(cbKinds) != 2 || cbKinds[1] != "frame" {
+		t.Fatalf("second frame callback seqs = %v kinds = %v", cbSeqs, cbKinds)
 	}
 	if _, err := e.CopyFrame(h, 1, dst); CodeOf(err) != CodeFrameUnavailable {
 		t.Fatalf("stale frame sequence accepted: %v", err)
