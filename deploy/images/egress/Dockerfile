@@ -16,9 +16,9 @@ ENV GOFLAGS=-mod=readonly \
     GOPROXY=${GOPROXY} \
     GOSUMDB=${GOSUMDB}
 WORKDIR /src
-COPY services/egress-agent/go.mod services/egress-agent/go.sum ./
+COPY --chown=0:0 --chmod=0644 services/egress-agent/go.mod services/egress-agent/go.sum ./
 RUN go mod download
-COPY services/egress-agent/ ./
+COPY --chown=0:0 --chmod=u=rwX,go=rX services/egress-agent/ ./
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/egress-ctl ./cmd/egress-ctl \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/egress-proxy ./cmd/egress-proxy
 
@@ -47,11 +47,11 @@ RUN groupadd --system --gid 10002 egress-proxy \
  && chown 10003:10003 /var/lib/ownmesh/egress-tls/metrics && chmod 0700 /var/lib/ownmesh/egress-tls/metrics \
  && chown 10003:10003 /var/lib/ownmesh/egress-state
 
-COPY --from=builder /out/egress-ctl /usr/local/libexec/ownmesh/egress-ctl
-COPY --from=builder /out/egress-proxy /usr/local/libexec/ownmesh/egress-proxy
-COPY deploy/images/egress/bin/ownmesh-egress-proxy /usr/local/bin/ownmesh-egress-proxy
-COPY deploy/images/egress/bin/ownmesh-egress-ctl /usr/local/bin/ownmesh-egress-ctl
-COPY deploy/images/egress/bin/egress-health /usr/local/bin/egress-health
+COPY --from=builder --chmod=0755 /out/egress-ctl /usr/local/libexec/ownmesh/egress-ctl
+COPY --from=builder --chmod=0755 /out/egress-proxy /usr/local/libexec/ownmesh/egress-proxy
+COPY --chown=0:0 --chmod=0755 deploy/images/egress/bin/ownmesh-egress-proxy /usr/local/bin/ownmesh-egress-proxy
+COPY --chown=0:0 --chmod=0755 deploy/images/egress/bin/ownmesh-egress-ctl /usr/local/bin/ownmesh-egress-ctl
+COPY --chown=0:0 --chmod=0755 deploy/images/egress/bin/egress-health /usr/local/bin/egress-health
 RUN chmod 0755 /usr/local/libexec/ownmesh/egress-ctl /usr/local/libexec/ownmesh/egress-proxy \
     /usr/local/bin/ownmesh-egress-proxy /usr/local/bin/ownmesh-egress-ctl /usr/local/bin/egress-health
 

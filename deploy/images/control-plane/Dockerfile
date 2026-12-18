@@ -22,17 +22,17 @@ RUN groupadd --system --gid 10001 ownmesh \
 
 WORKDIR /app
 
-COPY services/control-plane/requirements.lock /app/requirements.lock
+COPY --chown=0:0 --chmod=0644 services/control-plane/requirements.lock /app/requirements.lock
 ARG PIP_INDEX_URL
 ARG PIP_TRUSTED_HOST
 RUN extra=""; \
     if [ -n "${PIP_TRUSTED_HOST}" ]; then extra="--trusted-host ${PIP_TRUSTED_HOST}"; fi; \
     pip install --no-cache-dir --require-hashes --no-deps \
         --index-url "${PIP_INDEX_URL}" ${extra} -r /app/requirements.lock
-COPY services/control-plane/app /app/app
+COPY --chown=0:0 --chmod=u=rwX,go=rX services/control-plane/app /app/app
 
-COPY deploy/images/control-plane/bin/ownmesh-control-plane /usr/local/bin/ownmesh-control-plane
-COPY deploy/images/control-plane/bin/ownmesh-migrate /usr/local/bin/ownmesh-migrate
+COPY --chown=0:0 --chmod=0755 deploy/images/control-plane/bin/ownmesh-control-plane /usr/local/bin/ownmesh-control-plane
+COPY --chown=0:0 --chmod=0755 deploy/images/control-plane/bin/ownmesh-migrate /usr/local/bin/ownmesh-migrate
 RUN chmod 0755 /usr/local/bin/ownmesh-control-plane /usr/local/bin/ownmesh-migrate
 
 USER 10001:10001

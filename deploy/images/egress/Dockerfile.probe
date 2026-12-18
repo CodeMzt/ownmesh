@@ -13,5 +13,5 @@ CMD ["/probe.py"]
 
 FROM ${EGRESS_IMAGE} AS egress
 FROM nettools
-COPY --from=egress /usr/local/libexec/ownmesh/hysteria /usr/local/bin/hysteria
-COPY --from=egress /usr/local/libexec/ownmesh/egress-ctl /usr/local/bin/egress-ctl
+COPY --from=egress --chmod=0755 /usr/local/libexec/ownmesh/hysteria /usr/local/bin/hysteria
+COPY --from=egress --chmod=0755 /usr/local/libexec/ownmesh/egress-ctl /usr/local/bin/egress-ctl

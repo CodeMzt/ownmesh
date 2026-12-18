@@ -18,11 +18,18 @@ licenses, the patch, the GOST module inventory and built binary digests under
 `/usr/share/doc/ownmesh/egress/`. The GOST version string is
 `3.3.3-ownmesh.1`. The repository carries no server executable.
 
-For an offline build, set `GOST_BUILD_IMAGE` as a Docker build argument to a
-trusted equivalent builder with the same exact Go toolchain, a populated
-module mirror and `OWNMESH_SOURCES` pointing to a directory containing
-`hysteria` and `gost-3.3.3.tgz`. The same input checks run offline. Production
-image digests, SBOMs and release signatures are separate release checks.
+For an offline data-plane build, keep the digest-pinned builder or set
+`GOST_BUILD_IMAGE` to a trusted equivalent with the same exact Go toolchain,
+pass a read-only source directory as the named build context `sources`
+(`--build-context sources=<dir>` containing `hysteria` and
+`gost-3.3.3.tgz`), set `OWNMESH_SOURCES=/sources`, and point `GOPROXY` at a
+local Go module proxy/file tree (for example `GOPROXY=file:///path/to/proxy`)
+with `GOSUMDB=off`; `go.sum` still authenticates every module. The default
+`sources` stage is an empty scratch context, so the normal online build is
+unchanged. `build-upstreams.sh` runs `go mod download` for the complete GOST
+module graph and `go mod verify` before the `-mod=readonly` build. The same
+input checks run offline. Production image digests, SBOMs and release
+signatures are separate release checks.
 
 ## Isolation requirements
 

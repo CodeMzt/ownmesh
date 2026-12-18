@@ -174,3 +174,31 @@ def test_repository_m05_consistency_checks_pass():
     assert check_repo.m05_g2_g3_coverage_errors(index_text) == []
     assert check_repo.m05_exit_index_parity_errors(exit_text, index_text) == []
     assert check_repo.m05_ci_ledger_errors(reviews, reviews / "m0.5-ci-ledger.json") == []
+
+
+def test_dockerfile_copy_permissions_require_chmod_or_later_chmod():
+    valid = (
+        "FROM base\n"
+        "COPY --chown=0:0 --chmod=0644 a /a\n"
+        "COPY --from=builder --chmod=0755 /bin/a /usr/bin/a\n"
+        "COPY --chown=0:0 legacy.txt /legacy.txt\n"
+        "RUN chmod 0644 /legacy.txt\n"
+    )
+    assert check_repo.dockerfile_copy_permission_errors("Dockerfile", valid) == []
+
+    missing = "FROM base\nCOPY app /app\n"
+    errors = check_repo.dockerfile_copy_permission_errors("Dockerfile", missing)
+    assert any("Dockerfile:2" in error and "COPY must set --chmod" in error for error in errors)
+
+    wrong_stage = (
+        "FROM base AS build\n"
+        "COPY app /app\n"
+        "FROM scratch\n"
+        "RUN chmod 0644 /app\n"
+    )
+    stage_errors = check_repo.dockerfile_copy_permission_errors("Dockerfile", wrong_stage)
+    assert any("Dockerfile:2" in error for error in stage_errors)
+
+    for path in sorted((check_repo.ROOT / "deploy" / "images").rglob("Dockerfile*")):
+        rel = path.relative_to(check_repo.ROOT).as_posix()
+        assert check_repo.dockerfile_copy_permission_errors(rel, path.read_text(encoding="utf-8")) == []

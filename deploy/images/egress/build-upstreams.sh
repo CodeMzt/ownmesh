@@ -35,7 +35,8 @@ tar -xzf gost-3.3.3.tgz
 cd gost-3.3.3
 # go.sum from the verified release authenticates the module. Never edit the shared module cache.
 grep -Fxq 'github.com/go-gost/x v0.28.1 h1:fTx3bp5P+/igTuCNiZwf0k2YCGJY/kpWEgb0ZYeWxJI=' go.sum
-go mod download github.com/go-gost/x
+go mod download
+go mod verify
 cp -R "$(go env GOMODCACHE)/github.com/go-gost/x@v0.28.1" ../x
 install -m 0644 LICENSE /out/notices/LICENSE.gost
 cd ../x

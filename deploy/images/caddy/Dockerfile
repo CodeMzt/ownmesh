@@ -16,7 +16,7 @@ ENV GOFLAGS=-mod=readonly \
     GOPROXY=${GOPROXY} \
     GOSUMDB=${GOSUMDB}
 WORKDIR /build
-COPY deploy/images/caddy/build/go.mod deploy/images/caddy/build/go.sum deploy/images/caddy/build/main.go ./
+COPY --chown=0:0 --chmod=0644 deploy/images/caddy/build/go.mod deploy/images/caddy/build/go.sum deploy/images/caddy/build/main.go ./
 RUN go mod download \
  && CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /usr/bin/caddy .
 
@@ -31,8 +31,8 @@ RUN command -v curl && test -s /etc/ssl/certs/ca-certificates.crt \
  && mkdir -p /data /config /etc/caddy \
  && chown -R 20001:20001 /data /config /etc/caddy
 
-COPY --from=builder /usr/bin/caddy /usr/bin/caddy
-COPY deploy/images/caddy/ownmesh-caddy-health /usr/local/bin/ownmesh-caddy-health
+COPY --from=builder --chmod=0755 /usr/bin/caddy /usr/bin/caddy
+COPY --chown=0:0 --chmod=0755 deploy/images/caddy/ownmesh-caddy-health /usr/local/bin/ownmesh-caddy-health
 RUN chmod 0755 /usr/local/bin/ownmesh-caddy-health \
  && /usr/bin/caddy version | grep -Eq '^v2\.10\.2([[:space:]]|$)' \
  && /usr/bin/caddy list-modules | grep -Fqx 'dns.providers.rfc2136'

@@ -1112,6 +1112,57 @@ DOCKERFILE_SYNTAX_PIN = (
 )
 
 
+def dockerfile_copy_permission_errors(rel: str, text: str) -> list[str]:
+    instructions: list[tuple[int, str]] = []
+    buffer = ""
+    start_line = 0
+    for line_no, raw in enumerate(text.splitlines(), 1):
+        line = raw.strip()
+        if not buffer:
+            if not line or line.startswith("#"):
+                continue
+            start_line = line_no
+        if line.endswith("\\"):
+            buffer += line[:-1].rstrip() + " "
+            continue
+        buffer += line
+        instructions.append((start_line, buffer.strip()))
+        buffer = ""
+    if buffer.strip():
+        instructions.append((start_line, buffer.strip()))
+
+    stages: list[list[tuple[int, str, str]]] = []
+    current: list[tuple[int, str, str]] = []
+    for line_no, instruction in instructions:
+        op = instruction.split(None, 1)[0].upper()
+        if op == "FROM":
+            if current:
+                stages.append(current)
+            current = []
+        else:
+            current.append((line_no, instruction, op))
+    if current:
+        stages.append(current)
+
+    errors: list[str] = []
+    for stage in stages:
+        for index, (line_no, instruction, op) in enumerate(stage):
+            if op != "COPY":
+                continue
+            tokens = instruction.split()
+            if any(token.startswith("--chmod=") for token in tokens[1:]):
+                continue
+            if any(
+                later_op == "RUN" and "chmod" in later_instruction.lower()
+                for _, later_instruction, later_op in stage[index + 1 :]
+            ):
+                continue
+            errors.append(
+                f"{rel}:{line_no}: COPY must set --chmod or have a later RUN chmod in the same stage"
+            )
+    return errors
+
+
 def check_dockerfile_syntax_pins() -> None:
     images = ROOT / "deploy" / "images"
     if not images.is_dir():
@@ -1120,11 +1171,19 @@ def check_dockerfile_syntax_pins() -> None:
     R.check(bool(dockerfiles), "deploy/images must contain production Dockerfiles")
     for path in dockerfiles:
         rel = path.relative_to(ROOT).as_posix()
-        lines = path.read_text(encoding="utf-8").splitlines()
+        text = path.read_text(encoding="utf-8")
+        lines = text.splitlines()
         first = lines[0].strip() if lines else ""
         R.check(
             first == DOCKERFILE_SYNTAX_PIN,
             f"{rel} line 1 must pin the Dockerfile frontend syntax by digest (found {first!r})",
+        )
+        permission_errors = dockerfile_copy_permission_errors(rel, text)
+        R.check(
+            not permission_errors,
+            "; ".join(permission_errors[:4])
+            if permission_errors
+            else f"{rel} COPY instructions set deterministic permissions",
         )
 
 

@@ -9,7 +9,7 @@ ARG OVERLAY_CLIENT_IMAGE=tailscale/tailscale@sha256:360e10ad95ad03950f66df03e0da
 
 FROM ${GO_BUILD_IMAGE} AS launcher-builder
 WORKDIR /build
-COPY deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go
+COPY --chown=0:0 --chmod=0644 deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ownmesh-overlay-launcher main.go \
  && CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w -X main.purpose=health" -o /out/ownmesh-overlay-health main.go
 
@@ -22,10 +22,10 @@ ENV TS_STATE_DIR=/var/lib/tailscale \
     TS_SOCKET=/tmp/tailscaled.sock \
     TS_AUTH_ONCE=true
 
-COPY --from=launcher-builder /out/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-launcher
-COPY --from=launcher-builder /out/ownmesh-overlay-health /usr/local/bin/ownmesh-overlay-health
-COPY deploy/images/overlay-client/ownmesh-overlay-entrypoint /usr/local/bin/ownmesh-overlay-entrypoint
-COPY deploy/images/overlay-client/ownmesh-overlay-healthcheck /usr/local/bin/ownmesh-overlay-healthcheck
+COPY --from=launcher-builder --chmod=0755 /out/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-launcher
+COPY --from=launcher-builder --chmod=0755 /out/ownmesh-overlay-health /usr/local/bin/ownmesh-overlay-health
+COPY --chown=0:0 --chmod=0755 deploy/images/overlay-client/ownmesh-overlay-entrypoint /usr/local/bin/ownmesh-overlay-entrypoint
+COPY --chown=0:0 --chmod=0755 deploy/images/overlay-client/ownmesh-overlay-healthcheck /usr/local/bin/ownmesh-overlay-healthcheck
 RUN test -x /usr/local/bin/containerboot \
     && chmod 0755 /usr/local/bin/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-health \
        /usr/local/bin/ownmesh-overlay-entrypoint /usr/local/bin/ownmesh-overlay-healthcheck \
