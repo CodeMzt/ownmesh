@@ -24,6 +24,10 @@ JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nati
        "nativeSetCallback", "nativeClose", "nativePollFrame", "nativeCopyFrame")
 PAGE = 16384
 FIXTURE_MARKERS = (b"rfbfixture", b"ownmesh-rfbfixture-transport-tcp-v1")
+# Android JNI builds currently have no platform SSHKey/keystore injection
+# surface (real targets are rejected as not_configured), so keep the unused SSH
+# client stack out of the native library and preserve the 65 MiB release gate.
+ANDROID_BUILD_TAGS = ("ownmesh_no_ssh",)
 
 
 def sha(data):
@@ -94,8 +98,14 @@ def build_remote():
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             lib = Path(tmp) / dest.name
             build = ["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false"]
-            if tags:
-                build += ["-tags", tags]
+            # Keep the release APK under the 65 MiB gate without relaxing it:
+            # no_ssh removes the unused SSH client stack (Android has no JNI
+            # keystore injection yet), and -gcflags=std=-l trims standard
+            # library inlining while leaving OwnMesh code optimized.
+            build += ["-gcflags=std=-l"]
+            all_tags = [tag for tag in (tags, *ANDROID_BUILD_TAGS) if tag]
+            if all_tags:
+                build += ["-tags", ",".join(all_tags)]
             build += ["-ldflags", "-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384",
                       "-o", lib, "./cabi"]
             subprocess.run(build, cwd=REMOTE, env=env, check=True)

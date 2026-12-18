@@ -20,7 +20,7 @@ func TestSessionDoesNotRetainOpenParams(t *testing.T) {
 	if lerr != nil {
 		t.Fatal(lerr)
 	}
-	if _, ok := reflect.TypeOf(*s).FieldByName("opened"); ok {
+	if _, ok := reflect.TypeOf(s).Elem().FieldByName("opened"); ok {
 		t.Fatal("Session still has an opened params field")
 	}
 	if valueContainsString(reflect.ValueOf(s).Elem(), secret, 0, map[uintptr]bool{}) {

@@ -12,7 +12,6 @@ import (
 
 	"ownmesh/remote-go/internal/keystore"
 	"ownmesh/remote-go/internal/rfb"
-	"ownmesh/remote-go/internal/sshclient"
 	"ownmesh/remote-go/internal/transport"
 	"ownmesh/remote-go/internal/vnc"
 )
@@ -44,8 +43,9 @@ type DialParams struct {
 	Timeout            time.Duration
 }
 
-// Dialer opens the RFB byte stream (the default implementation authenticates
-// SSH and opens the ownmesh-rfb subsystem).
+// Dialer opens the RFB byte stream. The default implementation authenticates
+// SSH and opens the ownmesh-rfb subsystem when built with SSH support; platform
+// builds without a keystore injection surface use a not_configured stub.
 type Dialer interface {
 	Dial(ctx context.Context, params DialParams) (io.ReadWriteCloser, error)
 }
@@ -89,7 +89,7 @@ func newOps(e *transport.Engine, d Deps) *ops {
 		d.HandshakeTimeout = DefaultHandshakeTimeout
 	}
 	if d.Dialer == nil {
-		d.Dialer = &sshDialer{key: d.SSHKey, timeout: d.HandshakeTimeout}
+		d.Dialer = newDefaultDialer(d.SSHKey, d.HandshakeTimeout)
 	}
 	return &ops{engine: e, deps: d, sessions: make(map[*transport.Session]*rfbSession)}
 }
@@ -107,51 +107,6 @@ func registerWith(o *ops) error {
 	return nil
 }
 
-type sshConn struct {
-	client *sshclient.Client
-	sess   *sshclient.Session
-}
-
-func (c *sshConn) Read(p []byte) (int, error)  { return c.sess.Read(p) }
-func (c *sshConn) Write(p []byte) (int, error) { return c.sess.Write(p) }
-func (c *sshConn) Close() error {
-	_ = c.sess.Close()
-	return c.client.Close()
-}
-
-type sshDialer struct {
-	key     keystore.SSHKey
-	timeout time.Duration
-}
-
-func (d *sshDialer) Dial(ctx context.Context, p DialParams) (io.ReadWriteCloser, error) {
-	signer, err := sshclient.NewKeySigner(ctx, d.key)
-	if err != nil {
-		return nil, err
-	}
-	timeout := p.Timeout
-	if timeout <= 0 {
-		timeout = d.timeout
-	}
-	client, derr := sshclient.Dial(ctx, sshclient.DialConfig{
-		Host:               p.Host,
-		Port:               p.Port,
-		User:               p.TargetID,
-		HostKeyFingerprint: p.HostKeyFingerprint,
-		Signer:             signer,
-		Timeout:            timeout,
-	})
-	if derr != nil {
-		return nil, derr
-	}
-	sess, oerr := client.OpenSubsystem(sshclient.SubsystemRFB)
-	if oerr != nil {
-		_ = client.Close()
-		return nil, oerr
-	}
-	return &sshConn{client: client, sess: sess}, nil
-}
-
 func toTransportError(err error) *transport.Error {
 	if err == nil {
 		return nil
@@ -162,7 +117,7 @@ func toTransportError(err error) *transport.Error {
 	if c := rfb.CodeOf(err); c != "" {
 		return &transport.Error{Code: c, Message: "RFB operation failed"}
 	}
-	if c := sshclient.CodeOf(err); c != "" {
+	if c := sshErrorCode(err); c != "" {
 		return &transport.Error{Code: c, Message: "SSH operation failed"}
 	}
 	if c := vnc.CodeOf(err); c != "" {
