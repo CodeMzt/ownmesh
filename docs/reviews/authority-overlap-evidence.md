@@ -114,6 +114,12 @@ after:
   no retiring target-authority row was unchanged; repeated upgrade was
   idempotent; the old inventory ETag changed from 200 to the new ETag 304.
 
+Retained record: `om-authority-r8check/RESULT.md` SHA-256
+`f8cc1883c5b156fd2485a407b46842f7cd52f8bdf8fbe638252720f5b626770c`; verified source
+trees `4b84429eac162daffbb5ab9f73037ae2cb76c4f8` (target `fab61c2`),
+`3122ccf686bdb9d90f803814c0c0622389d4677d` (legacy `7574d3c`) and
+`196e532cf371d006eb0f1e6651d34c1434479676` (mid `05e32e7`).
+
 Retained clean-run log hashes (distinct from the R7 counterproof log hash
 above): `authority1/authority.py.log` SHA-256
 `2639a928b102fa844ee7576e1ed1c17033221647768e67e67fa6521e004c8fac`,
@@ -150,16 +156,18 @@ clause changed.
   real `0003`→`0004` migration chain recorded above.
 - G3-02 client catch-up/MUST dual-sign behavior remains CLOSED; this fix adds
   server-side transition preconditions around that behavior. Full G3-03 and #3
-  remain PARTIAL because Windows ACL/durability, real suspend, real elapsed waits
-  and old-key destruction remain open.
+  remain PARTIAL because Windows pin-store DACL/write-through code landed in
+  `6adaac2` with Windows runtime/CI evidence pending, real suspend remains open,
+  logical-time 7-day window evidence has KVM clock-skew ±1s follow-up evidence
+  pending/in progress (not recorded), and real 30/180-day waits and old-key
+  destruction remain open.
 
 ## CI facts
 
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
 - `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
 - `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
-- `aaf19a2` is pushed; its CI result has not been evaluated and is not claimed
-  as passing.
+- `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13**; `6092a8e` run `50111738052` was cancelled and is not claimed.
 
@@ -171,8 +179,10 @@ clause changed.
   通过，**clean 外部复验已通过**（仓库外只读证据）：6 场景 11 次预期拒绝均 exit 2 且
   全表快照前后相等，14 次允许操作 `inventory_rev` 恰 +1、`policy_rev` 不变；真实
   `7574d3c→05e32e7(0003, retiring_since NULL)→fab61c2(0004)` 迁移链通过。未发现产品
-  失败；真实 30/180 天墙钟等待未做、旧私钥仍需运维销毁。完整 G3-03 与 #3 仍
-  PARTIAL，#8.3 聚焦重启保持 CLOSED，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
+  失败；保留记录 `om-authority-r8check/RESULT.md` SHA-256 `f8cc1883…770c`，源码树
+  `4b84429e…`/`3122ccf6…`/`196e532c…`；真实 30/180 天墙钟等待未做、旧私钥仍需运维销毁。
+  完整 G3-03 与 #3（#3a/#3b/#3c）仍 PARTIAL，#8.3 聚焦重启保持 CLOSED，M0.5 仍
+  OPEN，M1 E1–E11 待维护者复核。
 - **反证 6 场景：** (1) <60 s 且存在 >100 天有效活跃 K0 证书时，retiring K0→verify_only
   退出 0（rev 4→5）；(2) 库存仅 K1 签名导致 K0-only 客户端
   `no_pre_existing_eligible_signer`；(3) 再 retired（rev 5→6）导致已学 K1 客户端
@@ -214,4 +224,4 @@ clause changed.
   销毁；meshctl 不改 DB；clean 外部复验已在 clean `fab61c2` 通过（六场景/14 次允许
   操作/0003→0004 真实迁移链），但未覆盖真实 30/180 天等待、长进程/安装器/重启/ACL。
 - **CI：** `05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均 **13/13 全部
-  成功**；`aaf19a2` 已推送但 CI 结果未判定，不宣称通过。
+  成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。

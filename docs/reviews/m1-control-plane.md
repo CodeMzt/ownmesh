@@ -207,9 +207,10 @@ No machine names or local paths are recorded here.
   focused native systemd socket activation + nftables 1.0.2 firewall verifier
   supplement only; not full two-host clean split, Compose ordering, real
   network/service/reboot, full systemd stack deployment, external internet
-  DERP/ACME/public HY2 or signed pinned-release digest cold start; M0.5 remains OPEN,
-  #1/#6/#8.4/G3-04 remain PARTIAL/BLOCKED, G2-09 keeps its existing isolated-scope
-  CLOSED status, and M1 E1–E11 keep recorded evidence with maintainer review pending.
+  DERP/ACME/public HY2 or digest-pinned unsigned release/digest cold start; M0.5
+  remains OPEN, #1a PARTIAL/#1b OPEN and #6/#8.4/G3-04 remain PARTIAL/BLOCKED, G2-09
+  keeps its existing isolated-scope CLOSED status, and M1 E1–E11 keep recorded
+  evidence with maintainer review pending. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
 - Latest local mobile checks: Android `testDebugUnitTest` 157 tests, 0 failures (1
   expected skip `MobileProfileContractTest`) plus `assembleDebug`; HarmonyOS 59/0 Node
   tests, 13 project checks, i18n 595 strings and tokens checks passed. Kotlin and ArkTS
@@ -248,13 +249,15 @@ No machine names or local paths are recorded here.
   `QueryUnbiasedInterruptTime` (comments excluded). Real Windows suspend/resume-close
   remains a G3-07/#8.7 item; the clean `14a9d5c` full-binary Linux KVM re-verification is
   recorded in [g3-03-reboot-evidence.md](g3-03-reboot-evidence.md), and full G3-03 remains
-  PARTIAL for Windows service ACL/durability. Pushed `6092a8e` adds issuer-side 7-day
+  PARTIAL for Windows pin-store ACL/durability runtime/CI evidence pending after
+`6adaac2`. Pushed `6092a8e` adds issuer-side 7-day
   host-key pre-announcement/retirement overlap enforcement (`pending_announced_at`/
   `retiring_since`, migration `0003_host_key_overlap` with conservative legacy backfill,
   announcement of pending+active+retiring canonical key objects, `meshctl` KEY202 minimum
   overlap, backup revision 3); its code is included in `1080dc4`, verified by
-  public CI run `50115584042` (13/13 all jobs successful). Real-window host
-  evidence and remaining boundaries are recorded in
+  public CI run `50115584042` (13/13 all jobs successful). Logical-time window
+  host evidence (KVM clock-skew ±1s follow-up pending/in progress; real 30/180-day
+  waits and old-key destruction remain open) and remaining boundaries are recorded in
   [g3-03-overlap-window-evidence.md](g3-03-overlap-window-evidence.md).
   These are M0.5 items, not M1 exit evidence.
 - Structured logging is implemented in `app/logging.py` with safe JSON/text access logs and

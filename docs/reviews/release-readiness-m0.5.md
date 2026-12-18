@@ -9,8 +9,8 @@ while tests are still being added; they are not final counts or release criteria
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
-successful**. `aaf19a2` is pushed; its CI result has not been evaluated and is
-not claimed as passing.
+successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged. R9 production-image build and full first-boot remain
+pending; #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b OPEN/BLOCKED.
 
 ### Release checks required by M0.5 #8.7
 
@@ -35,8 +35,8 @@ not claimed as passing.
 | Server and egress | [Linux report 4](linux-integration-report-4.md) covers the isolated Linux runs with real Headscale 0.27.0, Caddy, two Tailscale 1.88.1 TUN clients, Hysteria 2.14.0/GOST 3.3.3, nftables, metrics TLS, traffic/SSE, a short `fa83d6a` smoke, device-write idempotency over Caddy/overlay and same-round encrypted restore. A 2-TUN synthetic one-hour run based on the `3d8fef1` 172-file byte-identical manifest completed 3601 s, 1802 samples, 325 rounds, max gap 2 s; HY2/SOCKS/UDP p50/p95/max 2.08/5.36/7.99 ms, 4.39/5.11/5.98 ms, 4.90/5.41/6.05 ms, with same-round restore. A **real split restore** run at the `17b5f52` stage from the 188-file manifest `23970608a28b5afe` (includes this round's restore workspace; not a clean new HEAD) with `OWNMESH_SMOKE_RESTORE=1 OWNMESH_SMOKE_SPLIT_RESTORE=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_TUN=1 OWNMESH_SMOKE_SOAK_SECONDS=35` passed real Headscale stop/restart, split control/egress snapshots, composite verification, quarantine restore, clone restart, fault re-entry retaining both markers locked, single release clearing both markers, and token/registration quarantine rejection; the earlier live Headscale socket was moved into a separate tmpfs. At public commit `80901e8`, a separate isolated Ubuntu 22.04 real-network run with real Headscale 0.27.0, three TUN Tailscale 1.88.1 clients and Caddy HTTPS on a real-time 3600 s clock passed inventory continuity: stable A/B 241 polls each, 240 conditional requests each, 236 304s each (472/482), 5 issuances each, `max_gap=15.0`; grant/revoke phases A/B each 2 polls with target changed and non-target unchanged. It closes M0.5 #2 and is distinct from the Windows ASGI run and the 3601 s dual-TUN restore run; it is not a 24 h soak. This closes M0.5 #4 split backup/restore evidence but is not split fresh-machine deployment. Guards: `9bbb381` CI built and passed `scripts/Dockerfile.nft` on GitHub Linux `7.0.0-1020-azure` / nftables `1.0.6` ([job 152550094651](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)); earlier local isolated runs passed Linux `6.8.0-149-generic`/nftables `1.0.6` and `6.8.0-155-generic`/nftables `1.0.9`. Subsequent isolated live runs on the current line: the live locator run at HEAD `4bc7240` (disposable private Compose project; offline layered rebuild with cached base + current app and container Python 3.12; Compose 5.8.1, Docker 29.1.3, Headscale 0.27.0, Caddy 2.10.2 with `dns.providers.rfc2136`, isolated shared network namespace + Caddy internal CA; `OWNMESH_SMOKE_LOCATOR=1` master=1 and master=0 both exit 0; fixed PASS lines for issued-bundle HTTPS read, lookup identical after control-plane restart and authority overlap rotation, overlap-issued bundle, terminal erasure/uniform 404, master-rotation erasure/404, secondary-bundle erasure/404, and route boundaries) closes M0.5 #8.1 with an isolated-network/internal-CA/offline-image boundary; G3-01 remains PARTIAL/BLOCKED for the real host-network route matrix. The live isolated single-host host-network egress/TLS lifecycle run recorded at `4bc7240` with `de6b63c` fixes ([egress-host-network-renewal-evidence.md](egress-host-network-renewal-evidence.md)): outer privileged container only on private `--internal` bridge, no external network/host ports/real data; nested Docker daemon rebuilt images from source; Compose 5.8.1 `network_mode: host`; kernel `6.8.0-149-generic`; nftables 1.0.6 cached image; Headscale 0.27.0; Caddy 2.10.2; real Tailscale client join/adopt; production UID 10003/10002, GID 21002, read-only rootfs, `cap_drop: ALL`, no-new-privileges; root accept-loop in that run simulating systemd socket activation actually ran `egress-ctl --attest-firewall`/`nft -f`; complete nft plan installed and verifier attested; verifier socket `root:egress-gid` 0660; one-time join token via ops API; active registration/initial HY2 pin staging; metrics TLS 401/200; egress-proxy supervising HY2/GOST children with old HY2 pair active; real UDS peer-UID rejection (wrong UID rejected on proxy `control.sock` and closed on ctl `auth.sock`); runtime socket ownership 10002/10003:egress-gid 0660. Opt-in `tools/smoke_egress_renewal.py` live exit 0 (old+new pins coexist/old pair live, proxy reloads real children and retires old pin after switch, metrics same-key pin preserved/TLS reloaded, `subscription_rev 9 -> 10`) plus live failure drill restored old pair and compensated/retired the candidate. Firewall verifier bug fixed (`verify.go` normalizes only nftables 1.0.6 explicit equivalent ranges `224.0.0.0-255.255.255.255`/`ff00::-ffff:ffff:ffff:ffff:ffff:ffff:ffff:ffff` to `224.0.0.0/3`/`ff00::/8`; captured fixture and test accept equivalent, reject rule drift); smoke cert seconds truncation and monotonic `subscription_rev` interval; renewal smoke tests 12 passed, tools 143 passed, ruff and egress Go vet/test green; commit `de6b63c`. Boundaries of that earlier run: root accept-loop instead of systemd socket activation; nftables 1.0.6 instead of Jammy 1.0.2; private bridge only (no public external HY2/DNS/ACME/real external path); single-host only; failure drill not a script step. The later [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md) records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2 firewall verifier in an isolated KVM guest (focused verifier supplement, not full two-host clean split/Compose ordering/real network/reboot/full systemd stack). The later `bd83d34` security-matrix run closed G2-02/G2-09 for isolated single-host scope and covered the deny matrix/narrow ctl allowlist/UDS/gost-auth.sock/socket ownership; G2-05/G3-04/G3-06 remain partial for split/external boundaries. The live isolated single-host profiles drill on `de6b63c` source ([m0.5-profiles-live-evidence.md](m0.5-profiles-live-evidence.md)): private `0700` work directory, independent Compose project, offline cached images (cached Headscale 0.27.0/Caddy 2.10.2+dns/meshctl/Tailscale 1.88.1), three real TUN clients, no external network, clean removal of smoke containers/networks/volumes/images/work dir; `OWNMESH_SMOKE_PROFILES=1 OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_INVENTORY_SECONDS=35 python3 -Bu tools/smoke_compose.py` exited 0 with 38 PASS lines for real two-client portal signature/one-time consume/replay, TUN profile join/identity binding/IPv4/IPv6 adoption, final profile atomic IPv4/IPv6 switch with admin overlay-only and stable pending ETag, wrong-prefix rejection, `egress_available false->true`/stable ETag/single node, 35 s inventory continuity and distinct-address/deletion checks; `meshctl` doctor widened-rejected+ok and missing/broader/foreign-namespace firewall refusal, egress registration/HY2 pin/TLS, HY2/GOST TCP/UDP/SSE and base route checks also passed; smoke-egress doctor config shadow export fix (`check_doctor` reads a disposable `work/doctor-config/egress` `0755`/`0644` shadow from a root `--network=none --read-only --cap-drop=ALL --cap-add=DAC_OVERRIDE` helper; production renderer and real state permissions unchanged, doctor checks not weakened) with offline regression, tools full tests 144 passed, ruff passed (landed in `bd83d34`). Boundaries: client profile application is actor-simulated (not Android/HarmonyOS/desktop), single-host Docker not clean split/systemd/systemd-networkd fresh host, 35 s inventory not a 24 h soak, offline cache not pinned-release-digest cold start; #1/G2-06/G2-07 remain PARTIAL/BLOCKED. The live isolated single-host host-network security-matrix run on `bd83d34` ([host-network-security-evidence.md](host-network-security-evidence.md)) closed G2-02 (actual-container Caddy admin 6/6 refused from Headscale and 6/6 timeout from egress, no 2019 LISTEN, admin-independent health/restart) and G2-09 (production UID/mount/read-only-rootfs/UDS/cross-secret isolation/backup-key-not-API) for isolated single-host scope, and recorded G2-05 public `hs` HTTP/1.1+HTTP/2 404 denylist + cached Tailscale 1.88.1 join/embedded DERP + Caddy-restart retest, G3-04 24/24 proxy deny matrix/nft drop counters/narrow ctl allowlist/UDS peer-UID/socket ownership, G3-06 `ss` UDP 443/Caddy HTTPS h1 h2/HY2+GOST client auth + Caddy-restart retest; G2-05 stays PARTIAL/BLOCKED for Tailscale 1.88.1 vs 1.88.4 drift and external internet DERP, G3-04/G3-06 for split production host-network and real external network boundaries. | Clean-host generated host-network templates with full production systemd boot ordering and full systemd stack deployment, clean split fresh-machine pending→register→active/restart retry, Compose ordering and real network/reboot, real pinned-release empty-host image, public DNS/ACME, public external HY2, split/real external Caddy `h1 h2`+HY2 coexistence (single-host isolated coexistence now recorded), G2-05 Tailscale 1.88.1 vs 1.88.4 version drift + external internet DERP, G3-04/G3-06 split and real external network boundaries, IPv6 data, continuous 24 h self-hosted soak with benchmark ledger. The focused [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md) records native systemd socket activation and Ubuntu Jammy nftables 1.0.2 firewall verifier in isolated KVM; it does not replace full deployment/Compose/real network/reboot acceptance. G2-02/G2-09 are closed for isolated single-host scope and full deny matrix/narrow ctl allowlist/UDS peer-UID/socket ownership are recorded; guards application socket forced close, reboot persistence and Windows WFP remain unverified; public CI run `50087291693` on `bd83d34` is 13/13 all jobs successful, earlier `50075497044` on `4bc7240` and `50071404176` on `2342551` are 13/13, and the `de6b63c` run was cancelled and is not claimed, while socket-level and platform-specific (WFP/reboot) results remain unverified. |
 | Disaster recovery | The same-round encrypted restore in [Linux report 4](linux-integration-report-4.md) (including the one-hour manifest run: restored DB stayed isolated across restart, 2 copied nodes cleaned, key epoch advanced once, reconciliation restored control plane, quarantine rejected unrecovered credential issuance/registration) and the [restore drill](restore-drill.md) cover signature verification, decryption, quarantine, key rotation, reconciliation resume, cleanup and independent node deletion. Real split restore with real Headscale stop/restart, split snapshots/composite verification, quarantine restore, clone restart, fault re-entry markers locked/released once/cleared and token/registration quarantine rejection passed; see the manifest-scoped run in the Server and egress row. | Offline/external production recovery medium, cross-machine disaster recovery, full D-12/D-38 acceptance, and split fresh-machine deployment (not implied by split backup/restore). |
 | Apps | Current snapshots are recorded in [client-integration.md](client-integration.md): Web real-HTTP lifecycle #7 accepted (Web 156; Fresh draft tests counted separately as 160), API wire checks and visual self-check; latest Android Linux `testDebugUnitTest` 157 tests, 0 failures (1 expected skip `MobileProfileContractTest`) plus `assembleDebug`; HarmonyOS latest 59/0 Node tests, 13 project checks, i18n 595 logical strings and tokens checks, real unsigned HAP build passed (unsigned only, not release signing); Kotlin/ArkTS add host-policy 8 + desktop-password ticket 5 exact-vector/tamper/cross-domain tests as client-role checks with no mobile host policy/pin state-machine claim; Rust workspace 128 passed/1 ignored. Mobile RFB decoder audit: Android and HarmonyOS currently have no in-app RFB decoder/first-frame renderer, only ArkTS/Kotlin guard constants/rules (canonical 20-byte SetPixelFormat, allowlist `[0,1,5,7,-223,-308,-312]`, Tight filter/subencoding guards, 60/30/15 pacing); shared Go decoder `packages/remote-go/internal/rfb` has Go tests but is not compiled into Android `libmeshremote.so`/JNI or Harmony NAPI/HAP; Android `transport.Engine` lacks `rfb.*` ops (`unknown_op`), Android open uses `ssh.open` vs Go `Engine.Open` requiring `open`, error-code mapping drifts; Harmony `PostureFrameSink.onFrame` has no pixel-buffer parameter, no `registerSink` call, no NAPI shim/render; offline mobile tests prove guard constants/pure rules only. | Installed signed workflows, live OS vaults, mobile network/power/hardware acceptance, HarmonyOS runtime, endpoint WFP/kernel and full interoperability; historical baseline `bd83d34` public CI run `50087291693` is 13/13 all jobs successful, earlier `50075497044` on `4bc7240` is 13/13 and prior `50071404176` on `2342551` is 13/13 including passing desktop GUI E2E on the prior noVNC revision, while the `de6b63c` run was cancelled and is not claimed; runs `50096036906` on `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in committed `7574d3c` and verified by run `50108850756` on `7574d3c` (13/13, including real Xvfb/WebKitGTK desktop GUI E2E); `6092a8e` host-key 7-day pre-announcement/overlap fix CI run `50111738052` was cancelled and is not claimed; its code is included in `1080dc4`, whose public CI run `50115584042` completed **13/13 all jobs successful** including G1-11 key pre-announcement, `7574d3c` noVNC pacing fix code and the desktop GUI E2E; mobile decoder JNI/NAPI wiring/frame rendering/real first-frame evidence (then device acceptance; shared RFB golden vectors may follow) and release source-bundle/desktop installer packaging remain open. |
-| Verification | Recorded control-plane snapshot at `5df6307`: 332 tests passed (including the Fresh matrix and process-exit test); Ruff passed; structured logging uses real dynamic route templates with no raw path/query/header/body/exception text. Public commit `80901e8` adds an injectable egress metrics adapter (fake/HTTP adapters in `Runtime`, no monkeypatch of `traffic_transport.fetch`) and a sanitized synthetic legacy-traffic replay fixture reconstructed from old test cases (**not historical user traffic**); traffic API cached conditional 304 is covered. Real Linux isolated V4.0 tool snapshot as UID `10001:10001` in `--network none --read-only --cap-drop ALL --security-opt no-new-privileges` with only `/tmp` tmpfs (Python 3.12.16) passed the verifier scrypt-upgrade/restart and actual write-failure 503 tests, plus 17 pairing exact-byte/related checks. Actual upstream Caddy 2.10.2 Linux binary loopback TLS/routing test passed; public CI run `50071404176` is **13/13 all jobs successful** on baseline `2342551`, including meshctl/Caddy loopback, control-plane, host-agent Ubuntu/Windows, Egress agent, Android, Web, HarmonyOS, Contracts and Linux desktop GUI E2E (`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed` after host-agent Tight fix `9dd049c` and noVNC RGB/renderQ fix `2342551` on the prior noVNC revision); the noVNC pacing fix committed in `7574d3c` (last-sent tracking, pending timer as sole scheduler, `setRequestPacing` re-anchor/reschedule, connect/disconnect/ServerInit reset; 60/30/15, allowlist, Continuous Updates and clipboard semantics unchanged) regenerated patch/patched-tree/dist hashes and passes **24/24** local tests (18 prior + 3 Tight + 3 pacing regressions), verified by public CI run `50108850756` on `7574d3c` (**13/13 all jobs successful**, including the real Xvfb/WebKitGTK desktop GUI E2E); public CI run `50087291693` on `bd83d34` is **13/13 all jobs successful**; earlier runs `50075497044` on `4bc7240` and `50071404176` on `2342551` are 13/13; the `de6b63c` run was cancelled and is not claimed as passing. Runs `50096036906` on `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in `7574d3c` and verified by `50108850756`; `6092a8e` run `50111738052` was cancelled and is not claimed; its code is included in `1080dc4`, whose public CI run `50115584042` completed **13/13 all jobs successful** including G1-11 key pre-announcement, `7574d3c` noVNC pacing fix code and the desktop GUI E2E. G1-11/G3-03 host-key 7-day pre-announcement/overlap real-window evidence on clean `14a9d5c` and issuer-side fix in `6092a8e` are recorded in [overlap window evidence](g3-03-overlap-window-evidence.md); post-fix R7 host-side evidence on clean `e8430d4` inputs (logical-time boundaries and clean `7574d3c` `0002`→`0003` migration) is in [host-key window R7 evidence](host-key-window-r7-evidence.md), and the `fab61c2` target-authority precondition fix with pending clean external re-verification is in [authority overlap evidence](authority-overlap-evidence.md). Live isolated locator run (#8.1 closed with isolated shared-netns/internal-CA/offline-image boundary), live isolated single-host host-network egress/TLS lifecycle run with explicit boundaries, live isolated single-host host-network security-matrix run on `bd83d34` (G2-02/G2-09 closed isolated single-host; G2-05/G3-04/G3-06 partial), the live isolated single-host profiles drill with actor-simulated client profile application/35 s inventory boundary and the mobile RFB decoder audit are recorded in [m0.5-exit.md](m0.5-exit.md), [m0.5-evidence-index.md](m0.5-evidence-index.md), [egress-host-network-renewal-evidence.md](egress-host-network-renewal-evidence.md), [host-network-security-evidence.md](host-network-security-evidence.md), [m0.5-profiles-live-evidence.md](m0.5-profiles-live-evidence.md) and [client-integration.md](client-integration.md); tools full tests now 144 passed (143 at `de6b63c`; the doctor config shadow regression landed in `bd83d34`), ruff passed, egress Go vet/test green; `de6b63c` also fixes nftables 1.0.6 firewall verifier interval equivalence with a captured fixture/test. Client/desktop snapshots are recorded in [client-integration.md](client-integration.md) and are not repeated here. Tests are still being added, so these totals are not final. | Re-run the final tree; clean-host real systemd/public-network, hardware, mobile decoder, production-network and release-signing gates remain open. |
-| Release | Source contains test fixtures, packaging checks and unsigned engineering builds only. | Resolve synthetic image locks, complete license/source inventory, generate SBOM/provenance, enroll offline release keys, sign and verify installers and updates. |
+| Verification | Recorded control-plane snapshot at `5df6307`: 332 tests passed (including the Fresh matrix and process-exit test); Ruff passed; structured logging uses real dynamic route templates with no raw path/query/header/body/exception text. Public commit `80901e8` adds an injectable egress metrics adapter (fake/HTTP adapters in `Runtime`, no monkeypatch of `traffic_transport.fetch`) and a sanitized synthetic legacy-traffic replay fixture reconstructed from old test cases (**not historical user traffic**); traffic API cached conditional 304 is covered. Real Linux isolated V4.0 tool snapshot as UID `10001:10001` in `--network none --read-only --cap-drop ALL --security-opt no-new-privileges` with only `/tmp` tmpfs (Python 3.12.16) passed the verifier scrypt-upgrade/restart and actual write-failure 503 tests, plus 17 pairing exact-byte/related checks. Actual upstream Caddy 2.10.2 Linux binary loopback TLS/routing test passed; public CI run `50071404176` is **13/13 all jobs successful** on baseline `2342551`, including meshctl/Caddy loopback, control-plane, host-agent Ubuntu/Windows, Egress agent, Android, Web, HarmonyOS, Contracts and Linux desktop GUI E2E (`PASS: desktop_gui_e2e first-frame RGB and wire trace assertions passed` after host-agent Tight fix `9dd049c` and noVNC RGB/renderQ fix `2342551` on the prior noVNC revision); the noVNC pacing fix committed in `7574d3c` (last-sent tracking, pending timer as sole scheduler, `setRequestPacing` re-anchor/reschedule, connect/disconnect/ServerInit reset; 60/30/15, allowlist, Continuous Updates and clipboard semantics unchanged) regenerated patch/patched-tree/dist hashes and passes **24/24** local tests (18 prior + 3 Tight + 3 pacing regressions), verified by public CI run `50108850756` on `7574d3c` (**13/13 all jobs successful**, including the real Xvfb/WebKitGTK desktop GUI E2E); public CI run `50087291693` on `bd83d34` is **13/13 all jobs successful**; earlier runs `50075497044` on `4bc7240` and `50071404176` on `2342551` are 13/13; the `de6b63c` run was cancelled and is not claimed as passing. Runs `50096036906` on `37648b1`, `50097542676` on `7a4404d` and `50104012070` on `14a9d5c` are 13/13; run `50100614277` on `84ff5ef` is 12/13 with the sole desktop GUI E2E failure `pacing_rate_exceeded` (Linux `TestOnlineTargetDrain` PASS, 15002/15005 ms), fixed in `7574d3c` and verified by `50108850756`; `6092a8e` run `50111738052` was cancelled and is not claimed; its code is included in `1080dc4`, whose public CI run `50115584042` completed **13/13 all jobs successful** including G1-11 key pre-announcement, `7574d3c` noVNC pacing fix code and the desktop GUI E2E. G1-11/G3-03 host-key 7-day pre-announcement/overlap logical-time window evidence on clean `14a9d5c` and issuer-side fix in `6092a8e` are recorded in [overlap window evidence](g3-03-overlap-window-evidence.md); post-fix R7 host-side evidence on clean `e8430d4` inputs (logical-time boundaries, KVM clock-skew ±1s follow-up pending/in progress, and clean `7574d3c` `0002`→`0003` migration) is in [host-key window R7 evidence](host-key-window-r7-evidence.md), and the `fab61c2` target-authority precondition fix with clean external re-verification passed on clean `fab61c2` (retained record `om-authority-r8check/RESULT.md` SHA-256 `f8cc1883…770c`, source trees `4b84429e…`/`3122ccf6…`/`196e532c…`; real 30/180-day waits and old-key destruction remain open) is in [authority overlap evidence](authority-overlap-evidence.md). Live isolated locator run (#8.1 closed with isolated shared-netns/internal-CA/offline-image boundary), live isolated single-host host-network egress/TLS lifecycle run with explicit boundaries, live isolated single-host host-network security-matrix run on `bd83d34` (G2-02/G2-09 closed isolated single-host; G2-05/G3-04/G3-06 partial), the live isolated single-host profiles drill with actor-simulated client profile application/35 s inventory boundary and the mobile RFB decoder audit are recorded in [m0.5-exit.md](m0.5-exit.md), [m0.5-evidence-index.md](m0.5-evidence-index.md), [egress-host-network-renewal-evidence.md](egress-host-network-renewal-evidence.md), [host-network-security-evidence.md](host-network-security-evidence.md), [m0.5-profiles-live-evidence.md](m0.5-profiles-live-evidence.md) and [client-integration.md](client-integration.md); tools full tests now 144 passed (143 at `de6b63c`; the doctor config shadow regression landed in `bd83d34`), ruff passed, egress Go vet/test green; `de6b63c` also fixes nftables 1.0.6 firewall verifier interval equivalence with a captured fixture/test. Client/desktop snapshots are recorded in [client-integration.md](client-integration.md) and are not repeated here. Tests are still being added, so these totals are not final. | Re-run the final tree; clean-host real systemd/public-network, hardware, mobile decoder, production-network and release-signing gates remain open. |
+| Release | Source contains test fixtures, packaging checks and unsigned engineering builds only. | Resolve synthetic image locks, complete license/source inventory, generate SBOM/provenance, enroll offline release keys, sign and verify installers and updates. SBOM/provenance, optional nightly HAP/SBOM, release source-bundle/installer packaging and 24 h soak (G2-14) are M6 release gates and non-M0.5 blockers; mobile decoder wiring remains required under #3a/#8.5b. |
 
 Related evidence:
 [original Linux investigation](linux-integration-report.md),
@@ -136,7 +136,7 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   real offline Docker build, real Headscale 0.27.0 TLS loopback, original process hashes,
   UID/capability/read-only-root/TUN checks, restart identity persistence); it eliminates
   the offline-equivalent `containerboot` wrapper gap at component level, but is not real
-  host network/systemd/full Compose, Caddy/HY2/split or a signed release/digest cold start.
+  host network/systemd/full Compose, Caddy/HY2/split or a digest-pinned unsigned release/digest cold start.
   The later [R8 clean split original-image evidence](m0.5-clean-split-original-images-evidence.md)
   records two fresh isolated Docker 29.1.3/Compose 5.8.1 engines pulling official
   Headscale 0.27.0 and the R5 original Tailscale 1.88.4 wrapper by digest; `run2`
@@ -151,17 +151,27 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   python/caddy/golang/debian base-image index digests and adds the 26-package
   control-plane `requirements.lock` with PyPI SHA-256 hashes (26 wheel hashes
   verified with bookworm/Python 3.12 platform tags; `check_repo.py`/
-  `check_contracts.py` passed; CI result not judged). Building those production
-  images and completing the full first-boot sequence remain R9 work, with the Caddy
-  xcaddy module prefetch/verification as an R9 isolated boundary. Still required on
-  clean hosts: production images and full first-boot (R9 pending), clean split fresh-machine
-  pending→register→active/restart retry, a signed pinned-release empty-host image/digest
-  cold start, full clean-host generated host-network templates with production systemd
-  boot ordering and full systemd stack deployment, split topology and Compose ordering,
-  real external/public HY2/DNS/ACME and external internet DERP, split Caddy
-  `h1 h2`+HY2 coexistence, real network/reboot, IPv6 real data forwarding, failover and
-  DNS changes, real host external routing/firewall,
-  automated failure-rollback step and remaining boundary checks. The focused
+  `check_contracts.py` passed; CI run `50285940251` 12/13, sole Linux desktop GUI
+  E2E `pacing_rate_exceeded`; 12 other jobs successful); `a55e2b3` makes image inputs
+  offline-reproducible with digest-pinned Dockerfile syntax, override ARGs and an
+  in-repo Caddy module build replacing xcaddy (CI run `50288633860` 13/13 all jobs
+  successful); `c67e78d` adds first-boot preflight `FB015`/`FB016` after `_apply`
+  state validation before writes/Compose (meshctl full tests and
+  `check_repo`/`check_contracts` passed, CI not judged). Building those production
+  images and completing the full first-boot sequence remain R9 work (missing images
+  are OPEN repository work, not an environment block); the earlier Caddy xcaddy
+  module prefetch/verification boundary is superseded. Still required on clean hosts:
+  production images and full first-boot (R9 pending; owned-guest/systemd complete
+  first boot with initramfs normalization is not a code exemption), clean split
+  fresh-machine pending→register→active/restart retry (#1b OPEN), a digest-pinned
+  unsigned release empty-host image/digest cold start, full clean-host generated
+  host-network templates with production systemd boot ordering and full systemd
+  stack deployment, split topology and Compose ordering, real external/public
+  HY2/DNS/ACME and external internet DERP, split Caddy `h1 h2`+HY2 coexistence, real
+  network/reboot, failover and DNS changes, real host external routing/firewall,
+  automated failure-rollback step and remaining boundary checks. IPv6 real data
+  forwarding is a later release/hardware gate, not an M0.5 clause; the 24 h soak is
+  G2-14/M6 and a non-M0.5 blocker. The focused
   [R6 evidence](split-systemd-nft102-evidence.md) already covers native systemd socket
   activation and the Jammy nftables 1.0.2 firewall verifier path in isolated KVM; it is
   not full deployment, Compose ordering or real network/reboot acceptance. Require the
@@ -191,7 +201,11 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   run `50115584042` completed **13/13 all jobs successful** including G1-11 key
   pre-announcement, `7574d3c` noVNC pacing fix code and the real Xvfb/WebKitGTK
   desktop GUI E2E; `e8430d4` run `50119068907`, `05e32e7` run `50120661070` and
-  `fab61c2` run `50122989248` all completed **13/13 all jobs successful**. The committed noVNC pacing fix passes 24/24 local
+  `fab61c2` run `50122989248` all completed **13/13 all jobs successful**. Current CI: `aaf19a2` run `50285940251` 12/13 (sole Linux desktop GUI E2E
+`pacing_rate_exceeded`; 12 other jobs successful); `a55e2b3` run `50288633860`
+13/13 all jobs successful; `2117c8e` validator tolerance CI not judged; `c67e78d`
+preflight meshctl full and `check_repo`/`check_contracts` passed, CI not judged;
+`6adaac2` Windows pin-store code/tests landed, CI not judged. The committed noVNC pacing fix passes 24/24 local
   tests; installed desktop builds, mobile decoder/hardware and release packaging remain
   open. Mobile RFB
   decoder audit: Android/HarmonyOS currently have no in-app RFB decoder or first-frame
@@ -207,9 +221,9 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   OS vaults, reconnect and transfer recovery; test Android/HarmonyOS on hardware,
   including routed overlay login/handover, network switching, power and the 16 KiB kernel.
   Keep endpoint firewall/WFP tests separate from server nftables tests.
-- **Host-key rotation (G1-11/G3-03/#3).** The
+- **Host-key rotation (G1-11/G3-03/#3a/#3b/#3c).** The
   [overlap window evidence](g3-03-overlap-window-evidence.md) records pre-fix
-  real-window host-side acceptance on a clean `14a9d5c` copy and the issuer-side
+  logical-time window host-side acceptance on a clean `14a9d5c` copy and the issuer-side
   seven-day pre-announcement/overlap enforcement fixed in `6092a8e`
   (`0003_host_key_overlap`, pending announced ≥7d and ≥2 host poll intervals,
   retiring overlap ≥7d, conservative legacy-row backfill, `meshctl` KEY202
@@ -239,9 +253,12 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   Later CI: `e8430d4` run `50119068907` completed **13/13**; `05e32e7` run
   `50120661070` and `fab61c2` run `50122989248` both completed **13/13 all
   jobs successful**. Boundaries: the R7 window uses logical time rather than a real seven-day
-  elapsed wait; it is not a system reboot, Windows ACL/durability test, installer
-  in-place re-registration or real password change; the clean external
-  target-authority re-verification on clean `fab61c2` has passed (six scenarios /
+  elapsed wait (KVM clock-skew ±1s follow-up evidence is pending/in progress and
+  not recorded; real 30/180-day waits and old-key destruction remain open); it is
+  not a system reboot, Windows ACL/durability test, installer in-place
+  re-registration or real password change; Windows pin-store restricted-DACL/
+  write-through code and tests landed in `6adaac2` with Windows runtime/CI evidence
+  pending; the clean external target-authority re-verification on clean `fab61c2` has passed (six scenarios /
   11 expected rejections with unchanged full-table snapshots, 14 allowed operations
   with `inventory_rev` +1 and `policy_rev` unchanged, and the real
   `7574d3c`→`05e32e7`→`fab61c2` `0003`→`0004` migration chain with `inventory_rev`
@@ -249,9 +266,13 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
   Real 30-day/180-day wall-clock waits were not performed. `retire_host_key`
   updates DB state only and operators still destroy the old
   `secrets/signing/<purpose>-<kid>.key` file; `meshctl keys rotate` does not modify
-  `control.db`. #8.3 focused restart stays CLOSED; full G3-03 and #3 stay PARTIAL.
-  `aaf19a2` is pushed but its CI result has not been evaluated and is not claimed
-  as passing.
+  `control.db`. #8.3 focused restart stays CLOSED; full G3-03 and #3 (#3a/#3b/#3c)
+  stay PARTIAL. `aaf19a2` run `50285940251` 12/13 (sole Linux desktop GUI E2E
+  `pacing_rate_exceeded`; 12 other jobs successful); `a55e2b3` run `50288633860`
+  13/13 all jobs successful; `2117c8e`/`c67e78d` CI not judged (`c67e78d` meshctl
+  full and `check_repo`/`check_contracts` passed); `6adaac2` code/tests landed, CI
+  not judged. `aaf19a2`/`a55e2b3` build inputs and `c67e78d` preflight are recorded
+  under #1a/#1b.
 - **Packaging and governance.** Image lock digests are synthetic, `security/release-keys.json`
   has no trusted publishing keys, and no release manifest/SBOM/provenance exists. Complete
   full-package notices, corresponding source, SBOM, provenance, offline signing,
@@ -292,8 +313,7 @@ production-network or release-signing gates.
   真实 Xvfb/WebKitGTK 桌面 GUI E2E）。`6092a8e` 的 run `50111738052` 因 desktop job
   外部步骤卡住被取消，不宣称通过；其代码包含在 `1080dc4` 并由 `50115584042` 验证。
   `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run `50120661070`
-  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` 已推送
-  但 CI 结果未判定，不宣称通过。历史
+  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。 历史
   `14a9d5c`/`50104012070` 13/13、`7574d3c`/`50108850756` 13/13、`84ff5ef`/
   `50100614277` 12/13（desktop pacing，已由 `7574d3c` 修复验证）、`bd83d34`/
   `50087291693` 13/13、`37648b1`/`50096036906` 13/13、`7a4404d`/`50097542676` 13/13、
@@ -306,10 +326,12 @@ production-network or release-signing gates.
   clean `fab61c2` 外部复验已通过：6 场景 11 次预期拒绝且全表快照前后相等、14 次允许
   操作 `inventory_rev` 恰 +1/`policy_rev` 不变、真实
   `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过且 `inventory_rev` 4→5、旧 ETag
-  200→新 304；真实 30/180 天墙钟等待与旧私钥运维销毁仍未做）。设计 02 英文/中文公告数组文字已统一
+  200→新 304；真实 30/180 天墙钟等待与旧私钥运维销毁仍未做；KVM 拨钟 ±1s 证据
+  待/进行中（未记录）；Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地
+  但运行时/CI 证据未记录）。设计 02 英文/中文公告数组文字已统一
   为 announced pending + active + retiring（pending 仅在满 7 天且 ≥2 poll intervals
   后激活；retired 移出公告与签名者）。#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3
-  保持 PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
+  （#3a/#3b/#3c）保持 PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
 - **R4/R5 原版 containerboot：** [m0.5-original-containerboot-evidence.md](m0.5-original-containerboot-evidence.md)
   记录官方固定 OCI 输入校验（Tailscale v1.88.4、Golang 1.26.12-bookworm、
   Headscale 0.27.0 的 index/amd64 manifest 与原始 `containerboot` SHA-256
@@ -317,8 +339,9 @@ production-network or release-signing gates.
   原版 `14a9d5c` overlay Dockerfile 四文件上下文、真实离线 Docker 构建、原版
   containerboot 冷启/stop-start 健康与重启保持同 machine/node keys/地址、真实
   Headscale 0.27.0 TLS loopback、UID/CAP/只读 root/双栈 TUN、独立审计等仓库外只读证据。
-  这消除了组件层“原版 containerboot/离线等价 wrapper”缺口，但 #1/G2-06/G2-07 仍
-  PARTIAL/BLOCKED：非真实宿主网络/systemd/完整 Compose、无 Caddy/HY2/跨 split、非签名
+  这消除了组件层“原版 containerboot/离线等价 wrapper”缺口，但 #1a PARTIAL、#1b OPEN
+  （缺正式镜像属仓库 R9 交付物，不是环境 BLOCKED），G2-06/G2-07 仍 PARTIAL/BLOCKED：
+  非真实宿主网络/systemd/完整 Compose、无 Caddy/HY2/跨 split、非 digest-pinned 未签名
   release/digest 冷启动；剩余为接入完整 clean split/生产 host-network/systemd/外部网络
   验收。后续 [R8 clean split 原版镜像证据](m0.5-clean-split-original-images-evidence.md)
   已在隔离 KVM 两套全新空 Docker 29.1.3/Compose 5.8.1 引擎中按 digest 拉取官方
@@ -327,8 +350,13 @@ production-network or release-signing gates.
   egress join `overlay_ready`、`EGH037`/`EGJ020`、TSMP IPv4/IPv6、force-recreate
   保持身份/IP）；但 core-start 因正式 control-plane/Caddy/egress 镜像缺失停在
   `FB010`，overlay 为夹具单独启动，不是完整 first-boot 顺序。`aaf19a2` 已固定基础
-  镜像 index digest 与 26 包 `requirements.lock`（CI 结果未判定）；R9（Caddy xcaddy
-  模块预取/校验、正式镜像构建与完整 first-boot）仍未完成。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
+  镜像 index digest 与 26 包 `requirements.lock`（CI run `50285940251` 12/13，唯一失败
+  Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功）；`a55e2b3` 离线可复现
+  镜像输入（CI run `50288633860` 13/13 全部成功，仓库内固定 Caddy 模块构建替代
+  xcaddy）；`c67e78d` 加 first-boot preflight FB015/FB016（本地 meshctl 全量及
+  check_repo/check_contracts 通过，CI 未判定）；R9 正式镜像构建与完整 first-boot
+  仍未完成（缺镜像属仓库交付物 OPEN，不是环境 BLOCKED；仍缺 owned guest/systemd 完整
+  首启，initramfs 归一化不是代码豁免）。后续 [R6 split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)
   已在隔离 KVM 中记录原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2
   firewall verifier 实跑通过（真实 PID1 systemd `249.11-0ubuntu3.23`、
   `nftables.service`、nftables/libnftables1 `1.0.2-1ubuntu3.1`、仓库原版
@@ -339,8 +367,9 @@ production-network or release-signing gates.
   7 ok rc0/4 fail rc3、真实 UID 10002/10003 与 `21090`/`8002` 回环/drop+1 检查，
   run2 guest/VM exit 0、清理 `PRIVATE_RUN_REMOVED`/`RECHECK_ABSENT`、离线审计通过）。
   该证据仅为聚焦 verifier 补证，不是完整两主机 clean split、Compose 排序、真实网络/
-  重启、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 或签名 pinned release digest
-  冷启动；M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
-- **仍开放：** 发布签名/SBOM/provenance、24 h soak、硬件/移动端真实设备、Windows
-  suspend、WFP、桌面安装包 notice/source 源码包及上述 clean-host 环境验收；保留此前
-  profiles/split/host-network security 等证据与边界。
+  重启、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 或 digest-pinned 未签名
+  release/digest 冷启动；M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
+- **仍开放：** 发布签名/SBOM/provenance、可选 nightly、24 h soak（G2-14/M6 非 M0.5
+  阻塞）、硬件/移动端真实设备（8.5b 移动里程碑；decoder 接线仍属 M0.5 #3a/#8.5b）、
+  Windows suspend、WFP、桌面安装包 notice/source 源码包（M6/非 M0.5 阻塞）及上述
+  clean-host 环境验收；保留此前 profiles/split/host-network security 等证据与边界。

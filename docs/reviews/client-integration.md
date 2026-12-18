@@ -32,7 +32,7 @@
 * TypeScript trust-vector 入口（`tools/vectors/trust_vectors.test.mjs`，公网提交 `80901e8`）：
   7 tests / 4,029 assertions，覆盖 inventory 13、history 9 steps、host-policy 8、
   desktop-password 5、target-certificate 2、bootstrap 2 bundles / 25 locators。
-* 主机密钥 7 天预公告/重叠期（G1-11/G3-03）：真实窗口验收在 clean `14a9d5c` 独立副本上
+* 主机密钥 7 天预公告/重叠期（G1-11/G3-03）：逻辑时间窗口验收在 clean `14a9d5c` 独立副本上
   完成（3/3 固定结果一致：旧主机在双签重叠期用 K0 验签并学习 K1、退役后 K1-only 重启、
   错过窗口 pin K0 主机返回 `no_pinned_signature` 且状态字节不变/SSH 拒绝、真实
   `rotate-token` reauth bundle/变造拒绝/新状态目录提取 pins、Go 落盘 ticket/挑战检查、
@@ -52,7 +52,8 @@
   证明 Windows ACL/OS suspend/真实密码修改等边界；clean `fab61c2` 外部 authority
   复验已通过：6 场景 11 次预期拒绝且全表快照前后相等、14 次允许操作 `inventory_rev`
   恰 +1/`policy_rev` 不变、真实 `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过；
-  真实 30/180 天墙钟等待与旧私钥运维销毁仍未做）。
+  真实 30/180 天墙钟等待与旧私钥运维销毁仍未做；KVM 拨钟 ±1s 证据待/进行中（未记录）；
+  Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地，Windows 运行时/CI 证据未记录）。
 * 修补版 noVNC 的请求节奏修复已在 `7574d3c` 提交：`core/rfb.js` 跟踪 last-sent；
   pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
   返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
@@ -86,8 +87,7 @@
   `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
   `50120661070` 与 `fab61c2` 的 run `50122989248` 均已 **13/13 全部成功**；
   `fab61c2` 的目标权威前置条件修复见
-  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` 已推送但
-  CI 结果未判定，不宣称通过。
+  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
   [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
@@ -116,8 +116,8 @@
   `edbd135363db94093b03020acb1ccf8096164f939c883a01472aafca03b5ad3e`。旧边界
   “root accept-loop 模拟 systemd socket activation / 默认 nftables 1.0.2 未重测”
   已在上述聚焦 verifier 范围被替代；完整两主机 clean split、Compose 排序、真实
-  网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与签名 pinned
-  release digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
+  网络/服务/reboot、完整 systemd 全栈部署、公网外部 DERP/ACME/HY2 与 digest-pinned
+  未签名 release/digest 冷启动仍未覆盖，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。最终
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
   已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。
@@ -141,10 +141,17 @@
   `requirements.lock`（26 个 runtime 包精确版本 + PyPI SHA-256，按 bookworm/Python
   3.12 平台标签验证 26 个 wheel 哈希），Dockerfile 改用
   `pip install --no-cache-dir --require-hashes --no-deps -r requirements.lock`；
-  `check_repo.py`/`check_contracts.py` 通过；`aaf19a2` 已推送但 CI 结果未判定，
-  不宣称通过。正式 control-plane/Caddy/egress 镜像构建与完整 first-boot 待 R9，
-  Caddy xcaddy 模块预取/校验仍为 R9 隔离边界；生产 host-network/systemd/Compose
-  顺序/真实外部网络与 pinned release digest 冷启动仍未覆盖。#1/G2-06/G2-07 保持
+  `check_repo.py`/`check_contracts.py` 通过；`aaf19a2` run `50285940251` 为 **12/13**
+  （唯一失败 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功）；
+  `a55e2b3` 使镜像输入可离线复现（6 个 Dockerfile syntax digest 固定、control/egress
+  ARG 覆盖、仓库内固定 Caddy 模块构建替代 xcaddy；CI run `50288633860` **13/13
+  全部成功**）；`c67e78d` 在 `_apply` 状态校验后、写入/Compose 前加入 first-boot preflight
+  `FB015`/`FB016`（本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定）。
+  正式 control-plane/Caddy/egress 镜像构建与完整 first-boot 待 R9（缺镜像属仓库交付物
+  OPEN，不是环境 BLOCKED）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定
+  模块构建替代；preflight 已补，但 owned guest/systemd 完整首启仍缺（initramfs 归一化
+  不是代码豁免）；生产 host-network/systemd/Compose 顺序/真实外部网络与 digest-pinned
+  未签名 release/digest 冷启动仍未覆盖。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
   PARTIAL/BLOCKED，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。

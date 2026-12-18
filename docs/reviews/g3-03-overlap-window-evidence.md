@@ -2,7 +2,7 @@
 
 **Scope and status:** this record supplements the
 [host rotation process/OS restart evidence](g3-03-reboot-evidence.md) with the
-real-window host-side acceptance run and the issuer-side seven-day
+logical-time window host-side acceptance run and the issuer-side seven-day
 pre-announcement/retirement-overlap fix required by design 02 §7.5 and G1-11.
 The accepted pre-fix host-side run is repository-external read-only evidence produced on
 a clean `14a9d5c71831d3f84453cea0afdf2f596e2839f5` independent copy; the
@@ -30,7 +30,7 @@ destruction remain open boundaries; full G3-03/#3 stay PARTIAL.
 The clean `14a9d5c` CI run `50104012070` completed **13/13**; the noVNC pacing
 fix commit `7574d3c` CI run `50108850756` also completed **13/13**.
 
-## Real window acceptance (clean 14a9d5c independent copy)
+## Logical-time window acceptance (clean 14a9d5c independent copy)
 
 The acceptance used a clean `14a9d5c` independent copy with the real control
 plane Ed25519 dual-signature and P-256 proof flow, fake Headscale, and temporary
@@ -66,7 +66,9 @@ change. The pre-fix `14a9d5c` window run discovered the issuer-side gap; the
 post-fix R7 run on clean `e8430d4` now exercises the issuer-side seven-day
 enforcement from the host side within the same logical-time boundary, while the
 issuer-side automated tests in `6092a8e` remain. A real seven-day elapsed wait is
-still not done.
+still not done. KVM clock-skew ±1s follow-up evidence is pending/in progress and not
+recorded; Windows pin-store DACL/write-through code landed in `6adaac2` with Windows
+runtime/CI evidence pending. Later public CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
 
 ## Issuer-side gap found and fixed in 6092a8e
 
@@ -131,7 +133,7 @@ run `50115584042` completed **13/13 all jobs successful**.
   private-key file after retirement.
 - `meshctl keys rotate` still only manages files/manifest/plan and does not
   modify `control.db`.
-- The pre-fix real-window acceptance ran on `14a9d5c`; the post-fix R7 host-side
+- The pre-fix logical-time window acceptance ran on `14a9d5c`; the post-fix R7 host-side
   run on clean `e8430d4` covers the seven-day pre-announcement/dual-sign/
   retirement and `0002`→`0003` migration within logical-time boundaries. A real
   elapsed seven-day wait is still not done.
@@ -140,13 +142,13 @@ run `50115584042` completed **13/13 all jobs successful**.
   change.
 - #8.3 focused restart remains CLOSED; full G3-03 remains PARTIAL. For #3, the
   seven-day overlap old-key-learning clause now has combined host-side
-  real-window evidence and issuer-side automated enforcement tests, but the
+  logical-time window evidence and issuer-side automated enforcement tests, but the
   remaining boundaries above keep #3 PARTIAL. M0.5 remains OPEN.
 
 ## 简短中文索引
 
 - **状态：** M0.5 保持 OPEN；#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3 保持
-  PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，修复前真实窗口验收在 clean
+PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，修复前逻辑时间窗口验收在 clean
   `14a9d5c` 独立副本上完成；修复后主机侧 R7 实测在 clean `e8430d4` 输入上记录
   （[host-key window R7 evidence](host-key-window-r7-evidence.md)），覆盖预公告/双签/
   退役与旧版迁移，但仍以逻辑时间推进而非真实等待 7 天；`6092a8e` 的 run `50111738052`
@@ -159,7 +161,7 @@ run `50115584042` completed **13/13 all jobs successful**.
   恰 +1/`policy_rev` 不变、真实 `7574d3c→05e32e7→fab61c2` 的 `0003→0004` 迁移链
   通过且 `inventory_rev` 4→5、旧 ETag 200→新 304）；真实 30/180 天等待与旧私钥
   运维销毁仍是开放边界，完整 G3-03/#3 保持 PARTIAL。
-- **真实窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
+- **逻辑时间窗口验收（clean `14a9d5c`）：** 仓库外只读证据；真实控制面 Ed25519 双签 +
   P-256 证明、fake Headscale、临时 DB/SFTP；3/3 固定结果一致。激活后 +604799 s
   旧主机用 K0 验双签并学习 K1；+604800 s 人工退役；+604801 s 重启用只读 K1 验签
   成功。错过窗口/仅改安装配置 K1 的 K0 持久主机 `no_pinned_signature`、状态字节不变、
@@ -172,7 +174,7 @@ run `50115584042` completed **13/13 all jobs successful**.
   `a205ac08…d5184`、26 项 SHA256SUMS 自身 `a0ca7f44…2c`、离线 audit 通过；clean
   `7574d3c` `0002→0003` 两库迁移记录 `migration1/upgrade.py.log`
   `b0df47ea…b493` 与 CLI 矩阵 `9d4c920a…` 21/21。
-  边界：非安装器就地重新注册、非真实 7 天等待、未证明 Windows ACL/OS
+  边界：非安装器就地重新注册、非真实 7 天等待、KVM 拨钟 ±1s 证据待/进行中（未记录）、Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地但运行时/CI 证据未记录、未证明 Windows ACL/OS
   suspend/真实密码修改。
 - **签发端缺口与修复（`6092a8e`）：** 设计 02 §7.5/G1-11 要求 pending 先公告 ≥7 天且
   ≥2 host poll intervals、retiring 重叠 ≥7 天；旧实现只公告 active/retiring、可立即

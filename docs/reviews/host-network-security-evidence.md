@@ -267,7 +267,7 @@ external step was stuck; it is not claimed as passing, and the subsequent
 `bd83d34` run is all green. The recorded code CI baseline remains
 `1080dc4` with public CI run `50115584042` (**13/13 all jobs successful**);
 `e8430d4` run `50119068907`, `05e32e7` run `50120661070` and `fab61c2` run
-`50122989248` all completed **13/13 all jobs successful**.
+`50122989248` all completed **13/13 all jobs successful**. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
 
 ## 8. Status mapping and remaining boundaries
 
@@ -276,14 +276,14 @@ external step was stuck; it is not claimed as passing, and the subsequent
 | G2-02 Caddy admin off | CLOSED (isolated single-host scope) | None for the authority clause; scope is isolated single-host host-network, not split/external network |
 | G2-05 public hs allowlist | CLOSED (isolated single-host scope) | Real 1.88.4 join, h1/h2 denials and embedded DERP peer traffic verified; not internet reachability |
 | G2-09 per-service UID/mounts/TLS | CLOSED (isolated single-host scope) | None for the authority clause (no split-specific clause); split production host-network live run not done and remains tracked under G3-04/G3-06/#6/#1 |
-| G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run); real external network/host-firewall/IPv6 data-forwarding/24 h soak/mobile/pinned-release-digest boundaries; native systemd socket activation and Jammy nftables 1.0.2 verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
+| G3-04 egress split/firewall | PARTIAL/BLOCKED | Split production host-network run (split overlay 443/DNS 53 narrow allowlist and clean split pending→register→active live run; missing production images are OPEN repository R9 work, not environment BLOCKED); real external network/host-firewall and digest-pinned unsigned release/digest boundaries; 24 h soak (G2-14/M6 non-M0.5 blocker), mobile app (8.5b mobile milestone) and IPv6 data forwarding (later release/hardware gate) are not #8.4 M0.5 clauses; native systemd socket activation and Jammy nftables 1.0.2 verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
 | G3-06 Caddy+HY2 coexistence | PARTIAL/BLOCKED | Split deploy and real external network/ACME/DERP (public inbound HY2 over real external network) |
-| M0.5 #6 | PARTIAL/BLOCKED | Clean split fresh host-network/systemd, real external network/DERP/ACME, pinned release digest cold start and remaining clean-host environment boundaries; native systemd socket activation and Jammy nftables 1.0.2 firewall verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
-| M0.5 #1 | PARTIAL/BLOCKED | Clean split fresh-machine pending→register→active/restart retry, signed pinned release empty-host image/digest cold start, full systemd stack deployment, Compose ordering, real network/reboot, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence; the focused [R6 evidence](split-systemd-nft102-evidence.md) records native systemd socket activation and Jammy nftables 1.0.2 firewall verifier in isolated KVM; the R4/R5 [original containerboot evidence](m0.5-original-containerboot-evidence.md) eliminates the offline-equivalent `containerboot` wrapper gap at component level, but neither is full host-network/split/external-network acceptance |
-| M0.5 #8.4 / #8.6 | PARTIAL/BLOCKED | Only split live run and real external network boundaries remain as listed for G3-04/G3-06 |
-| M0.5 #8.5 / G2-12 / G3-05 | PARTIAL/BLOCKED | Mobile decoder/first-frame evidence remains BLOCKED (desktop trace passed in CI); release source-bundle/installer packaging remains |
+| M0.5 #6 | PARTIAL/BLOCKED | Clean split production host-network/systemd is OPEN for missing repository production images (R9; R8 stopped at `FB010`), not environment BLOCKED; `a55e2b3` supersedes the xcaddy prefetch boundary and `c67e78d` adds preflight `FB015`/`FB016` with owned-guest/systemd full first boot still missing; real external network/DERP/ACME and digest-pinned unsigned release digest cold start remain; native systemd socket activation and Jammy nftables 1.0.2 firewall verifier are recorded by [R6](split-systemd-nft102-evidence.md) in isolated KVM, while full two-host clean split, Compose ordering and real network/reboot remain |
+| M0.5 #1 | PARTIAL (#1a) / OPEN (#1b) | Clean split fresh-machine pending→register→active/restart retry (missing production images are OPEN repository R9 work, not environment BLOCKED), digest-pinned unsigned release empty-host image/digest cold start, owned-guest/systemd complete first boot (preflight `FB015`/`FB016` added by `c67e78d`; initramfs normalization is not a code exemption), full systemd stack deployment, Compose ordering, real network/reboot, non-simulated client profile application and real external public HY2; single-host Caddy HTTPS `h1 h2` + HY2 UDP 443 coexistence now has live evidence; the focused [R6 evidence](split-systemd-nft102-evidence.md) records native systemd socket activation and Jammy nftables 1.0.2 firewall verifier in isolated KVM; the R4/R5 [original containerboot evidence](m0.5-original-containerboot-evidence.md) eliminates the offline-equivalent `containerboot` wrapper gap at component level, but neither is full host-network/split/external-network acceptance |
+| M0.5 #8.4 / #8.6 | PARTIAL/BLOCKED | Split live run is OPEN pending repository production images (R9; R8 stopped at `FB010`), not environment BLOCKED; real external network boundaries remain environment BLOCKED as listed for G3-04/G3-06 |
+| M0.5 #8.5a desktop / 8.5b mobile / G2-12 / G3-05 | PASS (8.5a desktop) / OPEN/BLOCKED (8.5b mobile) | Desktop trace passes current public CI `50108850756` on `7574d3c` (13/13); `2117c8e` validator tolerance CI is not judged; mobile decoder/first-frame evidence remains OPEN/BLOCKED under 8.5b; release source-bundle/installer packaging is M6/non-M0.5 distribution work |
 | M0.5 #8.7 | PARTIAL/BLOCKED | Real Windows suspend/resume-close runtime remains BLOCKED; see [release checks](release-readiness-m0.5.md#release-checks-required-by-m05-87) |
-| Later release gates | BLOCKED | Self-hosted 24 h soak and mandatory Windows HAP release-tag build lack runner evidence; distinct from G3-09 wording |
+| Later release gates | BLOCKED | Self-hosted 24 h soak (G2-14) and mandatory Windows HAP release-tag build lack runner evidence; G2-14 24 h soak, SBOM/provenance, optional nightly HAP/SBOM and release source-bundle/installer packaging are M6 release gates and non-M0.5 blockers; distinct from G3-09 wording |
 | M1 | E1–E11 evidence recorded | Maintainer review/sign-off pending; unchanged |
 
 Explicit boundaries for this run, not claimed as closed:
@@ -300,10 +300,13 @@ Explicit boundaries for this run, not claimed as closed:
   socket activation and the Ubuntu Jammy nftables 1.0.2 firewall verifier in
   isolated KVM; full two-host clean split, Compose ordering and real
   network/reboot remain open.
-- Real host external routing/firewall behavior, real IPv6 data forwarding, 24 h
-  soak, real mobile apps and signed pinned release image/digest cold start were
-  not verified. The later [R4/R5 record](m0.5-original-containerboot-evidence.md)
+- Real host external routing/firewall behavior and digest-pinned unsigned release
+  image/digest cold start were not verified. IPv6 real data forwarding (later
+  release/hardware gate), 24 h soak (G2-14/M6 non-M0.5 blocker) and real mobile
+  apps (8.5b mobile milestone) were moved out of the #6/#8.4 remaining lists, not
+  silently dropped. The later [R4/R5 record](m0.5-original-containerboot-evidence.md)
   verifies official pinned OCI inputs and the original `containerboot` component
   build/cold start/restart in isolated KVM, but not full host-network/systemd/
-  split/external-network acceptance and not a signed release/digest cold start.
+  split/external-network acceptance and not a digest-pinned unsigned release/digest
+  cold start.
 - Detailed result JSON evidence is retained locally outside the repository.

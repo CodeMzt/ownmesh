@@ -83,8 +83,12 @@ The clean `7574d3c` old-version migration upgraded two databases from
 
 - Logical time advancement is not a real seven-day wait.
 - Not proven: full system reboot, Windows ACL enforcement, in-place installer
-  re-registration or real password change. Windows ACL/durability and real
-  suspend/resume remain open.
+  re-registration or real password change. Windows pin-store restricted-DACL/
+  write-through code and tests landed in `6adaac2`, but Windows-latest runtime/
+  readback evidence and CI result are not yet recorded; real suspend/resume remain
+  open. KVM clock-skew ±1s follow-up evidence for the seven-day window is
+  pending/in progress and not recorded; real 30/180-day waits and old-key
+  destruction remain open.
 - `retire_host_key` updates DB state only; operators must still destroy the old
   `secrets/signing/<purpose>-<kid>.key` private-key file.
 - `meshctl keys rotate` still does not modify `control.db`.
@@ -99,7 +103,7 @@ The clean `7574d3c` old-version migration upgraded two databases from
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13** and are preserved; `14a9d5c` run `50104012070` is **13/13**.
 - `6092a8e` run `50111738052` was cancelled and is not claimed; `de6b63c` run is
-  also cancelled and not claimed.
+  also cancelled and not claimed. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
 
 ## 简短中文索引
 
@@ -126,7 +130,7 @@ The clean `7574d3c` old-version migration upgraded two databases from
   status、永不签名）+ active + retiring；pending 仅在满 7 天且 ≥2 host poll
   intervals 后激活；retired 移出公告与签名者，以 §7.5 特定轮换规则（英文源码
   line 821）为准。
-- **边界：** 逻辑时间推进非真实等待 7 天；未证明系统重启/Windows ACL/原地安装/
+- **边界：** 逻辑时间推进非真实等待 7 天；KVM 拨钟 ±1s 证据待/进行中（未记录）；Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地但 Windows 运行时/CI 证据未记录；未证明系统重启/Windows ACL/原地安装/
   改密码；`retire_host_key` 不删除旧私钥文件（需运维销毁）；`meshctl keys rotate`
   不改 `control.db`。
 - **CI：** `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run

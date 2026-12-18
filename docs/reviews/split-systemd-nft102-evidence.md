@@ -12,8 +12,8 @@ G3-04 remain PARTIAL/BLOCKED; G2-09 keeps its existing isolated-single-host-scop
 CLOSED status. M1 E1–E11 keep their recorded evidence, with maintainer
 review/sign-off pending. This is a focused verifier supplement, not a full
 two-host clean split deployment, Compose ordering, real network/service/reboot
-acceptance, full systemd stack deployment or a signed pinned-release digest cold
-start. No machine names, local paths or task/agent identifiers are recorded here.
+acceptance, full systemd stack deployment or digest-pinned unsigned release/digest
+cold start. No machine names, local paths or task/agent identifiers are recorded here.
 
 ## Inputs and isolation
 
@@ -98,11 +98,14 @@ drop-counter cases behave as designed.
   recorded.
 - Not a real full systemd stack deployment; only the native socket-activated
   firewall verifier path is exercised.
-- Not a signed pinned-release image/digest cold start.
-- M0.5 remains OPEN. #1/#6/#8.4 and G3-04 remain PARTIAL/BLOCKED for the
-  remaining clean split production, Compose ordering, real network/reboot and
-  external-network gaps; G2-09 keeps its existing isolated-scope CLOSED status.
-  This document does not claim a whole-gate pass.
+- Not a digest-pinned unsigned release/digest cold start.
+- M0.5 remains OPEN. #1a stays PARTIAL and #1b is OPEN (missing production images
+  are OPEN repository R9 work, not environment BLOCKED); #6/#8.4 and G3-04 remain
+  PARTIAL/BLOCKED for the remaining clean split production, Compose ordering, real
+  network/reboot and external-network gaps; G2-09 keeps its existing isolated-scope
+  CLOSED status. `a55e2b3` supersedes the earlier Caddy xcaddy prefetch boundary
+  and `c67e78d` adds preflight `FB015`/`FB016` with owned-guest/systemd full first
+  boot still missing. This document does not claim a whole-gate pass.
 
 The recorded code CI baseline remains `1080dc4` with public CI run
 `50115584042` (**13/13 all jobs successful**); `e8430d4` run `50119068907`,

@@ -4,7 +4,7 @@
 the [clean 14a9d5c re-verification](#clean-14a9d5c-independent-kvm-re-verification)
 and the Windows process test establish M0.5 #8.3's focused rotation and restart
 case for the tested builds. The [host-key overlap window evidence](g3-03-overlap-window-evidence.md)
-adds the pre-fix real-window host-side acceptance on a clean `14a9d5c` copy and the
+adds the pre-fix logical-time window host-side acceptance on a clean `14a9d5c` copy and the
 issuer-side 7-day pre-announcement/retirement fix in `6092a8e`, while the
 [host-key window R7 evidence](host-key-window-r7-evidence.md) records a post-fix
 host-side run on clean `e8430d4` inputs (logical time, not a real seven-day wait).
@@ -188,7 +188,7 @@ Full G3-03 remains PARTIAL.
 ## Host-key 7-day pre-announcement and overlap window
 
 The [overlap window evidence](g3-03-overlap-window-evidence.md) records the
-real-window host-side acceptance on a clean pre-fix `14a9d5c` independent copy
+logical-time window host-side acceptance on a clean pre-fix `14a9d5c` independent copy
 (3/3 fixed results) and the issuer-side gap fixed in `6092a8e`. Host-side checks
 covered old-K0 verification/learning of K1 during dual-sign overlap, restart with
 read-only K1 pins after manual retirement, missed-window rejection
@@ -392,7 +392,7 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   目录 `store.test -test.v -test.count=10` 两用例各 10 PASS；`agent.test` 三项定向用例
   各 5 PASS 无 skip。边界：非 Windows ACL/断电/挂起/正式发布包；#8.3 聚焦重启仍关闭，
   完整 G3-03 仍为 PARTIAL。
-- **host-key 7 天预公告/重叠期（G1-11/G3-03）：** 真实窗口验收在 clean `14a9d5c`
+- **host-key 7 天预公告/重叠期（G1-11/G3-03）：** 逻辑时间窗口验收在 clean `14a9d5c`
   独立副本上（仓库外只读证据）3/3 固定结果一致：K0 主机在双签重叠期验签并学习 K1、
   退役后 K1-only 重启成功、错过窗口 pin K0 主机返回 `no_pinned_signature` 且状态字节
   不变/SSH 拒绝、真实 rotate-token reauth bundle/变造拒绝/新状态目录提取 pins、
@@ -417,13 +417,18 @@ suspend/resume-close or full host-agent binary OS-restart evidence.
   条件修复见 [authority overlap evidence](authority-overlap-evidence.md)，clean 外部复验
   已在 clean `fab61c2` 通过（6 场景 11 次预期拒绝/全表快照不变、14 次允许操作
   `inventory_rev` 恰 +1/`policy_rev` 不变、真实 `0003→0004` 迁移链），真实
-  30/180 天等待仍未做。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
+  30/180 天等待仍未做；KVM 拨钟 ±1s 证据待/进行中（未记录）；Windows pin-store
+  DACL/write-through 代码已在 `6adaac2` 落地但运行时/CI 证据未记录。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
   注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
   不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` 的 run
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
   `1080dc4`，公开 CI run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run
   `50119068907` 为 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
-  `50122989248` 均已完成 **13/13 全部成功**。#8.3 聚焦重启保持
+  `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` run `50285940251` 12/13
+  （唯一失败 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功），
+  `a55e2b3` run `50288633860` 13/13 全部成功，`2117c8e`/`c67e78d` CI 未判定
+  （`c67e78d` 本地 meshctl 全量及 check_repo/check_contracts 通过），`6adaac2` 代码/测试
+  落地 CI 未判定。#8.3 聚焦重启保持
   CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
