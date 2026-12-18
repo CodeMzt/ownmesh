@@ -48,12 +48,15 @@
   起算、rev 4→5、seq 1→2、CLI 21/21），详见
   [host-key window R7 evidence](host-key-window-r7-evidence.md)。目标权威前置条件修复
  见 [authority overlap evidence](authority-overlap-evidence.md)。#8.3 聚焦重启保持
-  关闭，完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（逻辑时间推进非真实 7 天等待、未
-  证明 Windows ACL/OS suspend/真实密码修改等边界；clean `fab61c2` 外部 authority
+  关闭，完整 G3-03 与 #3 7 天重叠条款仍为 PARTIAL（逻辑时间推进非真实 7 天等待；
+  该证据本身未证明 Windows ACL/真实密码修改，真实 Windows 挂起已由 R10 单独记录
+  PASS，Windows OS 重启/服务 ACL 未声明；clean `fab61c2` 外部 authority
   复验已通过：6 场景 11 次预期拒绝且全表快照前后相等、14 次允许操作 `inventory_rev`
   恰 +1/`policy_rev` 不变、真实 `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过；
   真实 30/180 天墙钟等待与旧私钥运维销毁仍未做；KVM 拨钟 ±1s 证据待/进行中（未记录）；
-  Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地，Windows 运行时/CI 证据未记录）。
+  Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地，Windows-latest CI
+  `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试，13/13
+  全部成功）。
 * 修补版 noVNC 的请求节奏修复已在 `7574d3c` 提交：`core/rfb.js` 跟踪 last-sent；
   pending timer 为唯一调度者（`_scheduleIncrementalUpdateRequest` 先检查 timer 存在直接
   返回，再处理 delay==0；timer 回调清空后按当前 anchor 重新评估）；`setRequestPacing`
@@ -87,7 +90,7 @@
   `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
   `50120661070` 与 `fab61c2` 的 run `50122989248` 均已 **13/13 全部成功**；
   `fab61c2` 的目标权威前置条件修复见
-  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。
+  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
   [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
@@ -156,10 +159,13 @@
   proof）；此前 Caddy xcaddy 预取/校验边界已被 `a55e2b3` 仓库内固定模块构建替代；
   preflight 已在 R9 显式前提通过，但 owned guest/systemd 完整首启仍缺（initramfs
   归一化不是代码豁免）；生产 host-network/systemd/Compose 顺序/真实外部网络与
-  digest-pinned 未签名 release/digest 冷启动仍未覆盖。R10 仅记录 Windows suspend
-  selftest PASS 16/16（非真实挂起，真实 Windows suspend 未触发、需用户按电源键；
-  见 [R10 证据](windows-suspend-r10-selftest-evidence.md)；G3-07/#3b/#8.7 仍
-  PARTIAL/BLOCKED）。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
+  digest-pinned 未签名 release/digest 冷启动仍未覆盖。R10 记录真实 Windows suspend/
+  resume run `suspend` PASS（用户手动 S0 Modern Standby，393.2 s 挂起间隙，跨租约
+  截止关闭旧通道且恢复后 8 次 I/O 全部失败，新租约/新会话成功，离线重分析 8/8 PASS；
+  见 [R10 真实证据](windows-suspend-r10-real-evidence.md)；G3-07 CLOSED，单台 Win11
+  用户态 Modern Standby 边界；R10 selftest PASS 16/16 保留为非挂起对照，见
+  [R10 selftest](windows-suspend-r10-selftest-evidence.md)）；#3b/#8.7 仍
+  PARTIAL/BLOCKED（其余缺口保留）。#1a PARTIAL、#1b OPEN；G2-06/G2-07 保持
   PARTIAL/BLOCKED，M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 
 以下较早章节保留 `fa83d6a` 批次快照，最新结果以本节为准。

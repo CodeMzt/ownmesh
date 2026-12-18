@@ -9,8 +9,8 @@ while tests are still being added; they are not final counts or release criteria
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
-successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged; `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged.
-The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline production-image build and run8 isolated KVM/veth full split first-boot PASS (real preflight `FB015`/`FB016` passed under explicit guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy, `migrate` exit 0, egress join phase1 `overlay_ready`; not host-network/systemd production acceptance, egress active/firewall proof not combined, phase-0 cold start only, local unsigned isolated lock `status=isolated-r9-unsigned`, #1b/G2-07 not closed). The [R10 evidence](windows-suspend-r10-selftest-evidence.md) records a Windows suspend selftest PASS 16/16 (non-suspend control; real Windows suspend not triggered and requires user power-button action; G3-07/#3b/#8.7 remain PARTIAL/BLOCKED). #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b OPEN/BLOCKED remain.
+successful**. `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful); `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged.
+The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline production-image build and run8 isolated KVM/veth full split first-boot PASS (real preflight `FB015`/`FB016` passed under explicit guest prerequisites, control-plane UID 10001 and real Caddy UID 20001 healthy, `migrate` exit 0, egress join phase1 `overlay_ready`; not host-network/systemd production acceptance, egress active/firewall proof not combined, phase-0 cold start only, local unsigned isolated lock `status=isolated-r9-unsigned`, #1b/G2-07 not closed). The [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, 393.2 s suspend gap, lease expiry closed the old channel, new lease/new session accepted, offline re-analysis 8/8 PASS; G3-07 CLOSED within the single-Windows-11 user-mode Modern Standby boundary), and the [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their other remaining items. #1a PARTIAL/#1b OPEN and #8.5a PASS/#8.5b OPEN/BLOCKED remain.
 
 ### Release checks required by M0.5 #8.7
 
@@ -51,6 +51,7 @@ Related evidence:
 [clean split original-image evidence](m0.5-clean-split-original-images-evidence.md),
 [split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md),
 [R9 offline images and split first-boot evidence](r9-offline-images-firstboot-evidence.md),
+[R10 Windows suspend real evidence](windows-suspend-r10-real-evidence.md),
 [R10 Windows suspend selftest evidence](windows-suspend-r10-selftest-evidence.md),
 [client integration record](client-integration.md),
 [host-key overlap window evidence](g3-03-overlap-window-evidence.md),
@@ -218,7 +219,7 @@ encrypted restore; see [Linux report 4](linux-integration-report-4.md).
 `pacing_rate_exceeded`; 12 other jobs successful); `a55e2b3` run `50288633860`
 13/13 all jobs successful; `2117c8e` validator tolerance CI not judged; `c67e78d`
 preflight meshctl full and `check_repo`/`check_contracts` passed, CI not judged;
-`6adaac2` Windows pin-store code/tests landed, CI not judged; `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` pushed with CI not judged. R9 records offline production-image build and isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-07 not closed); R10 records Windows suspend selftest PASS 16/16 (not real suspend; real suspend still requires user power-button action and remains BLOCKED). The committed noVNC pacing fix passes 24/24 local
+`6adaac2` Windows pin-store code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful); `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` pushed with CI not judged. R9 records offline production-image build and isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-07 not closed); R10 records the real Windows suspend/resume run PASS (G3-07 CLOSED within the single-Windows-11 user-mode Modern Standby boundary; offline re-analysis 8/8 PASS) and the non-suspend selftest PASS 16/16. The committed noVNC pacing fix passes 24/24 local
   tests; installed desktop builds, mobile decoder/hardware and release packaging remain
   open. Mobile RFB
   decoder audit: Android/HarmonyOS currently have no in-app RFB decoder or first-frame
@@ -326,7 +327,7 @@ production-network or release-signing gates.
   真实 Xvfb/WebKitGTK 桌面 GUI E2E）。`6092a8e` 的 run `50111738052` 因 desktop job
   外部步骤卡住被取消，不宣称通过；其代码包含在 `1080dc4` 并由 `50115584042` 验证。
   `e8430d4` run `50119068907` 已完成 **13/13**；`05e32e7` run `50120661070`
-  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。 历史
+  与 `fab61c2` run `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。 历史
   `14a9d5c`/`50104012070` 13/13、`7574d3c`/`50108850756` 13/13、`84ff5ef`/
   `50100614277` 12/13（desktop pacing，已由 `7574d3c` 修复验证）、`bd83d34`/
   `50087291693` 13/13、`37648b1`/`50096036906` 13/13、`7a4404d`/`50097542676` 13/13、
@@ -340,8 +341,10 @@ production-network or release-signing gates.
   操作 `inventory_rev` 恰 +1/`policy_rev` 不变、真实
   `7574d3c→05e32e7→fab61c2` `0003→0004` 迁移链通过且 `inventory_rev` 4→5、旧 ETag
   200→新 304；真实 30/180 天墙钟等待与旧私钥运维销毁仍未做；KVM 拨钟 ±1s 证据
-  待/进行中（未记录）；Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地
-  但运行时/CI 证据未记录）。设计 02 英文/中文公告数组文字已统一
+  待/进行中（未记录）；Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地，
+  Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/
+  final-path 测试，13/13 全部成功；真实密码修改未做，Windows OS 重启/服务 ACL 未声明）。
+  设计 02 英文/中文公告数组文字已统一
   为 announced pending + active + retiring（pending 仅在满 7 天且 ≥2 poll intervals
   后激活；retired 移出公告与签名者）。#8.3 聚焦重启保持 CLOSED，完整 G3-03 与 #3
   （#3a/#3b/#3c）保持 PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
@@ -390,7 +393,8 @@ production-network or release-signing gates.
   release/digest 冷启动；M0.5 仍 OPEN，M1 E1–E11 证据待维护者复核。
 - **仍开放：** 发布签名/SBOM/provenance、可选 nightly、24 h soak（G2-14/M6 非 M0.5
   阻塞）、硬件/移动端真实设备（8.5b 移动里程碑；decoder 接线仍属 M0.5 #3a/#8.5b）、
-  真实 Windows suspend（R10 仅 selftest PASS 16/16，真实挂起未触发、需用户按电源键；
-  见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）、WFP、桌面安装包
+  Windows OS 重启/服务 ACL（真实 Windows 挂起已由 R10 记录 PASS 并关闭 G3-07，边界
+  为单台 Win11 用户态 Modern Standby；见 [R10 真实证据](windows-suspend-r10-real-evidence.md)
+  与 [R10 selftest](windows-suspend-r10-selftest-evidence.md)）、WFP、桌面安装包
   notice/source 源码包（M6/非 M0.5 阻塞）及上述 clean-host 环境验收；保留此前
   profiles/split/host-network security 等证据与边界。

@@ -15,12 +15,13 @@ expected rejections with unchanged full-table snapshots, 14 allowed operations
 with `inventory_rev` +1 / `policy_rev` unchanged, and the real
 `7574d3c`→`05e32e7`→`fab61c2` `0003`→`0004` migration chain; real 30/180-day
 elapsed waits remain open). Full G3-03 remains partial. Do not infer a Windows OS
-restart, Windows service ACL enforcement, a real suspend/resume or a real 7-day
-elapsed wait. The separate [R10 Windows suspend selftest evidence](windows-suspend-r10-selftest-evidence.md)
-records a SELFTEST PASS 16/16 (non-suspend control, lease expiry/channel close/auth
-denial/new lease/new session): it is not a real suspend, real Windows
-suspend/resume-close remains **BLOCKED**, and G3-07/#3b/#8.7 stay
-PARTIAL/BLOCKED.
+restart, Windows service ACL enforcement or a real 7-day elapsed wait. The
+separate [R10 real Windows suspend evidence](windows-suspend-r10-real-evidence.md)
+records the real Windows suspend/resume run PASS (G3-07 CLOSED within the
+single-Windows-11 user-mode Modern Standby boundary); the non-suspend
+[R10 selftest](windows-suspend-r10-selftest-evidence.md) remains SELFTEST PASS
+16/16 (lease expiry/channel close/auth denial/new lease/new session) as a control.
+#3b/#8.7 remain PARTIAL/BLOCKED for their other remaining items.
 
 ## Authority standard
 
@@ -333,13 +334,16 @@ and closes the isolated Linux policy-layer OS-boot-boundary evidence gap for G3-
   complete host-agent binary with its SSH/SFTP service, transfer subsystem, and
   operational lifecycle. The separate full-binary run above supplies that
   Linux restart evidence.
-- No Windows OS restart is recorded. R10 records a Windows suspend selftest PASS
-  16/16 ([R10 evidence](windows-suspend-r10-selftest-evidence.md)): a non-suspend
-  3-minute control with natural lease expiry at 60.0004 s, channel closure,
-  authentication denial without a lease, and a new lease/new session; `suspend`
-  is `null` and no gap exceeds 20 s. The real Windows suspend/resume-close test
-  was not triggered and remains **BLOCKED** on a suitable Windows
-  suspend-capable environment with user power-button action.
+- No Windows OS restart is recorded. R10 records the real Windows suspend/resume
+  run PASS ([R10 real evidence](windows-suspend-r10-real-evidence.md):
+  user-triggered S0 Modern Standby, 393.2 s suspend gap, lease expiry closed the
+  old SFTP channel with 0 post-resume I/O successes, new lease/new session
+  accepted, offline re-analysis 8/8 PASS; G3-07 CLOSED within the
+  single-Windows-11 user-mode Modern Standby boundary). The non-suspend
+  [R10 selftest](windows-suspend-r10-selftest-evidence.md) records SELFTEST PASS
+  16/16 (3-minute control, natural lease expiry at 60.0004 s, channel closure,
+  authentication denial without a lease, new lease/new session; `suspend` is
+  `null` and no gap exceeds 20 s) and remains a control only.
 - This is an isolated QEMU/KVM harness with no network/loop devices/host mounts,
   not a production host-network/systemd deployment.
 - The original policy-only experiment cannot close the full binary restart
@@ -365,11 +369,14 @@ In the earlier `9dd049c` change set, local Windows checks passed for `go vet ./.
 - `services/host-agent/internal/policy/reboot_proof_test.go` — strengthened
   persisted-pin/fresh-lease/no-stale-grant checks across independent process boots.
 
-These strengthen G2-04/G3-07/G3-03 but do not replace the real Windows
-suspend/resume-close or full host-agent binary OS-restart evidence. The separate
-[R10 selftest](windows-suspend-r10-selftest-evidence.md) adds a runtime selftest
-of the Windows lease/channel path (16/16 PASS, non-suspend control) but still
-leaves real Windows suspend/resume-close **BLOCKED**.
+These strengthen G2-04/G3-07/G3-03; the separate
+[R10 real Windows suspend evidence](windows-suspend-r10-real-evidence.md) adds
+the real Windows suspend/resume-close PASS (G3-07 CLOSED within the
+single-Windows-11 user-mode Modern Standby boundary), and the
+[R10 selftest](windows-suspend-r10-selftest-evidence.md) remains a non-suspend
+runtime control (16/16 PASS). Full host-agent binary Windows OS-restart evidence
+and Windows service ACL enforcement are still not recorded; G3-03/#3b remain
+PARTIAL.
 
 ## 简短中文索引
 
@@ -401,9 +408,11 @@ leaves real Windows suspend/resume-close **BLOCKED**.
   `GOTEST PASS`、`TEST PASS`、`SYNC OK`、`RESULT PASS`、`EXIT_CODE 0`；最终
   `BOOT_ID DIFFERENT`、`OVERALL PASS`、`HOST_CODE 0`、`GUEST_TMP_EMPTY`。宿主私有临时
   目录 `store.test -test.v -test.count=10` 两用例各 10 PASS；`agent.test` 三项定向用例
-  各 5 PASS 无 skip。边界：非 Windows ACL/断电/真实挂起/正式发布包（R10 仅 selftest
-  PASS 16/16，非真实挂起；见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）；#8.3 聚焦重启仍关闭，
-  完整 G3-03 仍为 PARTIAL。
+  各 5 PASS 无 skip。边界：非 Windows ACL/断电/正式发布包；R10 真实 Windows 挂起
+  PASS 另见 [R10 真实证据](windows-suspend-r10-real-evidence.md)（G3-07 CLOSED，单台
+  Win11 用户态 Modern Standby 边界；本 KVM 证据不替代），selftest PASS 16/16 为
+  非挂起对照（见 [R10 selftest](windows-suspend-r10-selftest-evidence.md)）；#8.3
+  聚焦重启仍关闭，完整 G3-03 仍为 PARTIAL。
 - **host-key 7 天预公告/重叠期（G1-11/G3-03）：** 逻辑时间窗口验收在 clean `14a9d5c`
   独立副本上（仓库外只读证据）3/3 固定结果一致：K0 主机在双签重叠期验签并学习 K1、
   退役后 K1-only 重启成功、错过窗口 pin K0 主机返回 `no_pinned_signature` 且状态字节
@@ -430,8 +439,11 @@ leaves real Windows suspend/resume-close **BLOCKED**.
   已在 clean `fab61c2` 通过（6 场景 11 次预期拒绝/全表快照不变、14 次允许操作
   `inventory_rev` 恰 +1/`policy_rev` 不变、真实 `0003→0004` 迁移链），真实
   30/180 天等待仍未做；KVM 拨钟 ±1s 证据待/进行中（未记录）；Windows pin-store
-  DACL/write-through 代码已在 `6adaac2` 落地但运行时/CI 证据未记录。边界：逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
-  注册、未证明 Windows ACL/OS suspend/真实密码修改；`retire_host_key`
+  DACL/write-through 代码已在 `6adaac2` 落地，Windows-latest CI `1cf9d67`/`b02005a`
+  已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。边界：
+  逻辑时间推进非真实 7 天等待、非系统重启、非安装器就地重新
+  注册、未证明 Windows ACL/真实密码修改（真实 Windows 挂起已由 R10 单独记录 PASS；
+  Windows OS 重启/服务 ACL 未声明）；`retire_host_key`
   不删除旧私钥文件，`meshctl keys rotate` 不改 control.db；`6092a8e` 的 run
   `50111738052` 因 desktop job 外部步骤卡住被取消，不宣称通过；其代码已包含在
   `1080dc4`，公开 CI run `50115584042` 为 **13/13 全部成功**验证；`e8430d4` run
@@ -440,7 +452,8 @@ leaves real Windows suspend/resume-close **BLOCKED**.
   （唯一失败 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功），
   `a55e2b3` run `50288633860` 13/13 全部成功，`2117c8e`/`c67e78d` CI 未判定
   （`c67e78d` 本地 meshctl 全量及 check_repo/check_contracts 通过），`6adaac2` 代码/测试
-  落地 CI 未判定。#8.3 聚焦重启保持
+  落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 13/13 全部成功并运行 store
+  ACL/reparse/owner/workspace/final-path 测试。#8.3 聚焦重启保持
   CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、
   全新 32 MiB 磁盘、两次独立启动 learn→resume；宿主内核 `6.8.0-149-generic`；QEMU 6.2
@@ -454,6 +467,8 @@ leaves real Windows suspend/resume-close **BLOCKED**.
   `policy.test`，不是完整 host-agent 二进制；只证明 Linux 真实启停边界下的持久 pin/
   新 lease/无新 bundle/无陈旧 grant，**不等于**完整 host-agent SSH 进程重启或 Windows
   OS 重启，也不覆盖真实 Windows suspend/resume-close（G3-07）；R10 selftest PASS
-  16/16 仍非真实挂起（见 [R10 证据](windows-suspend-r10-selftest-evidence.md)）。
+  16/16 为非挂起对照（见 [R10 selftest](windows-suspend-r10-selftest-evidence.md)）；
+  R10 真实 Windows 挂起 PASS 已另行关闭 G3-07（单台 Win11 用户态 Modern Standby 边界，
+  见 [R10 真实证据](windows-suspend-r10-real-evidence.md)）。
 - **存储：** `f30a512` 在 Windows 的临时目录验证默认路径、替换、失败回滚和清理，
   竞态检测 10 轮通过；不证明服务身份专属 ACL，G3-03 全项仍为 PARTIAL。

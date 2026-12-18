@@ -157,17 +157,21 @@ clause changed.
 - G3-02 client catch-up/MUST dual-sign behavior remains CLOSED; this fix adds
   server-side transition preconditions around that behavior. Full G3-03 and #3
   remain PARTIAL because Windows pin-store DACL/write-through code landed in
-  `6adaac2` with Windows runtime/CI evidence pending, real suspend remains open,
+  `6adaac2` (Windows-latest CI `1cf9d67`/`b02005a` ran store
+  ACL/reparse/owner/workspace/final-path tests, 13/13 all jobs successful),
   logical-time 7-day window evidence has KVM clock-skew ±1s follow-up evidence
   pending/in progress (not recorded), and real 30/180-day waits and old-key
-  destruction remain open.
+  destruction remain open; real password change and Windows OS restart/service
+  ACL are not declared. Real Windows suspend is separately recorded PASS in
+  [R10 real evidence](windows-suspend-r10-real-evidence.md), closing G3-07 within
+  the single-Windows-11 user-mode Modern Standby boundary.
 
 ## CI facts
 
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
 - `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
 - `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
-- `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
+- `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13**; `6092a8e` run `50111738052` was cancelled and is not claimed.
 
@@ -224,4 +228,4 @@ clause changed.
   销毁；meshctl 不改 DB；clean 外部复验已在 clean `fab61c2` 通过（六场景/14 次允许
   操作/0003→0004 真实迁移链），但未覆盖真实 30/180 天等待、长进程/安装器/重启/ACL。
 - **CI：** `05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均 **13/13 全部
-  成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，Windows CI/运行时证据未判定。
+  成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。

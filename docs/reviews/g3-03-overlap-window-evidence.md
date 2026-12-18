@@ -61,14 +61,17 @@ paths are recorded here.
 
 **Boundaries:** this is repository-external read-only evidence, not an installer
 in-place re-registration. The run did not wait seven real days, and does not
-prove Windows ACL enforcement, OS suspend/resume behavior or a real password
-change. The pre-fix `14a9d5c` window run discovered the issuer-side gap; the
+prove Windows ACL enforcement or a real password change; real Windows suspend is
+separately recorded PASS in [R10 real evidence](windows-suspend-r10-real-evidence.md)
+(G3-07 CLOSED within the single-Windows-11 user-mode Modern Standby boundary;
+this logical-time run does not cover suspend). The pre-fix `14a9d5c` window run discovered the issuer-side gap; the
 post-fix R7 run on clean `e8430d4` now exercises the issuer-side seven-day
 enforcement from the host side within the same logical-time boundary, while the
 issuer-side automated tests in `6092a8e` remain. A real seven-day elapsed wait is
 still not done. KVM clock-skew ±1s follow-up evidence is pending/in progress and not
-recorded; Windows pin-store DACL/write-through code landed in `6adaac2` with Windows
-runtime/CI evidence pending. Later public CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed, Windows CI/runtime evidence not judged.
+  recorded; Windows pin-store DACL/write-through code landed in `6adaac2` and
+  Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/
+  final-path tests (13/13 all jobs successful). Later public CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
 
 ## Issuer-side gap found and fixed in 6092a8e
 
@@ -138,8 +141,11 @@ run `50115584042` completed **13/13 all jobs successful**.
   retirement and `0002`→`0003` migration within logical-time boundaries. A real
   elapsed seven-day wait is still not done.
 - Not proven: a real seven-day elapsed wait, installer in-place
-  re-registration, Windows ACL/durability, OS suspend/resume or a real password
-  change.
+  re-registration, Windows ACL/durability or a real password change; real Windows
+  suspend is separately recorded PASS in
+  [R10 real evidence](windows-suspend-r10-real-evidence.md) (G3-07 CLOSED within
+  the single-Windows-11 user-mode Modern Standby boundary; this logical-time run
+  does not cover suspend).
 - #8.3 focused restart remains CLOSED; full G3-03 remains PARTIAL. For #3, the
   seven-day overlap old-key-learning clause now has combined host-side
   logical-time window evidence and issuer-side automated enforcement tests, but the
@@ -174,8 +180,13 @@ PARTIAL；G1-11 签发端设计缺口已在 `6092a8e` 修复，修复前逻辑�
   `a205ac08…d5184`、26 项 SHA256SUMS 自身 `a0ca7f44…2c`、离线 audit 通过；clean
   `7574d3c` `0002→0003` 两库迁移记录 `migration1/upgrade.py.log`
   `b0df47ea…b493` 与 CLI 矩阵 `9d4c920a…` 21/21。
-  边界：非安装器就地重新注册、非真实 7 天等待、KVM 拨钟 ±1s 证据待/进行中（未记录）、Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地但运行时/CI 证据未记录、未证明 Windows ACL/OS
-  suspend/真实密码修改。
+  边界：非安装器就地重新注册、非真实 7 天等待、KVM 拨钟 ±1s 证据待/进行中（未记录）、
+  Windows pin-store DACL/write-through 代码已在 `6adaac2` 落地，Windows-latest CI
+  `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13
+  全部成功）、未证明 Windows ACL/真实密码修改；本逻辑时间证据不覆盖真实挂起（真实
+  Windows 挂起已由 R10 另行记录 PASS 并关闭 G3-07，见
+  [R10 真实证据](windows-suspend-r10-real-evidence.md)，单台 Win11 用户态 Modern
+  Standby 边界）。
 - **签发端缺口与修复（`6092a8e`）：** 设计 02 §7.5/G1-11 要求 pending 先公告 ≥7 天且
   ≥2 host poll intervals、retiring 重叠 ≥7 天；旧实现只公告 active/retiring、可立即
   激活/立即退役、meshctl 可设 1s overlap。修复：`host_policy_key_objects`/

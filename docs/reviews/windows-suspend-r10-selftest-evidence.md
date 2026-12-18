@@ -7,10 +7,15 @@ lease/suspend path (G3-07, M0.5 #3b/#8.7). The retained run used `selftest`
 mode: it did **not** trigger system suspend. It verifies the timeline, a real
 SSH/SFTP channel, natural lease expiry while running, channel closure and auth
 denial without a lease, and a new lease/new session after restoring the policy
-endpoint. **It cannot substitute for real suspend evidence.** A real suspend
-experiment still requires the user to press the power button on a suitable
-Windows machine. G3-07, #3b and #8.7 remain PARTIAL/BLOCKED; do not describe
-real Windows suspend as passed.
+endpoint. **This selftest remains the non-suspend control only.** A separate
+real Windows suspend run (`suspend`) subsequently completed PASS and is
+recorded in
+[windows-suspend-r10-real-evidence.md](windows-suspend-r10-real-evidence.md);
+G3-07 is CLOSED on that real evidence (single Windows 11 user-mode Modern
+Standby boundary). #3b and #8.7 remain PARTIAL/BLOCKED for their other
+remaining items (KVM clock-skew ±1 s evidence, real 30/180-day waits/old-key
+destruction, real password change, Windows OS restart/service ACL; HAP
+release-tag runner/build and M6 non-M0.5 items).
 
 No machine names, local paths or task/agent identifiers are recorded here.
 
@@ -115,10 +120,13 @@ Observed runtime details:
   repository working-tree modification outside the selftest worktree was
   unchanged before and after removal.
 
-## Real suspend experiment (not done)
+## Real suspend experiment plan (historical; completed run in R10 real evidence)
 
-A real suspend run is prepared but was **not** executed. It requires manual
-user action:
+The real suspend experiment was subsequently executed and passed; the completed
+run, offline re-analysis and evidence hashes are in
+[windows-suspend-r10-real-evidence.md](windows-suspend-r10-real-evidence.md).
+The procedure below is retained as the historical selftest-record plan and is
+not part of that real PASS evidence. It required manual user action:
 
 1. Start the retained harness in real-suspend mode and wait for
    `READY_TO_SUSPEND`; do not press the power button during build.
@@ -165,11 +173,15 @@ Automatic real-suspend adjudication (all from persisted evidence):
   material; all temporary credentials/state were removed.
 - The pre-existing repository modification outside the selftest worktree was
   not caused by this run and was left unchanged.
-- Status impact: R10 records selftest progress only. Real Windows
-  suspend/resume remains **BLOCKED** (requires the user's power-button action
-  on a suspend-capable Windows machine). G3-07 and #8.7 remain
-  PARTIAL/BLOCKED; #3b remains PARTIAL/BLOCKED; M0.5 remains OPEN and M1
-  E1–E11 keeps its recorded evidence with maintainer review pending.
+- Status impact: this selftest record is the non-suspend control only. The
+  separate [R10 real suspend run](windows-suspend-r10-real-evidence.md)
+  completed PASS on a single Windows 11 user-mode Modern Standby machine,
+  closing G3-07 within that boundary. #3b remains PARTIAL/BLOCKED for full
+  G3-03 items (KVM clock-skew ±1 s evidence, real 30/180-day waits/old-key
+  destruction, real password change, Windows OS restart/service ACL not
+  declared); #8.7 remains PARTIAL/BLOCKED for the HAP release-tag runner/build
+  environment and M6 non-M0.5 items; M0.5 remains OPEN and M1 E1–E11 keeps its
+  recorded evidence with maintainer review pending.
 
 ## Evidence file hashes
 
@@ -205,13 +217,16 @@ Automatic real-suspend adjudication (all from persisted evidence):
   `open: connection lost`，后续 9 次尝试 0 成功；无租约 SSH 认证被拒；恢复策略端点后
   新租约/新会话成功（policy_applied 7、102 次成功 I/O/0 失败、101.73 s、6 次续约）；
   180.0006 s 跑满；清理完成、worktree 移除、launcher exit 0。
-- **真实挂起未做：** 真实挂起需用户按电源键进入 S0 Modern Standby：等待
-  `READY_TO_SUSPEND` 后按电源键、至少待机 120 s（TTL 60 s、轮询 15 s；不短于 90 s）、
-  唤醒后脚本自动检测恢复并断言时钟/通道/刷新，继续无人值守至至少 30 分钟并输出
-  `RESULT.md`/`SHA256SUMS`。本次未触发真实挂起，不能证明跨真实 S0 的
-  `GetTickCount64` 行为及与 `QueryUnbiasedInterruptTime` 的差值。
+- **真实挂起已完成（另见 R10 真实挂起证据）：** 本次 selftest 未触发真实挂起；
+  后续真实挂起 run `suspend` 已由用户按电源键进入 S0 Modern Standby 完成并 PASS，
+  详见 [windows-suspend-r10-real-evidence.md](windows-suspend-r10-real-evidence.md)
+  （完整挂起间隙、租约跨挂起到期、旧通道关闭/无成功 I/O、恢复新租约/新会话与重分析结果
+  见该文档）。本 selftest 仅作非挂起对照，不能替代真实挂起证据。
 - **边界与状态：** 仅 selftest 对照（loopback 合成策略端点 + 临时 SQLite，不是生产
   control-plane/部署；无 OS 重启/服务 ACL/WFP/发布包）；src worktree 干净、`go version -m`
   无 `vcs.*`（linked worktree `.git` 为文件，Go 1.24 仅识别目录），commit 以 clean
-  worktree HEAD 与 `origin/main` 为准。**G3-07、#3b、#8.7 仍 PARTIAL/BLOCKED**；
-  真实 Windows 挂起仍需用户按键，不得宣称通过；M0.5 仍 OPEN，M1 E1–E11 待维护者复核。
+  worktree HEAD 与 `origin/main` 为准。真实挂起 PASS 后 **G3-07 已 CLOSED**（单台
+  Windows 11 用户态 Modern Standby 边界）；**#3b 与 #8.7 仍 PARTIAL/BLOCKED**
+  （#3b 剩余 KVM 拨钟 ±1s、真实 30/180 天等待/旧密钥销毁、真实密码修改、Windows OS
+  重启/服务 ACL；#8.7 剩余 HAP release-tag runner/build 与 M6 非阻塞项）；M0.5 仍
+  OPEN，M1 E1–E11 待维护者复核。
