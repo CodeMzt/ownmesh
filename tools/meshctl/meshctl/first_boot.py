@@ -58,6 +58,9 @@ HEADSCALE_API_KEY_EXPIRY = "24h"
 PREAUTH_TTL_S = 900
 OVERLAY_UID = 20003
 OVERLAY_GID = 20003
+TUN_DEVICE_PATH = Path("/dev/net/tun")
+UNPRIVILEGED_PORT_START_PATH = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start")
+CADDY_MIN_BIND_PORT = 80
 PENDING_RELOAD_FILE = ".first-boot-reload.json"
 CORE_RELOAD_SERVICES = ("control-plane", "caddy")
 SERVICES_BY_RENDERED_FILE = {
@@ -293,6 +296,7 @@ class _Context:
         clock: Callable[[], float],
         sleep: Callable[[float], None],
         poll_interval_s: float,
+        host_preflight: Callable[[], None],
     ) -> None:
         self.dep = dep
         self.config_path = config_path
@@ -306,6 +310,7 @@ class _Context:
         self.clock = clock
         self.sleep = sleep
         self.poll_interval_s = poll_interval_s
+        self.host_preflight = host_preflight
         self.deadline = clock() + timeout_s
         self.root_uid = CONTROL_UID if (not IS_WINDOWS and is_root()) else None
         self.root_gid = CONTROL_GID if self.root_uid is not None else None
@@ -403,6 +408,82 @@ def _image_lock_from_rendered(ctx: _Context) -> tuple[dict[str, Any], dict[str, 
         "images": images,
     }
     return lock, env
+
+
+def _permission_bits_for_uid_gid(
+    st_mode: int, st_uid: int, st_gid: int, *, uid: int, gid: int
+) -> int:
+    if st_uid == uid:
+        return (st_mode >> 6) & 0o7
+    if st_gid == gid:
+        return (st_mode >> 3) & 0o7
+    return st_mode & 0o7
+
+
+def _check_host_prerequisites(
+    *,
+    tun_path: Path = TUN_DEVICE_PATH,
+    port_start_path: Path = UNPRIVILEGED_PORT_START_PATH,
+    stat_func: Callable[[Path], os.stat_result] = os.stat,
+) -> None:
+    """Fail before starting Compose when the host cannot support the stack.
+
+    The overlay-client process runs as UID/GID 20003 and opens ``/dev/net/tun``
+    after dropping privileges; Caddy runs as UID 20001 without relying on a
+    non-root bind capability, so ports 80/443 require the host sysctl to allow
+    unprivileged binding there.
+    """
+
+    try:
+        tun_stat = stat_func(tun_path)
+    except OSError as exc:
+        raise _error(
+            "FB015",
+            "host /dev/net/tun is unavailable for the overlay client",
+            hint="expose /dev/net/tun to overlay-client UID/GID 20003 before first-boot",
+        ) from exc
+    tun_mode = int(tun_stat.st_mode)
+    if not stat.S_ISCHR(tun_mode):
+        raise _error(
+            "FB015",
+            "host /dev/net/tun must be a character device",
+            hint="create or expose the TUN device for the overlay client",
+        )
+    tun_bits = _permission_bits_for_uid_gid(
+        tun_mode,
+        int(tun_stat.st_uid),
+        int(tun_stat.st_gid),
+        uid=OVERLAY_UID,
+        gid=OVERLAY_GID,
+    )
+    if (tun_bits & 0o6) != 0o6:
+        raise _error(
+            "FB015",
+            "host /dev/net/tun is not readable and writable by overlay-client UID/GID 20003",
+            hint="grant read/write access on /dev/net/tun to UID/GID 20003 (for example chmod 0666 /dev/net/tun) before first-boot",
+        )
+
+    try:
+        raw = port_start_path.read_text(encoding="ascii").strip()
+    except (OSError, UnicodeError) as exc:
+        raise _error(
+            "FB016",
+            "host net.ipv4.ip_unprivileged_port_start is unavailable",
+            hint="set net.ipv4.ip_unprivileged_port_start to 0 (or at most 80) so Caddy can bind 80/443 as UID 20001",
+        ) from exc
+    if not re.fullmatch(r"[0-9]+", raw):
+        raise _error(
+            "FB016",
+            "host net.ipv4.ip_unprivileged_port_start is not a valid integer",
+            hint="set net.ipv4.ip_unprivileged_port_start to 0 (or at most 80) before first-boot",
+        )
+    port_start = int(raw, 10)
+    if port_start > CADDY_MIN_BIND_PORT:
+        raise _error(
+            "FB016",
+            f"host net.ipv4.ip_unprivileged_port_start={port_start} prevents non-root Caddy from binding 80/443",
+            hint="set net.ipv4.ip_unprivileged_port_start to 0 (or at most 80) before first-boot",
+        )
 
 
 def _validate_bootstrapped_state(ctx: _Context) -> dict[str, Any]:
@@ -1324,6 +1405,7 @@ def first_boot(
     clock: Callable[[], float] = time.monotonic,
     sleep: Callable[[float], None] = time.sleep,
     poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
+    host_preflight: Callable[[], None] | None = None,
 ) -> dict[str, Any]:
     """Plan (default) or apply single-host / split-control first boot for an existing bootstrap state tree."""
 
@@ -1355,6 +1437,7 @@ def first_boot(
     root = Path(state_root) if state_root is not None else Path(dep.get("paths", {}).get("state_root", "/srv/ownmesh"))
     root = root.expanduser().resolve()
     active_runner = runner if runner is not None else SubprocessRunner()
+    active_host_preflight = host_preflight if host_preflight is not None else _check_host_prerequisites
     ctx = _Context(
         dep=dep,
         config_path=config_path.resolve(),
@@ -1367,6 +1450,7 @@ def first_boot(
         clock=clock,
         sleep=sleep,
         poll_interval_s=poll_interval_s,
+        host_preflight=active_host_preflight,
     )
     if not apply:
         return _inspect_state_for_plan(ctx)
@@ -1389,6 +1473,7 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             exit_code=2,
         )
     state = _validate_bootstrapped_state(ctx)
+    ctx.host_preflight()
     try:
         repair_render_permissions(ctx.config_dir, state_root=ctx.state_root)
     except MeshctlError as exc:

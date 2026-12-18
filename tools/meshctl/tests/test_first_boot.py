@@ -7,9 +7,11 @@ import json
 import os
 import secrets
 import shutil
+import stat
 import subprocess
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import httpx
@@ -275,6 +277,7 @@ def _run(
     clock=None,
     sleep=None,
     config_path: Path | None = None,
+    host_preflight=None,
 ):
     return fb.first_boot(
         config_path=config_path or state_env.dep_file,
@@ -286,7 +289,151 @@ def _run(
         headscale_transport=httpx.MockTransport(headscale.handler),
         clock=clock or (lambda: 0.0),
         sleep=sleep or (lambda _s: None),
+        host_preflight=host_preflight or (lambda: None),
     )
+
+
+def _fake_tun_stat(mode: int, *, uid: int = 0, gid: int = 0):
+    return SimpleNamespace(st_mode=mode, st_uid=uid, st_gid=gid)
+
+
+@pytest.mark.parametrize(
+    ("mode", "uid", "gid"),
+    [
+        (stat.S_IFCHR | 0o666, 0, 0),
+        (stat.S_IFCHR | 0o600, 20003, 0),
+        (stat.S_IFCHR | 0o660, 0, 20003),
+    ],
+)
+def test_first_boot_preflight_accepts_tun_read_write_for_overlay_identity(
+    tmp_path, mode, uid, gid
+):
+    port_start = tmp_path / "ip_unprivileged_port_start"
+    port_start.write_text("0\n", encoding="ascii")
+    fb._check_host_prerequisites(
+        tun_path=tmp_path / "tun",
+        port_start_path=port_start,
+        stat_func=lambda _path: _fake_tun_stat(mode, uid=uid, gid=gid),
+    )
+
+
+@pytest.mark.parametrize(
+    ("mode", "uid", "gid"),
+    [
+        (stat.S_IFCHR | 0o600, 0, 0),
+        (stat.S_IFCHR | 0o440, 20003, 20003),
+        (stat.S_IFCHR | 0o200, 20003, 20003),
+        (stat.S_IFCHR | 0o660, 0, 0),
+        (stat.S_IFREG | 0o666, 0, 0),
+    ],
+)
+def test_first_boot_preflight_rejects_unusable_tun_device(tmp_path, mode, uid, gid):
+    port_start = tmp_path / "ip_unprivileged_port_start"
+    port_start.write_text("0\n", encoding="ascii")
+    with pytest.raises(MeshctlError) as exc:
+        fb._check_host_prerequisites(
+            tun_path=tmp_path / "tun",
+            port_start_path=port_start,
+            stat_func=lambda _path: _fake_tun_stat(mode, uid=uid, gid=gid),
+        )
+    assert exc.value.code == "FB015"
+
+
+def test_first_boot_preflight_rejects_missing_tun_device(tmp_path):
+    port_start = tmp_path / "ip_unprivileged_port_start"
+    port_start.write_text("0\n", encoding="ascii")
+
+    def missing(_path):
+        raise FileNotFoundError("no tun")
+
+    with pytest.raises(MeshctlError) as exc:
+        fb._check_host_prerequisites(
+            tun_path=tmp_path / "tun",
+            port_start_path=port_start,
+            stat_func=missing,
+        )
+    assert exc.value.code == "FB015"
+
+
+@pytest.mark.parametrize(
+    ("raw", "ok"),
+    [("0\n", True), ("80\n", True), ("81\n", False), ("1024\n", False), ("-1\n", False), ("abc\n", False), ("\n", False)],
+)
+def test_first_boot_preflight_checks_unprivileged_port_start(tmp_path, raw, ok):
+    port_start = tmp_path / "ip_unprivileged_port_start"
+    port_start.write_text(raw, encoding="ascii")
+    def stat_func(_path):
+        return _fake_tun_stat(stat.S_IFCHR | 0o666)
+
+    if ok:
+        fb._check_host_prerequisites(
+            tun_path=tmp_path / "tun",
+            port_start_path=port_start,
+            stat_func=stat_func,
+        )
+    else:
+        with pytest.raises(MeshctlError) as exc:
+            fb._check_host_prerequisites(
+                tun_path=tmp_path / "tun",
+                port_start_path=port_start,
+                stat_func=stat_func,
+            )
+        assert exc.value.code == "FB016"
+
+
+def test_first_boot_preflight_rejects_missing_port_start_file(tmp_path):
+    def stat_func(_path):
+        return _fake_tun_stat(stat.S_IFCHR | 0o666)
+
+    with pytest.raises(MeshctlError) as exc:
+        fb._check_host_prerequisites(
+            tun_path=tmp_path / "tun",
+            port_start_path=tmp_path / "missing_port_start",
+            stat_func=stat_func,
+        )
+    assert exc.value.code == "FB016"
+
+
+def test_first_boot_apply_runs_host_preflight_before_writes_or_docker(state_env, monkeypatch):
+    state = state_env.state
+    before = tree_snapshot(state)
+    headscale = FakeHeadscale(valid_keys={API_KEY})
+    runner = FakeDocker(headscale)
+
+    def fail_preflight():
+        raise fb._error("FB015", "host /dev/net/tun is not readable and writable by overlay-client UID/GID 20003")
+
+    monkeypatch.setattr(fb, "_check_host_prerequisites", fail_preflight)
+    with pytest.raises(MeshctlError) as exc:
+        fb.first_boot(
+            config_path=state_env.dep_file,
+            state_root=state,
+            profile="single-host",
+            apply=True,
+            timeout_s=30,
+            runner=runner,
+            headscale_transport=httpx.MockTransport(headscale.handler),
+            clock=lambda: 0.0,
+            sleep=lambda _s: None,
+        )
+    assert exc.value.code == "FB015"
+    assert runner.calls == []
+    assert tree_snapshot(state) == before
+
+
+def test_first_boot_plan_does_not_require_host_preflight(state_env, monkeypatch):
+    def fail_preflight():
+        raise AssertionError("plan must not run host preflight")
+
+    monkeypatch.setattr(fb, "_check_host_prerequisites", fail_preflight)
+    report = fb.first_boot(
+        config_path=state_env.dep_file,
+        state_root=state_env.state,
+        profile="single-host",
+        apply=False,
+        timeout_s=30,
+    )
+    assert report["mode"] == "plan"
 
 
 def test_plan_is_read_only_and_never_marks_placeholder_configured(state_env):
