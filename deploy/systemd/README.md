@@ -46,6 +46,24 @@ outbound connections.
    replacing the policy or configurations. Exercise the packet tests on
    the target system before opening access.
 
+## Split egress host prerequisites
+
+- On the egress host, `internal.<domain>` must resolve to the **control
+  node's adopted overlay IP** (for example `100.64.0.1` or its
+  `fd7a:115c:a1e0::` IPv6 address), never to the control node's underlay IP.
+  Configure the resolver or `/etc/hosts` used by `egress-ctl` and pass the
+  matching `--dns-resolver` and `--control-overlay-ip` values to the
+  firewall verifier.
+- A container's `/etc/hosts` is snapshotted when the container is created.
+  After changing the host `/etc/hosts` or resolver mapping, recreate the
+  affected containers (for example
+  `docker compose ... up -d --force-recreate <service>`). Restarting the
+  process alone can keep the old snapshot.
+- Never place configuration or state files under `/etc/ownmesh`: that path
+  is the host-side backup-key directory, and `meshctl bootstrap` rejects
+  state paths inside it with `BOOT013`. Rendered configuration belongs under
+  the state root, for example `/srv/ownmesh/config/egress`.
+
 ## What the check covers
 
 The verifier reads `nft -s -n list table inet ownmesh_egress` and compares

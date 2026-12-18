@@ -544,3 +544,40 @@ def test_split_internal_ca_configures_public_ca_file(example_dep):
     assert cfg["control"]["ca_file"] == "/run/secrets/egress/control.ca.crt"
     single = egress_ctl_config(dep, profile="single-host", node_id="7", overlay_ipv4="100.64.0.3")
     assert "ca_file" not in single["control"]
+
+
+def test_split_join_token_replacement_recreates_egress_ctl(tmp_path, repo, monkeypatch):
+    root = _make_state(tmp_path, repo, "egress")
+    identity_path = tmp_path / "egress-identity.json"
+    _identity_for("egress", identity_path)
+    runtime = _runtime_dirs(tmp_path, root)
+    _render_recorder(monkeypatch, [])
+    pin = _make_metrics_cert(root)
+    binary = tmp_path / "egress-ctl"
+    _write(binary, "fake", mode=0o755)
+    runner = FakeRunner(root, EGRESS_NODE, write_state=True, pin=pin)
+    token_file = tmp_path / "new-join-token"
+    new_token = "K" * 43
+    _write(token_file, new_token + "\n", mode=0o600)
+
+    result = join.egress_join(
+        state_root=root,
+        identity_file=identity_path,
+        join_token=token_file,
+        egress_ctl_bin=binary,
+        dns_resolvers=["1.1.1.1:53"],
+        runtime_root=runtime,
+        timeout_s=3,
+        runner=runner,
+        firewall_verifier=lambda *a: ("ok", "synthetic proof"),
+        clock=lambda: 0.0,
+        sleep=lambda _s: None,
+        poll_interval_s=0.5,
+    )
+    assert result["status"] == "active"
+    assert (root / "secrets" / "egress" / "join.token").read_text("ascii") == new_token + "\n"
+    recreate = [a for a in runner.calls if "up" in a and "egress-ctl" in a and "--force-recreate" in a]
+    assert len(recreate) == 1
+    assert "--no-deps" in recreate[0]
+    assert "egress-proxy" not in recreate[0]
+    assert any("up" in a and "--wait" in a and "egress-proxy" in a for a in runner.calls)

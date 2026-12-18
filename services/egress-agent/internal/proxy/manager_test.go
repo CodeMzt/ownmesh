@@ -142,6 +142,7 @@ func TestManagerSignalAllAndRestartAll(t *testing.T) {
 	if err := m.Start(); err != nil {
 		t.Fatal(err)
 	}
+	waitForFileContains(t, marker, "start hy2", 5*time.Second)
 	waitForFileContains(t, marker, "start gost", 5*time.Second)
 	waitStatus(t, m, 5*time.Second, func(_ []string, running map[string]int, _ map[string]uint64) bool {
 		return running["hy2"] > 0 && running["gost"] > 0

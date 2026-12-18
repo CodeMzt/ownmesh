@@ -12,6 +12,13 @@ func (g *guard) ioViolation(err error, where string) *violation {
 	if code, ok := g.recordedClose(); ok {
 		return &violation{code: code, reason: g.why()}
 	}
+	// The session registry can close the underlying stream just before the
+	// revocation watcher records its close reason. If access is no longer
+	// authorized, classify the resulting read/write error under the same
+	// authoritative lease/revocation reason instead of a protocol error.
+	if _, v := g.checkAccess(); v != nil {
+		return v
+	}
 	if err == io.EOF || err == io.ErrUnexpectedEOF {
 		return viol("protocol_error", "%s: short read / unexpected EOF", where)
 	}

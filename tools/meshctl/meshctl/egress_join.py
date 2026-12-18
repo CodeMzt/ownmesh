@@ -780,6 +780,7 @@ def egress_join(
     active_renderer = renderer or render_all
     active_writer = writer or write_render
     active_firewall_verifier = firewall_verifier or firewall_check.verify
+    recreate_egress_ctl = False
     if bundle_dir is not None:
         if profile != "egress":
             raise _error("EGJ002", "--bundle-dir is only valid for the split egress profile", exit_code=2)
@@ -798,6 +799,7 @@ def egress_join(
         raise _error("EGJ002", "egress join requires --identity-file (and --bundle-dir on a new split egress node)", exit_code=2)
 
     if join_token is not None:
+        recreate_egress_ctl = True
         if profile != "egress":
             raise _error("EGJ002", "--join-token is only an explicit compatibility path for split egress; single-host generates its token via loopback ops", exit_code=2)
         try:
@@ -845,6 +847,23 @@ def egress_join(
         raise _error("EGJ021", f"egress firewall proof is not ok: {detail}", hint="install/review the rendered nft plan and enable ownmesh-firewall.socket, then rerun; meshctl does not modify host firewall state")
     metrics_port = _metrics_port_from_rendered(state)
     wait_n = max(1, min(120, int(timeout_s - 1)))
+    if recreate_egress_ctl:
+        # A running container can retain the previous token view across an
+        # atomic token replacement (notably single-file bind-mount shapes), and
+        # `compose up` does not recreate an unchanged service. Recreate only
+        # egress-ctl before the normal start/wait sequence so it reads the fresh
+        # token on its next registration attempt.
+        _run_compose(
+            state,
+            [
+                "up", "-d", "--pull", "never",
+                "--no-deps", "--force-recreate", "egress-ctl",
+            ],
+            runner=active_runner,
+            timeout_s=min(60.0, float(timeout_s)),
+            include_egress_profile=True,
+            stage="egress-ctl-recreate",
+        )
     _run_compose(
         state,
         [

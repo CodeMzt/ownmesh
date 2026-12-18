@@ -497,7 +497,16 @@ func (a *App) Run(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	if err := metricsSrv.Listen(); err != nil {
+	if err := listenMetricsWithRetry(
+		runCtx,
+		metricsSrv.Listen,
+		a.log,
+		metricsBindRetryBudget,
+		metricsBindRetryInitial,
+		metricsBindRetryMax,
+		time.Now,
+		sleepCtx,
+	); err != nil {
 		return err
 	}
 	a.metricsSrv = metricsSrv

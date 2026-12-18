@@ -3,6 +3,7 @@ package rfb
 import (
 	"bytes"
 	"encoding/binary"
+	"io"
 	"net"
 	"strings"
 	"testing"
@@ -69,6 +70,17 @@ func TestExtendedClipboardWireEncodingLiteral(t *testing.T) {
 	_ = view.client.write(setEncodingsMsg(EncRaw, wireEncoding))
 	view.expectViolation("unsupported_encoding")
 	view.expectNoBackendMessage(MsgSetEncodings)
+}
+
+func TestIOViolationUsesRevokedAccessReason(t *testing.T) {
+	g := &guard{cfg: Config{
+		Current:      func() (Access, bool) { return Access{}, false },
+		RevokeReason: func() string { return "lease_expired" },
+	}}
+	v := g.ioViolation(io.EOF, "client message type")
+	if v == nil || v.code != "lease_expired" {
+		t.Fatalf("ioViolation() = %+v, want lease_expired", v)
+	}
 }
 
 func TestHandshakeLongDesktopNameClamped(t *testing.T) {

@@ -164,6 +164,18 @@ Never add `ports:` mappings, bridge networks, a Docker socket mount, or `:latest
 - **Split:** the control node starts with `--profile control`. On the egress node:
   `meshctl bootstrap --profile egress --join <token>` per design; in the current CLI skeleton
   `bootstrap` has no `--join` flag and `meshctl egress join` is a placeholder (exit 4).
+  **Split egress host prerequisites:**
+  - `internal.<domain>` on the egress host must resolve to the control node's **adopted
+    overlay IP** (for example `100.64.0.1` / its `fd7a:115c:a1e0::` address), not the control
+    node's underlay IP. Use the matching `--dns-resolver` and `--control-overlay-ip` values for
+    the firewall verifier.
+  - Container `/etc/hosts` is snapshotted at container creation. After changing the host
+    `/etc/hosts` or resolver mapping, recreate the affected containers (for example
+    `docker compose ... up -d --force-recreate <service>`); a plain restart may keep the old
+    snapshot.
+  - Do not place configuration or state files under `/etc/ownmesh`; that directory holds the
+    host-side backup keys and `meshctl bootstrap` rejects it with `BOOT013`. Keep rendered
+    configuration under the state root, such as `/srv/ownmesh/config/egress`.
 - **Current commands that do work:** `meshctl egress join-token` calls
   `POST /ops/v1/egress/join-tokens` on the loopback ops listener with the `ops.token` bearer
   and prints the one-time token once (handle as a secret):
