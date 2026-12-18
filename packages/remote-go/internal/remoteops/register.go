@@ -17,9 +17,10 @@ import (
 	"ownmesh/remote-go/internal/vnc"
 )
 
-// DefaultHandshakeTimeout is the default RFB handshake deadline (including
-// PBKDF2 credential derivation). Override per registration with
-// Deps.HandshakeTimeout (tests may raise it to 30 s).
+// DefaultHandshakeTimeout is the default rfb.open establish deadline and
+// covers credential derivation (including PBKDF2), dialing and the RFB
+// handshake. Override per registration with Deps.HandshakeTimeout (tests may
+// raise it to 30 s).
 const DefaultHandshakeTimeout = 8 * time.Second
 
 // Clock is the pacing time source; rfb.Clock is the minimal interface it needs.
@@ -200,9 +201,20 @@ func (o *ops) resolveCredential(ctx context.Context, p *openParams) ([]byte, *tr
 	return nil, &transport.Error{Code: "password_required", Message: "desktop password is required"}
 }
 
-func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams) (io.ReadWriteCloser, *transport.Error) {
-	dctx, cancel := context.WithCancel(ctx)
+func handshakeTimeoutError() *transport.Error {
+	return &transport.Error{Code: "handshake_timeout", Message: "RFB handshake timed out"}
+}
+
+func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams, deadline time.Time) (io.ReadWriteCloser, *transport.Error) {
+	dctx, cancel := context.WithDeadline(ctx, deadline)
 	defer cancel()
+	if !time.Now().Before(deadline) {
+		return nil, handshakeTimeoutError()
+	}
+	dialTimeout := time.Until(deadline)
+	if dialTimeout <= 0 {
+		return nil, handshakeTimeoutError()
+	}
 	watcherDone := make(chan struct{})
 	go func() {
 		select {
@@ -226,7 +238,7 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams) 
 		}
 		c, err := o.deps.Dialer.Dial(dctx, DialParams{
 			Host: p.Host, Port: p.Port, TargetID: p.TargetID,
-			HostKeyFingerprint: p.SSHHostFingerprint, Timeout: o.deps.HandshakeTimeout,
+			HostKeyFingerprint: p.SSHHostFingerprint, Timeout: dialTimeout,
 		})
 		resultCh <- dialResult{conn: c, err: err}
 	}()
@@ -240,12 +252,33 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams) 
 		}()
 		<-watcherDone
 		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
+	case <-dctx.Done():
+		go func() {
+			r := <-resultCh
+			if r.conn != nil {
+				_ = r.conn.Close()
+			}
+		}()
+		<-watcherDone
+		if sessClosed(sess) {
+			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
+		}
+		if dctx.Err() == context.DeadlineExceeded || !time.Now().Before(deadline) {
+			return nil, handshakeTimeoutError()
+		}
+		return nil, &transport.Error{Code: transport.CodeInternalError, Message: "dial cancelled"}
 	case r := <-resultCh:
 		cancel()
 		<-watcherDone
 		if r.err != nil {
 			if r.conn != nil {
 				_ = r.conn.Close()
+			}
+			if sessClosed(sess) {
+				return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
+			}
+			if !time.Now().Before(deadline) {
+				return nil, handshakeTimeoutError()
 			}
 			return nil, toTransportError(r.err)
 		}
@@ -257,6 +290,10 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams) 
 			_ = r.conn.Close()
 			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
 		default:
+		}
+		if !time.Now().Before(deadline) {
+			_ = r.conn.Close()
+			return nil, handshakeTimeoutError()
 		}
 		return r.conn, nil
 	}
@@ -307,7 +344,7 @@ func handshakeWithTimeout(sess *transport.Session, conn io.Closer, client *rfb.C
 	<-closerDone
 	if err != nil {
 		if wasTimedOut {
-			return nil, &transport.Error{Code: "handshake_timeout", Message: "RFB handshake timed out"}
+			return nil, handshakeTimeoutError()
 		}
 		if wasCancelled || sessClosed(sess) {
 			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during handshake"}
@@ -316,7 +353,7 @@ func handshakeWithTimeout(sess *transport.Session, conn io.Closer, client *rfb.C
 	}
 	if wasTimedOut {
 		_ = conn.Close()
-		return nil, &transport.Error{Code: "handshake_timeout", Message: "RFB handshake timed out"}
+		return nil, handshakeTimeoutError()
 	}
 	if wasCancelled || sessClosed(sess) {
 		_ = conn.Close()
@@ -342,17 +379,44 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 	if perr != nil {
 		return nil, perr
 	}
-	cred, cerr := o.resolveCredential(ctx, p)
+	timeout := o.deps.HandshakeTimeout
+	if timeout <= 0 {
+		timeout = DefaultHandshakeTimeout
+	}
+	deadline := time.Now().Add(timeout)
+	openCtx, cancelOpen := context.WithDeadline(ctx, deadline)
+	defer cancelOpen()
+	if sessClosed(call.Session) {
+		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed before credential derivation"}
+	}
+	cred, cerr := o.resolveCredential(openCtx, p)
 	if cerr != nil {
+		if sessClosed(call.Session) {
+			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during credential derivation"}
+		}
+		if !time.Now().Before(deadline) {
+			return nil, handshakeTimeoutError()
+		}
 		return nil, cerr
 	}
 	defer zeroBytes(cred)
+	if sessClosed(call.Session) {
+		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during credential derivation"}
+	}
+	if !time.Now().Before(deadline) {
+		return nil, handshakeTimeoutError()
+	}
 	credCopy := append([]byte(nil), cred...)
 	defer zeroBytes(credCopy)
 
-	conn, derr := o.dial(ctx, call.Session, p)
+	conn, derr := o.dial(openCtx, call.Session, p, deadline)
 	if derr != nil {
 		return nil, derr
+	}
+	remaining := time.Until(deadline)
+	if remaining <= 0 {
+		_ = conn.Close()
+		return nil, handshakeTimeoutError()
 	}
 	opts := rfb.Options{
 		Credential: func() ([]byte, error) {
@@ -362,7 +426,7 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		EnableTextExtension: p.Clipboard,
 	}
 	client := rfb.NewClient(conn, opts)
-	init, herr := handshakeWithTimeout(call.Session, conn, client, o.deps.HandshakeTimeout)
+	init, herr := handshakeWithTimeout(call.Session, conn, client, remaining)
 	if herr != nil {
 		_ = conn.Close()
 		_ = client.Close()

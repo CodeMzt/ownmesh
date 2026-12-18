@@ -84,6 +84,20 @@ static void throw_illegal_state(JNIEnv *env, const char *msg) {
 	if (cls != NULL) (*env)->ThrowNew(env, cls, msg);
 }
 
+/* Wipe request buffers before returning them to the allocator. volatile
+ * stores prevent the compiler from optimizing the zeroing loop away. */
+static void secure_zero_free_len(char *p, size_t n) {
+	if (p == NULL) return;
+	volatile unsigned char *vp = (volatile unsigned char *)p;
+	for (size_t i = 0; i < n; ++i) vp[i] = 0;
+	free(p);
+}
+
+static void secure_zero_free(char *p) {
+	if (p == NULL) return;
+	secure_zero_free_len(p, strlen(p) + 1);
+}
+
 /* Java modified UTF-8 cannot represent supplementary characters as standard
  * UTF-8. Reject embedded NUL and unpaired surrogates before converting. */
 static char *copy_jstring(JNIEnv *env, jstring s) {
@@ -115,7 +129,7 @@ static char *copy_jstring(JNIEnv *env, jstring s) {
 	char *out = malloc((size_t)len + 1);
 	if (out == NULL) return NULL;
 	(*env)->GetByteArrayRegion(env, bytes, 0, len, (jbyte *)out);
-	if ((*env)->ExceptionCheck(env)) { free(out); return NULL; }
+	if ((*env)->ExceptionCheck(env)) { secure_zero_free_len(out, (size_t)len + 1); return NULL; }
 	out[len] = '\0';
 	return out;
 }
@@ -182,7 +196,7 @@ Java_dev_ownmesh_remote_NativeEngine_nativeCall(JNIEnv *env, jclass cls,
 		return NULL;
 	}
 	char *res = mesh_call((uint64_t)handle, req, (int)fd);
-	free(req);
+	secure_zero_free(req);
 	jstring out = new_jstring(env, res);
 	mesh_free(res);
 	return out;
@@ -216,7 +230,7 @@ Java_dev_ownmesh_remote_NativeEngine_nativeOpen(JNIEnv *env, jclass cls,
 		return 0;
 	}
 	if (result_holder != NULL && (*env)->GetArrayLength(env, result_holder) < 1) {
-		free(req);
+		secure_zero_free(req);
 		throw_illegal_state(env, "empty result holder");
 		return 0;
 	}
@@ -229,14 +243,14 @@ Java_dev_ownmesh_remote_NativeEngine_nativeOpen(JNIEnv *env, jclass cls,
 			mesh_free(mesh_close(handle));
 			mesh_free(result);
 			pthread_mutex_unlock(&slots_mu);
-			free(req);
+			secure_zero_free(req);
 			throw_illegal_state(env, "session registry full");
 			return 0;
 		}
 		slot->id = handle;
 	}
 	pthread_mutex_unlock(&slots_mu);
-	free(req);
+	secure_zero_free(req);
 	if (result_holder != NULL && result != NULL) {
 		jstring jr = new_jstring(env, result);
 		if (jr != NULL) {
@@ -275,7 +289,7 @@ Java_dev_ownmesh_remote_NativeEngine_nativeCallPfd(JNIEnv *env, jclass cls,
 	char *req = copy_jstring(env, request);
 	char *res = req == NULL ? NULL : mesh_call((uint64_t)handle, req, fd);
 	close(fd);
-	free(req);
+	secure_zero_free(req);
 	if (res == NULL) {
 		throw_illegal_state(env, "invalid request string");
 		return NULL;

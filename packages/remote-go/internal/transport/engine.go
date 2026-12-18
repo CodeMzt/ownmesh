@@ -98,7 +98,6 @@ type Session struct {
 	handle         uint64
 	callMu         sync.Mutex
 	destroyed      bool
-	opened         map[string]any
 	openClaimed    bool
 	frames         *FrameStore
 	firstPublished bool
@@ -280,8 +279,7 @@ func (e *Engine) Open(requestJSON []byte, rawFD *int) (uint64, []byte) {
 	if !ook || op != "open" {
 		return 0, errorEnvelope(CodeInvalidRequest, "open request requires op=open")
 	}
-	params, pe := parseParams(obj)
-	if pe != nil {
+	if _, pe := parseParams(obj); pe != nil {
 		return 0, errorEnvelope(pe.Code, pe.Message)
 	}
 	e.mu.Lock()
@@ -320,7 +318,6 @@ func (e *Engine) Open(requestJSON []byte, rawFD *int) (uint64, []byte) {
 	handle := uint64(gen)<<32 | uint64(idx+1)
 	s := &Session{
 		engine: e, idx: idx, handle: handle,
-		opened: trust.CanonicalClone(params).(map[string]any),
 		frames: &FrameStore{}, cancelCh: make(chan struct{}),
 	}
 	e.slots[idx] = &sessionSlot{active: true, gen: gen, s: s}

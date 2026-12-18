@@ -661,6 +661,95 @@ func TestRFBOpenCancelWhileDialing(t *testing.T) {
 	e.Destroy()
 }
 
+func TestRFBOpenDeadlineCoversCredentialDerivation(t *testing.T) {
+	dialer := &fakeDialer{fn: func(ctx context.Context, p DialParams) (io.ReadWriteCloser, error) {
+		return nil, context.DeadlineExceeded
+	}}
+	e := transport.NewEngine()
+	o := newOps(e, Deps{Dialer: dialer, HandshakeTimeout: time.Nanosecond})
+	if err := registerWith(o); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Destroy()
+	h := mustOpenSession(t, e)
+	params := baseOpenParams()
+	params["desktop_password"] = "ownmesh-fixture-passphrase-v1" // long enough to trigger PBKDF2
+	raw := e.Call(h, rfbOpenRequest(params), nil)
+	if envelopeCode(raw) != "handshake_timeout" {
+		t.Fatalf("code = %q raw=%s", envelopeCode(raw), raw)
+	}
+	if dialer.callCount() != 0 {
+		t.Fatalf("dialer calls = %d, want 0 after derivation deadline", dialer.callCount())
+	}
+}
+
+type blockingVault struct {
+	entered chan struct{}
+	release chan struct{}
+}
+
+func (v *blockingVault) LoadDesktopCredential(ctx context.Context, peerID string) ([]byte, error) {
+	close(v.entered)
+	<-v.release
+	return []byte(testPassword), nil
+}
+
+func (v *blockingVault) StoreDesktopCredential(ctx context.Context, peerID string, credential []byte) error {
+	return nil
+}
+
+func (v *blockingVault) DeleteDesktopCredential(ctx context.Context, peerID string) error {
+	return nil
+}
+
+func TestRFBOpenCancelAfterCredentialResolutionSkipsDial(t *testing.T) {
+	vault := &blockingVault{entered: make(chan struct{}), release: make(chan struct{})}
+	dialer := &fakeDialer{fn: func(ctx context.Context, p DialParams) (io.ReadWriteCloser, error) {
+		return nil, context.Canceled
+	}}
+	e := transport.NewEngine()
+	o := newOps(e, Deps{Dialer: dialer, CredentialVault: vault, HandshakeTimeout: 30 * time.Second})
+	if err := registerWith(o); err != nil {
+		t.Fatal(err)
+	}
+	defer e.Destroy()
+	h := mustOpenSession(t, e)
+	params := baseOpenParams()
+	delete(params, "desktop_password")
+	callDone := make(chan []byte, 1)
+	go func() { callDone <- e.Call(h, rfbOpenRequest(params), nil) }()
+	select {
+	case <-vault.entered:
+	case <-time.After(2 * time.Second):
+		t.Fatal("credential vault was not called")
+	}
+	closeDone := make(chan []byte, 1)
+	go func() { closeDone <- e.Close(h) }()
+	// The cancel signal must be observable while the credential callback blocks.
+	select {
+	case <-closeDone:
+		t.Fatal("Close returned before credential resolution finished")
+	case <-time.After(30 * time.Millisecond):
+	}
+	close(vault.release)
+	select {
+	case raw := <-callDone:
+		if envelopeCode(raw) != transport.CodeHandleStale {
+			t.Fatalf("cancelled open code = %q raw=%s", envelopeCode(raw), raw)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("open did not return after credential resolution")
+	}
+	select {
+	case <-closeDone:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close did not return")
+	}
+	if dialer.callCount() != 0 {
+		t.Fatalf("dialer calls = %d, want 0 after cancellation", dialer.callCount())
+	}
+}
+
 func TestRFBOpenTooManySessions(t *testing.T) {
 	e := transport.NewEngine()
 	for i := 0; i < transport.MaxSessions; i++ {
