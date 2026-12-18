@@ -164,7 +164,9 @@ def _egress_auth(h: Harness, device_id: str, password: str, *, protocol: str = "
 
 
 def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
-    h = make_harness(tmp_path)
+    h = make_harness(tmp_path, overrides={"egress": {
+        "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
+    }})
     client, csrf = _admin(h)
     # overlay client: enroll -> consume join -> adopt node -> active final profile with egress pending
     # This test checks the transitional flat profile and enrolls infrastructure later.
@@ -234,10 +236,20 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
     final2 = r.json()
     assert final2["egress_available"] is True
     assert final2["pins"] == [spki]
-    assert final2["egress"] == {"phase": "active", "type": "hy2", "server": CTL_IP, "port": 443, "available": True, "pins": [spki]}
+    final_cred = derive_egress_credential(h.runtime.master_key(), dev["id"], 1)
+    assert final2["egress"] == {
+        "phase": "active", "type": "hy2", "server": "egress.example.test", "port": 443,
+        "available": True, "pins": [spki], "username": dev["id"],
+        "credential_epoch": 1, "password": final_cred,
+    }
     assert {"0.0.0.0/0", "::/0", "100.64.0.0/16"} <= set(final2["routes"])
     out_tags = [o["tag"] for o in final2["outbounds"]]
     assert "egress" in out_tags and "direct" in out_tags
+    egress_outbound = next(o for o in final2["outbounds"] if o["tag"] == "egress")
+    assert egress_outbound == {
+        "type": "hy2", "tag": "egress", "server": "egress.example.test", "server_port": 443,
+        "pin_set": [spki], "username": dev["id"], "credential_epoch": 1, "password": final_cred,
+    }
     assert final2["dns_rules"] == [
         {"name": "admin.example.test", "address": CTL_IP},
         {"name": "internal.example.test", "address": CTL_IP},
@@ -248,6 +260,79 @@ def test_egress_pending_profile_then_registration_activates_profiles(tmp_path):
     ov = client.get("/api/v1/overview", headers={"X-Forwarded-For": XFF_ADMIN}).json()
     assert ov["egress"]["phase"] == "active" and ov["egress"]["metrics_url"] == metrics_url
     assert ov["egress"]["selected_pin"] == spki
+
+
+def test_proxy_only_and_generic_profiles_use_public_external_endpoints_and_credentials(tmp_path):
+    h = make_harness(tmp_path, overrides={"egress": {
+        "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
+    }})
+    client, csrf = _admin(h)
+    infra_ctx = _setup_infra(h, client, csrf)
+    r, _spki, _pem, _body, _jtok = _register(h, infra_ctx)
+    assert r.status_code == 200, r.text
+    _, proxy_pin = make_egress_cert([CTL_IP], h.now)
+    staged = h.egress.post(
+        "/internal/v1/egress/tls",
+        json={"action": "stage", "spki_sha256": proxy_pin},
+        headers=_egress_headers(h),
+    )
+    assert staged.status_code == 200 and staged.json()["pin_set"] == [proxy_pin], staged.text
+    dev, token, _bid = _proxy_active(h, client, csrf, "proxy-public")
+    cred = derive_egress_credential(h.runtime.master_key(), dev["id"], 1)
+
+    r = h.portal.get(f"/sub/{token}", headers={"X-Forwarded-For": XFF_ADMIN})
+    assert r.status_code == 200, r.text
+    text = r.content.decode("utf-8")
+    assert '  server: "egress.example.test"' in text
+    assert "  port: 443" in text
+    assert f'  username: "{dev["id"]}"' in text
+    assert "  credential_epoch: 1" in text
+    assert f'  password: "{cred}"' in text
+
+
+def test_generic_final_profile_mesh_socks_uses_overlay_endpoint_and_credentials(tmp_path):
+    h = make_harness(tmp_path, overrides={"egress": {
+        "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
+    }})
+    client, csrf = _admin(h)
+    infra_ctx = _setup_infra(h, client, csrf)
+    r, _spki, _pem, _body, _jtok = _register(h, infra_ctx)
+    assert r.status_code == 200, r.text
+    _, proxy_pin = make_egress_cert([CTL_IP], h.now)
+    staged = h.egress.post(
+        "/internal/v1/egress/tls",
+        json={"action": "stage", "spki_sha256": proxy_pin},
+        headers=_egress_headers(h),
+    )
+    assert staged.status_code == 200 and staged.json()["pin_set"] == [proxy_pin], staged.text
+
+    dev = client.post(
+        "/api/v1/devices",
+        json={"name": "phone-socks", "kind": "client", "platform": ""},
+        headers=mutation_headers(h.admin_headers(csrf)),
+    ).json()
+    out = _action(h, client, csrf, dev["id"], "enroll").json()
+    token = out["bundle"]["token"]
+    r = h.portal.get(
+        f"/sub/{token}",
+        headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": out["bootstrap_id"]},
+    )
+    assert r.status_code == 200 and r.json()["phase"] == "join"
+    h.runtime.fake_headscale.register_node(dev["id"], "100.64.0.11")
+    assert _action(h, client, csrf, dev["id"], "recheck").json()["device"]["status"] == "active"
+    assert _action(h, client, csrf, dev["id"], "set-egress", egress_pref="mesh-socks").status_code == 200
+    final = h.portal.get(f"/sub/{token}", headers={"X-Forwarded-For": XFF_ADMIN}).json()
+    cred = derive_egress_credential(h.runtime.master_key(), dev["id"], 1)
+    assert final["egress"] == {
+        "phase": "active", "type": "mesh-socks", "server": CTL_IP, "port": 21080,
+        "available": True, "pins": [proxy_pin], "username": dev["id"],
+        "credential_epoch": 1, "password": cred,
+    }
+    outbound = next(o for o in final["outbounds"] if o["tag"] == "egress")
+    assert outbound == {
+        "type": "mesh-socks", "tag": "egress", "server": CTL_IP, "server_port": 21080,
+        "pin_set": [proxy_pin], "username": dev["id"], "credential_epoch": 1, "password": cred,
+    }
 
 
 def test_egress_register_validation_and_one_time_join_token(tmp_path):

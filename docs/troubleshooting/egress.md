@@ -9,12 +9,17 @@ references: [design 10 §1.4, §4.3, §4.5, §5.6](../design/10-deployment-and-o
 [design 04 §3.2, §7.6](../design/04-security-trust-model.md);
 acceptance IDs G2-07, G2-09, G3-04, G3-06, UX-09.
 
-> **Current status.** `egress-ctl`/`egress-proxy` are Go processes tested with real Unix sockets
-> and fake children/mock control plane. Real Hysteria 2.14.0/GOST 3.3.3 binaries are not
-> vendored (the image is a stub exiting 70), Docker/per-UID firewall/real cross-UID sockets are
-> not verified, and the control plane has no egress collector (so `/usage` returns
-> `503 traffic_unavailable` unless `traffic_latest` is populated out of band). `meshctl egress
-> join|register|status` are placeholders (exit 4); only `meshctl egress join-token` is real.
+> **Current status (2026-12).** `egress-ctl` and `egress-proxy` use real Hysteria 2.14.0/GOST
+> 3.3.3 binaries in reproducible production images (R9). A single-host public deployment with
+> real device subscription/HY2 auth, per-UID firewall/nftables, cross-UID UDS checks, and
+> restart retests is recorded in [R11](../reviews/r11-public-hy2-evidence.md); an isolated-KVM
+> split reboot/outage run with the firewall verifier socket and `nft` table active is recorded
+> in [R12](../reviews/r12-split-reboot-evidence.md). The control plane includes the egress
+> collector and records `active`/`degraded` transitions (R12 finding 5 notes boot-time churn;
+> traffic.py semantics were intentionally not changed). `meshctl egress join-token`, `egress
+> adopt`, and the split `meshctl egress join` bundle/identity flow are implemented; `meshctl
+> egress register|status` remain explicit placeholders (exit 4). Production split host
+> networking, split external HY2/SOCKS, ACME/DNS, and signed release remain open.
 
 ## Egress stays `pending` / clients show "Connected · Overlay only"
 
@@ -44,8 +49,10 @@ requires an authenticated registration from `egress-ctl`:
 - Registration call cannot reach control (single-host loopback `127.0.0.1:8002`; split overlay
   `https://internal.<domain>` TCP 443) — check the egress-ctl narrow allowlist, DNS resolver 53
   for UID 10003, overlay and CA/`ca_file`/`server_name`.
-- Current-tree limitations: egress image stub, no real Headscale adapter, `meshctl egress join`
-  not implemented (no `--join` on bootstrap either).
+- Current-tree limitations: production split host-network/systemd acceptance and split external
+  HY2/SOCKS paths are not yet recorded; ACME/DNS is untested (R12 used internal CA); use the
+  implemented `meshctl egress join` bundle/identity flow rather than the retired bootstrap
+  `--join` design sketch.
 
 **Safe diagnosis**
 
@@ -60,8 +67,8 @@ requires an authenticated registration from `egress-ctl`:
    (HY2) and the adopted overlay `:21080/tcp`/`21100-21199/udp`; `egress-ctl` owns adopted
    overlay `:9100/tcp` and `/run/ownmesh/egress` sockets; `control.sock` lives in
    `/run/ownmesh/egress/proxy` owned by UID 10002.
-4. Confirm `egress_registration` phase in the control database via read-only inspection, or
-   the design's `meshctl egress status` (placeholder today). Never hand-write a metrics URL or
+4. Confirm `egress_registration` phase in the control database via read-only inspection
+   (`meshctl egress status` remains an exit-4 placeholder). Never hand-write a metrics URL or
    pin.
 
 **Fix**
@@ -103,9 +110,10 @@ cached. Revocation/epoch changes take effect on the next authentication.
   lookup failure); `control.sock` in `/run/ownmesh/egress/proxy` `0750`
   `10002:ownmesh-egress`, proxy accepts only UID 10003.
 - Egress phase not `active`, registration incomplete, or device/address mismatch.
-- Real binaries/config mismatch (not runtime-verified): `egress-proxy` requires HY2
-  `auth.type: command` helper and GOST `ownmesh-auther` gRPC plugin; the renderer refuses
-  configs that lack them.
+- Real binaries/config mismatch: `egress-proxy` requires the HY2 `auth.type: command` helper
+  and GOST `ownmesh-auther` gRPC plugin; the renderer refuses configs that lack them. R11/R12
+  exercised the real images and helpers; compare the rendered config against the deployed
+  digests and logs when diagnosing a new environment.
 
 **Safe diagnosis**
 
@@ -147,8 +155,9 @@ cached. Revocation/epoch changes take effect on the next authentication.
   new metrics key needs a fresh authenticated registration with a new join token.
 - `egress-tls/hy2` key not readable by `egress-proxy` (needs `0440`, group `ownmesh-egress`), so
   reload/handshake fails; or a wrong/expired certificate installed relative to the rendered pin.
-- Real binaries/`control.sock`/gRPC-UDS integration is not runtime-verified; if logs show reload
-  failures on `control.sock`, check directory ownership and peer UID checks.
+- Real binaries and `control.sock`/gRPC-UDS integration were exercised by R11/R12; if logs show
+  reload failures on `control.sock`, check directory ownership and peer UID checks against the
+  rendered UID/GID matrix.
 
 **Safe diagnosis**
 
@@ -218,10 +227,12 @@ listeners are inbound only). `egress-ctl` (UID 10003) may reach only the configu
   clock, cycle, counters, earlier[]}`; `503 {"error":"no_samples_yet"}` before the first complete
   tick). Other paths 404; non-GET/HEAD 405. TLS uses the metrics P-256 pair (pin from
   registration); no pprof by default.
-- **Collector gap:** the control plane does not poll `/traffic` yet. Traffic history/live rates
-  and `/usage` return `503 traffic_unavailable` unless a `traffic_latest` row is populated out
-  of band; `egress.phase` has no automatic `active → degraded` transitions in the current M0.5
-  control plane (degraded is accepted in stored state).
+- **Collector behavior:** the control plane polls `/traffic` through the egress collector and
+  records `active`↔`degraded` transitions (R12 T1 observed degraded within 40 s after
+  `egress-ctl` stopped and active within 40 s after restart; the boot-time transition adds a
+  `subscription_rev` pair, R12 finding 5, intentionally left unchanged). If `/usage` returns
+  `503 traffic_unavailable`, check collector readiness, registration phase, metrics URL/pin,
+  and whether any samples have been committed.
 - **Likely causes of health/metrics errors:** listener bound to the wrong address (must be the
   adopted overlay IP, never `0.0.0.0`/public), stale/mismatched metrics pin, wrong/missing
   metrics bearer token, collector lag, or stats polling gaps.
@@ -244,12 +255,19 @@ listeners are inbound only). `egress-ctl` (UID 10003) may reach only the configu
 ## Split egress cannot reach `internal.<domain>` / UDP 443 conflict
 
 - **Split reachability:** `egress-ctl` in split mode uses `control.base_url =
-  https://internal.<domain>` with optional `ca_file`/`server_name`; the overlay resolver must be
-  the configured public resolver (port 53) allowed for UID 10003; Caddy's overlay-only
+  https://internal.<domain>` with optional `ca_file`/`server_name`. On the egress host,
+  `internal.<domain>` **must resolve to the control node's adopted overlay IP** (for example
+  `100.64.0.1` / its `fd7a:115c:a1e0::` address), **not** the control underlay IP; use the
+  matching resolver and `--control-overlay-ip` values for the firewall verifier. Container
+  `/etc/hosts` is snapshotted when the container is created: after changing the host
+  `/etc/hosts` or resolver mapping, **recreate** the affected containers (`docker compose ...
+  up -d --force-recreate <service>`); a plain restart can keep the old snapshot. Do not put
+  configuration or state files under `/etc/ownmesh` (that is the host-side backup-key
+  directory; `meshctl bootstrap` rejects it with `BOOT013`). Caddy's overlay-only
   `internal.<domain>` vhost must proxy only `/internal/v1/egress/{auth,register,tls}` and
   `/internal/v1/host-policy` to `app.sock`; the internal name must have **no** public DNS
-  record. The fake control plane and mock egress tests do not cover real Caddy/overlay; real
-  split runs are an M0.5 gate.
+  record. R12 records an isolated-KVM split reboot/outage run with internal CA; production
+  split host-network/systemd and split external HY2/SOCKS remain open.
 - **UDP 443 conflict:** Caddy owns TCP 443 only (`protocols h1 h2`, `admin off`, no HTTP/3/QUIC,
   no UDP 443). `egress-proxy` owns public UDP 443 (default `0.0.0.0:443/udp`). A conflict means
   another process or a Caddy h3/UDP listener owns UDP 443; check `ss -lunp` and Caddy config

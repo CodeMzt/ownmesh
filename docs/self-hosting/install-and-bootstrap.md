@@ -3,15 +3,19 @@
 English · [简体中文](../zh-CN/self-hosting/install-and-bootstrap.md)
 
 This page walks from an empty Linux host to a prepared state tree using the commands that
-exist today, and then describes the target start-up flow from
-[design 10 §2.4](../design/10-deployment-and-operations.md) that is not fully implemented yet.
+exist today, and then describes the start-up flow from
+[design 10 §2.4](../design/10-deployment-and-operations.md).
 
-> **Do not treat this as a working production install today.** `meshctl bootstrap --apply`
-> prepares the local state tree and rendered config; it does not start Caddy, Headscale, the
-> control plane, the overlay client, or the first device bundle. The Dockerfiles are not built,
-> the egress image is a stub (exit 70), the control plane has no real Headscale adapter or
-> egress collector, and `egress join`, `device`, `target` CLI commands are placeholders that
-> exit 4. The full clean-host run is the **M0.5 gate**, which has not passed.
+> **Current status (2026-12).** `meshctl bootstrap --apply` prepares the local state tree and
+> rendered config; it does not by itself start Caddy, Headscale, the control plane, or the
+> overlay client. Production images are reproducibly built offline (R9), a single-host public
+> deployment has bounded acceptance evidence (R11), and an isolated-KVM split reboot/outage
+> run has bounded evidence (R12) — see [docs/reviews](../reviews/m0.5-evidence-index.md).
+> `meshctl` implements configuration validation/rendering, bootstrap, first-boot, `egress
+> join-token`, `egress adopt`, the split `egress join` bundle/identity flow, backup/restore,
+> and `doctor`. `meshctl egress register|status`, `device`, and `target` CLI commands remain
+> explicit placeholders (exit 4). This is not a signed production installer; the full clean-host
+> **M0.5 gate has not passed** ([m0.5-exit](../reviews/m0.5-exit.md)).
 
 ## 0. Get `meshctl`
 
@@ -130,7 +134,7 @@ egress orchestration require the admin API / `meshctl device` / `meshctl egress 
 not implemented. On Windows or non-root, POSIX modes/chown are best-effort and reported in
 `limitations`.
 
-## 5. Start the stack (target flow — not yet verified)
+## 5. Start the stack
 
 The generated Compose projects live under `<state_root>/config/compose/`. After the target
 bootstrap has started local prep and the secrets exist, the intended commands are:
@@ -146,11 +150,13 @@ docker compose --env-file /srv/ownmesh/config/.env --profile egress \
 ```
 
 Split: `compose.split-control.yml` on the control node; `compose.split-egress.yml` on the
-egress node after it is joined. These commands are documented in `deploy/README.md` as "after
-M0.5 integration"; **they have not been run** in this repository. Images must be built first
-(control-plane, Caddy with the pinned DNS module, overlay client) and the egress image is still
-a stub. Plain `docker compose up` is supported only after bootstrap in the target design.
-Never add `ports:` mappings, bridge networks, a Docker socket mount, or `:latest` tags.
+egress node after it is joined. Pinned-digest deployments have bounded evidence in isolated
+KVM split and public single-host acceptance records ([R9](../reviews/r9-offline-images-firstboot-evidence.md),
+[R11](../reviews/r11-public-hy2-evidence.md), [R12](../reviews/r12-split-reboot-evidence.md));
+production clean-host acceptance and the M0.5 gate remain OPEN. The production images,
+including the egress image, are real built images (not the earlier placeholder stub). Plain
+`docker compose up` is supported only after bootstrap and image preparation. Never add
+`ports:` mappings, bridge networks, a Docker socket mount, or `:latest` tags.
 
 ## 6. Egress (target flow)
 
@@ -162,8 +168,13 @@ Never add `ports:` mappings, bridge networks, a Docker socket mount, or `:latest
   certificate, metrics port, node id, transport `both|hy2|socks5`), which bumps
   `subscription_rev` and re-renders profiles.
 - **Split:** the control node starts with `--profile control`. On the egress node:
-  `meshctl bootstrap --profile egress --join <token>` per design; in the current CLI skeleton
-  `bootstrap` has no `--join` flag and `meshctl egress join` is a placeholder (exit 4).
+  `meshctl egress join-token --bundle-dir <dir>` on the control node → copy the bundle →
+  `meshctl egress join --bundle-dir <dir>` on the egress node (overlay-ready) → `meshctl egress
+  adopt --role egress --identity-out <file>` on control → copy the non-secret identity →
+  `meshctl egress join --identity-file <file> --dns-resolver ... --egress-ctl-bin ...` on the
+  egress node (add `--join-token <file>` to write a replacement token; the command recreates
+  only `egress-ctl` so it reads the fresh token). R12 records an isolated-KVM split run;
+  production split host-network/systemd acceptance remains open.
   **Split egress host prerequisites:**
   - `internal.<domain>` on the egress host must resolve to the control node's **adopted
     overlay IP** (for example `100.64.0.1` / its `fd7a:115c:a1e0::` address), not the control
@@ -176,7 +187,7 @@ Never add `ports:` mappings, bridge networks, a Docker socket mount, or `:latest
   - Do not place configuration or state files under `/etc/ownmesh`; that directory holds the
     host-side backup keys and `meshctl bootstrap` rejects it with `BOOT013`. Keep rendered
     configuration under the state root, such as `/srv/ownmesh/config/egress`.
-- **Current commands that do work:** `meshctl egress join-token` calls
+- **Egress commands:** `meshctl egress join-token` calls
   `POST /ops/v1/egress/join-tokens` on the loopback ops listener with the `ops.token` bearer
   and prints the one-time token once (handle as a secret):
 
@@ -185,10 +196,11 @@ Never add `ports:` mappings, bridge networks, a Docker socket mount, or `:latest
     --token-file /srv/ownmesh/secrets/ops.token
   ```
 
-  `meshctl egress register|status` are placeholders (registration is performed by `egress-ctl`
-  UID 10003, not by the CLI). The egress node's TLS/pin renewal is owned by `egress-ctl`;
-  `meshctl keys rotate egress-tls` only writes a plan and exits 4. Full target behaviour and
-  failure handling: [design 10 §1.4, §4.3](../design/10-deployment-and-operations.md) and
+  `meshctl egress adopt` and `meshctl egress join` (bundle/identity flow) are implemented.
+  `meshctl egress register|status` remain explicit placeholders (registration is performed by
+  `egress-ctl` UID 10003, not by the CLI). The egress node's TLS/pin renewal is owned by
+  `egress-ctl`; `meshctl keys rotate egress-tls` only writes a plan and exits 4. Full target
+  behaviour and failure handling: [design 10 §1.4, §4.3](../design/10-deployment-and-operations.md) and
   [services/egress-agent/README.md](../../services/egress-agent/README.md).
 
 ## 7. Verify
@@ -215,7 +227,7 @@ preinstalled repository state; all services on host networking with no bridges o
 ports; loopback-only control listeners; Caddy `admin off` and `h1 h2` only; control node overlay
 join and address adoption before the control plane starts; per-service ownership and modes;
 public bootstrap lookup allowlist and redaction; first device join → final; host-side backup
-and quarantine restore drill; `meshctl doctor --security`. **None of these rows is recorded as
-passed in this repository yet**; the evidence gate is listed in
-[design 14 §2](../design/14-delivery-roadmap.md) and the status is tracked in
-[development milestones and evidence](../development/milestones-and-evidence.md).
+and quarantine restore drill; `meshctl doctor --security`. Bounded evidence for several rows is
+recorded under [docs/reviews](../reviews/m0.5-evidence-index.md) (including R9, R11, and R12),
+but the M0.5 gate remains OPEN; its evidence gate is listed in
+[design 14 §2](../design/14-delivery-roadmap.md).

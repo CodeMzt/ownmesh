@@ -56,11 +56,13 @@ this table summarizes implemented behavior.
 | `meshctl backup restore --file ARCHIVE \| --manifest M --key-file KEY --target-dir DIR [--public-key-file ...]` (alias `meshctl restore --file ...`) | Verifies signature before touching the key/ciphertext, checks schema version ≤ supported, decrypts, safe-extracts (path traversal/symlink/device members rejected), runs SQLite `integrity_check`, refuses high-water rollback (settings.inventory_rev / subject sequences / target certificate revisions below the manifest), restores files, sets `restore_state.quarantined=1` when the table exists, writes `.ownmesh-restore.json` and **never lifts quarantine**. Composite restores unpack control/egress nodes under `nodes/<node>/`. | 0, 1, 2 |
 | `meshctl backup thaw --freeze-id HEX` | Releases a maintenance freeze via the ops API (idempotent per control contract). | 0, 1 |
 | `meshctl restore --quarantine --target-dir DIR --admin-password-env VAR [--confirm-node ID ...] [--headscale-url URL]` | Offline reconciliation of a quarantined restore: rotates `target-authority`, `host-policy`, `password-ticket`, `audit-archive` keys (old files moved to `quarantine/retired-secrets/`, DB `signing_keys` rows retired/inserted when the table exists), rotates `master.key`, replaces `admin.verifier` (required new password), re-enrolls TOTP when `admin.totp` existed or `--with-totp`, rotates egress tokens, legacy stats secret (if present) and ops token; in one SQLite transaction bumps `settings.master_key_epoch`, erases all restored issued bundle blobs (`erased_at`, NULL ciphertext/nonce/membership_key_enc; `issued→superseded`), clears sessions/challenges/tickets/idempotency/device keys/tokens/credentials/join tokens/host policies/inventory docs, deletes targets and target certificates, resets non-revoked devices to `pending` clearing addresses/preauth metadata (revoked stays revoked), resets egress registration to `pending`; reconciles Headscale nodes via loopback `GET /api/v1/node` + `DELETE /api/v1/node/{id}` keeping only `--confirm-node` ids; **only then** clears `restore_state.quarantined` and markers and writes `restore-plan.json`. Failures or unreachable Headscale leave quarantine active and exit 4; resume markers make retries continue without double-rotating keys or double-bumping the epoch. For composites, control reconciliation runs and the egress marker is updated after token propagation with an explicit note that egress TLS renewal/re-registration remain manual. | 0, 2, 4 |
-| `meshctl egress join-token [--ops-url URL] [--token-file ...]` | Real call to `POST /ops/v1/egress/join-tokens` with the loopback ops bearer token; prints the one-time token once. | 0, 1 |
+| `meshctl egress join-token [--ops-url URL] [--token-file ...] [--bundle-dir DIR]` | Real call to `POST /ops/v1/egress/join-tokens` with the loopback ops bearer token; prints the one-time token once (optionally writing a split handoff bundle directory). | 0, 1 |
+| `meshctl egress adopt --state-root DIR --role control\|egress [--node-id ID] [--identity-out FILE]` | Discovers/adopts the infrastructure overlay identity and writes the non-secret, tamper-evident identity file used by split `egress join`. | 0, 1, 2 |
+| `meshctl egress join --state-root DIR [--bundle-dir DIR] [--identity-file FILE] [--join-token FILE] [--egress-ctl-bin PATH] [--dns-resolver IP:53 ...] [--control-overlay-ip IP ...]` | Implements the split bundle/identity flow: install handoff bundle and start overlay (`--bundle-dir` without identity), validate adopted identity/prefixes, verify firewall proof, render config, start/wait `egress-ctl`+`egress-proxy`, and poll registration to `active`. When `--join-token` supplies a replacement token, only `egress-ctl` is force-recreated (`--force-recreate --no-deps egress-ctl`) before the wait/start sequence so it reads the fresh token. | 0, 1, 2 |
 | `meshctl host-agent init-config --config deployment.toml --out FILE [--pins-out FILE] [--secrets-dir DIR] [--platform linux\|windows]` | Writes a non-secret host-agent config (overlay `:22380`, policy URL, allowlisted SSH subsystems/exec channels, denied forwarding/shell, memory-only grants, loopback-only raw VNC) and optional first-boot `policy-keys.json` from active host-policy/password-ticket manifest keys. Refuses to overwrite persisted pins. | 0, 1 |
 | `meshctl host-agent verify-pins FILE` | Validates `policy-keys.json` structure, public-key encodings, timestamps, duplicate kids and forbids secret/grant fields. | 0, 3 |
 | `meshctl doctor [--config ...] [--state-root ...] [--security] [--ops-url ...] [--json]` | Basic environment/state checks (`RUN`, `CFG`, `SEC`, `TLS`, `NET` codes): Python ≥3.12, Docker presence warning, config strict validation, secrets scan, `ops.token` absence from `auth-secrets`, token independence, runtime dir modes (G4-01), egress pin expiry, optional ops `/healthz` probe. Explicitly lists what it did **not** verify (real listeners, DNS, containers). | 0, 3 |
-| `meshctl egress join`, `egress register`, `egress status`, `meshctl device list/add/revoke`, `meshctl target list/enroll` | **Explicit placeholders** (exit 4), per adopted CLI help: `egress join` needs the real Compose/egress runtime and integration; `egress register` is intentionally only an `egress-ctl` action; `egress status` and the `device`/`target` admin clients need the running control-plane admin API with Fresh session auth, which the current M0.5 CLI does not implement. | 4 |
+| `egress register`, `egress status`, `meshctl device list/add/revoke`, `meshctl target list/enroll` | **Explicit placeholders** (exit 4): `egress register` is intentionally only an `egress-ctl` action; `egress status` and the `device`/`target` admin clients need the running control-plane admin API with Fresh session auth, which the current M0.5 CLI does not implement. (`egress join-token`, `egress adopt`, and `egress join` are implemented above.) | 4 |
 
 ### Exit codes
 
@@ -286,11 +288,12 @@ remain independent deployment checks. Isolated Linux evidence is in [Linux repor
 4](../../docs/reviews/linux-integration-report-4.md) and the [restore
 drill](../../docs/reviews/restore-drill.md); transient runtime totals are not repeated here.
 
-**Explicit placeholders and planned / not delivered commands:** `meshctl egress join`,
-`egress register`, `egress status`, `device list/add/revoke` and `target list/enroll` are
-explicit exit-4 placeholders; the adopted CLI help marks `device`/`target` as not available
-in the M0.5 CLI yet. `egress register` is intentionally not a CLI action (only `egress-ctl`
-performs it). The design-10 surface also lists commands that are not delivered:
+**Explicit placeholders and planned / not delivered commands:** `egress register`,
+`egress status`, `device list/add/revoke` and `target list/enroll` are explicit exit-4
+placeholders; `egress register` is intentionally not a CLI action (only `egress-ctl` performs
+it). `meshctl egress join-token`, `egress adopt` and the split `egress join` bundle/identity
+flow are implemented (see the command table; R11/R12 evidence). The design-10 surface also
+lists commands that are not delivered:
 `meshctl up|down|status|upgrade|audit|admin|migrate-legacy|support bundle`, `meshctl caddy
 apply-config`, and `meshctl egress rotate-token`. Applying egress-UID firewall rules and
 `deploy/alerts/ownmesh.rules.yml` remain undone. Do not present any of these as operational.
@@ -312,7 +315,9 @@ release gate remains open as recorded in the review records.
   `contracts/config/README.md`; fields not mapped keep documented defaults.
 - Image references in `.env` come from `deploy/images.lock.example.toml`, whose digests are
   synthetic placeholders (`status = "synthetic-example-unresolved"`, `resolved = false`) and are
-  flagged by every strict validate/render (`CFG092`) until replaced with real release digests.
+  flagged by every strict validate/render (`CFG092`). Non-synthetic but unsigned/unresolved
+  locks (for example an isolated R9 digest lock) are still flagged `CFG092` as unsigned and
+  not a signed release manifest, without mislabeling their digests as synthetic placeholders.
 - Default GID placeholders (`21001` ownmesh-http, `21002` ownmesh-egress) are flagged (`CFG091`);
   real installs allocate them at bootstrap/host prep and render preserves them via `.env` +
   `deployment.lock.json`.

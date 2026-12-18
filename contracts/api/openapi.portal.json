@@ -599,6 +599,30 @@
             "title": "Available",
             "type": "boolean"
           },
+          "credential_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Credential Epoch"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Password"
+          },
           "phase": {
             "enum": [
               "active",
@@ -646,6 +670,10 @@
             ],
             "title": "Type",
             "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
           }
         },
         "required": [
@@ -654,7 +682,8 @@
           "server",
           "port",
           "available",
-          "pins"
+          "pins",
+          "username"
         ],
         "title": "DesktopEgress",
         "type": "object"
@@ -907,6 +936,30 @@
       "DesktopOutbound": {
         "additionalProperties": false,
         "properties": {
+          "credential_epoch": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Credential Epoch"
+          },
+          "password": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Password"
+          },
           "pin_set": {
             "items": {
               "pattern": "^[A-Za-z0-9_-]{43}$",
@@ -951,6 +1004,10 @@
             ],
             "title": "Type",
             "type": "string"
+          },
+          "username": {
+            "title": "Username",
+            "type": "string"
           }
         },
         "required": [
@@ -958,7 +1015,8 @@
           "tag",
           "server",
           "server_port",
-          "pin_set"
+          "pin_set",
+          "username"
         ],
         "title": "DesktopOutbound",
         "type": "object"

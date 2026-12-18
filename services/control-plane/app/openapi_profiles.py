@@ -36,6 +36,9 @@ class DesktopEgress(Wire):
     port: Port | None
     available: Literal[True]
     pins: list[Base64Url32]
+    username: str
+    credential_epoch: int | None = None
+    password: str | None = None
 
 
 class DesktopOutbound(Wire):
@@ -44,6 +47,9 @@ class DesktopOutbound(Wire):
     server: str | None
     server_port: Port | None
     pin_set: list[Base64Url32]
+    username: str
+    credential_epoch: int | None = None
+    password: str | None = None
 
 
 class DNSRule(Wire):

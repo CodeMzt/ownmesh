@@ -454,6 +454,23 @@ def test_unresolved_image_lock_warns_but_pinned_lock_is_clean(tmp_path, example_
     assert "CFG062" in {e["code"] for e in json.loads(res2.stdout)["errors"]}
 
 
+def test_unsigned_real_digest_lock_warns_without_synthetic_wording(example_dep):
+    from meshctl.render import load_image_lock, render_all
+
+    lock = load_image_lock()
+    synthetic = [w for w in render_all(example_dep, image_lock=lock).warnings if w.code == "CFG092"]
+    assert synthetic and "synthetic placeholders" in synthetic[0].message
+
+    unsigned = dict(lock)
+    unsigned["status"] = "isolated-r9-unsigned-public-r11"
+    unsigned["resolved"] = False
+    warnings = [w for w in render_all(example_dep, image_lock=unsigned).warnings if w.code == "CFG092"]
+    assert len(warnings) == 1
+    assert "synthetic placeholders" not in warnings[0].message
+    assert "unsigned/unresolved" in warnings[0].message
+    assert "signed release manifest" in warnings[0].message
+
+
 def test_cli_render_writes_out_dir_and_preserves_gids(tmp_path, repo):
     out = tmp_path / "config"
     res = runner.invoke(app, ["config", "render", "--config", str(repo / "deploy" / "deployment.example.toml"), "--out-dir", str(out), "--json"])

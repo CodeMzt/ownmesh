@@ -247,12 +247,29 @@ def render_all(
     lock_issues = validate_image_lock(lock)
     result.issues.extend(lock_issues)
     if lock.get("resolved") is not True or lock.get("status") != "release":
+        lock_status = lock.get("status")
+        if not isinstance(lock_status, str) or "synthetic" in lock_status.lower():
+            cfg092_message = (
+                f"image lock {lock.get('_path', '<inline>')} has status={lock.get('status')!r} "
+                f"resolved={lock.get('resolved')!r}: digests are synthetic placeholders"
+            )
+            cfg092_hint = "replace with real digests from the signed release manifest before deploying"
+        else:
+            cfg092_message = (
+                f"image lock {lock.get('_path', '<inline>')} has status={lock.get('status')!r} "
+                f"resolved={lock.get('resolved')!r}: image lock is unsigned/unresolved; "
+                "digests are not a signed release manifest"
+            )
+            cfg092_hint = (
+                "verify the pinned digests against the reviewed build and complete release "
+                "signing/manifest resolution before production deployment"
+            )
         result.warnings.append(
             warning(
                 "CFG092",
                 "images.lock",
-                f"image lock {lock.get('_path', '<inline>')} has status={lock.get('status')!r} resolved={lock.get('resolved')!r}: digests are synthetic placeholders",
-                "replace with real digests from the signed release manifest before deploying",
+                cfg092_message,
+                cfg092_hint,
             )
         )
 

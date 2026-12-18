@@ -9,29 +9,31 @@ egress node. The target architecture and operating model are defined by
 target onto the tools that actually exist in this repository and marks what is still a
 skeleton.
 
-> **Read this first — current status.** The deployment tree is an **M0.5 skeleton**, not a
-> working installer:
+> **Read this first — current status (2026-12).** The deployment tree is implemented in large
+> part, but it is not yet a signed production installer:
 >
-> - `meshctl` really implements configuration validation/rendering, dry-run and `--apply`
->   bootstrap of the local state tree, key status/rotation plans, the host-side backup helper,
->   restore-quarantine reconciliation, host-agent pin helpers, and `doctor`. Commands that need
->   a running control plane and Docker — `meshctl egress join|register|status`,
->   `meshctl device ...`, `meshctl target ...` — are explicit placeholders that fail with
->   exit code 4 ([tools/meshctl/README.md](../../tools/meshctl/README.md)).
-> - The generated Compose files are valid YAML and pass invariant tests, but **no Docker image
->   has been built**, no Compose project has been started on a Docker host, and the egress
->   image is a stub whose entrypoints exit 70 because Hysteria 2 and GOST binaries are not
->   vendored ([deploy/README.md](../../deploy/README.md),
->   [deploy/images/egress/README.md](../../deploy/images/egress/README.md)).
-> - Image digests in `deploy/images.lock.example.toml` are **synthetic placeholders**
->   (`resolved = false`, warning `CFG092`) until a signed release manifest exists.
-> - The control plane currently has no real Headscale adapter and no egress collector
->   ([services/control-plane/README.md](../../services/control-plane/README.md)).
+> - `meshctl` implements configuration validation/rendering, dry-run and `--apply` bootstrap,
+>   first-boot, key status/rotation plans, the host-side backup helper, restore-quarantine
+>   reconciliation, host-agent pin helpers, `egress join-token`, `egress adopt`, the split
+>   `egress join` bundle/identity flow, and `doctor`. `meshctl egress register|status`,
+>   `meshctl device ...`, and `meshctl target ...` remain explicit exit-4 placeholders
+>   ([tools/meshctl/README.md](../../tools/meshctl/README.md)).
+> - Production images, including Caddy with the pinned DNS module and the egress image with
+>   Hysteria 2/GOST, are reproducibly built offline (R9). Single-host public deployment (R11)
+>   and an isolated-KVM split reboot/outage run (R12) have bounded evidence records under
+>   [docs/reviews](../reviews/m0.5-evidence-index.md); production clean-host acceptance remains
+>   open.
+> - `deploy/images.lock.example.toml` still contains **synthetic placeholder digests**
+>   (`status = "synthetic-example-unresolved"`, `resolved = false`, warning `CFG092`); real
+>   isolated digest locks are deployment evidence, not a signed release manifest. Release
+>   signing and the clean-host gate remain open.
+> - The control plane includes Headscale and egress-collector adapters exercised by the R11/R12
+>   records; unverified production environments must not be presented as production-ready.
 > - The M0.5 integration gate has **not** passed. Missing runners or environments are BLOCKED
 >   evidence, never waived ([design 14 §1.2](../design/14-delivery-roadmap.md)).
 >
-> Do not expose this skeleton to the public Internet as a production install. Use it to
-> validate configuration, prepare a host, and dry-run operations.
+> Do not expose an unverified deployment to the public Internet as a production install. Use
+> the recorded evidence boundaries and the M0.5 ledger to decide readiness.
 
 ## Deployment profiles
 

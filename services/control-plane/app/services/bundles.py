@@ -502,13 +502,12 @@ def get_public_bundle(runtime, bootstrap_id: str, now: int | None = None) -> byt
 # ---------------------------------------------------------------------------
 
 
-def _egress_endpoint(egress: dict[str, Any], pref: str) -> tuple[str | None, int | None]:
+def _egress_endpoint(runtime, egress: dict[str, Any], pref: str) -> tuple[str | None, int | None]:
     if not egress["addresses"]:
         return None, None
-    host = egress["addresses"][0]
     if pref == "mesh-socks":
-        return host, 21080
-    return host, 443
+        return egress["addresses"][0], runtime.settings.egress.socks_port
+    return runtime.settings.egress.hy2_host or None, runtime.settings.egress.hy2_port
 
 
 def render_join_profile(runtime, device: dict[str, Any], *, membership_key: str | None) -> dict[str, Any]:
@@ -563,7 +562,8 @@ def render_final_profile(
     egress_obj: dict[str, Any] | None = None
     if available:
         pref = device.get("egress_pref") or "hy2"
-        server, port = _egress_endpoint(egress, pref)
+        server, port = _egress_endpoint(runtime, egress, pref)
+        cred = _profile_egress_credential(runtime, conn, device)
         routes = routes + ["0.0.0.0/0", "::/0"]
         egress_obj = {
             "phase": egress["phase"],
@@ -572,16 +572,22 @@ def render_final_profile(
             "port": port,
             "available": True,
             "pins": pins,
+            "username": device["id"],
         }
-        outbounds.append(
-            {
-                "type": pref,
-                "tag": "egress",
-                "server": server,
-                "server_port": port,
-                "pin_set": pins,
-            }
-        )
+        outbound: dict[str, Any] = {
+            "type": pref,
+            "tag": "egress",
+            "server": server,
+            "server_port": port,
+            "pin_set": pins,
+            "username": device["id"],
+        }
+        if cred is not None:
+            egress_obj["credential_epoch"] = cred[0]
+            egress_obj["password"] = cred[1]
+            outbound["credential_epoch"] = cred[0]
+            outbound["password"] = cred[1]
+        outbounds.append(outbound)
     tun_addresses = [f"{a}/{'128' if ':' in a else '32'}" for a in addresses]
     body: dict[str, Any] = {
         "phase": "final",
@@ -635,7 +641,7 @@ def render_proxy_yaml(
     available = egress_available(egress)
     pins = list(egress["pin_set"]) if available else []
     pref = device.get("egress_pref") or "hy2"
-    server, port = _egress_endpoint(egress, pref) if available else (None, None)
+    server, port = _egress_endpoint(runtime, egress, pref) if available else (None, None)
     lines: list[str] = [
         "# OwnMesh proxy-only subscription profile v1",
         "phase: final",
