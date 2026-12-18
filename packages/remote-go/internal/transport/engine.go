@@ -99,10 +99,14 @@ type Session struct {
 	callMu         sync.Mutex
 	destroyed      bool
 	opened         map[string]any
+	openClaimed    bool
 	frames         *FrameStore
 	firstPublished bool
 	cbMu           sync.Mutex
 	cb             Callback
+	onClose        func()
+	cancelCh       chan struct{}
+	cancelOnce     sync.Once
 	queueMu        sync.Mutex
 	queue          []queuedEvent
 }
@@ -317,7 +321,7 @@ func (e *Engine) Open(requestJSON []byte, rawFD *int) (uint64, []byte) {
 	s := &Session{
 		engine: e, idx: idx, handle: handle,
 		opened: trust.CanonicalClone(params).(map[string]any),
-		frames: &FrameStore{},
+		frames: &FrameStore{}, cancelCh: make(chan struct{}),
 	}
 	e.slots[idx] = &sessionSlot{active: true, gen: gen, s: s}
 	return handle, successEnvelope(map[string]any{"id": handle, "version": EngineVersion}, map[string]any{"id": handle})
@@ -452,6 +456,52 @@ func (s *Session) enqueue(ev CallbackEvent) {
 	s.queueMu.Unlock()
 }
 
+// Handle returns the session's opaque, generation-checked engine handle.
+func (s *Session) Handle() uint64 { return s.handle }
+
+// Done returns a channel closed when the session is closed or the engine is
+// destroyed. Close and Destroy close it before waiting for any in-flight call,
+// so slow dials can observe cancellation without holding callMu.
+func (s *Session) Done() <-chan struct{} { return s.cancelCh }
+
+func (s *Session) triggerCancel() {
+	if s.cancelCh == nil {
+		return
+	}
+	s.cancelOnce.Do(func() { close(s.cancelCh) })
+}
+
+// ClaimOpen reserves the session's single remote open. It must be called from
+// an op handler, which the engine serializes with callMu. A second call returns
+// false.
+func (s *Session) ClaimOpen() bool {
+	if s.openClaimed {
+		return false
+	}
+	s.openClaimed = true
+	return true
+}
+
+// SetOnClose installs the hook invoked once after the session is closed or the
+// engine is destroyed. The hook runs outside callMu.
+func (s *Session) SetOnClose(fn func()) {
+	s.cbMu.Lock()
+	s.onClose = fn
+	s.cbMu.Unlock()
+}
+
+func (s *Session) triggerOnClose() {
+	s.cbMu.Lock()
+	fn := s.onClose
+	s.onClose = nil
+	s.cbMu.Unlock()
+	if fn == nil {
+		return
+	}
+	defer func() { _ = recover() }()
+	fn()
+}
+
 // SetCallback registers (or clears with nil) the session callback. Callbacks
 // cannot be set after close/destroy. Returns a result envelope.
 func (e *Engine) SetCallback(handle uint64, cb Callback) []byte {
@@ -529,6 +579,9 @@ func (e *Engine) Close(handle uint64) []byte {
 	if lerr != nil {
 		return errorEnvelope(lerr.Code, lerr.Message)
 	}
+	// Close/Destroy signal cancellation before taking callMu so a slow dial
+	// holding callMu can observe Done and return.
+	s.triggerCancel()
 	s.callMu.Lock()
 	if s.destroyed {
 		s.callMu.Unlock()
@@ -548,6 +601,7 @@ func (e *Engine) Close(handle uint64) []byte {
 		e.slots[s.idx].s = nil
 	}
 	e.mu.Unlock()
+	s.triggerOnClose()
 	return successEnvelope(map[string]any{"closed": true}, nil)
 }
 
@@ -570,6 +624,9 @@ func (e *Engine) Destroy() {
 	}
 	e.mu.Unlock()
 	for _, s := range sessions {
+		s.triggerCancel()
+	}
+	for _, s := range sessions {
 		s.callMu.Lock()
 		s.destroyed = true
 		s.cbMu.Lock()
@@ -579,6 +636,7 @@ func (e *Engine) Destroy() {
 		s.queueMu.Lock()
 		s.queue = nil
 		s.queueMu.Unlock()
+		s.triggerOnClose()
 	}
 }
 
