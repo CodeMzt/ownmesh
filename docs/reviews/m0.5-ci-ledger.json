@@ -19,6 +19,8 @@
     {"commit": "fab61c2", "run_id": "50122989248", "conclusion": "success"},
     {"commit": "aaf19a2", "run_id": "50285940251", "conclusion": "failure"},
     {"commit": "a55e2b3", "run_id": "50288633860", "conclusion": "success"},
+    {"commit": "1cf9d67", "run_id": "50294912224", "conclusion": "success"},
+    {"commit": "b02005a", "run_id": "50297278757", "conclusion": "success"},
     {"commit": "9bbb381", "run_id": "49546800600", "conclusion": "success"},
     {"commit": "4143495", "run_id": "49559704974", "conclusion": "success"}
   ]
