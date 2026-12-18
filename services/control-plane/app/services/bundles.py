@@ -504,10 +504,13 @@ def get_public_bundle(runtime, bootstrap_id: str, now: int | None = None) -> byt
 
 def _egress_endpoint(runtime, egress: dict[str, Any], pref: str) -> tuple[str | None, int | None]:
     if not egress["addresses"]:
-        return None, None
+        raise ProblemError("subscription_template_unavailable")
     if pref == "mesh-socks":
         return egress["addresses"][0], runtime.settings.egress.socks_port
-    return runtime.settings.egress.hy2_host or None, runtime.settings.egress.hy2_port
+    hy2_host = runtime.settings.egress.hy2_host
+    if not hy2_host:
+        raise ProblemError("subscription_template_unavailable")
+    return hy2_host, runtime.settings.egress.hy2_port
 
 
 def render_join_profile(runtime, device: dict[str, Any], *, membership_key: str | None) -> dict[str, Any]:

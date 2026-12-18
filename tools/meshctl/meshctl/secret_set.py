@@ -110,6 +110,11 @@ def _check_acme_value(key: str, value: str, line_number: int) -> None:
         raise _invalid(f"line {line_number}: invalid value format for {key}")
 
 
+def _enforce_permissions() -> bool:
+    """POSIX secret files must be readable by Caddy UID/GID 20001; fail otherwise."""
+    return not IS_WINDOWS
+
+
 def parse_acme_dns_input(text: str) -> dict[str, str]:
     if not isinstance(text, str) or "\x00" in text or len(text) > _MAX_STDIN_CHARS:
         raise _invalid("stdin is invalid or too large")
@@ -118,12 +123,12 @@ def parse_acme_dns_input(text: str) -> dict[str, str]:
         if raw == "":
             continue
         if "=" not in raw:
-            raise _invalid(f"line {line_number}: expected KEY=VALUE")
+            raise _invalid(f"line {line_number}: expected NAME=VALUE")
         key, value = raw.split("=", 1)
         if not key or key != key.strip():
             raise _invalid(f"line {line_number}: malformed key")
         if key not in ACME_DNS_KEYS:
-            raise _invalid(f"line {line_number}: unknown key {key!r}")
+            raise _invalid(f"line {line_number}: unknown key")
         if key in values:
             raise _invalid(f"line {line_number}: duplicate key {key}")
         if not value or value != value.strip():
@@ -176,10 +181,32 @@ def _prepare_caddy_dir(state_root: Path) -> Path:
     caddy_dir = secrets_dir / "caddy"
     _reject_symlink_components(secrets_dir, "secrets directory")
     _reject_symlink_components(caddy_dir, "Caddy secrets directory")
-    if not secrets_dir.exists():
-        ensure_dir(secrets_dir, mode=0o700)
-    if not caddy_dir.exists():
-        ensure_dir(caddy_dir, mode=0o700, uid=20001, gid=20001)
+    strict = _enforce_permissions()
+    secrets_existed = os.path.lexists(secrets_dir)
+    caddy_existed = os.path.lexists(caddy_dir)
+    try:
+        ensure_dir(secrets_dir, mode=0o700, strict_permissions=strict)
+        ensure_dir(
+            caddy_dir,
+            mode=0o700,
+            uid=20001,
+            gid=20001,
+            strict_permissions=strict,
+        )
+    except OSError as exc:
+        if not caddy_existed:
+            try:
+                caddy_dir.rmdir()
+            except OSError:
+                pass
+        if not secrets_existed:
+            try:
+                secrets_dir.rmdir()
+            except OSError:
+                pass
+        raise _path_error(
+            "unable to apply required Caddy secrets directory ownership/mode (20001:20001, 0700)"
+        ) from exc
     if not caddy_dir.is_dir() or caddy_dir.is_symlink():
         raise _path_error("Caddy secrets directory is not a real directory")
     return caddy_dir
@@ -188,6 +215,7 @@ def _prepare_caddy_dir(state_root: Path) -> Path:
 def set_acme_dns_env(state_root: Path, stdin_text: str) -> dict[str, Any]:
     values = parse_acme_dns_input(stdin_text)
     caddy_dir = _prepare_caddy_dir(Path(state_root))
+    strict = _enforce_permissions()
     target = caddy_dir / "acme-dns.env"
     try:
         st = os.lstat(target)
@@ -196,14 +224,20 @@ def set_acme_dns_env(state_root: Path, stdin_text: str) -> dict[str, Any]:
     if st is not None and (stat.S_ISLNK(st.st_mode) or not stat.S_ISREG(st.st_mode)):
         raise _path_error("acme-dns.env must be a regular file, not a symlink")
     data = "".join(f"{key}={values[key]}\n" for key in ACME_DNS_KEYS).encode("ascii")
-    atomic_write_bytes(
-        target,
-        data,
-        mode=0o400,
-        uid=20001,
-        gid=20001,
-        create_parents=False,
-    )
+    try:
+        atomic_write_bytes(
+            target,
+            data,
+            mode=0o400,
+            uid=20001,
+            gid=20001,
+            create_parents=False,
+            strict_permissions=strict,
+        )
+    except OSError as exc:
+        raise _path_error(
+            "unable to apply required acme-dns.env ownership/mode (20001:20001, 0400)"
+        ) from exc
     digest = hashlib.sha256(data).hexdigest()
     return {
         "path": target,

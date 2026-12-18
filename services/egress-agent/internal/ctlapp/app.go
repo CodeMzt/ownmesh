@@ -507,6 +507,9 @@ func (a *App) Run(ctx context.Context) error {
 		time.Now,
 		sleepCtx,
 	); err != nil {
+		if metricsListenError(err) == nil {
+			return nil
+		}
 		return err
 	}
 	a.metricsSrv = metricsSrv

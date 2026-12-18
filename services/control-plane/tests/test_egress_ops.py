@@ -290,6 +290,39 @@ def test_proxy_only_and_generic_profiles_use_public_external_endpoints_and_crede
     assert f'  password: "{cred}"' in text
 
 
+def test_active_egress_with_empty_hy2_host_fails_closed(tmp_path):
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": ""}})
+    client, csrf = _admin(h)
+    infra_ctx = _setup_infra(h, client, csrf)
+    r, _spki, _pem, _body, _jtok = _register(h, infra_ctx)
+    assert r.status_code == 200, r.text
+    _, proxy_pin = make_egress_cert([CTL_IP], h.now)
+    staged = h.egress.post(
+        "/internal/v1/egress/tls",
+        json={"action": "stage", "spki_sha256": proxy_pin},
+        headers=_egress_headers(h),
+    )
+    assert staged.status_code == 200 and staged.json()["pin_set"] == [proxy_pin], staged.text
+    r = client.post(
+        "/api/v1/devices",
+        json={"name": "proxy-no-host", "kind": "proxy_only", "platform": "linux"},
+        headers=mutation_headers(h.admin_headers(csrf)),
+    )
+    assert r.status_code == 201, r.text
+    dev = r.json()
+    r = _action(h, client, csrf, dev["id"], "enroll")
+    assert r.status_code == 200, r.text
+    out = r.json()
+    r = h.portal.get(
+        f"/sub/{out['bundle']['token']}",
+        headers={"X-Forwarded-For": XFF_ADMIN, "X-OwnMesh-Bootstrap": out["bootstrap_id"]},
+    )
+    assert r.status_code == 503
+    assert "subscription_template_unavailable" in r.text
+    assert '"server": null' not in r.text
+    assert "server: null" not in r.text
+
+
 def test_generic_final_profile_mesh_socks_uses_overlay_endpoint_and_credentials(tmp_path):
     h = make_harness(tmp_path, overrides={"egress": {
         "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
@@ -536,7 +569,9 @@ def test_egress_auth_credentials_rotation_disable_and_quarantine(tmp_path):
 
 
 def test_egress_tls_pin_stage_retire_and_profile_pins(tmp_path):
-    h = make_harness(tmp_path)
+    h = make_harness(tmp_path, overrides={"egress": {
+        "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
+    }})
     client, csrf = _admin(h)
     infra_ctx = _setup_infra(h, client, csrf)
     # Before registration, TLS pin actions are rejected with 409 device_state_invalid.

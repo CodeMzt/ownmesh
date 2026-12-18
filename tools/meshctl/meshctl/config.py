@@ -461,6 +461,7 @@ def build_control_config(dep: dict[str, Any]) -> dict[str, Any]:
     hs_host = inst.get("headscale_host", f"hs.{domain}")
     admin_host = inst.get("admin_host", f"admin.{domain}")
     internal_host = inst.get("internal_host", f"internal.{domain}")
+    egress_host = inst.get("egress_host", f"egress.{domain}" if domain else "")
     overlay = dep.get("overlay", {})
     v4 = overlay.get("ipv4_cidr", "100.64.0.0/16")
     v6 = overlay.get("ipv6_cidr", "fd7a:115c:a1e0::/48")
@@ -515,7 +516,7 @@ def build_control_config(dep: dict[str, Any]) -> dict[str, Any]:
         "headscale": {"base_url": "http://127.0.0.1:8080", "timeout_s": 2.0, "retries": 1, "circuit_open_s": 15},
         "egress": {
             "enabled": bool(features.get("egress", False)),
-            "hy2_host": inst.get("egress_host", ""),
+            "hy2_host": egress_host,
             "hy2_port": dep.get("ports", {}).get("hy2_udp", 443),
             "socks_port": dep.get("ports", {}).get("socks_tcp", 21080),
             # pending until an authenticated egress registration commits; never invent a URL/pin

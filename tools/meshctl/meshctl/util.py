@@ -9,6 +9,7 @@ import math
 import os
 import re
 import secrets
+import stat
 import sys
 from datetime import datetime, timezone
 from pathlib import Path
@@ -190,26 +191,74 @@ def atomic_write_bytes(
     gid: int | None = None,
     create_parents: bool = True,
     parent_mode: int | None = None,
+    strict_permissions: bool = False,
 ) -> None:
-    """temp + fsync + atomic rename (+ directory fsync on POSIX)."""
+    """Create temp with final mode/owner before writing, fsync and rename."""
     path = Path(path)
     if create_parents:
-        ensure_dir(path.parent, mode=parent_mode)
+        ensure_dir(path.parent, mode=parent_mode, strict_permissions=strict_permissions)
     tmp = path.with_name(f".{path.name}.tmp-{secrets.token_hex(6)}")
+    fd: int | None = None
     try:
-        with open(tmp, "wb") as fh:
-            fh.write(data)
-            fh.flush()
-            os.fsync(fh.fileno())
-        if mode is not None:
+        flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL
+        flags |= getattr(os, "O_CLOEXEC", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0)
+        flags |= getattr(os, "O_BINARY", 0)
+        create_mode = 0o666 if IS_WINDOWS or mode is None else mode
+        fd = os.open(tmp, flags, create_mode)
+        if not IS_WINDOWS:
+            if mode is not None:
+                if strict_permissions:
+                    os.fchmod(fd, mode)
+                else:
+                    try:
+                        os.fchmod(fd, mode)
+                    except OSError:
+                        pass
+            if uid is not None or gid is not None:
+                own_uid = -1 if uid is None else uid
+                own_gid = -1 if gid is None else gid
+                if strict_permissions:
+                    os.fchown(fd, own_uid, own_gid)
+                else:
+                    try:
+                        os.fchown(fd, own_uid, own_gid)
+                    except OSError:
+                        pass
+        view = memoryview(data)
+        while view:
+            written = os.write(fd, view)
+            if written <= 0:
+                raise OSError("short write while writing temporary file")
+            view = view[written:]
+        os.fsync(fd)
+        os.close(fd)
+        fd = None
+        if mode is not None and IS_WINDOWS:
             try_chmod(tmp, mode)
-        if uid is not None or gid is not None:
-            try_chown(tmp, uid, gid)
+        if strict_permissions and not IS_WINDOWS:
+            _verify_mode_owner(tmp, mode=mode, uid=uid, gid=gid, regular=True)
         os.replace(tmp, path)
         if mode is not None:
             try_chmod(path, mode)
+        if uid is not None or gid is not None:
+            try_chown(path, uid, gid)
+        if strict_permissions and not IS_WINDOWS:
+            try:
+                _verify_mode_owner(path, mode=mode, uid=uid, gid=gid, regular=True)
+            except PermissionError:
+                try:
+                    path.unlink()
+                except OSError:
+                    pass
+                raise
         _fsync_dir(path.parent)
     finally:
+        if fd is not None:
+            try:
+                os.close(fd)
+            except OSError:
+                pass
         if tmp.exists():
             try:
                 tmp.unlink()
@@ -217,17 +266,70 @@ def atomic_write_bytes(
                 pass
 
 
+def _verify_mode_owner(
+    path: Path,
+    *,
+    mode: int | None,
+    uid: int | None,
+    gid: int | None,
+    regular: bool,
+) -> None:
+    st = os.lstat(path)
+    if stat.S_ISLNK(st.st_mode):
+        raise PermissionError(f"refusing symlink at {path}")
+    if regular and not stat.S_ISREG(st.st_mode):
+        raise PermissionError(f"not a regular file: {path}")
+    if mode is not None and (st.st_mode & 0o777) != mode:
+        raise PermissionError(f"mode check failed for {path}: expected {mode:o}")
+    if uid is not None and st.st_uid != uid:
+        raise PermissionError(f"owner check failed for {path}: expected {uid}")
+    if gid is not None and st.st_gid != gid:
+        raise PermissionError(f"group check failed for {path}: expected {gid}")
+
+
 def atomic_write_text(path: Path, text: str, **kwargs: Any) -> None:
     atomic_write_bytes(path, text.encode("utf-8"), **kwargs)
 
 
-def ensure_dir(path: Path, *, mode: int | None = None, uid: int | None = None, gid: int | None = None) -> None:
+def ensure_dir(
+    path: Path,
+    *,
+    mode: int | None = None,
+    uid: int | None = None,
+    gid: int | None = None,
+    strict_permissions: bool = False,
+) -> None:
     path = Path(path)
-    path.mkdir(parents=True, exist_ok=True)
-    if mode is not None:
-        try_chmod(path, mode)
-    if uid is not None or gid is not None:
-        try_chown(path, uid, gid)
+    existed = os.path.lexists(path)
+    try:
+        path.mkdir(parents=True, exist_ok=True)
+        if mode is not None:
+            if strict_permissions and not IS_WINDOWS:
+                os.chmod(path, mode)
+            else:
+                try_chmod(path, mode)
+        if uid is not None or gid is not None:
+            if strict_permissions and not IS_WINDOWS:
+                os.chown(path, -1 if uid is None else uid, -1 if gid is None else gid)
+            else:
+                try_chown(path, uid, gid)
+        if strict_permissions and not IS_WINDOWS:
+            st = os.lstat(path)
+            if stat.S_ISLNK(st.st_mode) or not stat.S_ISDIR(st.st_mode):
+                raise PermissionError(f"not a real directory: {path}")
+            if mode is not None and (st.st_mode & 0o777) != mode:
+                raise PermissionError(f"mode check failed for {path}: expected {mode:o}")
+            if uid is not None and st.st_uid != uid:
+                raise PermissionError(f"owner check failed for {path}: expected {uid}")
+            if gid is not None and st.st_gid != gid:
+                raise PermissionError(f"group check failed for {path}: expected {gid}")
+    except OSError:
+        if not existed:
+            try:
+                path.rmdir()
+            except OSError:
+                pass
+        raise
 
 
 def posix_mode(path: Path) -> int | None:

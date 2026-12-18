@@ -154,7 +154,7 @@ def test_subscription_and_usage_token_states_are_uniform_404(tmp_path):
 
 
 def test_subscription_and_usage_success_cache_headers_etag_and_304(tmp_path):
-    h = make_harness(tmp_path, overrides={"egress": {"enabled": True}})
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": "egress.example.test"}})
     try:
         client, csrf = _admin(h)
         _, token = _enroll_and_consume_proxy(h, client, csrf, "proxy-cache")
@@ -204,7 +204,10 @@ def test_subscription_and_usage_success_cache_headers_etag_and_304(tmp_path):
 def test_usage_exception_redacts_path_and_logs(tmp_path, capsys, monkeypatch):
     h = make_harness(
         tmp_path,
-        overrides={"egress": {"enabled": True}, "logging": {"format": "json", "access_log": True}},
+        overrides={
+            "egress": {"enabled": True, "hy2_host": "egress.example.test"},
+            "logging": {"format": "json", "access_log": True},
+        },
     )
     configure_logging(h.settings.logging)
     try:
@@ -262,7 +265,7 @@ def test_usage_exception_redacts_path_and_logs(tmp_path, capsys, monkeypatch):
 
 
 def test_usage_serves_existing_snapshot_with_stale_etag_rules(tmp_path):
-    h = make_harness(tmp_path, overrides={"egress": {"enabled": True}})
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": "egress.example.test"}})
     try:
         client, csrf = _admin(h)
         _, token = _enroll_and_consume_proxy(h, client, csrf, "proxy-stale")
@@ -332,7 +335,7 @@ def test_usage_serves_existing_snapshot_with_stale_etag_rules(tmp_path):
 
 
 def test_usage_precedence_for_missing_snapshot_tokens_and_quarantine(tmp_path):
-    h = make_harness(tmp_path, overrides={"egress": {"enabled": True}})
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": "egress.example.test"}})
     try:
         client, csrf = _admin(h)
         _, token = _enroll_and_consume_proxy(h, client, csrf, "proxy-no-snapshot")

@@ -33,6 +33,15 @@ func isAddrNotAvailable(err error) bool {
 	return false
 }
 
+// metricsListenError treats context cancellation during bind retry as a normal
+// shutdown instead of a fatal startup error.
+func metricsListenError(err error) error {
+	if errors.Is(err, context.Canceled) {
+		return nil
+	}
+	return err
+}
+
 // listenMetricsWithRetry retries only bind errors caused by an overlay address
 // not yet being assigned (EADDRNOTAVAIL). Other startup errors keep their
 // immediate-failure behavior. Total retry time is bounded by budget.

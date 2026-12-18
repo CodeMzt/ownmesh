@@ -74,6 +74,13 @@ def test_removed_control_keys_absent(rendered):
     assert "phase" not in control["egress"]
 
 
+def test_egress_host_defaults_to_egress_domain(dep_copy):
+    dep = dep_copy
+    dep["instance"].pop("egress_host", None)
+    control = build_control_config(dep)
+    assert control["egress"]["hy2_host"] == f"egress.{dep['instance']['domain']}"
+
+
 def test_control_mapping_reflects_custom_deployment(dep_copy):
     dep = dep_copy
     dep["instance"]["admin_host"] = "console.example.test"

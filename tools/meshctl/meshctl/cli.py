@@ -961,7 +961,7 @@ def secret_set_cmd(
     from .secret_set import set_acme_dns_env
 
     if target != "acme-dns":
-        _fail(MeshctlError(f"unknown secret {target!r}; supported: acme-dns", code="SEC002", exit_code=EXIT_USAGE))
+        _fail(MeshctlError("unknown secret; supported: acme-dns", code="SEC002", exit_code=EXIT_USAGE))
     if not stdin:
         _fail(MeshctlError("secret set requires --stdin", code="SEC002", exit_code=EXIT_USAGE))
     try:

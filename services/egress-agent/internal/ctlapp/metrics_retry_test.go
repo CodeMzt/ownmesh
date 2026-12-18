@@ -160,6 +160,17 @@ func TestMetricsBindRetryStopsWhenContextCancelled(t *testing.T) {
 	}
 }
 
+func TestMetricsListenCancellationIsNormalStop(t *testing.T) {
+	cancelled := fmt.Errorf("metrics: listener bind retry cancelled: %w", context.Canceled)
+	if err := metricsListenError(cancelled); err != nil {
+		t.Fatalf("metricsListenError(cancelled) = %v, want nil", err)
+	}
+	fatal := errors.New("metrics: listen: tls material invalid")
+	if err := metricsListenError(fatal); !errors.Is(err, fatal) {
+		t.Fatalf("metricsListenError(fatal) = %v, want original error", err)
+	}
+}
+
 func TestIsAddrNotAvailableRecognizesWrapperAndWindowsWSAErrno(t *testing.T) {
 	if !isAddrNotAvailable(addrNotAvailableError()) {
 		t.Fatal("wrapped EADDRNOTAVAIL not recognized")

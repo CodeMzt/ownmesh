@@ -20,7 +20,7 @@ XFF_ADMIN = "100.64.0.10"
 XFF_PORTAL = "198.51.100.23"
 STRONG_ETAG_RE = re.compile(r'^"[A-Za-z0-9_-]{43}"$')
 FAST_PORTAL = {
-    "egress": {"enabled": True, "stale_after_s": 3600},
+    "egress": {"enabled": True, "hy2_host": "egress.example.test", "stale_after_s": 3600},
     "rate_limit": {"portal_per_ip": 1000, "portal_per_token": 1000},
 }
 
