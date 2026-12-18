@@ -551,6 +551,28 @@ func (e *Engine) PublishFrame(handle uint64, w, h int, rgba []byte, dirty []Rect
 	return seq, nil
 }
 
+// EmitEvent delivers a non-frame session callback event (for example error or
+// closed) outside locks. It returns handle_stale when the session is closed.
+func (e *Engine) EmitEvent(handle uint64, kind, code string) error {
+	s, lerr := e.lookup(handle)
+	if lerr != nil {
+		return lerr
+	}
+	s.callMu.Lock()
+	destroyed := s.destroyed
+	s.callMu.Unlock()
+	if destroyed {
+		return fail(CodeHandleStale, "session is closed")
+	}
+	s.cbMu.Lock()
+	cb := s.cb
+	s.cbMu.Unlock()
+	if cb != nil {
+		invokeCallback(cb, CallbackEvent{Handle: handle, Kind: kind, Code: code})
+	}
+	return nil
+}
+
 // PollFrame returns frame metadata newer than sinceSequence.
 func (e *Engine) PollFrame(handle uint64, sinceSequence uint64) (FrameMeta, error) {
 	s, lerr := e.lookup(handle)
