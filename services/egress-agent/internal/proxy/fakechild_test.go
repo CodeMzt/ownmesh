@@ -22,12 +22,12 @@ func TestEgressProxyFakeChild(t *testing.T) {
 	if os.Getenv("OWNMESH_TEST_PARENT") != "" {
 		appendMarker(marker, "inherited", role)
 	}
+	ch := make(chan os.Signal, 8)
+	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	appendMarker(marker, "start", role)
 	if os.Getenv("EGRESS_FAKE_EXIT_NOW") == "1" {
 		os.Exit(1)
 	}
-	ch := make(chan os.Signal, 8)
-	signal.Notify(ch, os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
 	for sig := range ch {
 		if sig == syscall.SIGHUP {
 			appendMarker(marker, "hup", role)
