@@ -272,7 +272,7 @@ def test_dockerfiles_skeletons_and_no_latest_or_secrets(repo):
     cp = (images / "control-plane" / "Dockerfile").read_text(encoding="utf-8")
     assert "USER 10001:10001" in cp and "--gid 10001" in cp and "--uid 10001" in cp
     assert "read-only" in cp or "read_only" in cp
-    assert "COPY services/control-plane/app" in cp and "serve --listener all" in (images / "control-plane" / "bin" / "ownmesh-control-plane").read_text(encoding="utf-8")
+    assert "COPY --chown=0:0 --chmod=u=rwX,go=rX services/control-plane/app" in cp and "serve --listener all" in (images / "control-plane" / "bin" / "ownmesh-control-plane").read_text(encoding="utf-8")
     caddy = (images / "caddy" / "Dockerfile").read_text(encoding="utf-8")
     assert "deploy/images/caddy/build/go.mod" in caddy
     assert "go mod download" in caddy and "CGO_ENABLED=0 go build" in caddy
@@ -379,12 +379,12 @@ def test_overlay_launcher_security_contract(repo):
         "ARG GO_BUILD_IMAGE=golang@sha256:3b99e9aac875be108f84977411858dff8155b1ee26f154a4c025139f7b3353ff"
         in dockerfile
     )
-    assert "COPY deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go" in dockerfile
+    assert "COPY --chown=0:0 --chmod=0644 deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go" in dockerfile
     assert "CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags=\"-s -w\"" in dockerfile
     assert '-ldflags="-s -w -X main.purpose=health" -o /out/ownmesh-overlay-health main.go' in dockerfile
-    assert "COPY --from=launcher-builder /out/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-launcher" in dockerfile
-    assert "COPY --from=launcher-builder /out/ownmesh-overlay-health /usr/local/bin/ownmesh-overlay-health" in dockerfile
-    assert "COPY deploy/images/overlay-client/ownmesh-overlay-healthcheck /usr/local/bin/ownmesh-overlay-healthcheck" in dockerfile
+    assert "COPY --from=launcher-builder --chmod=0755 /out/ownmesh-overlay-launcher /usr/local/bin/ownmesh-overlay-launcher" in dockerfile
+    assert "COPY --from=launcher-builder --chmod=0755 /out/ownmesh-overlay-health /usr/local/bin/ownmesh-overlay-health" in dockerfile
+    assert "COPY --chown=0:0 --chmod=0755 deploy/images/overlay-client/ownmesh-overlay-healthcheck /usr/local/bin/ownmesh-overlay-healthcheck" in dockerfile
     assert "test -x /usr/local/bin/containerboot" in dockerfile
     assert 'ENTRYPOINT ["/usr/local/bin/ownmesh-overlay-launcher"]' in dockerfile
 
