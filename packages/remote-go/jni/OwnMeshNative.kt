@@ -9,6 +9,7 @@ package dev.ownmesh.remote
 
 import android.os.ParcelFileDescriptor
 import java.io.Closeable
+import java.nio.ByteBuffer
 
 /** JNI entry points exported by libmeshremote.so (package dev.ownmesh.remote). */
 object NativeEngine {
@@ -23,6 +24,8 @@ object NativeEngine {
     @JvmStatic external fun nativeClose(handle: Long): String
     @JvmStatic external fun nativeCallPfd(handle: Long, requestJson: String, pfd: ParcelFileDescriptor): String
     @JvmStatic external fun nativeSetCallback(handle: Long, listener: FrameListener?): String
+    @JvmStatic external fun nativePollFrame(handle: Long, since: Long): String
+    @JvmStatic external fun nativeCopyFrame(handle: Long, seq: Long, dst: ByteBuffer): Int
 }
 
 /** Listener invoked on engine threads; hand heavy work off to your dispatcher. */
@@ -76,6 +79,12 @@ class OwnMeshSession private constructor(val handle: Long) : Closeable {
         NativeEngine.nativeCallPfd(handle, requestJson, pfd)
 
     fun setListener(listener: FrameListener?): String = NativeEngine.nativeSetCallback(handle, listener)
+
+    /** Polls the latest frame metadata newer than since. */
+    fun pollFrame(since: Long): String = NativeEngine.nativePollFrame(handle, since)
+
+    /** Copies sequence into a direct ByteBuffer; returns bytes copied or a negative MESH_COPY_* code. */
+    fun copyFrame(sequence: Long, dst: ByteBuffer): Int = NativeEngine.nativeCopyFrame(handle, sequence, dst)
 
     override fun close() {
         if (closed) return

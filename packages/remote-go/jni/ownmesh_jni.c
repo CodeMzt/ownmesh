@@ -355,3 +355,41 @@ Java_dev_ownmesh_remote_NativeEngine_nativeSetCallback(JNIEnv *env, jclass cls,
 	mesh_free(res);
 	return out;
 }
+
+/* Returns the mesh_poll_frame JSON envelope (free with mesh_free). */
+JNIEXPORT jstring JNICALL
+Java_dev_ownmesh_remote_NativeEngine_nativePollFrame(JNIEnv *env, jclass cls,
+                                                     jlong handle, jlong since) {
+	(void)cls;
+	char *res = mesh_poll_frame((uint64_t)handle, (uint64_t)since);
+	if (res == NULL) {
+		return new_jstring(env, "{\"code\":\"internal_error\",\"message\":\"poll frame failed\",\"ok\":false,\"v\":1}");
+	}
+	jstring out = new_jstring(env, res);
+	mesh_free(res);
+	return out;
+}
+
+/*
+ * Copies the latest frame snapshot into a caller-owned direct ByteBuffer.
+ * On success returns the copied byte count (>= 0). Failures return the
+ * negative C ABI MESH_COPY_* codes (-1 error, -2 buffer too small).
+ */
+JNIEXPORT jint JNICALL
+Java_dev_ownmesh_remote_NativeEngine_nativeCopyFrame(JNIEnv *env, jclass cls,
+                                                     jlong handle, jlong sequence,
+                                                     jobject dst) {
+	(void)cls;
+	if (dst == NULL) return (jint)MESH_COPY_ERROR;
+	void *addr = (*env)->GetDirectBufferAddress(env, dst);
+	jlong cap = (*env)->GetDirectBufferCapacity(env, dst);
+	if (addr == NULL || cap < 0) return (jint)MESH_COPY_ERROR;
+	size_t required = 0;
+	int32_t rc = mesh_copy_frame((uint64_t)handle, (uint64_t)sequence, addr,
+	                             (size_t)cap, &required);
+	if (rc == MESH_COPY_OK) {
+		if (required > (size_t)0x7fffffff) return (jint)MESH_COPY_ERROR;
+		return (jint)required;
+	}
+	return (jint)rc;
+}

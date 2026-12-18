@@ -14,6 +14,7 @@ package dev.ownmesh.remote
 
 import android.os.ParcelFileDescriptor
 import java.io.Closeable
+import java.nio.ByteBuffer
 
 /** Frame/session event listener invoked on engine threads; hand heavy work off-thread. */
 fun interface FrameListener {
@@ -51,6 +52,8 @@ object NativeEngine {
     @JvmStatic external fun nativeClose(handle: Long): String
     @JvmStatic external fun nativeCallPfd(handle: Long, requestJson: String, pfd: ParcelFileDescriptor): String
     @JvmStatic external fun nativeSetCallback(handle: Long, listener: FrameListener?): String
+    @JvmStatic external fun nativePollFrame(handle: Long, since: Long): String
+    @JvmStatic external fun nativeCopyFrame(handle: Long, seq: Long, dst: ByteBuffer): Int
 }
 
 /** Result of opening an engine session. */
@@ -137,6 +140,29 @@ class OwnMeshSession private constructor(val handle: Long) : Closeable {
             NativeEngine.nativeSetCallback(handle, listener)
         } catch (t: Throwable) {
             "{\"code\":\"native_unavailable\",\"ok\":false,\"v\":1}"
+        }
+    }
+
+    /** Polls the latest frame metadata newer than since (mesh_poll_frame JSON). */
+    fun pollFrame(since: Long): String {
+        if (closed) return CLOSED_ENVELOPE
+        return try {
+            NativeEngine.nativePollFrame(handle, since)
+        } catch (t: Throwable) {
+            "{\"code\":\"native_unavailable\",\"ok\":false,\"v\":1}"
+        }
+    }
+
+    /**
+     * Copies frame [sequence] into a caller-owned direct ByteBuffer.
+     * Returns the copied byte count on success or a negative MESH_COPY_* code.
+     */
+    fun copyFrame(sequence: Long, dst: ByteBuffer): Int {
+        if (closed) return -1
+        return try {
+            NativeEngine.nativeCopyFrame(handle, sequence, dst)
+        } catch (t: Throwable) {
+            -1
         }
     }
 

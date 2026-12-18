@@ -20,7 +20,8 @@ FIXTURE_OUT = ANDROID / "build/native-fixture"
 LOCK_PATH = Path(__file__).with_name("native.lock.json")
 LOCK = json.loads(LOCK_PATH.read_text("utf-8"))
 ABIS = {"arm64-v8a": ("arm64", "aarch64", 183), "x86_64": ("amd64", "x86_64", 62)}
-JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nativeCallPfd", "nativeSetCallback", "nativeClose")
+JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nativeCallPfd",
+       "nativeSetCallback", "nativeClose", "nativePollFrame", "nativeCopyFrame")
 PAGE = 16384
 FIXTURE_MARKERS = (b"rfbfixture", b"ownmesh-rfbfixture-transport-tcp-v1")
 
