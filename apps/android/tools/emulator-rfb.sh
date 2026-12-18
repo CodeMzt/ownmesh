@@ -46,6 +46,7 @@ AVD_NAME="om_api35"
 SERIAL="emulator-5554"
 EMU_PID=""
 EMU_STARTED=0
+FIX_PID=""
 stop_emulator() {
   if [ "$EMU_STARTED" = 1 ]; then
     EMU_STARTED=0
@@ -58,6 +59,10 @@ stop_emulator() {
   fi
 }
 cleanup() {
+  if [ -n "$FIX_PID" ] && kill -0 "$FIX_PID" >/dev/null 2>&1; then
+    kill "$FIX_PID" >/dev/null 2>&1 || true
+    wait "$FIX_PID" 2>/dev/null || true
+  fi
   stop_emulator
 }
 trap cleanup EXIT
@@ -124,13 +129,6 @@ if ! grep -qE 'usable|installed' "$EV/accel-check.log"; then
   fail "emulator -accel-check did not report a usable accelerator"
 fi
 
-# Start the emulator early so it boots while native/Gradle builds run.
-emulator -avd "$AVD_NAME" -port 5554 -no-snapshot -no-audio -no-boot-anim \
-  -gpu swiftshader_indirect -no-window > "$EV/emulator.log" 2>&1 &
-EMU_PID=$!
-EMU_STARTED=1
-export ANDROID_SERIAL="$SERIAL"
-
 echo "-- building native libraries and APKs --"
 cd "$ANDROID_APP"
 OWNMESH_REMOTE_TAGS="" python tools/native.py remote > "$EV/native-build-prod.log" 2>&1
@@ -169,6 +167,13 @@ sha256sum "$APK_DEBUG" "$APK_TEST" > "$EV/apk.sha256"
 cd "$GO_DIR"
 go build -tags rfbfixture -o "$OM_SCRATCH/rfbfixture.exe" ./cmd/rfbfixture > "$EV/fixture-build.log" 2>&1
 [ -f "$OM_SCRATCH/rfbfixture.exe" ] || fail "rfbfixture.exe was not built"
+
+# Start the emulator only after native/Gradle builds to avoid memory pressure.
+emulator -avd "$AVD_NAME" -port 5554 -no-snapshot -no-audio -no-boot-anim \
+  -gpu swiftshader_indirect -no-window > "$EV/emulator.log" 2>&1 &
+EMU_PID=$!
+EMU_STARTED=1
+export ANDROID_SERIAL="$SERIAL"
 
 echo "-- waiting for emulator boot --"
 adb -s "$SERIAL" wait-for-device
@@ -232,9 +237,10 @@ run_encoding() {
   local reverse_log="$EV/adb-reverse-$enc.log"
   echo "-- running fixture/emulator test: $enc --"
 
-  "$OM_SCRATCH/rfbfixture.exe" --listen 127.0.0.1:5901 --size 64x48 --encoding "$enc" \
+  "$OM_SCRATCH/rfbfixture.exe" --listen 127.0.0.1:5901 --size 64x48 --encoding "$enc" --connections 2 \
     --trace "$trace" --verify > "$fixture_log" 2>&1 &
   local fpid=$!
+  FIX_PID=$fpid
   local ready=0
   for _ in $(seq 1 50); do
     if grep -q 'listening on' "$fixture_log" 2>/dev/null; then ready=1; break; fi
@@ -247,26 +253,20 @@ run_encoding() {
     fail "fixture did not start for $enc"
   fi
 
-  local rfb_host="127.0.0.1"
   if ! adb -s "$SERIAL" reverse tcp:5901 tcp:5901 > "$reverse_log" 2>&1; then
-    rfb_host="10.0.2.2"
-    echo "adb reverse unavailable; falling back to 10.0.2.2:5901" >> "$reverse_log"
+    cat "$reverse_log" >&2 || true
+    fail "adb reverse tcp:5901 tcp:5901 unavailable; loopback RFB fixture requires adb reverse (10.0.2.2 fallback is rejected by tcp host validation)"
   fi
   adb -s "$SERIAL" logcat -c >/dev/null 2>&1 || true
 
-  local inst_args=(-w -e class dev.ownmesh.remote.RfbFirstFrameTest)
-  if [ "$rfb_host" != "127.0.0.1" ]; then
-    inst_args+=(-e rfbHost "$rfb_host")
-  fi
+  local inst_args=(-w -e class dev.ownmesh.remote.RfbFirstFrameTest,dev.ownmesh.remote.RfbViewModelUiTest)
   set +e
   adb -s "$SERIAL" shell am instrument "${inst_args[@]}" \
     test.ownmesh.app.debug.test/androidx.test.runner.AndroidJUnitRunner > "$instrument_log" 2>&1
   local inst_rc=$?
   set -e
   adb -s "$SERIAL" logcat -d > "$logcat_log" 2>&1 || true
-  if [ "$rfb_host" = "127.0.0.1" ]; then
-    adb -s "$SERIAL" reverse --remove tcp:5901 >/dev/null 2>&1 || true
-  fi
+  adb -s "$SERIAL" reverse --remove tcp:5901 >/dev/null 2>&1 || true
 
   local waited=0
   while kill -0 "$fpid" >/dev/null 2>&1 && [ "$waited" -lt 50 ]; do
@@ -286,9 +286,10 @@ run_encoding() {
     set -e
     echo "fixture_exit=$fix_rc" > "$EV/fixture-exit-$enc.log"
   fi
+  FIX_PID=""
 
   [ "$inst_rc" -eq 0 ] || { cat "$instrument_log" >&2; fail "am instrument exit $inst_rc ($enc)"; }
-  grep -q 'OK (1 test)' "$instrument_log" || { cat "$instrument_log" >&2; fail "instrument log missing OK (1 test) ($enc)"; }
+  grep -q 'OK (2 tests)' "$instrument_log" || { cat "$instrument_log" >&2; fail "instrument log missing OK (2 tests) ($enc)"; }
   if grep -qiE 'skipped|assumption|assume' "$instrument_log"; then
     cat "$instrument_log" >&2
     fail "instrument log contains skipped/assumption marker ($enc)"
@@ -299,6 +300,11 @@ run_encoding() {
     fail "logcat missing RFB_FIRST_FRAME_OK ($enc)"
   }
   grep -q 'RFB_FRAME_SINK_OK' "$logcat_log" || fail "logcat missing RFB_FRAME_SINK_OK ($enc)"
+  grep -q "RFB_VM_UI_OK w=64 h=48 center=102030ff checksum=$EXPECTED_CRC" "$logcat_log" || {
+    echo "missing RFB_VM_UI_OK with expected checksum $EXPECTED_CRC ($enc)" >&2
+    grep -i 'RFB_' "$logcat_log" >&2 || true
+    fail "logcat missing RFB_VM_UI_OK ($enc)"
+  }
   [ "$fix_rc" -eq 0 ] || { cat "$fixture_log" >&2; fail "fixture exited $fix_rc ($enc)"; }
   grep -q 'rfbfixture verify OK' "$fixture_log" || { cat "$fixture_log" >&2; fail "fixture verify did not OK ($enc)"; }
   check_trace "$enc"

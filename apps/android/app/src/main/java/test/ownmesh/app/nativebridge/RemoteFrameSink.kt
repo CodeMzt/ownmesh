@@ -29,6 +29,13 @@ data class FrameSnapshot(
     val bitmap: Bitmap,
 )
 
+/** ViewModel-facing sink surface (injectable for JVM tests). */
+interface RemoteFrameSinkLike : Closeable {
+    val snapshot: StateFlow<FrameSnapshot?>
+    fun onFrameEvent()
+    override fun close()
+}
+
 /** Raw copied frame used by instrumentation/unit test seams. */
 class CopiedFrame(
     val sequence: Long,
@@ -91,9 +98,9 @@ class RemoteFrameSink(
     private val executor: Executor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "ownmesh-frame-sink").apply { isDaemon = true }
     },
-) : Closeable {
+) : RemoteFrameSinkLike {
     private val _snapshot = MutableStateFlow<FrameSnapshot?>(null)
-    val snapshot: StateFlow<FrameSnapshot?> = _snapshot.asStateFlow()
+    override val snapshot: StateFlow<FrameSnapshot?> = _snapshot.asStateFlow()
 
     private val scheduled = AtomicBoolean(false)
     @Volatile
@@ -105,7 +112,7 @@ class RemoteFrameSink(
     private var lastSequence = 0L
 
     /** Called from the engine event callback: only schedules a pull, never decodes inline. */
-    fun onFrameEvent() {
+    override fun onFrameEvent() {
         if (closed) return
         if (!scheduled.compareAndSet(false, true)) return
         executor.execute {

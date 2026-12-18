@@ -24,6 +24,7 @@ enum class RemoteError(val wire: String) {
     GRANT_CHANGED("grant_changed"),
     TARGET_UNAVAILABLE("target_unavailable"),
     NATIVE_UNAVAILABLE("native_unavailable"),
+    NOT_CONFIGURED("not_configured"),
     TRANSPORT("transport_failed"),
     INVALID_INPUT("invalid_input"),
     INTERNAL("internal_error"),
@@ -41,12 +42,27 @@ enum class RemoteError(val wire: String) {
             "grant_changed", "grant_revoked" -> GRANT_CHANGED
             "target_unavailable", "offline", "host_unreachable", "connection_refused" -> TARGET_UNAVAILABLE
             "native_unavailable", "engine_unavailable", "jni_unavailable" -> NATIVE_UNAVAILABLE
+            "not_configured" -> NOT_CONFIGURED
             "transport_failed", "network", "timeout", "connection_lost" -> TRANSPORT
             "invalid_input" -> INVALID_INPUT
             "internal_error" -> INTERNAL
             else -> UNKNOWN
         }
     }
+}
+
+/**
+ * 8.5b remote capability declaration. The shared engine can verify the fixture
+ * first frame, but production SSH key/vault injection is not wired into the C
+ * ABI yet (zero deps -> invalid_config). Real targets must not look connectable.
+ */
+object RemoteCapabilities {
+    const val REAL_SSH_WIRED = false
+    const val FIXTURE_FIRST_FRAME_ONLY = true
+    const val NOT_CONFIGURED_CODE = "not_configured"
+    const val NOT_CONFIGURED_NOTICE_KEY = "remote.error.notConfigured"
+
+    fun productionConnectBlocked(): Boolean = !REAL_SSH_WIRED
 }
 
 enum class RemoteStage { IDLE, CONNECTING, WAITING_DESKTOP, CONNECTED, RECONNECTING, ENDED, FAILED }

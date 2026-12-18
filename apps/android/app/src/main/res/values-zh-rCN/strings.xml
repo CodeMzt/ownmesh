@@ -430,6 +430,7 @@
     <string name="remote_error_leaseExpired">主机策略租约已过期，会话已关闭。重连可申请新的租约。</string>
     <string name="remote_error_noGrant">你没有该设备的远程桌面授权。</string>
     <string name="remote_error_notConnected">当前没有已连接的桌面会话。</string>
+    <string name="remote_error_notConfigured">此构建尚未接入真实目标 SSH，目前只验证 fixture 首帧。</string>
     <string name="remote_error_passwordRequired">此桌面需要密码。</string>
     <string name="remote_error_policyDenied">主机代理依据当前策略拒绝了此操作。</string>
     <string name="remote_error_takeControlFirst">请先取得控制权。</string>
@@ -464,6 +465,7 @@
     <string name="remote_nativeAvailable">引擎已链接</string>
     <string name="remote_nativeMissing">引擎未链接</string>
     <string name="remote_nativeMissingBody">此快照未内置原生远程引擎（libmeshremote.so）及其 JNI 适配层。界面会保持未连接状态，不会显示假的桌面。</string>
+    <string name="remote_realSshNotWired">真实目标 SSH 尚未接入（SSH 密钥/凭据库注入尚未接通）。当前仅验证 fixture 首帧；真实目标会返回 not_configured。</string>
     <string name="remote_needVerifiedInventory">收到经校验的签名 inventory 后才能连接。</string>
     <string name="remote_noTargetsBody">远程桌面只能连接签名 inventory 中经校验、且授予你查看或控制权限的目标。请先登录并等待 inventory 校验，然后检查权限配置。</string>
     <string name="remote_noTargetsTitle">暂无经校验的目标</string>

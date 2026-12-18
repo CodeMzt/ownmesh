@@ -14,7 +14,12 @@ SSH channels; the control plane never proxies pixels or file bytes.
 > **Native integration status.** The opt-in Android build links the shared remote-go
 > JNI engine and a pinned sing-box libbox AAR. The VPN service validates a bound profile
 > and runs the native configuration check before opening a TUN. A missing kernel blocks
-> startup. Routed VPN acceptance, SSH, RFB and file operations are still pending.
+> startup. **Real target SSH is not wired yet:** the C ABI currently registers the
+> remote ops with zero platform deps, so production SSH key/vault injection is absent
+> and a real target returns `not_configured` in the UI. The 8.5b mobile acceptance only
+> verifies the scripted RFB fixture first frame over the `rfbfixture`-tagged `tcp`
+> transport (Raw and Tight). Routed VPN acceptance, real-target SSH/RFB, and file
+> operations are still pending.
 
 ## Build & test
 
@@ -292,8 +297,11 @@ These are deliberately called out and are **not** claimed to work:
    the VPN service to protect every socket even while the tunnel is down or rebuilding.
    The new numeric Binder protocol still needs end-to-end routed verification.
 2. **Native remote operations.** The JNI layer exposes session management, `ping`,
-   `version`, `fd.hash`, and `notify`. The application still needs the platform-specific
-   SSH, `rfb.*` and `files.*` operations and a real frame surface.
+   `version`, `fd.hash`, `notify`, and frame poll/copy, and the Go engine registers
+   `rfb.open`/`rfb.close` for the fixture first frame. Production SSH key/vault
+   injection is not wired; the UI capability declaration blocks real targets with
+   `not_configured` (the connect entry remains but does not open SSH). Input/clipboard,
+   `files.*`, and a real remote-desktop surface remain pending.
 3. **Device acceptance.** Validate VPN consent and revocation, notifications, SAF,
    Compose navigation and real remote sessions on Android hardware.
 4. **Camera QR scanning.** Not implemented (no ML Kit/CameraX dependency). The manifest

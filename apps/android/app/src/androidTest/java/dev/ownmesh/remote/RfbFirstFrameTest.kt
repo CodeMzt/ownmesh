@@ -156,8 +156,8 @@ class RfbFirstFrameTest {
     @Test
     fun firstFrameMatchesPatternAndRgbaBitmapOrder() {
         val expected = loadExpected()
-        val host = InstrumentationRegistry.getArguments().getString("rfbHost") ?: "127.0.0.1"
-        val port = InstrumentationRegistry.getArguments().getString("rfbPort")?.toIntOrNull() ?: 5901
+        val host = "127.0.0.1"
+        val port = 5901
         val engine = JniRemoteEngine()
         val opened = engine.open(RemoteProtocol.openRequest("rfb", expected.targetId))
         assertTrue(
@@ -194,15 +194,15 @@ class RfbFirstFrameTest {
             val openCallMs = (System.nanoTime() - openStartNs) / 1_000_000
             val openError = openCall as? RemoteCallResult.Error
             if (openError != null) {
-                Log.e(tag, "rfb.open failed code=${openError.code} raw=${openError.raw}")
+                Log.e(tag, "rfb.open failed code=${openError.code}")
             }
-            assertTrue("rfb.open failed: ${openError?.code} ${openError?.raw}", openCall is RemoteCallResult.Ok)
+            assertTrue("rfb.open failed: ${openError?.code}", openCall is RemoteCallResult.Ok)
             assertTrue("timed out waiting for first_frame", firstFrame.await(15, TimeUnit.SECONDS))
             val firstFrameWaitMs = (System.nanoTime() - openStartNs) / 1_000_000 - openCallMs
             Log.i(
                 tag,
                 "RFB_TIMING open_call_ms=$openCallMs first_frame_wait_ms=$firstFrameWaitMs " +
-                    "target_id=${expected.targetId} encoding_encodings=${expected.encodings} forbidden=${expected.forbidden}",
+                    "encodings=${expected.encodings} forbidden=${expected.forbidden}",
             )
             assertTrue(
                 "engine reported error event: ${errorEvent.get()}",

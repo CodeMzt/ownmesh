@@ -123,6 +123,7 @@ fun stringResFor(key: String): Int = when (key) {
     "remote.error.policyDenied" -> R.string.remote_error_policyDenied
     "remote.error.viewOnly" -> R.string.remote_error_viewOnly
     "remote.error.notConnected" -> R.string.remote_error_notConnected
+    "remote.error.notConfigured" -> R.string.remote_error_notConfigured
     "remote.error.passwordRequired" -> R.string.remote_error_passwordRequired
     "remote.error.vncAuthFailed" -> R.string.remote_error_vncAuthFailed
     "remote.error.leaseExpired" -> R.string.remote_error_leaseExpired

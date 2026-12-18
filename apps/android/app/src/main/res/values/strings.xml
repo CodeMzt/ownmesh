@@ -434,6 +434,7 @@
     <string name="remote_error_leaseExpired">The host policy lease expired, so the session was closed. Reconnect to request a fresh lease.</string>
     <string name="remote_error_noGrant">You don’t have a remote desktop grant for this device.</string>
     <string name="remote_error_notConnected">No desktop session is connected.</string>
+    <string name="remote_error_notConfigured">Real target SSH is not wired in this build. Only the fixture first-frame path is verified.</string>
     <string name="remote_error_passwordRequired">This desktop needs a password.</string>
     <string name="remote_error_policyDenied">The host agent denied this action under its current policy.</string>
     <string name="remote_error_takeControlFirst">Take control first.</string>
@@ -468,6 +469,7 @@
     <string name="remote_nativeAvailable">Engine linked</string>
     <string name="remote_nativeMissing">Engine not linked</string>
     <string name="remote_nativeMissingBody">The native remote engine (libmeshremote.so) and its JNI adapter aren’t built into this snapshot. The screen stays disconnected instead of showing a fake desktop.</string>
+    <string name="remote_realSshNotWired">Real target SSH is not connected yet (SSH key/vault injection is not wired). This build only verifies the fixture first frame; real targets return not_configured.</string>
     <string name="remote_needVerifiedInventory">Connect is available after a verified signed inventory arrives.</string>
     <string name="remote_noTargetsBody">Remote desktop works with verified targets from the signed inventory that grant you view or control. Sign in, wait for inventory verification, then check permissions.</string>
     <string name="remote_noTargetsTitle">No verified targets yet</string>
