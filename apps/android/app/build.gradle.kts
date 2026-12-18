@@ -18,36 +18,80 @@ if (offlineTun) {
     require(nativeMode == "full" && providers.gradleProperty("ownmeshMobileFixtures").orNull != "true")
 }
 val nativeDir = rootProject.file("build/native")
+val fixtureDir = rootProject.file("build/native-fixture")
+val fixtureManifest = fixtureDir.resolve("remote.json")
+val fixtureEnabled: Boolean = run {
+    if (!fixtureManifest.isFile) false else {
+        val record = runCatching { JsonSlurper().parse(fixtureManifest) as? Map<*, *> }.getOrNull()
+        record?.get("tags")?.toString() == "rfbfixture"
+    }
+}
+
+fun sha256Digest(file: File): String {
+    val hash = MessageDigest.getInstance("SHA-256")
+    file.inputStream().buffered().use { source ->
+        val buffer = ByteArray(65536)
+        while (true) {
+            val count = source.read(buffer)
+            if (count < 0) break
+            hash.update(buffer, 0, count)
+        }
+    }
+    return hash.digest().joinToString("") { "%02x".format(it) }
+}
+
+val expectedLibs = setOf("arm64-v8a", "x86_64").map { "jniLibs/$it/libmeshremote.so" }.toSet()
+
+fun presentNativeLibs(dir: File): Set<String> =
+    dir.resolve("jniLibs").walkTopDown().filter { it.isFile && it.extension == "so" }
+        .map { it.relativeTo(dir).invariantSeparatorsPath }.toSet()
+
+fun verifyNativeManifest(dir: File, name: String, paths: Set<String>, expectedTags: String?) {
+    val manifest = dir.resolve("$name.json")
+    check(manifest.isFile) { "Missing native build manifest for $name in ${dir.name}" }
+    val record = JsonSlurper().parse(manifest) as Map<*, *>
+    check(record["lock_sha256"] == sha256Digest(rootProject.file("tools/native.lock.json"))) { "Stale native lock" }
+    if (expectedTags != null) {
+        check(record.containsKey("tags") && record["tags"] == expectedTags) {
+            "Unexpected native build tags for $name: expected '$expectedTags', got '${record["tags"]}'"
+        }
+    }
+    val hashes = record["sha256"] as Map<*, *>
+    check(hashes.keys == paths && paths.all { hashes[it] == sha256Digest(dir.resolve(it)) }) {
+        "Mismatched native build for $name"
+    }
+}
+
 val verifyNative by tasks.registering {
     doLast {
-        fun digest(file: File): String {
-            val hash = MessageDigest.getInstance("SHA-256")
-            file.inputStream().buffered().use { source ->
-                val buffer = ByteArray(65536)
-                while (true) {
-                    val count = source.read(buffer)
-                    if (count < 0) break
-                    hash.update(buffer, 0, count)
-                }
-            }
-            return hash.digest().joinToString("") { "%02x".format(it) }
+        check(presentNativeLibs(nativeDir) == expectedLibs) {
+            "Expected exactly the two JNI libraries. Run python tools/native.py remote"
         }
-        fun verify(name: String, paths: Set<String>) {
-            val manifest = nativeDir.resolve("$name.json")
-            check(manifest.isFile) { "Missing native build manifest for $name" }
-            val record = JsonSlurper().parse(manifest) as Map<*, *>
-            check(record["lock_sha256"] == digest(rootProject.file("tools/native.lock.json"))) { "Stale native lock" }
-            val hashes = record["sha256"] as Map<*, *>
-            check(hashes.keys == paths && paths.all { hashes[it] == digest(nativeDir.resolve(it)) }) {
-                "Mismatched native build for $name"
+        verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
+        if (nativeMode == "full") verifyNativeManifest(nativeDir, "libbox", setOf("libbox.aar"), null)
+    }
+}
+
+val verifyNativeDebug by tasks.registering {
+    doLast {
+        if (nativeMode == "none") return@doLast
+        verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
+        if (fixtureEnabled) {
+            check(presentNativeLibs(fixtureDir) == expectedLibs) {
+                "Expected exactly the two fixture JNI libraries in build/native-fixture"
             }
+            verifyNativeManifest(fixtureDir, "remote", expectedLibs, "rfbfixture")
         }
-        val libs = setOf("arm64-v8a", "x86_64").map { "jniLibs/$it/libmeshremote.so" }.toSet()
-        val present = nativeDir.resolve("jniLibs").walkTopDown().filter { it.isFile && it.extension == "so" }
-            .map { it.relativeTo(nativeDir).invariantSeparatorsPath }.toSet()
-        check(present == libs) { "Expected exactly the two JNI libraries. Run python tools/native.py remote" }
-        verify("remote", libs)
-        if (nativeMode == "full") verify("libbox", setOf("libbox.aar"))
+    }
+}
+
+val verifyNativeRelease by tasks.registering {
+    doLast {
+        if (nativeMode == "none") return@doLast
+        check(presentNativeLibs(nativeDir) == expectedLibs) {
+            "Expected exactly the two production JNI libraries. Run python tools/native.py remote"
+        }
+        verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
     }
 }
 
@@ -99,7 +143,10 @@ android {
 
     if (nativeMode != "none") {
         sourceSets["main"].jniLibs.srcDir(nativeDir.resolve("jniLibs"))
+        if (fixtureEnabled) sourceSets["debug"].jniLibs.srcDir(fixtureDir.resolve("jniLibs"))
         tasks.named("preBuild").configure { dependsOn(verifyNative) }
+        tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(verifyNativeDebug) }
+        tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach { dependsOn(verifyNativeRelease) }
     }
 
     buildTypes {
@@ -107,12 +154,14 @@ android {
             isMinifyEnabled = false
             applicationIdSuffix = if (offlineTun) ".tunprobe" else ".debug"
             versionNameSuffix = "-debug"
+            buildConfigField("boolean", "RFB_FIXTURE", fixtureEnabled.toString())
             // Debug builds add x86_64 for emulators (docs/design/09 §4.1).
             ndk { abiFilters += listOf("arm64-v8a", "x86_64") }
         }
         release {
             isMinifyEnabled = true
             isShrinkResources = true
+            buildConfigField("boolean", "RFB_FIXTURE", "false")
             // Filter the JNI engine, libbox and transitive AndroidX libraries.
             ndk { abiFilters += "arm64-v8a" }
             proguardFiles(

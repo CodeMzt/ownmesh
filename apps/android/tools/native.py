@@ -16,11 +16,13 @@ from pathlib import Path, PurePosixPath
 ANDROID = Path(__file__).resolve().parents[1]
 REMOTE = ANDROID.parents[1] / "packages/remote-go"
 OUT = ANDROID / "build/native"
+FIXTURE_OUT = ANDROID / "build/native-fixture"
 LOCK_PATH = Path(__file__).with_name("native.lock.json")
 LOCK = json.loads(LOCK_PATH.read_text("utf-8"))
 ABIS = {"arm64-v8a": ("arm64", "aarch64", 183), "x86_64": ("amd64", "x86_64", 62)}
 JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nativeCallPfd", "nativeSetCallback", "nativeClose")
 PAGE = 16384
+FIXTURE_MARKERS = (b"rfbfixture", b"ownmesh-rfbfixture-transport-tcp-v1")
 
 
 def sha(data):
@@ -57,13 +59,20 @@ def verify_elf(data, abi):
     require(loads, "No ELF PT_LOAD segments")
 
 
-def manifest(name, files):
-    record = {"schema": 1, "lock_sha256": sha(LOCK_PATH.read_bytes()), "sha256": files}
-    (OUT / f"{name}.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", "utf-8")
+def manifest(*args):
+    if len(args) == 2:
+        out, name, files, tags = OUT, args[0], args[1], ""
+    else:
+        out, name, files, tags = args
+    record = {"schema": 1, "lock_sha256": sha(LOCK_PATH.read_bytes()), "sha256": files, "tags": tags}
+    (out / f"{name}.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", "utf-8")
     print(json.dumps(record, sort_keys=True))
 
 
 def build_remote():
+    tags = os.environ.get("OWNMESH_REMOTE_TAGS", "").strip()
+    require(all(c.isalnum() or c in "_,- " for c in tags), "Invalid OWNMESH_REMOTE_TAGS value")
+    out = FIXTURE_OUT if tags else OUT
     env = dict(os.environ, CGO_ENABLED="1", GOOS="android", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="")
     # The cgo cache does not track includes outside the package directory.
     inputs = (REMOTE / "jni/ownmesh_jni.c").read_bytes() + (REMOTE / "include/ownmesh.h").read_bytes()
@@ -74,27 +83,35 @@ def build_remote():
     suffix = ".exe" if os.name == "nt" else ""
     clang = tools / ("clang" + suffix)
     nm = tools / ("llvm-nm" + suffix)
-    OUT.mkdir(parents=True, exist_ok=True)
-    (OUT / "remote.json").unlink(missing_ok=True)
+    out.mkdir(parents=True, exist_ok=True)
+    (out / "remote.json").unlink(missing_ok=True)
     records = {}
     for abi, (arch, target, _) in ABIS.items():
         env.update(GOARCH=arch, CC=f'"{clang.as_posix()}" --target={target}-linux-android{LOCK["api"]}')
-        dest = OUT / "jniLibs" / abi / "libmeshremote.so"
+        dest = out / "jniLibs" / abi / "libmeshremote.so"
         dest.parent.mkdir(parents=True, exist_ok=True)
-        with tempfile.TemporaryDirectory(dir=OUT) as tmp:
+        with tempfile.TemporaryDirectory(dir=out) as tmp:
             lib = Path(tmp) / dest.name
-            subprocess.run(["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false",
-                            "-ldflags", "-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384",
-                            "-o", lib, "./cabi"], cwd=REMOTE, env=env, check=True)
+            build = ["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false"]
+            if tags:
+                build += ["-tags", tags]
+            build += ["-ldflags", "-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384",
+                      "-o", lib, "./cabi"]
+            subprocess.run(build, cwd=REMOTE, env=env, check=True)
             data = lib.read_bytes()
             verify_elf(data, abi)
+            found = [marker.decode("ascii") for marker in FIXTURE_MARKERS if marker in data]
+            if tags:
+                require(b"ownmesh-rfbfixture-transport-tcp-v1" in data, "Fixture build is missing its build marker")
+            else:
+                require(not found, "Fixture/tcp code leaked into production libmeshremote.so: " + ",".join(found))
             symbols = subprocess.check_output([nm, "-D", "--defined-only", lib], text=True).split()
             required = {"JNI_OnLoad", "JNI_OnUnload", "mesh_open", "mesh_call", "mesh_close"}
             required.update("Java_dev_ownmesh_remote_NativeEngine_" + method for method in JNI)
             require(required.issubset(symbols), "Missing JNI or C ABI exports")
-            records[dest.relative_to(OUT).as_posix()] = sha(data)
+            records[dest.relative_to(out).as_posix()] = sha(data)
             lib.replace(dest)
-    manifest("remote", records)
+    manifest(out, "remote", records, tags)
 
 
 def inspect(path, release=False, full=False):
@@ -121,6 +138,9 @@ def inspect(path, release=False, full=False):
             found.add((abi, lib))
             data = zf.read(entry)
             verify_elf(data, abi)
+            if release and lib == "libmeshremote.so":
+                leaked = [marker.decode("ascii") for marker in FIXTURE_MARKERS if marker in data]
+                require(not leaked, "Fixture/tcp code found in release libmeshremote.so: " + ",".join(leaked))
             if not aar:
                 raw.seek(entry.header_offset + 26)
                 name_len, extra_len = struct.unpack("<HH", raw.read(4))
