@@ -42,6 +42,9 @@ func getEngine() *remote.Engine {
 	defer engineMu.Unlock()
 	if engine == nil {
 		engine = remote.NewEngine()
+		if err := remote.RegisterRemoteOps(engine, remote.RFBDeps{}); err != nil {
+			panic("register remote ops: " + err.Error())
+		}
 	}
 	return engine
 }
@@ -110,10 +113,7 @@ func mesh_set_callback(id C.uint64_t, cb C.mesh_callback_t, userdata unsafe.Poin
 	var goCb remote.Callback
 	if cb != nil {
 		goCb = func(ev remote.CallbackEvent) {
-			payload, err := json.Marshal(map[string]any{
-				"handle": ev.Handle, "kind": ev.Kind, "code": ev.Code,
-				"sequence": ev.Sequence, "width": ev.Width, "height": ev.Height,
-			})
+			payload, err := ev.EventJSON()
 			if err != nil {
 				return
 			}

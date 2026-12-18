@@ -12,6 +12,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.collect
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
@@ -21,7 +22,9 @@ import kotlinx.serialization.json.add
 import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
+import test.ownmesh.app.AppContainerBindings
 import test.ownmesh.app.OwnMeshApplication
+import test.ownmesh.app.RemoteOnlyContainer
 import test.ownmesh.app.data.api.ApiJson
 import test.ownmesh.app.data.api.BootstrapFetchOutcome
 import test.ownmesh.app.data.api.SessionDto
@@ -97,6 +100,7 @@ import test.ownmesh.app.domain.ProfileValidator
 import test.ownmesh.app.domain.QualityPreset
 import test.ownmesh.app.domain.QueueMutation
 import test.ownmesh.app.domain.RemoteDesktopPolicy
+import test.ownmesh.app.domain.RemoteCapabilities
 import test.ownmesh.app.domain.RemoteError
 import test.ownmesh.app.domain.RemoteRefreshAction
 import test.ownmesh.app.domain.RemoteSessionFence
@@ -117,9 +121,14 @@ import test.ownmesh.app.domain.TransferState
 import test.ownmesh.app.domain.TrustedAuthorityKey
 import test.ownmesh.app.domain.TransportError
 import test.ownmesh.app.nativebridge.RemoteCallResult
+import test.ownmesh.app.nativebridge.RemoteEventReducer
+import test.ownmesh.app.nativebridge.RemoteFrameSink
+import test.ownmesh.app.nativebridge.RemoteFrameSinkLike
 import test.ownmesh.app.nativebridge.RemoteOpenResult
 import test.ownmesh.app.nativebridge.RemoteProtocol
+import test.ownmesh.app.nativebridge.RemoteEngine
 import test.ownmesh.app.nativebridge.RemoteSessionHandle
+import test.ownmesh.app.nativebridge.FrameSnapshot
 import test.ownmesh.app.vpn.VpnSnapshot
 import java.time.Instant
 import kotlin.math.abs
@@ -130,8 +139,28 @@ import kotlin.math.abs
  * boundary. Session cookie/CSRF and step-up passwords are never persisted; the step-up
  * password lives only inside the dialog composable.
  */
-class OwnMeshViewModel(application: Application) : AndroidViewModel(application) {
-    private val container = (application as OwnMeshApplication).container
+class OwnMeshViewModel internal constructor(
+    application: Application,
+    private val container: AppContainerBindings,
+    private val startBackground: Boolean,
+    private val frameSinkFactory: (RemoteSessionHandle) -> RemoteFrameSinkLike,
+    private val fixtureTransport: Boolean,
+) : AndroidViewModel(application) {
+    constructor(application: Application) : this(
+        application,
+        (application as OwnMeshApplication).container,
+        true,
+        { RemoteFrameSink(it) },
+        false,
+    )
+
+    internal constructor(
+        application: Application,
+        remoteEngine: RemoteEngine,
+        fixtureTransport: Boolean = false,
+        frameSinkFactory: (RemoteSessionHandle) -> RemoteFrameSinkLike = { RemoteFrameSink(it) },
+    ) : this(application, RemoteOnlyContainer(remoteEngine), false, frameSinkFactory, fixtureTransport)
+
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
 
@@ -141,6 +170,10 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private var deviceWriteScope: DeviceWriteScope? = null
     private var pollJob: Job? = null
     private var remoteHandle: RemoteSessionHandle? = null
+    private var remoteFrameSink: RemoteFrameSinkLike? = null
+    private var remoteFrameJob: Job? = null
+    private val _remoteFrame = MutableStateFlow<FrameSnapshot?>(null)
+    val remoteFrame: StateFlow<FrameSnapshot?> = _remoteFrame.asStateFlow()
     private val remoteFence = RemoteSessionFence()
     private var filesHandle: RemoteSessionHandle? = null
     private var inventoryLoadToken: Long = 0L
@@ -149,34 +182,36 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private var lastDataRefreshMs: Long = 0L
 
     init {
-        viewModelScope.launch {
-            container.preferences.flow.collect { prefs ->
-                container.apiBaseOverride = prefs.apiBaseOverride
-                _state.update { s -> s.copy(prefs = prefs, apiBaseOverrideDraft = prefs.apiBaseOverride ?: s.apiBaseOverrideDraft) }
-            }
-        }
-        viewModelScope.launch {
-            container.vpnController.snapshot.collect { snapshot ->
-                _state.update { it.copy(vpn = container.vpnController.uiState()) }
-                onVpnSnapshotChanged(snapshot)
-            }
-        }
-        viewModelScope.launch {
-            container.vpnController.binding.collect {
-                _state.update { it.copy(vpn = container.vpnController.uiState()) }
-            }
-        }
-        // 1 Hz ticker: ages snapshots to "unknown" after 10 s and updates relative timestamps.
-        viewModelScope.launch {
-            while (isActive) {
-                delay(1000)
-                _state.update { s ->
-                    val next = container.vpnController.uiState()
-                    s.copy(vpn = next)
+        if (startBackground) {
+            viewModelScope.launch {
+                container.preferences.flow.collect { prefs ->
+                    container.apiBaseOverride = prefs.apiBaseOverride
+                    _state.update { s -> s.copy(prefs = prefs, apiBaseOverrideDraft = prefs.apiBaseOverride ?: s.apiBaseOverrideDraft) }
                 }
             }
+            viewModelScope.launch {
+                container.vpnController.snapshot.collect { snapshot ->
+                    _state.update { it.copy(vpn = container.vpnController.uiState()) }
+                    onVpnSnapshotChanged(snapshot)
+                }
+            }
+            viewModelScope.launch {
+                container.vpnController.binding.collect {
+                    _state.update { it.copy(vpn = container.vpnController.uiState()) }
+                }
+            }
+            // 1 Hz ticker: ages snapshots to "unknown" after 10 s and updates relative timestamps.
+            viewModelScope.launch {
+                while (isActive) {
+                    delay(1000)
+                    _state.update { s ->
+                        val next = container.vpnController.uiState()
+                        s.copy(vpn = next)
+                    }
+                }
+            }
+            startup()
         }
-        startup()
     }
 
     // ------------------------------------------------------------------ startup
@@ -186,7 +221,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             val record = try {
                 container.profileRepository.load()?.let { stored ->
                     when {
-                        container.mailbox.revoked(stored) -> container.profileRepository.replaceIfCurrent(stored.purged())
+                        container.profileMailboxRevoked(stored) -> container.profileRepository.replaceIfCurrent(stored.purged())
                         stored.revision == 0L -> container.profileRepository.replaceIfCurrent(stored)
                         else -> stored
                     }
@@ -234,7 +269,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val record = container.record ?: return
         val live = container.vpnController.binding.value
         if (live && snapshot.reason == "subscription_revoked" && !record.profilesPurged) {
-            if (runCatching { container.mailbox.revoked(record) }.getOrDefault(false)) {
+            if (runCatching { container.profileMailboxRevoked(record) }.getOrDefault(false)) {
                 purgeProfilesAfterUnavailable()
                 reduceOnboarding(OnboardingEvent.DeviceUnavailable)
             }
@@ -518,11 +553,11 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                 )
             }
             val saved = try {
-                if (container.mailbox.revoked(record)) {
+                if (container.profileMailboxRevoked(record)) {
                     _state.update { it.copy(onboardingBusy = false, onboardingErrorKey = "errors.bundleUnavailable") }
                     return@launch
                 }
-                if (previous != null && container.mailbox.revoked(previous)) {
+                if (previous != null && container.profileMailboxRevoked(previous)) {
                     record = record.copy(confirmed = null, previous = null)
                 }
                 container.profileRepository.save(record)
@@ -554,7 +589,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     private fun saveRecord(updated: OnboardingRecord): Boolean {
         return try {
             if (container.record?.revision != updated.revision || updated.revision <= 0) return false
-            if (!updated.profilesPurged && container.mailbox.revoked(updated)) return false
+            if (!updated.profilesPurged && container.profileMailboxRevoked(updated)) return false
             val replacement = container.profileRepository.replaceIfCurrent(updated) ?: return false
             container.record = replacement
             _state.update { it.copy(record = replacement) }
@@ -2093,6 +2128,20 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
             foreground = true,
         )
         _state.update { it.copy(remote = base, remoteNoticeKey = null) }
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            _state.update {
+                it.copy(
+                    remote = base.copy(
+                        stage = RemoteStage.FAILED,
+                        error = RemoteError.NOT_CONFIGURED,
+                        errorCode = RemoteCapabilities.NOT_CONFIGURED_CODE,
+                        ownership = InputOwnership.VIEW_ONLY,
+                    ),
+                    remoteNoticeKey = RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY,
+                )
+            }
+            return
+        }
         if (!container.remoteEngine.isAvailable()) {
             // Honest failure: libmeshremote.so + remote ops are not present; nothing pretends to be connected.
             _state.update {
@@ -2124,10 +2173,17 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private fun remoteParams(binding: TargetBinding, quality: QualityPreset, password: String?): JsonObject = buildJsonObject {
         put("target_id", binding.targetId)
-        put("host", binding.addresses.firstOrNull() ?: "")
-        put("port", 22380)
-        put("transport", binding.transport)
-        put("ssh_host_fingerprint", binding.sshHostFingerprint)
+        if (fixtureTransport) {
+            put("host", "127.0.0.1")
+            put("port", 5901)
+            put("transport", "tcp")
+            put("ssh_host_fingerprint", "SHA256:fixture")
+        } else {
+            put("host", binding.addresses.firstOrNull() ?: "")
+            put("port", 22380)
+            put("transport", "ssh")
+            put("ssh_host_fingerprint", binding.sshHostFingerprint)
+        }
         put("certificate_revision", binding.certificateRevision)
         put("certificate_id", binding.certificateId)
         put("remote_grant", binding.grant.remote.wire)
@@ -2140,10 +2196,14 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
     }
 
     private fun openRemoteNative(binding: TargetBinding, base: RemoteSessionState, password: String?) {
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            failRemote(RemoteCapabilities.NOT_CONFIGURED_CODE)
+            return
+        }
         val token = remoteFence.begin()
         viewModelScope.launch(Dispatchers.IO) {
             val opened = try {
-                container.remoteEngine.open(RemoteProtocol.request(RemoteProtocol.OP_SSH_OPEN, buildJsonObject { put("kind", "rfb"); put("target_id", binding.targetId) }))
+                container.remoteEngine.open(RemoteProtocol.openRequest("rfb", binding.targetId))
             } catch (t: Throwable) {
                 RemoteOpenResult.Failed("internal_error", RemoteProtocol.errorKey("internal_error"))
             }
@@ -2158,6 +2218,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
                             false
                         } else {
                             remoteHandle = session
+                            installRemoteFrameSink(session, token)
                             runCatching {
                                 session.setEventListener { _, eventJson ->
                                     viewModelScope.launch(Dispatchers.Main) {
@@ -2232,6 +2293,10 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         closeRemoteInternal()
         _state.update { it.copy(remote = base, remoteNoticeKey = null) }
         // `password` is a local parameter handed straight to the native call and discarded after.
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            failRemote(RemoteCapabilities.NOT_CONFIGURED_CODE)
+            return
+        }
         if (!container.remoteEngine.isAvailable()) {
             _state.update { it.copy(remote = it.remote.copy(stage = RemoteStage.FAILED, error = RemoteError.NATIVE_UNAVAILABLE, errorCode = "native_unavailable"), remoteNoticeKey = "errors.remoteNativeUnavailable") }
             return
@@ -2252,19 +2317,19 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         val st = _state.value.remote
         if (st.stage == RemoteStage.IDLE || st.stage == RemoteStage.ENDED) return
         val now = System.currentTimeMillis()
-        when (obj.str("event") ?: obj.str("type")) {
-            "first_frame", "frame_ready" -> _state.update { s ->
-                val current = s.remote
-                val updated = if (current.firstFrameReceived) {
-                    current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = now)
-                } else {
-                    current.copy(stage = RemoteStage.CONNECTED, firstFrameReceived = true, connectedAtMs = now, firstFrameAtMs = now, framesRendered = 1, error = null, errorCode = null)
+        val eventName = obj.str("event") ?: obj.str("type")
+        when (eventName) {
+            "first_frame", "frame_ready" -> {
+                remoteFrameSink?.onFrameEvent()
+                _state.update { s ->
+                    s.copy(remote = RemoteEventReducer.onFrameEvent(s.remote, eventName, now) ?: s.remote)
                 }
-                s.copy(remote = updated)
             }
-            "frame", "tick" -> _state.update { s ->
-                val current = s.remote
-                s.copy(remote = if (current.stage == RemoteStage.CONNECTED) current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = now) else current)
+            "frame", "tick" -> {
+                remoteFrameSink?.onFrameEvent()
+                _state.update { s ->
+                    s.copy(remote = RemoteEventReducer.onFrameEvent(s.remote, eventName, now) ?: s.remote)
+                }
             }
             "password_required" -> _state.update { s -> s.copy(remote = s.remote.copy(stage = RemoteStage.CONNECTING, passwordPromptVisible = true, error = RemoteError.PASSWORD_REQUIRED, errorCode = "password_required")) }
             "title" -> _state.update { s -> s.copy(remote = s.remote.copy(title = obj.str("title"))) }
@@ -2395,12 +2460,41 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
 
     private fun closeRemoteInternal() {
         remoteFence.invalidate()
+        remoteFrameJob?.cancel()
+        remoteFrameJob = null
+        remoteFrameSink?.close()
+        remoteFrameSink = null
+        _remoteFrame.value = null
         val handle = remoteHandle
         remoteHandle = null
         if (handle != null) {
             runCatching { handle.setEventListener(null) }
             runCatching { handle.close() }
         }
+    }
+
+    /**
+     * Installs the per-session frame sink and collects its snapshots under the
+     * current [token]. Closing the session cancels the collector and clears the
+     * published frame, so stale callbacks cannot repopulate the UI.
+     */
+    private fun installRemoteFrameSink(session: RemoteSessionHandle, token: Long) {
+        remoteFrameJob?.cancel()
+        remoteFrameJob = null
+        remoteFrameSink?.close()
+        val sink = frameSinkFactory(session)
+        remoteFrameSink = sink
+        _remoteFrame.value = null
+        remoteFrameJob = viewModelScope.launch {
+            sink.snapshot.collect { snapshot ->
+                if (remoteFence.isCurrent(token)) _remoteFrame.value = snapshot
+            }
+        }
+    }
+
+    /** Test seam: seeds verified remote target state without network/VPN flows. */
+    internal fun seedRemoteTargetForTest(binding: TargetBinding) {
+        _state.update { it.copy(remoteTargets = listOf(binding), inventoryVerifiedAt = Instant.now()) }
     }
 
     private fun remoteErrorKey(error: RemoteError): String = when (error) {
@@ -2413,6 +2507,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         RemoteError.GRANT_CHANGED -> "remote.error.grantChanged"
         RemoteError.TARGET_UNAVAILABLE -> "remote.error.targetOffline"
         RemoteError.NATIVE_UNAVAILABLE -> "errors.remoteNativeUnavailable"
+        RemoteError.NOT_CONFIGURED -> "remote.error.notConfigured"
         RemoteError.TRANSPORT -> "remote.error.transport"
         RemoteError.INVALID_INPUT -> "remote.error.invalidInput"
         RemoteError.INTERNAL, RemoteError.UNKNOWN -> "errors.generic"
@@ -2488,7 +2583,7 @@ class OwnMeshViewModel(application: Application) : AndroidViewModel(application)
         filesHandle?.let { return it }
         val opened = container.remoteEngine.open(
             RemoteProtocol.request(
-                RemoteProtocol.OP_SSH_OPEN,
+                RemoteProtocol.OP_OPEN,
                 buildJsonObject {
                     put("kind", "sftp")
                     put("target_id", binding.targetId)

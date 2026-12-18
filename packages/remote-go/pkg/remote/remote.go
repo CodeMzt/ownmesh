@@ -9,6 +9,8 @@ package remote
 import (
 	"time"
 
+	"ownmesh/remote-go/internal/keystore"
+	"ownmesh/remote-go/internal/remoteops"
 	"ownmesh/remote-go/internal/transport"
 	"ownmesh/remote-go/internal/trust"
 	"ownmesh/remote-go/internal/vnc"
@@ -157,4 +159,22 @@ func DeriveDesktopCredential(passphrase, peerID string) ([vnc.CredentialBytes]by
 // credential. Callers must zeroize credential buffers after use.
 func VncAuthResponse(credential, challenge []byte) ([vnc.ResponseBytes]byte, error) {
 	return vnc.Response(credential, challenge)
+}
+
+// RFB platform operation registration surface (8.5b rfb.open/rfb.close).
+type (
+	RFBDeps         = remoteops.Deps
+	RFBDialer       = remoteops.Dialer
+	RFBDialParams   = remoteops.DialParams
+	RFBClock        = remoteops.Clock
+	RFBPublishFunc  = remoteops.PublishFunc
+	SSHKey          = keystore.SSHKey
+	CredentialVault = keystore.CredentialVault
+)
+
+// RegisterRemoteOps installs the shared RFB operations (rfb.open, rfb.close)
+// on an engine. Platform adapters supply keystore key/vault implementations in
+// deps; the C ABI uses zero deps and the default SSH dialer.
+func RegisterRemoteOps(e *Engine, deps RFBDeps) error {
+	return remoteops.Register(e, deps)
 }

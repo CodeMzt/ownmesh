@@ -5,6 +5,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -14,6 +15,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
@@ -33,7 +35,10 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -44,9 +49,11 @@ import test.ownmesh.app.R
 import test.ownmesh.app.domain.InputMode
 import test.ownmesh.app.domain.InputOwnership
 import test.ownmesh.app.domain.QualityPreset
+import test.ownmesh.app.domain.RemoteCapabilities
 import test.ownmesh.app.domain.RemoteDesktopPolicy
 import test.ownmesh.app.domain.RemoteStage
 import test.ownmesh.app.domain.TargetBinding
+import test.ownmesh.app.nativebridge.FrameSnapshot
 import test.ownmesh.app.ui.AppUiState
 import test.ownmesh.app.ui.components.ChipButton
 import test.ownmesh.app.ui.components.Notice
@@ -69,6 +76,7 @@ import test.ownmesh.app.ui.theme.OwnMeshType
 @Composable
 fun RemoteScreen(
     state: AppUiState,
+    frame: FrameSnapshot?,
     onSelectTarget: (String) -> Unit,
     onConnect: (String) -> Unit,
     onSubmitPassword: (String) -> Unit,
@@ -146,6 +154,7 @@ fun RemoteScreen(
                 if (selected != null) {
                     SessionCard(
                         state = state,
+                        frame = frame,
                         binding = selected,
                         onConnect = { onConnect(selected.targetId) },
                         onSubmitPassword = onSubmitPassword,
@@ -202,6 +211,7 @@ private fun TargetSummary(binding: TargetBinding) {
 @Composable
 private fun SessionCard(
     state: AppUiState,
+    frame: FrameSnapshot?,
     binding: TargetBinding,
     onConnect: () -> Unit,
     onSubmitPassword: (String) -> Unit,
@@ -240,6 +250,10 @@ private fun SessionCard(
                 if (remote.nativeAvailable) stringResource(R.string.remote_nativeAvailable) else stringResource(R.string.remote_nativeMissing),
                 if (remote.nativeAvailable) PillTone.INFO else PillTone.WARN,
             )
+        }
+        if (!RemoteCapabilities.REAL_SSH_WIRED) {
+            Spacer(Modifier.height(10.dp))
+            Notice(stringResource(R.string.remote_realSshNotWired), NoticeTone.WARN)
         }
 
         if (remote.stage == RemoteStage.IDLE || remote.stage == RemoteStage.ENDED || remote.stage == RemoteStage.FAILED) {
@@ -322,7 +336,7 @@ private fun SessionCard(
         }
 
         Spacer(Modifier.height(12.dp))
-        RemoteViewport(state = state, inputAllowed = inputAllowed, onPointerRelative = onPointerRelative)
+        RemoteViewport(state = state, frame = frame, inputAllowed = inputAllowed, onPointerRelative = onPointerRelative)
         Spacer(Modifier.height(12.dp))
 
         remote.title?.takeIf { it.isNotBlank() }?.let { title ->
@@ -503,7 +517,7 @@ private val SPECIAL_KEYS: List<Pair<Int, Int>> = listOf(
 )
 
 @Composable
-private fun RemoteViewport(state: AppUiState, inputAllowed: Boolean, onPointerRelative: (Int, Int) -> Unit) {
+fun RemoteViewport(state: AppUiState, frame: FrameSnapshot?, inputAllowed: Boolean, onPointerRelative: (Int, Int) -> Unit) {
     val c = OwnMeshTheme.colors
     val remote = state.remote
     val viewportDark = Color(0xFF0F0F10)
@@ -541,7 +555,14 @@ private fun RemoteViewport(state: AppUiState, inputAllowed: Boolean, onPointerRe
             .then(gestureModifier),
         contentAlignment = Alignment.Center,
     ) {
-        Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
+        if (remote.stage == RemoteStage.CONNECTED && frame != null) {
+            Image(
+                bitmap = frame.bitmap.asImageBitmap(),
+                contentDescription = stringResource(R.string.remote_viewportLiveTitle),
+                contentScale = ContentScale.Fit,
+                modifier = Modifier.fillMaxSize().testTag("remote_frame_image"),
+            )
+        } else Column(Modifier.padding(20.dp), horizontalAlignment = Alignment.CenterHorizontally) {
             when {
                 remote.stage == RemoteStage.CONNECTED && remote.nativeAvailable && remote.firstFrameReceived -> {
                     Icon(OwnIcons.Remote, contentDescription = null, tint = viewportInk, modifier = Modifier.size(34.dp))
@@ -633,6 +654,7 @@ private fun remoteErrorText(code: String, error: test.ownmesh.app.domain.RemoteE
         test.ownmesh.app.domain.RemoteError.GRANT_CHANGED -> "remote.error.grantChanged"
         test.ownmesh.app.domain.RemoteError.TARGET_UNAVAILABLE -> "remote.error.targetOffline"
         test.ownmesh.app.domain.RemoteError.NATIVE_UNAVAILABLE -> "errors.remoteNativeUnavailable"
+        test.ownmesh.app.domain.RemoteError.NOT_CONFIGURED -> "remote.error.notConfigured"
         test.ownmesh.app.domain.RemoteError.TRANSPORT -> "remote.error.transport"
         test.ownmesh.app.domain.RemoteError.INVALID_INPUT -> "remote.error.invalidInput"
         else -> "errors.generic"

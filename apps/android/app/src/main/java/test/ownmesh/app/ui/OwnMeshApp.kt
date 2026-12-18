@@ -252,6 +252,7 @@ private val TOP_NAV = listOf(
 
 @Composable
 private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
+    val remoteFrame by vm.remoteFrame.collectAsStateWithLifecycle()
     val c = OwnMeshTheme.colors
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
@@ -373,6 +374,7 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
                             ScreenScroll(bottomPad = if (expanded) 16 else 96) {
                                 RemoteScreen(
                                     state = state,
+                                    frame = remoteFrame,
                                     onSelectTarget = vm::selectRemoteTarget,
                                     onConnect = vm::connectRemote,
                                     onSubmitPassword = vm::submitRemotePassword,

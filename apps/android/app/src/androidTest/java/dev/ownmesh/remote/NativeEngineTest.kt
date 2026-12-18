@@ -4,6 +4,7 @@ package dev.ownmesh.remote
 import android.os.ParcelFileDescriptor
 import androidx.test.platform.app.InstrumentationRegistry
 import java.io.File
+import java.nio.ByteBuffer
 import java.security.MessageDigest
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
@@ -136,5 +137,16 @@ class NativeEngineTest {
         } finally {
             file.delete()
         }
+    }
+
+    @Test
+    fun frameCopyWithoutSessionReturnsNegative() {
+        val direct = ByteBuffer.allocateDirect(64)
+        assertTrue(NativeEngine.nativeCopyFrame(0L, 1L, direct) < 0)
+        assertTrue(NativeEngine.nativeCopyFrame(999_999L, 1L, direct) < 0)
+        val heap = ByteBuffer.allocate(64)
+        assertTrue(NativeEngine.nativeCopyFrame(0L, 1L, heap) < 0)
+        val poll = JSONObject(NativeEngine.nativePollFrame(0L, 0L))
+        assertFalse(poll.getBoolean("ok"))
     }
 }
