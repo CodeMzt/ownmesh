@@ -122,6 +122,7 @@ type testSSHServer struct {
 	rejectedReq     []string
 	rejectedChan    []string
 	acceptedSession int
+	subsysHandler   func(ch ssh.Channel, name string) bool
 }
 
 var allowedTestSubsys = map[string]bool{"sftp": true, "ownmesh-rfb": true, "ownmesh-transfer": true}
@@ -144,6 +145,12 @@ func startTestSSHServer(t *testing.T, hostKey any, authorized []ssh.PublicKey) *
 }
 
 func (s *testSSHServer) addr() string { return s.ln.Addr().String() }
+
+func (s *testSSHServer) setSubsystemHandler(fn func(ch ssh.Channel, name string) bool) {
+	s.mu.Lock()
+	s.subsysHandler = fn
+	s.mu.Unlock()
+}
 
 func (s *testSSHServer) fingerprint() string {
 	return ssh.FingerprintSHA256(s.hostSigner.PublicKey())
@@ -226,8 +233,12 @@ func (s *testSSHServer) handleSession(ch ssh.Channel, requests <-chan *ssh.Reque
 			}
 			s.mu.Lock()
 			s.acceptedSubsys = append(s.acceptedSubsys, payload.Name)
+			handler := s.subsysHandler
 			s.mu.Unlock()
 			_ = req.Reply(true, nil)
+			if handler != nil && handler(ch, payload.Name) {
+				continue
+			}
 			go echoSession(ch, "sub:"+payload.Name)
 		case "exec":
 			var payload struct{ Command string }
