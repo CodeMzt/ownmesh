@@ -336,6 +336,30 @@ check('onboarding trust gate is fail-closed (no trust-anyway path)', () => {
   assert.ok(!/trust anyway/i.test([...etsSources.values()].join('\n').replace(/Kept intentionally empty: there is no "trust anyway" path/g, '')));
 });
 
+check('RFB canonical vectors match core/remote.ts constants', () => {
+  const remoteTs = readFileSync(join(appRoot, 'entry/src/main/ets/core/remote.ts'), 'utf8');
+  const vectorsDir = join(repoRoot, 'packages/remote-go/internal/rfb/testdata/vectors');
+  const expected = JSON.parse(readFileSync(join(vectorsDir, 'expected.json'), 'utf8'));
+  const encMatch = /export const RFB_ALLOWED_ENCODINGS:\s*number\[\]\s*=\s*\[([^\]]*)\];/.exec(remoteTs);
+  assert.ok(encMatch, 'RFB_ALLOWED_ENCODINGS declaration exists');
+  const encodings = encMatch[1].split(',').map((v) => v.trim()).filter((v) => v.length > 0).map((v) => Number(v));
+  assert.deepEqual(encodings, expected.encodings);
+  assert.deepEqual(encodings, [0, 1, 5, 7, -223, -308, -312]);
+  const pfMatch = /export const RFB_SET_PIXEL_FORMAT:\s*number\[\]\s*=\s*\[([\s\S]*?)\];/.exec(remoteTs);
+  assert.ok(pfMatch, 'RFB_SET_PIXEL_FORMAT declaration exists');
+  const pfBytes = pfMatch[1].split(',').map((v) => v.trim()).filter((v) => v.length > 0).map((v) => Number(v));
+  const pfHex = pfBytes.map((v) => (v & 0xff).toString(16).padStart(2, '0')).join('');
+  const vectorPf = readFileSync(join(vectorsDir, 'set_pixel_format.hex'), 'utf8').trim().toLowerCase();
+  assert.equal(pfHex, vectorPf, 'SetPixelFormat bytes match shared vector');
+  const message = [2, 0, (encodings.length >> 8) & 0xff, encodings.length & 0xff];
+  for (const enc of encodings) {
+    message.push((enc >>> 24) & 0xff, (enc >>> 16) & 0xff, (enc >>> 8) & 0xff, enc & 0xff);
+  }
+  const encHex = message.map((v) => v.toString(16).padStart(2, '0')).join('');
+  const vectorEnc = readFileSync(join(vectorsDir, 'set_encodings.hex'), 'utf8').trim().toLowerCase();
+  assert.equal(encHex, vectorEnc, 'SetEncodings message matches shared vector');
+});
+
 if (failures.length > 0) {
   console.error(`project check FAILED (${failures.length} of ${checks} checks):`);
   for (const failure of failures) console.error('  - ' + failure);
