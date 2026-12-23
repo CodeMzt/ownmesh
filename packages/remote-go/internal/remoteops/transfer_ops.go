@@ -1,3 +1,5 @@
+//go:build !ownmesh_no_ssh
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package remoteops
@@ -704,4 +706,14 @@ func (o *ops) transferDownloadClose(ctx context.Context, call *transport.CallCon
 		"transfer_id": res.TransferID,
 		"state":       res.State,
 	}, nil
+}
+
+func extraErrorCode(err error) *transport.Error {
+	if c := transfer.CodeOf(err); c != "" {
+		return &transport.Error{Code: c, Message: "transfer operation failed"}
+	}
+	if c := files.CodeOf(err); c != "" {
+		return &transport.Error{Code: c, Message: "file operation failed"}
+	}
+	return nil
 }

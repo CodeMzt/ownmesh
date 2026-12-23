@@ -11,10 +11,8 @@ import (
 	"sync"
 	"time"
 
-	"ownmesh/remote-go/internal/files"
 	"ownmesh/remote-go/internal/keystore"
 	"ownmesh/remote-go/internal/rfb"
-	"ownmesh/remote-go/internal/transfer"
 	"ownmesh/remote-go/internal/transport"
 	"ownmesh/remote-go/internal/vnc"
 )
@@ -152,11 +150,8 @@ func toTransportError(err error) *transport.Error {
 	if c := rfb.CodeOf(err); c != "" {
 		return &transport.Error{Code: c, Message: "RFB operation failed"}
 	}
-	if c := transfer.CodeOf(err); c != "" {
-		return &transport.Error{Code: c, Message: "transfer operation failed"}
-	}
-	if c := files.CodeOf(err); c != "" {
-		return &transport.Error{Code: c, Message: "file operation failed"}
+	if e := extraErrorCode(err); e != nil {
+		return e
 	}
 	if c := sshErrorCode(err); c != "" {
 		return &transport.Error{Code: c, Message: "SSH operation failed"}

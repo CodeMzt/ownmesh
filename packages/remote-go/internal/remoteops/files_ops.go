@@ -1,3 +1,5 @@
+//go:build !ownmesh_no_ssh
+
 // SPDX-License-Identifier: GPL-3.0-or-later
 
 package remoteops
