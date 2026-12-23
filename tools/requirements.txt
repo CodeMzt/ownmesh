@@ -1,5 +1,5 @@
 # Python 3.12 dependencies for M0 contract tooling (tools/vectors/build_vectors.py,
 # tools/check_contracts.py, tools/check_repo.py). Install into a repository-local .venv.
-cryptography==46.0.3
+cryptography==51.0.1
 jsonschema==4.25.1
-PyYAML==6.0.3
+PyYAML==6.0.4
