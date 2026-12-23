@@ -191,8 +191,13 @@ android {
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
+                "/META-INF/androidx/**/LICENSE.txt",
+                "/META-INF/com/android/build/gradle/app-metadata.properties",
+                "/META-INF/version-control-info.textproto",
                 "/META-INF/okhttp.kotlin_module",
                 "/META-INF/*.version",
+                "/DebugProbesKt.bin",
+                "/kotlin-tooling-metadata.json",
                 "/kotlin/**",
             )
         }
