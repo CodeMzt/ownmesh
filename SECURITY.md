@@ -12,10 +12,11 @@ everyone to avoid disclosing vulnerabilities publicly before a fix is available.
 
 ## Reporting a vulnerability
 
-- Preferred: GitHub **private vulnerability reporting** (Security → Report a vulnerability)
-  on the `CodeMzt/ownmesh` repository.
-- Alternative: email the maintainer address listed in `MAINTAINERS.md` (published at launch)
-  with “OwnMesh security” in the subject. Encrypt sensitive details if possible.
+- Preferred (and active channel during solo-maintainer launch): GitHub **private
+  vulnerability reporting** (Security → Report a vulnerability) on the `CodeMzt/ownmesh`
+  repository.
+- No separate monitored security email address is configured yet at launch; do not send
+  reports to placeholder addresses.
 - Do **not** open a public issue, discussion, or pull request that contains exploit details,
   tokens, keys, subscription URLs, or personal data.
 
@@ -23,21 +24,13 @@ Please include: affected version/commit, platform, component (control plane, hos
 desktop, mobile, guards, release artifacts), severity and impact, prerequisites, minimal
 reproduction, and any suggested fix. Redact real secrets and personal addresses.
 
-## Response targets
+## Response expectations
 
-| Phase | Target |
-|---|---|
-| Acknowledge report | ≤ 2 business days |
-| Initial triage and severity | ≤ 5 business days |
-| Critical fix or mitigation | ≤ 7 days |
-| High fix | ≤ 30 days |
-| Medium fix | ≤ 90 days |
-| Low fix | Next scheduled release |
-| Active exploitation | Containment begins ≤ 24 hours |
-
-Timelines are best-effort targets; complex issues may need longer, with status updates at
-least weekly. We will coordinate disclosure with reporters and credit them unless they
-prefer anonymity.
+OwnMesh is maintained by a solo maintainer ([ADR-0012](docs/adr/0012-solo-maintainer-gates.md)).
+Security reports are reviewed and triaged on a **best-effort** basis with **no contractual
+response or remediation SLA**. We prioritize actively exploited and high-impact issues,
+communicate progress inside the private advisory as work moves forward, coordinate
+disclosure with reporters, and credit them unless they prefer anonymity.
 
 ## Scope
 
@@ -77,8 +70,17 @@ findings beyond what is needed to demonstrate impact.
 
 ## Release security
 
-- Build artifacts are unsigned in CI; releases are signed in an offline environment or
-  organization HSM with published public anchors (`security/release-keys.json`), SBOM, and
-  checksums. Verify downloads as described in the release notes.
-- Reports touching release signing or custody are treated as critical; maintainers follow
-  the key-rotation and incident-response runbooks in the design docs and release notes.
+- Build artifacts are produced unsigned in CI (or locally for Windows 11 DevEco HarmonyOS
+  unsigned HAP builds per [ADR-0012](docs/adr/0012-solo-maintainer-gates.md)). For v1.0,
+  releases ship `SHA256SUMS`, an offline Ed25519-signed `release-manifest.v1.json` +
+  `.sig`, reproducible rebuild comparison records, `THIRD_PARTY_NOTICES.md`, and a
+  GPL/MPL corresponding-source bundle. Public key anchors live in
+  [`security/release-keys.json`](security/release-keys.json).
+- At launch, a single offline maintainer key signs the release manifest; two-person
+  custody activates only once a second maintainer joins
+  ([ADR-0010](docs/adr/0010-release-signing-custody.md)). Sigstore/OIDC keyless signing,
+  SLSA provenance, and full CycloneDX SBOM matrices are deferred post-1.0.
+- Verify downloads using `tools/release/verify_release.py` and the published release
+  checklist in [`docs/reviews/release-readiness-v1.0.md`](docs/reviews/release-readiness-v1.0.md).
+- Reports touching release signing or custody receive highest priority; compromised keys
+  are revoked, rotated, and disclosed via GitHub Security Advisories.
