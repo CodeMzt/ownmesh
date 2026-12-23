@@ -60,12 +60,93 @@ class CryptoPrimitivesTest {
         // DER SEQUENCE { INTEGER r=1 (with leading 0x00 sign byte), INTEGER s=0x80... }
         val r = ByteArray(33).also { it[0] = 0x00; it[32] = 0x7f }
         val s = byteArrayOf(0x00, 0x80.toByte()) + ByteArray(31) { 0x11 }
-        val der = byteArrayOf(0x30, 0x51.toByte(), 0x02, 0x21) + r + byteArrayOf(0x02, 0x21) + s
+        val der = byteArrayOf(0x30, 0x46.toByte(), 0x02, 0x21) + r + byteArrayOf(0x02, 0x21) + s
         val p1363 = test.ownmesh.app.data.secure.EcdsaDer.toP1363(der)
         assertEquals(64, p1363.size)
         assertEquals(0x7f.toByte(), p1363[31])
         assertEquals(0x80.toByte(), p1363[32])
         assertEquals(0x11.toByte(), p1363[63])
         assertArrayEquals(ByteArray(31), p1363.copyOfRange(0, 31))
+    }
+
+    @Test
+    fun ecdsaDerRejectsTrailingBytesNegativeAndZero() {
+        val valid = byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02)
+        assertEquals(64, test.ownmesh.app.data.secure.EcdsaDer.toP1363(valid).size)
+        for (bad in listOf(
+            valid + byteArrayOf(0x00), // trailing byte
+            byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x80.toByte(), 0x02, 0x01, 0x02), // negative r
+            byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x00, 0x02, 0x01, 0x02), // zero r
+            byteArrayOf(0x30, 0x06, 0x02, 0x01, 0x01, 0x02, 0x01, 0x00), // zero s
+            byteArrayOf(0x30, 0x07, 0x02, 0x01, 0x01, 0x02, 0x01, 0x02), // length mismatch
+        )) {
+            val failed = runCatching { test.ownmesh.app.data.secure.EcdsaDer.toP1363(bad) }.isFailure
+            assertTrue("expected rejection", failed)
+        }
+    }
+
+    @Test
+    fun p256SshEncodingAndPreHashedSignatureValidation() {
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val kp = kpg.generateKeyPair()
+        val sec1 = test.ownmesh.app.data.secure.encodeSec1Uncompressed(kp.public as java.security.interfaces.ECPublicKey)
+        assertEquals(65, sec1.size)
+        assertEquals(0x04.toByte(), sec1[0])
+
+        val msg = "ownmesh-ssh-prehash-check".toByteArray(Charsets.UTF_8)
+        val digest = java.security.MessageDigest.getInstance("SHA-256").digest(msg)
+        test.ownmesh.app.data.secure.validateP256Digest(digest)
+        assertTrue(runCatching { test.ownmesh.app.data.secure.validateP256Digest(ByteArray(31)) }.isFailure)
+
+        val der = Signature.getInstance("NONEwithECDSA").run {
+            initSign(kp.private)
+            update(digest)
+            sign()
+        }
+        val p1363 = test.ownmesh.app.data.secure.validateP256P1363(test.ownmesh.app.data.secure.EcdsaDer.toP1363(der, 32))
+        assertEquals(64, p1363.size)
+        // Cross-check the pre-hashed signature against SHA256withECDSA over the original message.
+        val verified = Signature.getInstance("SHA256withECDSA").run {
+            initVerify(kp.public)
+            update(msg)
+            verify(der)
+        }
+        assertTrue(verified)
+        assertTrue(runCatching { test.ownmesh.app.data.secure.validateP256P1363(ByteArray(64)) }.isFailure)
+        val order = java.math.BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16).toByteArray().takeLast(32).toByteArray()
+        assertTrue(runCatching { test.ownmesh.app.data.secure.validateP256P1363(order + ByteArray(31) + byteArrayOf(1)) }.isFailure)
+    }
+
+    @Test
+    fun pairingRegisterIncludesBoundSshPublicKeyAndRawP1363Length() {
+        val kpg = KeyPairGenerator.getInstance("EC").apply {
+            initialize(java.security.spec.ECGenParameterSpec("secp256r1"))
+        }
+        val adminKp = kpg.generateKeyPair()
+        val sshKp = kpg.generateKeyPair()
+        val adminPub = Base64Url.encodeNoPad(test.ownmesh.app.data.secure.encodeSec1Uncompressed(adminKp.public as java.security.interfaces.ECPublicKey))
+        val sshPub = Base64Url.encodeNoPad(test.ownmesh.app.data.secure.encodeSec1Uncompressed(sshKp.public as java.security.interfaces.ECPublicKey))
+        assertEquals(87, adminPub.length)
+        assertEquals(87, sshPub.length)
+        assertTrue(adminPub != sshPub)
+
+        val msg = test.ownmesh.app.data.secure.AndroidKeystoreSigner.registerMessage("https://admin.example.test", "dev_1", "nonce123", sshPub)
+        assertTrue(msg.endsWith("\nssh-p256:$sshPub"))
+        val der = Signature.getInstance("SHA256withECDSA").run {
+            initSign(adminKp.private)
+            update(msg.toByteArray(Charsets.UTF_8))
+            sign()
+        }
+        val sig = Base64Url.encodeNoPad(test.ownmesh.app.data.secure.EcdsaDer.toP1363(der, 32))
+        assertEquals(86, sig.length)
+
+        val challenge = test.ownmesh.app.ui.buildPairingChallengeBody("register", sshPub)
+        assertEquals(sshPub, challenge["sshPublic"]!!.jsonPrimitive.content)
+        val proof = test.ownmesh.app.ui.buildPairingRegisterBody("nonce123", adminPub, sig, sshPub, "phone")
+        assertEquals("register", proof["purpose"]!!.jsonPrimitive.content)
+        assertEquals(sshPub, proof["sshPublic"]!!.jsonPrimitive.content)
+        assertEquals(sig, proof["signature"]!!.jsonPrimitive.content)
     }
 }

@@ -10,9 +10,11 @@ import test.ownmesh.app.data.api.physicalPortalNetwork
 import test.ownmesh.app.data.api.TlsPins
 import test.ownmesh.app.data.secure.AndroidKeystoreFileCipher
 import test.ownmesh.app.data.secure.AndroidKeystoreSigner
+import test.ownmesh.app.data.secure.AndroidKeystoreSshKey
 import test.ownmesh.app.data.secure.AndroidSecretStore
 import test.ownmesh.app.data.secure.EncryptedFileStore
 import test.ownmesh.app.data.secure.SecretStore
+import test.ownmesh.app.data.secure.SshKeySigner
 import test.ownmesh.app.data.store.AppPreferences
 import test.ownmesh.app.data.store.DirectoryRawFileStore
 import test.ownmesh.app.data.store.EncryptedProfileRepository
@@ -38,6 +40,7 @@ internal interface AppContainerBindings {
     val tlsPins: TlsPins
     val cookieJar: InMemoryCookieJar
     val pairingSigner: AndroidKeystoreSigner
+    val sshKeySigner: SshKeySigner
     var record: OnboardingRecord?
     var apiBaseOverride: String?
     val api: OwnMeshApiClient
@@ -61,6 +64,7 @@ class AppContainer(context: Context) : AppContainerBindings {
     override val tlsPins = TlsPins()
     override val cookieJar = InMemoryCookieJar()
     override val pairingSigner = AndroidKeystoreSigner()
+    override val sshKeySigner: SshKeySigner = AndroidKeystoreSshKey()
 
     @Volatile
     override var record: OnboardingRecord? = null
@@ -113,6 +117,7 @@ internal class RemoteOnlyContainer(override val remoteEngine: RemoteEngine) : Ap
     override val tlsPins: TlsPins get() = unavailable()
     override val cookieJar: InMemoryCookieJar get() = unavailable()
     override val pairingSigner: AndroidKeystoreSigner get() = unavailable()
+    override val sshKeySigner: SshKeySigner get() = unavailable()
     override var record: OnboardingRecord?
         get() = unavailable()
         set(_) = unavailable()

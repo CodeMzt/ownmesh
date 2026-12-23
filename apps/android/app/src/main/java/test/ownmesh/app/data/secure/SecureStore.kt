@@ -7,6 +7,7 @@ import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
 import java.io.File
+import java.math.BigInteger
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
 import java.security.KeyPairGenerator
@@ -216,27 +217,31 @@ class EncryptedFileStore(
     fun exists(name: String): Boolean = File(directory, name).exists()
 }
 
-/** DER (SEQUENCE of two INTEGERs) -> IEEE P1363 (r||s, 32 bytes each) for SHA256withECDSA. */
+/** DER (SEQUENCE of two INTEGERs) -> IEEE P1363 (r||s, 32 bytes each) for ECDSA. */
 object EcdsaDer {
     fun toP1363(der: ByteArray, size: Int = 32): ByteArray {
         var pos = 0
         if (der.size < 8 || der[pos++].toInt() and 0xFF != 0x30) throw IllegalArgumentException("der_sequence_expected")
-        val seqLen = readLength(der, pos)
-        pos = seqLen.second
+        val (seqLen, seqStart) = readLength(der, pos)
+        if (seqStart + seqLen != der.size) throw IllegalArgumentException("der_length_mismatch")
+        pos = seqStart
         val out = ByteArray(size * 2)
         for (part in 0..1) {
             if (pos >= der.size || der[pos++].toInt() and 0xFF != 0x02) throw IllegalArgumentException("der_integer_expected")
             val (len, next) = readLength(der, pos)
             pos = next
             if (len <= 0 || pos + len > der.size) throw IllegalArgumentException("der_length_invalid")
+            if ((der[pos].toInt() and 0x80) != 0) throw IllegalArgumentException("der_integer_negative")
             var start = pos
-            var end = pos + len
+            val end = pos + len
             while (start < end - 1 && der[start].toInt() == 0) start++ // strip sign padding
             val valueLen = end - start
             if (valueLen > size) throw IllegalArgumentException("der_integer_too_large")
+            if (valueLen == 1 && der[start].toInt() == 0) throw IllegalArgumentException("der_integer_zero")
             System.arraycopy(der, start, out, part * size + (size - valueLen), valueLen)
             pos = end
         }
+        if (pos != der.size) throw IllegalArgumentException("der_trailing_bytes")
         return out
     }
 
@@ -249,6 +254,123 @@ object EcdsaDer {
         var len = 0
         for (i in 0 until count) len = (len shl 8) or (der[pos + 1 + i].toInt() and 0xFF)
         return len to pos + 1 + count
+    }
+}
+
+private val P256_ORDER = BigInteger("FFFFFFFF00000000FFFFFFFFFFFFFFFFBCE6FAADA7179E84F3B9CAC2FC632551", 16)
+
+private fun fixed32(bytes: ByteArray): ByteArray {
+    if (bytes.size == 32) return bytes
+    if (bytes.size == 33 && bytes[0].toInt() == 0) return bytes.copyOfRange(1, 33)
+    val out = ByteArray(32)
+    val copy = minOf(bytes.size, 32)
+    System.arraycopy(bytes, bytes.size - copy, out, 32 - copy, copy)
+    return out
+}
+
+/** Uncompressed SEC1 point: 0x04 || X(32) || Y(32). */
+internal fun encodeSec1Uncompressed(pub: ECPublicKey): ByteArray =
+    byteArrayOf(0x04) + fixed32(pub.w.affineX.toByteArray()) + fixed32(pub.w.affineY.toByteArray())
+
+internal fun validateP256Digest(digest: ByteArray) {
+    if (digest.size != 32) throw IllegalArgumentException("sha256_digest_required")
+}
+
+internal fun validateP256P1363(sig: ByteArray): ByteArray {
+    if (sig.size != 64) throw IllegalArgumentException("p1363_length_invalid")
+    val r = BigInteger(1, sig.copyOfRange(0, 32))
+    val s = BigInteger(1, sig.copyOfRange(32, 64))
+    if (r.signum() <= 0 || s.signum() <= 0 || r >= P256_ORDER || s >= P256_ORDER) {
+        throw IllegalArgumentException("ecdsa_scalar_out_of_range")
+    }
+    return sig
+}
+
+/**
+ * Non-exportable ECDSA P-256 SSH client key contract matching
+ * packages/remote-go/internal/keystore/keystore.go (SSHKey).
+ * [signSha256P1363] expects a pre-hashed 32-byte SHA-256 digest and returns
+ * validated 64-byte IEEE P1363 (r||s).
+ */
+interface SshKeySigner {
+    val algorithm: String
+    fun publicKeySec1(): ByteArray
+    fun signSha256P1363(digest: ByteArray): ByteArray
+    fun deleteKey()
+}
+
+/**
+ * SSH client key in Android Keystore: EC P-256, PURPOSE_SIGN, DIGEST_NONE
+ * (signs pre-hashed RFC 4252 SHA-256 digests with NONEwithECDSA to avoid
+ * double-hashing), distinct alias from [AndroidKeystoreSigner].
+ *
+ * Ready for JNI/C ABI injection once packages/remote-go exposes an SSHKey
+ * callback surface and lifts ownmesh_no_ssh; RemoteCapabilities.REAL_SSH_WIRED
+ * remains false until then.
+ */
+class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeySigner {
+    override val algorithm: String = ALGORITHM
+
+    private val keyStore: KeyStore by lazy {
+        try {
+            KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        } catch (e: Exception) {
+            throw StorageUnavailableException("keystore_unavailable", e)
+        }
+    }
+
+    private fun keyPair(): java.security.KeyPair {
+        try {
+            val existing = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
+            if (existing != null) {
+                return java.security.KeyPair(existing.certificate.publicKey, existing.privateKey)
+            }
+            val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
+            generator.initialize(
+                KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
+                    .setAlgorithmParameterSpec(ECGenParameterSpec("secp256r1"))
+                    .setDigests(KeyProperties.DIGEST_NONE)
+                    .setUserAuthenticationRequired(false)
+                    .build(),
+            )
+            return generator.generateKeyPair()
+        } catch (e: Exception) {
+            throw StorageUnavailableException("ssh_key_unavailable", e)
+        }
+    }
+
+    override fun publicKeySec1(): ByteArray {
+        val pub = keyPair().public as? ECPublicKey ?: throw StorageUnavailableException("ssh_key_invalid")
+        return encodeSec1Uncompressed(pub)
+    }
+
+    override fun signSha256P1363(digest: ByteArray): ByteArray {
+        validateP256Digest(digest)
+        return try {
+            val signer = Signature.getInstance("NONEwithECDSA")
+            signer.initSign(keyPair().private)
+            signer.update(digest)
+            validateP256P1363(EcdsaDer.toP1363(signer.sign(), 32))
+        } catch (e: StorageUnavailableException) {
+            throw e
+        } catch (e: IllegalArgumentException) {
+            throw StorageUnavailableException("ssh_sign_invalid", e)
+        } catch (e: Exception) {
+            throw StorageUnavailableException("ssh_sign_failed", e)
+        }
+    }
+
+    override fun deleteKey() {
+        try {
+            if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
+        } catch (e: Exception) {
+            throw StorageUnavailableException("ssh_key_delete_failed", e)
+        }
+    }
+
+    companion object {
+        const val DEFAULT_ALIAS = "ownmesh_ssh_p256_v1"
+        const val ALGORITHM = "ecdsa-sha2-nistp256"
     }
 }
 
@@ -288,9 +410,7 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
     /** Uncompressed SEC1 point: 0x04 || X(32) || Y(32). */
     fun publicKeyUncompressed(): ByteArray {
         val pub = keyPair().public as? ECPublicKey ?: throw StorageUnavailableException("pairing_key_invalid")
-        val x = fixed32(pub.w.affineX.toByteArray())
-        val y = fixed32(pub.w.affineY.toByteArray())
-        return byteArrayOf(0x04) + x + y
+        return encodeSec1Uncompressed(pub)
     }
 
     /** DER-encoded signature of SHA256withECDSA over [data]. */
@@ -308,15 +428,6 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
     }
 
     fun signP1363(data: ByteArray): ByteArray = EcdsaDer.toP1363(signDer(data))
-
-    private fun fixed32(bytes: ByteArray): ByteArray {
-        if (bytes.size == 32) return bytes
-        if (bytes.size == 33 && bytes[0].toInt() == 0) return bytes.copyOfRange(1, 33)
-        val out = ByteArray(32)
-        val copy = minOf(bytes.size, 32)
-        System.arraycopy(bytes, bytes.size - copy, out, 32 - copy, copy)
-        return out
-    }
 
     fun deleteKey() {
         try {

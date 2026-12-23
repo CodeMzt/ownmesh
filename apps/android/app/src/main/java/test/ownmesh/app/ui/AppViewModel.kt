@@ -39,6 +39,7 @@ import test.ownmesh.app.data.api.long
 import test.ownmesh.app.data.api.obj
 import test.ownmesh.app.data.api.parseInstantLoose
 import test.ownmesh.app.data.api.str
+import test.ownmesh.app.data.secure.AndroidKeystoreSigner
 import test.ownmesh.app.data.secure.StorageUnavailableException
 import test.ownmesh.app.data.store.FetchPurpose
 import test.ownmesh.app.data.store.OnboardingRecord
@@ -1906,6 +1907,7 @@ class OwnMeshViewModel internal constructor(
         viewModelScope.launch {
             try {
                 container.api.revokeTrustedDevice(keyId)
+                clearRevokedLocalKey(keyId)
                 _state.update { it.copy(confirm = null, securityErrorKey = null) }
                 loadSecurity()
             } catch (e: ApiException) {
@@ -1914,6 +1916,19 @@ class OwnMeshViewModel internal constructor(
                     _state.update { it.copy(securityErrorKey = key) }
                 }
             }
+        }
+    }
+
+    private fun clearRevokedLocalKey(keyId: String) {
+        val adminId = runCatching { container.secretStore.getString(KEY_ADMIN_KEY_ID) }.getOrNull()
+        val sshId = runCatching { container.secretStore.getString(KEY_SSH_KEY_ID) }.getOrNull()
+        if (keyId == adminId) {
+            runCatching { container.pairingSigner.deleteKey() }
+            runCatching { container.secretStore.remove(KEY_ADMIN_KEY_ID) }
+        }
+        if (keyId == sshId) {
+            runCatching { container.sshKeySigner.deleteKey() }
+            runCatching { container.secretStore.remove(KEY_SSH_KEY_ID) }
         }
     }
 
@@ -1930,8 +1945,10 @@ class OwnMeshViewModel internal constructor(
         viewModelScope.launch {
             try {
                 val challenge = requestPairingChallenge("login", login = true)
+                val expected = AndroidKeystoreSigner.loginMessage(record.origin.trimEnd('/'), record.deviceId, challenge.first)
+                if (challenge.second != expected) throw ApiException(transport = TransportError.INVALID_RESPONSE)
                 val publicKey = Base64Url.encodeNoPad(container.pairingSigner.publicKeyUncompressed())
-                val signature = Base64Url.encodeNoPad(container.pairingSigner.signDer(challenge.second.toByteArray(Charsets.UTF_8)))
+                val signature = Base64Url.encodeNoPad(container.pairingSigner.signP1363(challenge.second.toByteArray(Charsets.UTF_8)))
                 val body = buildJsonObject {
                     put("purpose", "login")
                     put("nonce", challenge.first)
@@ -1961,8 +1978,8 @@ class OwnMeshViewModel internal constructor(
         }
     }
 
-    private suspend fun requestPairingChallenge(purpose: String, login: Boolean): Pair<String, String> {
-        val body = buildJsonObject { put("purpose", purpose) }
+    private suspend fun requestPairingChallenge(purpose: String, login: Boolean, sshPublic: String? = null): Pair<String, String> {
+        val body = buildPairingChallengeBody(purpose, sshPublic)
         val raw = container.api.request("POST", "/pairing/challenge", body = body, login = login, endpoint = if (login) AuthEndpoint.PAIRING_LOGIN else AuthEndpoint.ADMIN_API)
         val obj = ApiJson.json.parseToJsonElement(raw.body) as JsonObject
         val nonce = obj.str("nonce") ?: throw ApiException(transport = TransportError.INVALID_RESPONSE)
@@ -1970,7 +1987,7 @@ class OwnMeshViewModel internal constructor(
         return nonce to message
     }
 
-    /** Register this device's Keystore pairing key (Fresh; step-up dialog on 403 fresh_login_required). */
+    /** Register this device's Keystore pairing key + distinct SSH P-256 key (Fresh; step-up on 403). */
     fun registerDeviceKey() {
         viewModelScope.launch { registerDeviceKeyAttempt() }
     }
@@ -1978,20 +1995,25 @@ class OwnMeshViewModel internal constructor(
     private suspend fun registerDeviceKeyAttempt() {
         val record = container.record ?: return
         try {
-            val challenge = requestPairingChallenge("register", login = false)
             val publicKey = Base64Url.encodeNoPad(container.pairingSigner.publicKeyUncompressed())
-            val signature = Base64Url.encodeNoPad(container.pairingSigner.signDer(challenge.second.toByteArray(Charsets.UTF_8)))
-            val body = buildJsonObject {
-                put("purpose", "register")
-                put("nonce", challenge.first)
-                put("public", publicKey)
-                put("signature", signature)
-                put("label", record.deviceName)
+            val sshPublic = Base64Url.encodeNoPad(container.sshKeySigner.publicKeySec1())
+            if (sshPublic == publicKey) {
+                _state.update { it.copy(actionNotice = ActionNotice.Message("errors.deviceKeyUnavailable")) }
+                return
             }
-            container.api.request("POST", "/pairing", body = body, endpoint = AuthEndpoint.ADMIN_API)
+            val challenge = requestPairingChallenge("register", login = false, sshPublic = sshPublic)
+            val expected = AndroidKeystoreSigner.registerMessage(record.origin.trimEnd('/'), record.deviceId, challenge.first, sshPublic)
+            if (challenge.second != expected) throw ApiException(transport = TransportError.INVALID_RESPONSE)
+            val signature = Base64Url.encodeNoPad(container.pairingSigner.signP1363(challenge.second.toByteArray(Charsets.UTF_8)))
+            val body = buildPairingRegisterBody(challenge.first, publicKey, signature, sshPublic, record.deviceName)
+            val raw = container.api.request("POST", "/pairing", body = body, endpoint = AuthEndpoint.ADMIN_API)
+            val registered = runCatching { ApiJson.json.parseToJsonElement(raw.body) as? JsonObject }.getOrNull()
+            registered?.str("id")?.takeIf { it.isNotBlank() }?.let { runCatching { container.secretStore.putString(KEY_ADMIN_KEY_ID, it) } }
+            registered?.str("ssh_key_id")?.takeIf { it.isNotBlank() }?.let { runCatching { container.secretStore.putString(KEY_SSH_KEY_ID, it) } }
             _state.update { it.copy(actionNotice = ActionNotice.Message("security.notice.deviceKeyRegistered")) }
             container.preferences.setTrustedDeviceEnabled(true)
         } catch (e: ApiException) {
+            // Never delete existing local keys on failure (including 409 duplicate_key).
             dispatchApiError(e, AuthEndpoint.ADMIN_API, "security.registerDeviceKey", retry = { registerDeviceKeyAttempt() }) { key, _ ->
                 _state.update { it.copy(actionNotice = ActionNotice.Message(key)) }
             }
@@ -2048,6 +2070,9 @@ class OwnMeshViewModel internal constructor(
             container.rawStore.delete("vpn-snapshot.json")
             record?.let { container.tlsPins.unpin(it.origin) }
             runCatching { container.pairingSigner.deleteKey() }
+            runCatching { container.sshKeySigner.deleteKey() }
+            runCatching { container.secretStore.remove(KEY_ADMIN_KEY_ID) }
+            runCatching { container.secretStore.remove(KEY_SSH_KEY_ID) }
             container.record = null
             runCatching { container.preferences.setApiBaseOverride(null) }
             container.apiBaseOverride = null
@@ -3603,4 +3628,27 @@ class OwnMeshViewModel internal constructor(
         container.vpnController.close()
         super.onCleared()
     }
+}
+
+internal const val KEY_ADMIN_KEY_ID = "pairing_admin_key_id"
+internal const val KEY_SSH_KEY_ID = "pairing_ssh_key_id"
+
+internal fun buildPairingChallengeBody(purpose: String, sshPublic: String? = null): JsonObject = buildJsonObject {
+    put("purpose", purpose)
+    if (sshPublic != null) put("sshPublic", sshPublic)
+}
+
+internal fun buildPairingRegisterBody(
+    nonce: String,
+    publicKey: String,
+    signature: String,
+    sshPublic: String,
+    label: String,
+): JsonObject = buildJsonObject {
+    put("purpose", "register")
+    put("nonce", nonce)
+    put("public", publicKey)
+    put("signature", signature)
+    put("sshPublic", sshPublic)
+    put("label", label)
 }
