@@ -34,7 +34,7 @@ jobs:
           python-version: "3.12"
 
       - name: Set up Go 1.26.12 for VCS metadata checks
-        uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version: "1.26.12"
           cache: false
