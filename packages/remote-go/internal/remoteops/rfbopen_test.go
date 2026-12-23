@@ -3,6 +3,7 @@
 package remoteops
 
 import (
+	"bytes"
 	"context"
 	"crypto/subtle"
 	"encoding/binary"
@@ -118,19 +119,23 @@ type fakeServerConfig struct {
 	rejectAuth    bool
 	w, h          int
 	firstUpdate   []byte
+	updates       [][]byte // optional ordered replies for requests 1..len(updates)
+	beforeUpdate  func(reqNum int)
 	emptyReplies  bool
 	holdOpen      bool
 	malicious     bool
 	clock         *fakeClock
 	requestTimes  []time.Time
+	requestInc    []bool
 	requestMu     sync.Mutex
 	configChecked bool
 }
 
-func (c *fakeServerConfig) recordRequest(now time.Time) int {
+func (c *fakeServerConfig) recordRequest(now time.Time, incremental bool) int {
 	c.requestMu.Lock()
 	defer c.requestMu.Unlock()
 	c.requestTimes = append(c.requestTimes, now)
+	c.requestInc = append(c.requestInc, incremental)
 	return len(c.requestTimes)
 }
 
@@ -138,6 +143,12 @@ func (c *fakeServerConfig) requests() []time.Time {
 	c.requestMu.Lock()
 	defer c.requestMu.Unlock()
 	return append([]time.Time(nil), c.requestTimes...)
+}
+
+func (c *fakeServerConfig) requestFlags() []bool {
+	c.requestMu.Lock()
+	defer c.requestMu.Unlock()
+	return append([]bool(nil), c.requestInc...)
 }
 
 func startFakeRFBServer(t *testing.T, cfg *fakeServerConfig) func(ctx context.Context, p DialParams) (io.ReadWriteCloser, error) {
@@ -256,7 +267,16 @@ func serveFakeRFB(t *testing.T, conn net.Conn, cfg *fakeServerConfig) {
 			if cfg.clock != nil {
 				now = cfg.clock.Now()
 			}
-			n := cfg.recordRequest(now)
+			n := cfg.recordRequest(now, rest[0] != 0)
+			if len(cfg.updates) > 0 && n <= len(cfg.updates) {
+				if cfg.beforeUpdate != nil {
+					cfg.beforeUpdate(n)
+				}
+				if _, err := conn.Write(cfg.updates[n-1]); err != nil {
+					return
+				}
+				continue
+			}
 			if n == 1 {
 				if cfg.holdOpen {
 					continue
@@ -876,5 +896,200 @@ func TestParseOpenParamsAcceptsIgnoredFieldsAndDefaults(t *testing.T) {
 	}
 	if p.Transport != "tcp" || p.Port != 5901 || !p.Clipboard {
 		t.Fatalf("tcp params = %+v", p)
+	}
+}
+
+func desktopSizeUpdate(w, h int) []byte {
+	msg := make([]byte, 4+12)
+	msg[3] = 1
+	binary.BigEndian.PutUint16(msg[8:10], uint16(w))
+	binary.BigEndian.PutUint16(msg[10:12], uint16(h))
+	enc := rfb.EncodingDesktopSize
+	binary.BigEndian.PutUint32(msg[12:16], uint32(enc))
+	return msg
+}
+
+func extendedDesktopSizeRect(w, h int) []byte {
+	var b bytes.Buffer
+	var rh [12]byte
+	binary.BigEndian.PutUint16(rh[4:6], uint16(w))
+	binary.BigEndian.PutUint16(rh[6:8], uint16(h))
+	enc := rfb.EncodingExtendedDesktopSize
+	binary.BigEndian.PutUint32(rh[8:12], uint32(enc))
+	b.Write(rh[:])
+	b.Write([]byte{1, 0, 0, 0}) // 1 screen, zero padding
+	var scr [16]byte
+	binary.BigEndian.PutUint32(scr[0:4], 1)
+	binary.BigEndian.PutUint16(scr[8:10], uint16(w))
+	binary.BigEndian.PutUint16(scr[10:12], uint16(h))
+	b.Write(scr[:])
+	return b.Bytes()
+}
+
+func extendedDesktopSizeUpdate(w, h int) []byte {
+	rect := extendedDesktopSizeRect(w, h)
+	msg := make([]byte, 0, 4+len(rect))
+	msg = append(msg, 0, 0, 0, 1)
+	msg = append(msg, rect...)
+	return msg
+}
+
+func tightFillRect(w, h int, r, g, b byte) []byte {
+	var rh [12]byte
+	binary.BigEndian.PutUint16(rh[4:6], uint16(w))
+	binary.BigEndian.PutUint16(rh[6:8], uint16(h))
+	binary.BigEndian.PutUint32(rh[8:12], uint32(rfb.EncodingTight))
+	out := make([]byte, 0, 12+4)
+	out = append(out, rh[:]...)
+	out = append(out, rfb.TightFill<<4, r, g, b)
+	return out
+}
+
+func waitRequests(t *testing.T, cfg *fakeServerConfig, want int) []bool {
+	t.Helper()
+	deadline := time.Now().Add(2 * time.Second)
+	for len(cfg.requestFlags()) < want && time.Now().Before(deadline) {
+		time.Sleep(time.Millisecond)
+	}
+	flags := cfg.requestFlags()
+	if len(flags) < want {
+		t.Fatalf("got %d FramebufferUpdateRequests, want at least %d", len(flags), want)
+	}
+	return flags
+}
+
+func TestRFBOpenSkipsNonPixelUpdatesBeforeFirstFrame(t *testing.T) {
+	cases := []struct {
+		name  string
+		first []byte
+	}{
+		{"DesktopSize-only", desktopSizeUpdate(testW, testH)},
+		{"ExtendedDesktopSize-only", extendedDesktopSizeUpdate(testW, testH)},
+		{"empty update", emptyUpdate()},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			req2Seen := make(chan struct{})
+			releaseReq2 := make(chan struct{})
+			var releaseOnce sync.Once
+			release := func() { releaseOnce.Do(func() { close(releaseReq2) }) }
+			t.Cleanup(release)
+
+			cfg := &fakeServerConfig{
+				updates:      [][]byte{tc.first, rawFrameMessage(testW, testH)},
+				emptyReplies: true,
+				beforeUpdate: func(reqNum int) {
+					if reqNum == 2 {
+						close(req2Seen)
+						<-releaseReq2
+					}
+				},
+			}
+			h := newHarness(t, cfg, Deps{})
+			defer h.engine.Destroy()
+			if raw := h.open(t, nil); !envelopeOK(raw) {
+				t.Fatalf("rfb.open failed: %s", raw)
+			}
+			// Request 2 is only sent after loop.go finishes handling the first
+			// update; hold request 2's reply so any spurious publish is caught
+			// before the real frame is sent.
+			select {
+			case <-req2Seen:
+			case <-time.After(2 * time.Second):
+				t.Fatal("timed out waiting for second FramebufferUpdateRequest")
+			}
+			flags := cfg.requestFlags()
+			if len(flags) < 2 || flags[0] || flags[1] {
+				t.Fatalf("request incremental flags = %v, want [false false ...]", flags)
+			}
+			select {
+			case ev := <-h.events:
+				t.Fatalf("unexpected event before real pixel frame: %+v", ev)
+			default:
+			}
+			release()
+			ev := waitEvent(t, h.events, "first_frame")
+			if ev.Sequence != 1 || ev.Width != testW || ev.Height != testH {
+				t.Fatalf("first_frame = %+v", ev)
+			}
+			dst := make([]byte, testW*testH*4)
+			if _, err := h.engine.CopyFrame(h.handle, ev.Sequence, dst); err != nil {
+				t.Fatalf("CopyFrame: %v", err)
+			}
+			if !bytes.Equal(dst, fixtureRGBA(testW, testH)) {
+				t.Fatalf("first_frame pixels mismatch (pixel0=%v)", dst[:4])
+			}
+		})
+	}
+}
+
+func TestRFBOpenMixedExtendedDesktopSizeAndTightFillPublishesRealFrame(t *testing.T) {
+	ext := extendedDesktopSizeRect(testW, testH)
+	fill := tightFillRect(testW, testH, 16, 32, 48)
+	mixed := make([]byte, 0, 4+len(ext)+len(fill))
+	mixed = append(mixed, 0, 0, 0, 2)
+	mixed = append(mixed, ext...)
+	mixed = append(mixed, fill...)
+
+	cfg := &fakeServerConfig{
+		updates:      [][]byte{mixed},
+		emptyReplies: true,
+	}
+	h := newHarness(t, cfg, Deps{})
+	defer h.engine.Destroy()
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatalf("rfb.open failed: %s", raw)
+	}
+	ev := waitEvent(t, h.events, "first_frame")
+	if ev.Sequence != 1 || ev.Width != testW || ev.Height != testH {
+		t.Fatalf("first_frame = %+v", ev)
+	}
+	dst := make([]byte, testW*testH*4)
+	if _, err := h.engine.CopyFrame(h.handle, ev.Sequence, dst); err != nil {
+		t.Fatalf("CopyFrame: %v", err)
+	}
+	want := bytes.Repeat([]byte{16, 32, 48, 255}, testW*testH)
+	if !bytes.Equal(dst, want) {
+		t.Fatalf("mixed first_frame mismatch (pixel0=%v)", dst[:4])
+	}
+	flags := waitRequests(t, cfg, 2)
+	if flags[0] || flags[1] {
+		t.Fatalf("expected non-incremental follow-up after resize, got flags=%v", flags)
+	}
+}
+
+func TestRFBSkipsResizeOnlyUpdateAfterFirstFrame(t *testing.T) {
+	const newW, newH = 32, 24
+	cfg := &fakeServerConfig{
+		updates: [][]byte{
+			rawFrameMessage(testW, testH),
+			desktopSizeUpdate(newW, newH),
+			rawFrameMessage(newW, newH),
+		},
+		emptyReplies: true,
+	}
+	h := newHarness(t, cfg, Deps{})
+	defer h.engine.Destroy()
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatalf("rfb.open failed: %s", raw)
+	}
+	first := waitEvent(t, h.events, "first_frame")
+	if first.Sequence != 1 || first.Width != testW || first.Height != testH {
+		t.Fatalf("first_frame = %+v", first)
+	}
+	flags := waitRequests(t, cfg, 3)
+	if flags[0] || !flags[1] || flags[2] {
+		t.Fatalf("request incremental flags = %v, want [false true false ...]", flags)
+	}
+	second := waitEvent(t, h.events, "frame")
+	if second.Sequence != 2 || second.Width != newW || second.Height != newH {
+		t.Fatalf("second frame = %+v, want seq=2 %dx%d", second, newW, newH)
+	}
+	dst := make([]byte, newW*newH*4)
+	if _, err := h.engine.CopyFrame(h.handle, second.Sequence, dst); err != nil {
+		t.Fatalf("CopyFrame: %v", err)
+	}
+	if !bytes.Equal(dst, fixtureRGBA(newW, newH)) {
+		t.Fatalf("resized frame pixels mismatch (pixel0=%v)", dst[:4])
 	}
 }

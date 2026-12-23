@@ -39,6 +39,7 @@ func (st *rfbSession) run() {
 		_ = st.client.Close()
 		st.clientMu.Unlock()
 	}()
+	publishedFirst := false
 	for {
 		if st.isClosed() {
 			st.emitClosedNormal()
@@ -59,15 +60,20 @@ func (st *rfbSession) run() {
 			// Bell/ServerCutText/Fence/ClipboardCaps are not exposed in 8.5b.
 			continue
 		}
-		fb := st.client.FrameBuffer()
-		w, h := fb.Width, fb.Height
-		if _, perr := st.publish(st.handle, w, h, fb.Pixels(), []transport.Rect{{X: 0, Y: 0, W: w, H: h}}); perr != nil {
-			if st.isClosed() {
-				st.emitClosedNormal()
+		// Never publish a cleared resize buffer or a synthetic empty first_frame.
+		// Preserve frame events for empty incremental updates after first_frame.
+		if ev.PixelRects > 0 || (publishedFirst && !ev.Resized) {
+			fb := st.client.FrameBuffer()
+			w, h := fb.Width, fb.Height
+			if _, perr := st.publish(st.handle, w, h, fb.Pixels(), []transport.Rect{{X: 0, Y: 0, W: w, H: h}}); perr != nil {
+				if st.isClosed() {
+					st.emitClosedNormal()
+					return
+				}
+				st.emitErrorAndClosed(stableCode(perr))
 				return
 			}
-			st.emitErrorAndClosed(stableCode(perr))
-			return
+			publishedFirst = true
 		}
 		if !st.waitPacing() {
 			st.emitClosedNormal()
@@ -78,7 +84,7 @@ func (st *rfbSession) run() {
 			return
 		}
 		st.clientMu.Lock()
-		incremental := !st.client.ResizePending()
+		incremental := publishedFirst && !st.client.ResizePending()
 		rerr := st.client.RequestUpdate(incremental)
 		if rerr == nil {
 			st.pacer.MarkRequest()

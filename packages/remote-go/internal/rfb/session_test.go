@@ -255,7 +255,7 @@ func TestDesktopSizeResizeAndInputPause(t *testing.T) {
 	if err != nil {
 		t.Fatalf("DesktopSize: %v", err)
 	}
-	if !ev.Resized || ev.Width != 100 || ev.Height != 80 || ev.Rects != 1 {
+	if !ev.Resized || ev.Width != 100 || ev.Height != 80 || ev.Rects != 1 || ev.PixelRects != 0 {
 		t.Fatalf("event = %+v", ev)
 	}
 	if c.FrameBuffer().Width != 100 || c.FrameBuffer().Height != 80 {
@@ -331,7 +331,7 @@ func TestExtendedDesktopSize(t *testing.T) {
 	if err != nil {
 		t.Fatalf("ExtendedDesktopSize: %v", err)
 	}
-	if !ev.Resized || ev.Width != 128 || ev.Height != 64 || len(ev.Screens) != 2 || !reflect.DeepEqual(ev.Screens, screens) {
+	if !ev.Resized || ev.Width != 128 || ev.Height != 64 || ev.PixelRects != 0 || len(ev.Screens) != 2 || !reflect.DeepEqual(ev.Screens, screens) {
 		t.Fatalf("event = %+v", ev)
 	}
 	if c.FrameBuffer().Width != 128 || c.FrameBuffer().Height != 64 || !c.ResizePending() {
@@ -826,5 +826,78 @@ func TestDecodeExtendedClipboardDirect(t *testing.T) {
 	}
 	if _, _, err := DecodeExtendedClipboard(ClipboardUTF8|ClipboardProvide, bytes.Repeat([]byte{0x78, 0x9c}, ClipboardCompressedMax)); CodeOf(err) != ErrClipboardTooLarge {
 		t.Fatalf("oversized compressed input accepted: %v", err)
+	}
+}
+
+func TestFramebufferUpdatePixelRects(t *testing.T) {
+	buildExt := func(fbW, fbH int, screens []Screen) []byte {
+		var b bytes.Buffer
+		b.Write(rectHeader(0, 0, fbW, fbH, EncodingExtendedDesktopSize))
+		b.WriteByte(byte(len(screens)))
+		b.Write([]byte{0, 0, 0})
+		for _, s := range screens {
+			var sb [16]byte
+			binary.BigEndian.PutUint32(sb[0:4], s.ID)
+			binary.BigEndian.PutUint16(sb[4:6], s.X)
+			binary.BigEndian.PutUint16(sb[6:8], s.Y)
+			binary.BigEndian.PutUint16(sb[8:10], s.W)
+			binary.BigEndian.PutUint16(sb[10:12], s.H)
+			binary.BigEndian.PutUint32(sb[12:16], s.Flags)
+			b.Write(sb[:])
+		}
+		return b.Bytes()
+	}
+
+	c, conn, _ := mustHandshake(t, Options{Policy: controlPolicy(true, false)})
+	completeFirstFrame(t, c, conn, 64, 48)
+
+	// Empty update.
+	conn.send(fbUpdate())
+	ev, err := c.ReadMessage()
+	if err != nil || ev.Rects != 0 || ev.PixelRects != 0 || ev.Resized {
+		t.Fatalf("empty update = %+v err=%v", ev, err)
+	}
+
+	// Zero-size pixel rect does not count as PixelRects.
+	conn.send(fbUpdate(rectHeader(0, 0, 0, 0, EncodingRaw)))
+	ev, err = c.ReadMessage()
+	if err != nil || ev.Rects != 1 || ev.PixelRects != 0 || ev.Resized {
+		t.Fatalf("zero-size raw = %+v err=%v", ev, err)
+	}
+
+	// Mixed [ExtendedDesktopSize, TightFill] counts only TightFill.
+	var tightFill bytes.Buffer
+	tightFill.Write(rectHeader(0, 0, 32, 24, EncodingTight))
+	tightFill.WriteByte(TightFill << 4)
+	tightFill.Write([]byte{16, 32, 48})
+	conn.send(fbUpdate(
+		buildExt(32, 24, []Screen{{ID: 1, X: 0, Y: 0, W: 32, H: 24}}),
+		tightFill.Bytes(),
+	))
+	ev, err = c.ReadMessage()
+	if err != nil || !ev.Resized || ev.Rects != 2 || ev.PixelRects != 1 || ev.Width != 32 || ev.Height != 24 {
+		t.Fatalf("mixed ext+tight = %+v err=%v", ev, err)
+	}
+	expectColor(t, c.FrameBuffer(), 0, 0, [3]byte{16, 32, 48})
+	expectColor(t, c.FrameBuffer(), 31, 23, [3]byte{16, 32, 48})
+
+	// All four pixel encodings increment PixelRects when w > 0 && h > 0.
+	var hextile bytes.Buffer
+	hextile.Write(rectHeader(2, 0, 1, 1, EncodingHextile))
+	hextile.WriteByte(hexRaw)
+	hextile.Write(canonPixel(1, 2, 3))
+	var tight2 bytes.Buffer
+	tight2.Write(rectHeader(3, 0, 1, 1, EncodingTight))
+	tight2.WriteByte(TightFill << 4)
+	tight2.Write([]byte{4, 5, 6})
+	conn.send(fbUpdate(
+		rawRect(0, 0, 1, 1, canonPixel(7, 8, 9)),
+		copyRectMsg(1, 0, 1, 1, 0, 0),
+		hextile.Bytes(),
+		tight2.Bytes(),
+	))
+	ev, err = c.ReadMessage()
+	if err != nil || ev.Resized || ev.Rects != 4 || ev.PixelRects != 4 {
+		t.Fatalf("four pixel encodings = %+v err=%v", ev, err)
 	}
 }

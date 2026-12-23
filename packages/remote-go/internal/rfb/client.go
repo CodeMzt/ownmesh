@@ -70,6 +70,7 @@ const (
 type Event struct {
 	Kind                EventKind
 	Rects               int
+	PixelRects          int
 	Resized             bool
 	Width               int
 	Height              int
@@ -512,6 +513,7 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 				if err := c.fb.BlitCanonical(x, y, w, h, raw); err != nil {
 					return nil, err
 				}
+				ev.PixelRects++
 			}
 		case EncodingCopyRect:
 			if err := c.fb.checkRect(x, y, w, h); err != nil {
@@ -526,13 +528,22 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 			if err := c.fb.CopyRect(x, y, w, h, sx, sy); err != nil {
 				return nil, err
 			}
+			if w > 0 && h > 0 {
+				ev.PixelRects++
+			}
 		case EncodingHextile:
 			if err := c.decodeHextile(x, y, w, h, bg); err != nil {
 				return nil, err
 			}
+			if w > 0 && h > 0 {
+				ev.PixelRects++
+			}
 		case EncodingTight:
 			if err := c.decodeTight(x, y, w, h, bg); err != nil {
 				return nil, err
+			}
+			if w > 0 && h > 0 {
+				ev.PixelRects++
 			}
 		case EncodingDesktopSize:
 			// x,y are ignored for DesktopSize; w,h are the new size.
