@@ -102,9 +102,10 @@ fun LocalizedApp(language: LanguageMode, content: @Composable () -> Unit) {
         return
     }
     val context = LocalContext.current
+    val baseConfig = LocalConfiguration.current
     val locale = remember(tag) { Locale.forLanguageTag(tag) }
-    val localizedContext = remember(context, tag) {
-        val config = android.content.res.Configuration(context.resources.configuration).apply { setLocale(locale) }
+    val localizedContext = remember(context, baseConfig, tag) {
+        val config = android.content.res.Configuration(baseConfig).apply { setLocale(locale) }
         context.createConfigurationContext(config)
     }
     val localizedConfig = remember(localizedContext) { localizedContext.resources.configuration }
