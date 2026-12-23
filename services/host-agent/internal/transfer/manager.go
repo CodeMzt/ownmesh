@@ -67,29 +67,36 @@ type ManagerConfig struct {
 	DeviceID           string
 	TargetID           string
 	TTL                time.Duration
+	DownloadIdleTTL    time.Duration
 	MaxTransferBytes   int64
 	MaxActivePerDevice int
+	MaxActiveDownloads int
 	Now                func() time.Time
 	Audit              *audit.Logger
 	Rand               io.Reader
 }
 
-// Manager owns transfer records, temp files, and commit semantics.
+// Manager owns transfer records, temp files, download handles, and commit semantics.
 type Manager struct {
-	mu         sync.Mutex
-	root       *pathsafe.Root
-	recordsDir string
-	account    string
-	deviceID   string
-	targetID   string
-	ttl        time.Duration
-	maxBytes   int64
-	maxActive  int
-	now        func() time.Time
-	audit      *audit.Logger
-	rand       io.Reader
-	records    map[string]*Record
-	open       map[string]*os.File
+	mu                 sync.Mutex
+	root               *pathsafe.Root
+	recordsDir         string
+	account            string
+	deviceID           string
+	targetID           string
+	ttl                time.Duration
+	downloadIdleTTL    time.Duration
+	maxBytes           int64
+	maxActive          int
+	maxActiveDownloads int
+	now                func() time.Time
+	audit              *audit.Logger
+	rand               io.Reader
+	records            map[string]*Record
+	open               map[string]*os.File
+	downloads          map[string]*downloadSession
+	closedDownloads    map[string]closedDownload
+	closedOrder        []string
 }
 
 // NewManager opens the managed root, loads durable records, and cleans up
@@ -122,6 +129,15 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	if cfg.MaxActivePerDevice <= 0 {
 		cfg.MaxActivePerDevice = 2
 	}
+	if cfg.MaxActiveDownloads <= 0 {
+		cfg.MaxActiveDownloads = cfg.MaxActivePerDevice
+	}
+	if cfg.DownloadIdleTTL <= 0 {
+		cfg.DownloadIdleTTL = defaultDownloadIdleTTL
+		if cfg.TTL < cfg.DownloadIdleTTL {
+			cfg.DownloadIdleTTL = cfg.TTL
+		}
+	}
 	if cfg.MaxTransferBytes <= 0 {
 		cfg.MaxTransferBytes = int64(64) << 30
 	}
@@ -130,9 +146,11 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	}
 	m := &Manager{
 		root: root, recordsDir: recordsDir, account: cfg.Account, deviceID: cfg.DeviceID,
-		targetID: cfg.TargetID, ttl: cfg.TTL, maxBytes: cfg.MaxTransferBytes, maxActive: cfg.MaxActivePerDevice,
+		targetID: cfg.TargetID, ttl: cfg.TTL, downloadIdleTTL: cfg.DownloadIdleTTL,
+		maxBytes: cfg.MaxTransferBytes, maxActive: cfg.MaxActivePerDevice, maxActiveDownloads: cfg.MaxActiveDownloads,
 		now: cfg.Now, audit: cfg.Audit, rand: cfg.Rand,
 		records: make(map[string]*Record), open: make(map[string]*os.File),
+		downloads: make(map[string]*downloadSession), closedDownloads: make(map[string]closedDownload),
 	}
 	m.mu.Lock()
 	if err := m.recoverLocked(); err != nil {
@@ -144,7 +162,7 @@ func NewManager(cfg ManagerConfig) (*Manager, error) {
 	return m, nil
 }
 
-// Close closes open temp handles and the root handle.
+// Close closes open temp/download handles and the root handle.
 func (m *Manager) Close() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -152,6 +170,15 @@ func (m *Manager) Close() error {
 		_ = f.Close()
 		delete(m.open, id)
 	}
+	for id, d := range m.downloads {
+		if d.file != nil {
+			_ = d.file.Close()
+			d.file = nil
+		}
+		delete(m.downloads, id)
+	}
+	clear(m.closedDownloads)
+	m.closedOrder = nil
 	if m.root != nil {
 		return m.root.Close()
 	}
@@ -890,6 +917,7 @@ func (m *Manager) CleanupExpired() int {
 			}
 		}
 	}
+	n += m.sweepExpiredDownloadsLocked()
 	return n
 }
 

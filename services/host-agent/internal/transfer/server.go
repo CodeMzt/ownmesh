@@ -18,11 +18,12 @@ type Authorizer func() *ProtoError
 
 // Server serves the ownmesh-transfer subsystem on one SSH channel.
 type Server struct {
-	m         *Manager
-	rw        io.ReadWriteCloser
-	caller    Caller
-	authorize Authorizer
-	audit     *audit.Logger
+	m              *Manager
+	rw             io.ReadWriteCloser
+	caller         Caller
+	authorize      Authorizer
+	audit          *audit.Logger
+	ownedDownloads map[string]struct{}
 }
 
 // NewServer creates a transfer subsystem server for one channel.
@@ -30,7 +31,17 @@ func NewServer(m *Manager, rw io.ReadWriteCloser, caller Caller, authorize Autho
 	if log == nil {
 		log = m.audit
 	}
-	return &Server{m: m, rw: rw, caller: caller, authorize: authorize, audit: log}
+	return &Server{
+		m: m, rw: rw, caller: caller, authorize: authorize, audit: log,
+		ownedDownloads: make(map[string]struct{}),
+	}
+}
+
+func (s *Server) closeOwnedDownloads() {
+	for id := range s.ownedDownloads {
+		s.m.closeDownloadIfOwner(s.caller, id)
+		delete(s.ownedDownloads, id)
+	}
 }
 
 type requestEnvelope struct {
@@ -99,11 +110,28 @@ type idWire struct {
 	TransferID *string `json:"transfer_id"`
 }
 
+type downloadBeginWire struct {
+	Path            *string `json:"path"`
+	ChunkSize       *int    `json:"chunk_size"`
+	RootHash        *string `json:"root_hash"`
+	ExpectedSize    *int64  `json:"expected_size"`
+	ExpectedMtimeNS *int64  `json:"expected_mtime_ns"`
+	ComputeSHA256   *bool   `json:"compute_sha256"`
+	ExpectedSHA256  *string `json:"expected_sha256"`
+}
+
+type downloadReadWire struct {
+	TransferID *string `json:"transfer_id"`
+	Offset     *int64  `json:"offset"`
+	Length     *int64  `json:"length"`
+}
+
 // Serve processes framed requests until EOF, a framing violation, or a write
 // error. Protocol violations that desynchronise the frame stream terminate
 // the subsystem after an error response.
 func (s *Server) Serve() {
 	defer s.rw.Close()
+	defer s.closeOwnedDownloads()
 	expectedID := int64(1)
 	for {
 		typ, payload, pe, eof := ReadFrame(s.rw)
@@ -164,6 +192,7 @@ func (s *Server) handleRequest(env *requestEnvelope, id int64) (fatal bool) {
 	// lease and files=write grant.
 	if s.authorize != nil {
 		if pe := s.authorize(); pe != nil {
+			s.closeOwnedDownloads()
 			_ = s.sendError(id, pe)
 			s.audit.Log(audit.Event{Event: "transfer_denied", Code: pe.Code, Principal: s.caller.Principal, Reason: pe.Message})
 			return false
@@ -300,6 +329,80 @@ func (s *Server) handleRequest(env *requestEnvelope, id int64) (fatal bool) {
 			_ = s.sendError(id, pe)
 			return false
 		}
+		return s.sendResponse(id, res) != nil
+	case "download_begin":
+		w := downloadBeginWire{}
+		if pe := decodeParams(env.Params, &w); pe != nil {
+			_ = s.sendError(id, pe)
+			return false
+		}
+		if w.Path == nil || w.ChunkSize == nil {
+			_ = s.sendError(id, perr("invalid_params", "download_begin requires path, chunk_size"))
+			return false
+		}
+		compute := false
+		if w.ComputeSHA256 != nil {
+			compute = *w.ComputeSHA256
+		}
+		res, pe := s.m.DownloadBegin(s.caller, DownloadBeginParams{
+			Path:            *w.Path,
+			ChunkSize:       *w.ChunkSize,
+			RootHash:        w.RootHash,
+			ExpectedSize:    w.ExpectedSize,
+			ExpectedMtimeNS: w.ExpectedMtimeNS,
+			ComputeSHA256:   compute,
+			ExpectedSHA256:  w.ExpectedSHA256,
+		})
+		if pe != nil {
+			_ = s.sendError(id, pe)
+			return false
+		}
+		if tid, ok := res["transfer_id"].(string); ok {
+			s.ownedDownloads[tid] = struct{}{}
+		}
+		return s.sendResponse(id, res) != nil
+	case "download_read":
+		w := downloadReadWire{}
+		if pe := decodeParams(env.Params, &w); pe != nil {
+			_ = s.sendError(id, pe)
+			return false
+		}
+		if w.TransferID == nil || w.Offset == nil || w.Length == nil {
+			_ = s.sendError(id, perr("invalid_params", "download_read requires transfer_id, offset, length"))
+			return false
+		}
+		res, data, pe := s.m.DownloadRead(s.caller, DownloadReadParams{
+			TransferID: *w.TransferID,
+			Offset:     *w.Offset,
+			Length:     *w.Length,
+		})
+		if pe != nil {
+			if pe.Code != "offset_mismatch" && pe.Code != "invalid_params" && pe.Code != "unauthorized_binding" && pe.Code != "transfer_not_found" {
+				delete(s.ownedDownloads, *w.TransferID)
+			}
+			_ = s.sendError(id, pe)
+			return false
+		}
+		if err := s.sendResponse(id, res); err != nil {
+			return true
+		}
+		return WriteFrame(s.rw, FrameData, data) != nil
+	case "download_close":
+		w := idWire{}
+		if pe := decodeParams(env.Params, &w); pe != nil {
+			_ = s.sendError(id, pe)
+			return false
+		}
+		if w.TransferID == nil {
+			_ = s.sendError(id, perr("invalid_params", "download_close requires transfer_id"))
+			return false
+		}
+		res, pe := s.m.DownloadClose(s.caller, DownloadCloseParams{TransferID: *w.TransferID})
+		if pe != nil {
+			_ = s.sendError(id, pe)
+			return false
+		}
+		delete(s.ownedDownloads, *w.TransferID)
 		return s.sendResponse(id, res) != nil
 	default:
 		_ = s.sendError(id, perr("unknown_op", "unknown operation %q", env.Op))
