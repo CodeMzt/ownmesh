@@ -12,7 +12,14 @@ import pytest
 import yaml
 from typer.testing import CliRunner
 
-from meshctl.caddy import HEADSCALE_ALLOWLIST, check_caddy_config, headscale_allowlist_document, render_caddy
+from meshctl.caddy import (
+    ADMIN_SPA_ROUTES,
+    ADMIN_WEB_ROOT,
+    HEADSCALE_ALLOWLIST,
+    check_caddy_config,
+    headscale_allowlist_document,
+    render_caddy,
+)
 from meshctl.cli import app
 from meshctl.compose_render import compose_files
 from meshctl.config import build_control_config, validate_control_data, validate_deployment_data
@@ -223,11 +230,49 @@ def test_caddy_overlay_vhosts_source_restricted(rendered, example_dep):
     assert deny_idx < admin_idx and deny_idx < internal_idx, "non-overlay deny route must precede overlay routes"
     deny = routes[deny_idx]["handle"][0]
     assert deny["status_code"] == 404
-    # admin vhost: bootstrap lookup explicitly absent (404), /internal/* 404, everything else to app.sock
+    # admin vhost: bootstrap/well-known/internal explicitly 404, /api/v1/* to app.sock
+    # (SSE unbuffered), / redirects to /overview, static assets & known SPA routes only,
+    # and everything else falls through to 404.
     admin_sub = routes[admin_idx]["handle"][0]["routes"]
     assert any("api/v1/bootstrap" in json.dumps(r) and "404" in json.dumps(r) for r in admin_sub)
     assert any("/internal/*" in json.dumps(r) and "404" in json.dumps(r) for r in admin_sub)
-    assert "unix//run/ownmesh/control/app.sock" in json.dumps(admin_sub)
+    deny_block = admin_sub[0]
+    assert deny_block["handle"][0]["status_code"] == 404
+    assert {"/api/v1/bootstrap", "/api/v1/bootstrap/*", "/api/v1/well-known/mesh", "/internal", "/internal/*"} == set(
+        deny_block["match"][0]["path"]
+    )
+    api_route = next(r for r in admin_sub if r.get("match", [{}])[0].get("path") == ["/api/v1", "/api/v1/*"])
+    assert api_route["handle"][0]["upstreams"] == [{"dial": "unix//run/ownmesh/control/app.sock"}]
+    assert api_route["handle"][0]["flush_interval"] == -1
+    root_route = next(r for r in admin_sub if r.get("match", [{}])[0].get("path") == ["/"])
+    assert root_route["match"][0]["method"] == ["GET", "HEAD"]
+    assert root_route["handle"][0]["status_code"] == 302
+    assert root_route["handle"][0]["headers"]["Location"] == ["/overview"]
+    assert root_route["handle"][0]["headers"]["Cache-Control"] == ["no-store"]
+    static_route = next(r for r in admin_sub if r.get("match", [{}])[0].get("path") == ["/assets/*", "/brand/*"])
+    assert static_route["match"][0]["method"] == ["GET", "HEAD"]
+    assert static_route["match"][0]["file"] == {"root": ADMIN_WEB_ROOT}
+    assert static_route["handle"][0] == {"handler": "file_server", "root": ADMIN_WEB_ROOT, "index_names": []}
+    spa_route = next(r for r in admin_sub if "/devices" in r.get("match", [{}])[0].get("path", []))
+    assert spa_route["match"][0]["method"] == ["GET", "HEAD"]
+    expected_spa = [p for route in ADMIN_SPA_ROUTES for p in (route, f"{route}/")]
+    assert spa_route["match"][0]["path"] == expected_spa
+    spa_handlers = spa_route["handle"][0]["routes"]
+    assert spa_handlers[0]["handle"][0]["response"]["set"]["Cache-Control"] == ["no-store"]
+    assert spa_handlers[1]["handle"][0] == {"handler": "rewrite", "uri": "/index.html"}
+    assert spa_handlers[2]["handle"][0] == {"handler": "file_server", "root": ADMIN_WEB_ROOT, "index_names": []}
+    assert admin_sub[-1]["handle"][0]["status_code"] == 404
+    # SPA route list must stay aligned with apps/web/src/app/router.tsx routeLoaders().
+    router_src = (Path(__file__).resolve().parents[3] / "apps" / "web" / "src" / "app" / "router.tsx").read_text(encoding="utf-8")
+    block = re.search(r"export function routeLoaders\(\)\s*\{\s*return\s*\{(.*?)\};", router_src, re.S)
+    assert block, "routeLoaders() not found in apps/web/src/app/router.tsx"
+    assert set(ADMIN_SPA_ROUTES) == set(re.findall(r"'(/[^']+)'\s*:", block.group(1)))
+    # Public portal, headscale, and internal vhosts must never serve admin web assets or HTML.
+    for r in routes:
+        hosts = [h for m in r.get("match", []) for h in m.get("host", [])]
+        if any(h in hosts for h in ("mesh.example.test", "hs.example.test", "internal.example.test")) and "admin.example.test" not in hosts:
+            blob = json.dumps(r)
+            assert "file_server" not in blob and ADMIN_WEB_ROOT not in blob and "index.html" not in blob
     # internal vhost: exactly the four internal paths, POST/GET methods, fallback 404
     internal_sub = routes[internal_idx]["handle"][0]["routes"]
     allowed = []

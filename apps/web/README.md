@@ -75,7 +75,7 @@ displaying a subscription token.
   `role=switch`, chart `role=slider` + data table, live regions for errors/toasts, labelled
   icon buttons, visible focus rings, reduced motion/transparency/forced-colors support.
 - **Themes**: `system` (default) / light / dark persisted in `localStorage` and applied
-  pre-paint by an inline script in `index.html`; cross-tab sync via `storage` events.
+  pre-paint by the same-origin `/assets/preferences.js` script; cross-tab sync via `storage` events.
 - **i18n**: `scripts/merge-i18n.mjs` merges `contracts/i18n/{en,zh-CN}.json` with web-only
   extensions (`src/i18n/web/{en,zh-CN}.json`) into `src/i18n/catalogs/*.json` and enforces
   logical-key parity, placeholder parity, locale-valid plural categories (`en`: `_one`/`_other`,

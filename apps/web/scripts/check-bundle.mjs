@@ -47,6 +47,8 @@ const visit = (key) => {
   for (const css of chunk.css ?? []) initialCss.add(css);
 };
 visit(entryKey);
+// This blocking, same-origin script runs before Vite's module graph.
+initialJs.add('assets/preferences.js');
 
 const sumGzip = (files) => [...files].reduce((n, f) => n + gzipSize(f), 0);
 const sumRaw = (files) => [...files].reduce((n, f) => n + rawSize(f), 0);
@@ -91,6 +93,7 @@ for (const file of allFiles) {
   }
 }
 const html = readFileSync(join(dist, 'index.html'), 'utf8');
+if (/<script\b(?![^>]*\bsrc=)[^>]*>/i.test(html)) problems.push('inline script blocked by the console CSP');
 if (/(?:src|href)=["']https?:\/\//i.test(html)) problems.push('external src/href in index.html');
 if (/fonts\.googleapis|fonts\.gstatic|cdn\./i.test(textFiles.map((f) => readFileSync(f, 'utf8')).join('\n'))) {
   problems.push('external font/CDN reference found in dist');

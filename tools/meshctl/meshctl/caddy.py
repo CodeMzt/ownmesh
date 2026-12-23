@@ -7,8 +7,20 @@ from typing import Any
 from .config import Issue, error
 
 CONTROL_SOCKET = "/run/ownmesh/control/app.sock"
+ADMIN_WEB_ROOT = "/srv/ownmesh/web"
 HEADSCALE_HTTP_UPSTREAM = "127.0.0.1:8080"
 HEADSCALE_PIN = "0.27.0"
+# Real web console routes from apps/web/src/app/router.tsx (routeLoaders).
+ADMIN_SPA_ROUTES = (
+    "/login",
+    "/overview",
+    "/devices",
+    "/permissions",
+    "/traffic",
+    "/security",
+    "/settings",
+    "/onboarding",
+)
 
 # Pinned Headscale v0.27.0 client-facing route allowlist (reviewed from upstream
 # hscontrol/app.go createRouter at tag v0.27.0). Management gRPC (/api/v1/*,
@@ -51,6 +63,10 @@ def _tcp_proxy(dial: str, *, flush: bool = False) -> dict[str, Any]:
 
 def _not_found() -> dict[str, Any]:
     return {"handler": "static_response", "status_code": 404, "body": "not found"}
+
+
+def _file_server(root: str) -> dict[str, Any]:
+    return {"handler": "file_server", "root": root, "index_names": []}
 
 
 def _subroute(routes: list[dict[str, Any]]) -> dict[str, Any]:
@@ -160,9 +176,49 @@ def render_caddy(dep: dict[str, Any]) -> dict[str, Any]:
         "Permissions-Policy": ["camera=(), microphone=(), geolocation=()"],
         "X-Frame-Options": ["DENY"],
     }
+    spa_paths = [path for route in ADMIN_SPA_ROUTES for path in (route, f"{route}/")]
     admin_subroutes = [
-        _route({"path": ["/api/v1/bootstrap", "/api/v1/bootstrap/*", "/api/v1/well-known/mesh", "/internal/*"]}, _not_found()),
-        {"handle": [_response_headers(console_headers), _unix_proxy(CONTROL_SOCKET, flush=True)]},
+        _route(
+            {
+                "path": [
+                    "/api/v1/bootstrap",
+                    "/api/v1/bootstrap/*",
+                    "/api/v1/well-known/mesh",
+                    "/internal",
+                    "/internal/*",
+                ]
+            },
+            _not_found(),
+        ),
+        {"handle": [_response_headers(console_headers)]},
+        _route({"path": ["/api/v1", "/api/v1/*"]}, _unix_proxy(CONTROL_SOCKET, flush=True)),
+        _route(
+            {"path": ["/"], "method": ["GET", "HEAD"]},
+            {
+                "handler": "static_response",
+                "status_code": 302,
+                "headers": {"Location": ["/overview"], "Cache-Control": ["no-store"]},
+            },
+        ),
+        _route(
+            {
+                "path": ["/assets/*", "/brand/*"],
+                "method": ["GET", "HEAD"],
+                "file": {"root": ADMIN_WEB_ROOT},
+            },
+            _file_server(ADMIN_WEB_ROOT),
+        ),
+        _route(
+            {"path": spa_paths, "method": ["GET", "HEAD"]},
+            _subroute(
+                [
+                    {"handle": [_response_headers({"Cache-Control": ["no-store"]})]},
+                    {"handle": [{"handler": "rewrite", "uri": "/index.html"}]},
+                    {"handle": [_file_server(ADMIN_WEB_ROOT)]},
+                ]
+            ),
+        ),
+        {"handle": [_not_found()]},
     ]
     admin_route = _route(
         {"host": [admin_host], **overlay_matcher},
@@ -367,6 +423,8 @@ def json_dumps(value: Any) -> str:
 
 
 __all__ = [
+    "ADMIN_SPA_ROUTES",
+    "ADMIN_WEB_ROOT",
     "CONTROL_SOCKET",
     "HEADSCALE_ALLOWLIST",
     "HEADSCALE_PIN",

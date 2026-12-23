@@ -13,7 +13,7 @@ from pathlib import Path
 
 import pytest
 
-from meshctl.caddy import check_caddy_config, render_caddy
+from meshctl.caddy import ADMIN_SPA_ROUTES, check_caddy_config, render_caddy
 
 
 def test_dns01_uses_pinned_module_fields_and_only_orders_wildcard(example_dep):
@@ -68,10 +68,13 @@ def test_separating_conjuncts_is_rejected(example_dep, nested):
     assert any(issue.code == "CAD010" for issue in check_caddy_config(cfg, example_dep))
 
 
-def _replace_upstreams(routes):
+def _replace_upstreams(routes, web_root: Path):
     # Keep Caddy's matcher and middleware logic, without connecting to any
     # locally configured control-plane socket or Headscale management API.
     for route in routes:
+        for matcher in route.get("match", []):
+            if "file" in matcher:
+                matcher["file"] = {**matcher["file"], "root": str(web_root)}
         for idx, handler in enumerate(route["handle"]):
             if handler["handler"] == "reverse_proxy":
                 upstream = handler["upstreams"][0]["dial"]
@@ -79,8 +82,10 @@ def _replace_upstreams(routes):
                     "handler": "static_response",
                     "status_code": 200 if upstream.startswith("unix/") else 202,
                 }
+            elif handler["handler"] == "file_server":
+                route["handle"][idx] = {**handler, "root": str(web_root)}
             elif handler["handler"] == "subroute":
-                _replace_upstreams(handler["routes"])
+                _replace_upstreams(handler["routes"], web_root)
 
 
 def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
@@ -99,11 +104,20 @@ def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
     # Use distinct loopback source IPs to test both branches of remote_ip,
     # without creating an interface or binding to the actual overlay.
     dep_copy["overlay"]["ipv4_cidr"] = "127.0.0.2/32"
+    web_root = tmp_path / "web"
+    (web_root / "assets").mkdir(parents=True)
+    (web_root / "brand").mkdir(parents=True)
+    index_html = "<!doctype html><title>OwnMesh fixture</title>\n"
+    asset_js = "console.log('ownmesh-fixture');\n"
+    brand_svg = "<svg xmlns='http://www.w3.org/2000/svg'></svg>\n"
+    (web_root / "index.html").write_text(index_html, encoding="utf-8", newline="\n")
+    (web_root / "assets" / "app.js").write_text(asset_js, encoding="utf-8", newline="\n")
+    (web_root / "brand" / "favicon.svg").write_text(brand_svg, encoding="utf-8", newline="\n")
     cfg = render_caddy(dep_copy)
     assert cfg["apps"]["pki"]["certificate_authorities"]["local"]["install_trust"] is False
     for server in cfg["apps"]["http"]["servers"].values():
         server["listen"] = ["127.0.0.1" + server["listen"][0]]
-        _replace_upstreams(server["routes"])
+        _replace_upstreams(server["routes"], web_root)
     path = tmp_path / "caddy.json"
     path.write_text(json.dumps(cfg), encoding="utf-8")
     envfile = tmp_path / "acme-dns.env"
@@ -118,7 +132,7 @@ def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
     )
     ca = tmp_path / "caddy" / "pki" / "authorities" / "local" / "root.crt"
 
-    def status(host, method, path, *, overlay=False):
+    def fetch(host, method, path, *, overlay=False):
         name = f"{host}.example.test"
         ctx = ssl.create_default_context(cafile=str(ca))
         source = ("127.0.0.2" if overlay else "127.0.0.1", 0)
@@ -128,12 +142,17 @@ def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
                 tls.sendall(request.encode("ascii"))
                 with http.client.HTTPResponse(tls) as response:
                     response.begin()
+                    body = response.read().decode("utf-8", errors="replace") if method != "HEAD" else ""
                     assert response.getheader("Strict-Transport-Security") == "max-age=31536000"
                     if host == "mesh":
                         assert "default-src 'none'" in response.getheader("Content-Security-Policy")
-                    if host == "admin" and response.status == 200:
+                    if host == "admin" and overlay and response.status in (200, 302):
                         assert "frame-ancestors 'none'" in response.getheader("Content-Security-Policy")
-                    return response.status
+                    return response.status, response.headers, body
+
+    def status(host, method, path, *, overlay=False):
+        code, _headers, _body = fetch(host, method, path, overlay=overlay)
+        return code
 
     proc = subprocess.Popen(
         [binary, "run", "--config", str(path), "--envfile", str(envfile)],
@@ -154,14 +173,63 @@ def test_caddy_loopback_tls_and_routing(tmp_path: Path, dep_copy):
         assert status("mesh", "GET", "/api/v1/bootstrap/" + "a" * 32) == 200
         assert status("mesh", "GET", "/api/v1/bootstrap/" + "A" * 32) == 404
         assert status("mesh", "GET", "/api/v1/session") == 404
+        assert status("mesh", "GET", "/") == 404
+        assert status("mesh", "GET", "/devices") == 404
+        assert status("mesh", "GET", "/assets/app.js") == 404
+        assert status("mesh", "GET", "/brand/favicon.svg") == 404
         assert status("hs", "GET", "/key") == 202
         assert status("hs", "POST", "/key") == 404
         assert status("hs", "GET", "/api/v1/node") == 404
+        assert status("hs", "GET", "/") == 404
+        assert status("hs", "GET", "/devices") == 404
+        assert status("hs", "GET", "/assets/app.js") == 404
         assert status("admin", "GET", "/api/v1/session") == 404
+        assert status("admin", "GET", "/") == 404
+        assert status("admin", "GET", "/devices") == 404
+        assert status("admin", "GET", "/assets/app.js") == 404
         assert status("internal", "POST", "/internal/v1/egress/auth") == 404
+        assert status("internal", "GET", "/", overlay=True) == 404
+        assert status("internal", "GET", "/devices", overlay=True) == 404
+        assert status("internal", "GET", "/assets/app.js", overlay=True) == 404
+        assert status("internal", "GET", "/brand/favicon.svg", overlay=True) == 404
         assert status("admin", "GET", "/api/v1/session", overlay=True) == 200
+        assert status("admin", "GET", "/api/v1/traffic/stream", overlay=True) == 200
         assert status("admin", "GET", "/api/v1/well-known/mesh", overlay=True) == 404
         assert status("admin", "GET", "/api/v1/bootstrap/" + "a" * 32, overlay=True) == 404
+        assert status("admin", "GET", "/internal/v1/host-policy", overlay=True) == 404
+        assert status("admin", "GET", "/internal", overlay=True) == 404
+        code, headers, _body = fetch("admin", "GET", "/", overlay=True)
+        assert code == 302 and headers.get("Location") == "/overview" and headers.get("Cache-Control") == "no-store"
+        code, headers, _body = fetch("admin", "HEAD", "/", overlay=True)
+        assert code == 302 and headers.get("Location") == "/overview"
+        assert status("admin", "POST", "/", overlay=True) == 404
+        for spa_path in ADMIN_SPA_ROUTES:
+            code, headers, body = fetch("admin", "GET", spa_path, overlay=True)
+            assert code == 200 and body == index_html, spa_path
+            assert headers.get("Cache-Control") == "no-store", spa_path
+            assert "text/html" in (headers.get("Content-Type") or ""), spa_path
+        code, _headers, body = fetch("admin", "GET", "/devices/?device=d1", overlay=True)
+        assert code == 200 and body == index_html
+        assert status("admin", "POST", "/devices", overlay=True) == 404
+        code, headers, body = fetch("admin", "GET", "/assets/app.js", overlay=True)
+        assert code == 200 and body == asset_js and "javascript" in (headers.get("Content-Type") or "")
+        code, headers, body = fetch("admin", "GET", "/brand/favicon.svg", overlay=True)
+        assert code == 200 and body == brand_svg and "svg" in (headers.get("Content-Type") or "")
+        for non_html_404 in (
+            "/assets/missing.js",
+            "/assets/",
+            "/brand/missing.svg",
+            "/assets/%2e%2e/index.html",
+            "/index.html",
+            "/devices/extra",
+            "/remote",
+            "/files",
+            "/unknown",
+            "/api/unknown",
+        ):
+            code, headers, body = fetch("admin", "GET", non_html_404, overlay=True)
+            assert code == 404 and "OwnMesh fixture" not in body, (non_html_404, code, body)
+            assert "frame-ancestors 'none'" in (headers.get("Content-Security-Policy") or ""), non_html_404
         assert status("internal", "POST", "/internal/v1/egress/auth", overlay=True) == 200
         assert status("internal", "GET", "/internal/v1/egress/auth", overlay=True) == 404
         assert status("internal", "POST", "/api/v1/session", overlay=True) == 404

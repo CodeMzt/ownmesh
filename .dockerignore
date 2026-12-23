@@ -1,0 +1,19 @@
+# SPDX-License-Identifier: GPL-3.0-or-later
+/.git
+/.github
+/.codegraph
+**/.venv
+/venv
+/.env
+/.env.*
+/secrets
+/local-state
+/backups
+/bundles
+**/node_modules
+/apps/web/dist
+/apps/web/screenshots
+**/__pycache__
+**/.pytest_cache
+**/.ruff_cache
+/deploy/images/caddy/build/*.exe
