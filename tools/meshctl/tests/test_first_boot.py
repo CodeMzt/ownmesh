@@ -1815,3 +1815,40 @@ def test_cli_first_boot_forwards_control_profile_and_reports_infrastructure(monk
     help_res = CliRunner().invoke(app, ["first-boot", "--help"])
     assert help_res.exit_code == 0
     assert "first-boot" in help_res.output
+
+
+@pytest.mark.parametrize("fixture,profile", [("state_env", "single-host"), ("control_state_env", "control")])
+def test_first_device_private_delivery(request, fixture, profile, tmp_path, monkeypatch):
+    env = request.getfixturevalue(fixture)
+    instance = load_deployment(env.dep_file)["instance"]
+    out = tmp_path / "first.json"
+    args = ["device", "add", "--name", "work-pc", "--platform", "windows", "--json",
+            "--state-root", str(env.state), "--profile", profile, "--config", str(env.dep_file),
+            "--bundle-out", str(out)]
+    raw = json.dumps({
+        "origin": "https://" + instance["admin_host"], "portal_origin": "https://" + instance["portal_host"],
+        "purpose": "enroll", "device": {"name": "work-pc", "kind": "client"},
+        "signature": "test", "token": "private-test-sub", "membership_key": NEW_PREAUTH,
+    }, separators=(",", ":"))
+    calls = []
+
+    def run(self, argv, **kwargs):
+        calls.append(argv)
+        assert argv[1] == "--host" and argv[2].startswith("unix://")
+        assert fb.PROFILE_COMPOSE_FILES[profile] in " ".join(argv)
+        assert argv[-5:] == ["first-device", "--name", "work-pc", "--platform", "windows"]
+        return fb.CommandResult(0, raw, "")
+
+    monkeypatch.setattr(fb.SubprocessRunner, "__call__", run)
+    result = CliRunner().invoke(app, args)
+    assert result.exit_code == 0, result.output
+    assert out.read_bytes() == raw.encode()
+    if os.name != "nt":
+        assert stat.S_IMODE(out.stat().st_mode) == 0o600
+    assert json.loads(result.stdout)["fingerprint"] == hashlib.sha256(b"OwnMesh bootstrap v1\n" + raw.encode()).hexdigest()
+    assert NEW_PREAUTH not in result.output and "private-test-sub" not in result.output
+    assert CliRunner().invoke(app, args).exit_code == 2 and len(calls) == 1
+    monkeypatch.setattr(fb.SubprocessRunner, "__call__", lambda *a, **kw: fb.CommandResult(1, raw, raw))
+    args[-1] = str(tmp_path / "retry.json")
+    failed = CliRunner().invoke(app, args)
+    assert failed.exit_code == 1 and NEW_PREAUTH not in failed.output and not Path(args[-1]).exists()

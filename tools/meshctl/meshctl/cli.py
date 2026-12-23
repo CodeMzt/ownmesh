@@ -26,7 +26,7 @@ restore_app = typer.Typer(help="Restore helpers: `restore --quarantine` lifts re
 host_agent_app = typer.Typer(help="Host-agent config and policy-key pin helpers.", no_args_is_help=True)
 egress_app = typer.Typer(help="Egress helpers (join-token via control loopback ops API).", no_args_is_help=True)
 secret_app = typer.Typer(help="Write per-service secret files from stdin without echoing values.", no_args_is_help=True)
-device_app = typer.Typer(help="Device admin API client (not available in this M0.5 CLI skeleton yet).", no_args_is_help=True)
+device_app = typer.Typer(help="Issue the first device locally. Use the console for subsequent enrollment.", no_args_is_help=True)
 target_app = typer.Typer(help="Target admin API client (not available in this M0.5 CLI skeleton yet).", no_args_is_help=True)
 app.add_typer(config_app, name="config")
 app.add_typer(keys_app, name="keys")
@@ -751,38 +751,58 @@ def restore_root(
 
 @host_agent_app.command("init-config")
 def host_agent_init(
-    config: Path = typer.Option(..., "--config", "-c", help="deployment.toml used to derive policy URL."),
+    config: Path = typer.Option(..., "--config", "-c", help="deployment.toml used to derive internal origin and overlay CIDRs."),
     out: Path = typer.Option(..., "--out", help="Host-agent non-secret config output path."),
-    pins_out: Optional[Path] = typer.Option(None, "--pins-out", help="Write initial policy-keys.json pins for first boot (refuses to overwrite)."),
-    secrets_dir: Optional[Path] = typer.Option(None, "--secrets-dir", help="Secrets dir containing keys-manifest.json (default: <state_root>/secrets or /srv/ownmesh/secrets)."),
+    listen_address: str = typer.Option(..., "--listen-address", help="Adopted overlay IPv4 or IPv6 address."),
+    target_id: str = typer.Option(..., "--target-id", help="Immutable target id."),
+    target_name: str = typer.Option(..., "--target-name", help="Immutable target name."),
+    files_root: str = typer.Option(..., "--files-root", help="Absolute managed files root path on the target platform."),
+    pins_out: Optional[Path] = typer.Option(None, "--pins-out", help="Export installation pin material only (not persisted policy-keys.json; never overwrites)."),
+    secrets_dir: Optional[Path] = typer.Option(None, "--secrets-dir", help="Secrets dir containing keys-manifest.json (default: <paths.secrets_dir> or <state_root>/secrets)."),
     platform: str = typer.Option("linux", "--platform", help="linux or windows."),
-    force: bool = typer.Option(False, "--force", help="Overwrite config/pins if they exist (never recommended for persisted pins)."),
+    force: bool = typer.Option(False, "--force", help="Overwrite existing config output only (never overwrites --pins-out)."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
 ) -> None:
-    """Generate a non-secret host-agent config and (optionally) first-boot policy-key pins from the deployment manifest."""
+    """Generate a Go host-agent config with embedded initial_pins and optionally export installation pin material."""
     from .config import load_deployment
     from .hostagent import write_host_agent_artifacts
 
     try:
         dep = load_deployment(config)
-        sec = Path(secrets_dir) if secrets_dir else Path(dep.get("paths", {}).get("state_root", "/srv/ownmesh")) / "secrets"
-        result = write_host_agent_artifacts(dep, secrets_dir=sec, config_out=out, pins_out=pins_out, platform=platform, force=force)
+        paths = dep.get("paths", {})
+        sec = Path(secrets_dir) if secrets_dir else Path(paths.get("secrets_dir") or Path(paths.get("state_root", "/srv/ownmesh")) / "secrets")
+        result = write_host_agent_artifacts(
+            dep,
+            secrets_dir=sec,
+            config_out=out,
+            pins_out=pins_out,
+            platform=platform,
+            listen_address=listen_address,
+            target_id=target_id,
+            target_name=target_name,
+            files_root=files_root,
+            force=force,
+        )
     except MeshctlError as exc:
         _fail(exc)
+        return
+    except OSError:
+        _fail(MeshctlError("cannot write host-agent config or installation export", code="HA004"))
+        return
     if json_out:
         _emit_json(result)
     else:
         typer.echo(f"host-agent config written: {result['config']}")
         if result.get("pins"):
-            typer.echo(f"initial pins written: {result['pins']} ({len(result.get('initial_pins', []))} keys; public pins only)")
+            typer.echo(f"installation pins written: {result['pins']} ({len(result.get('initial_pins', []))} keys; public pins only, not policy-keys.json)")
 
 
 @host_agent_app.command("verify-pins")
 def host_agent_verify(
-    path: Path = typer.Argument(..., help="policy-keys.json path."),
+    path: Path = typer.Argument(..., help="Installation pin export from --pins-out."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
 ) -> None:
-    """Validate policy-keys.json structure (public pins/tombstones only; no secret/grant material)."""
+    """Validate a meshctl installation pin export, not the agent-managed state."""
     from .hostagent import verify_policy_keys
 
     try:
@@ -992,10 +1012,28 @@ def device_list_cmd() -> None:
 
 
 @device_app.command("add")
-def device_add_cmd(name: str = typer.Argument(...)) -> None:
-    """Enroll a device (not implemented in this CLI skeleton)."""
-    _placeholder_device_target("device add")
+def device_add_cmd(
+    name: str = typer.Option(..., "--name"),
+    platform: str = typer.Option(..., "--platform"),
+    config: Path = typer.Option(..., "--config", "-c"),
+    bundle_out: Path = typer.Option(..., "--bundle-out", help="Fresh private file for the signed first-device bundle."),
+    state_root: Optional[Path] = typer.Option(None, "--state-root"),
+    profile: str = typer.Option("single-host", "--profile", help="single-host or control."),
+    json_out: bool = typer.Option(False, "--json"),
+) -> None:
+    """Issue the first client on the control host. Add later devices in the console."""
+    from .first_boot import first_device
 
+    try:
+        report = first_device(config_path=config, state_root=state_root, profile=profile,
+                              name=name, platform=platform, bundle_out=bundle_out)
+    except MeshctlError as exc:
+        _fail(exc)
+        return
+    if json_out:
+        _emit_json(report)
+    else:
+        typer.echo(f"bundle={bundle_out} admin={report['admin_url']} fingerprint={report['fingerprint']}")
 
 @device_app.command("revoke")
 def device_revoke_cmd(name: str = typer.Argument(...)) -> None:

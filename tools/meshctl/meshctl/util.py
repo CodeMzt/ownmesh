@@ -192,8 +192,9 @@ def atomic_write_bytes(
     create_parents: bool = True,
     parent_mode: int | None = None,
     strict_permissions: bool = False,
+    exclusive: bool = False,
 ) -> None:
-    """Create temp with final mode/owner before writing, fsync and rename."""
+    """Publish a synced temporary file, optionally refusing any existing name."""
     path = Path(path)
     if create_parents:
         ensure_dir(path.parent, mode=parent_mode, strict_permissions=strict_permissions)
@@ -238,6 +239,12 @@ def atomic_write_bytes(
             try_chmod(tmp, mode)
         if strict_permissions and not IS_WINDOWS:
             _verify_mode_owner(tmp, mode=mode, uid=uid, gid=gid, regular=True)
+        if exclusive:
+            # Publish only a complete file. link() cannot replace an existing name.
+            os.link(tmp, path)
+            tmp.unlink()
+            _fsync_dir(path.parent)
+            return
         os.replace(tmp, path)
         if mode is not None:
             try_chmod(path, mode)

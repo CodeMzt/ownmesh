@@ -16,8 +16,10 @@ from app.adapters.headscale import HeadscaleClient, PreauthSubmission, user_for_
 from app.config import make_test_config
 from app.db import schema
 from app.errors import ProblemError
+from app.first_device import issue_first_device
+from app.runtime import Runtime
 from app.services import ops
-from app.services.headscale_jobs import dispatch_headscale
+from app.services.headscale_jobs import dispatch_headscale, reconcile_join
 from app.services.secrets import SecretsError
 
 REAL = {"development": {"fake_headscale": False}, "headscale": {"base_url": "http://127.0.0.1:8080"}}
@@ -338,3 +340,67 @@ def test_pre_send_headscale_failure_releases_key_for_retry(tmp_path):
     assert gateway.calls.count(("POST", "preauthkey")) == 1
     with h.db.read() as conn:
         assert len(conn.execute(select(schema.bootstrap_bundles)).all()) == 1
+
+
+def test_first_device_to_fresh_session_without_preexisting_admin(tmp_path, monkeypatch):
+    write_key(tmp_path)
+    h = make_harness(tmp_path, overrides=REAL)
+    gateway = Gateway()
+
+    def respond(request):
+        # The normal device service, not this test, allocates the device ID.
+        if request.method == "GET" and not gateway.users and request.url.path == "/api/v1/user":
+            monkeypatch.setitem(USER, "name", request.url.params["name"])
+        return gateway(request)
+
+    h.runtime.headscale = HeadscaleClient(h.settings, transport=httpx.MockTransport(respond))
+
+    def first(name="work-pc"):
+        return asyncio.run(issue_first_device(h.runtime, name, "windows"))
+
+    with pytest.raises(ProblemError, match="device_state_invalid"):
+        first()
+    h.seed_device("dev-control", device_id="dev_control", kind="infrastructure", ipv4="100.64.0.1")
+    raw = first()
+    bundle = json.loads(raw)
+    assert user_for_device(bundle["device"]["id"]) == USER["name"]
+    assert first() == raw and len(gateway.keys) == 1
+    assert h.portal.get("/api/v1/bootstrap/" + bundle["bootstrap_id"]).content == raw
+    with pytest.raises(ProblemError, match="conflict"):
+        first("another-pc")
+    assert not asyncio.run(reconcile_join(h.runtime))
+    sub = "/sub/" + bundle["token"]
+    assert h.portal.get(sub, headers={"X-OwnMesh-Bootstrap": bundle["bootstrap_id"]}).json()["phase"] == "join"
+    with pytest.raises(ProblemError, match="device_state_invalid"):
+        first()
+    gateway.nodes = [{**NODE, "preAuthKey": {"id": "14"}}]
+    cursor = asyncio.run(reconcile_join(h.runtime))
+    assert cursor == bundle["device"]["id"]
+    assert h.portal.get(sub).json()["phase"] == "join"
+    gateway.nodes = [NODE]
+    asyncio.run(reconcile_join(h.runtime, cursor))
+    assert h.portal.get(sub).json()["phase"] == "final"
+    with pytest.raises(ProblemError, match="conflict"):
+        first()
+    address = NODE["ipAddresses"][0]
+    csrf = h.admin_login(ipv4=address)["csrf"]
+    created = h.admin.post("/api/v1/devices", headers=mutation_headers(h.admin_headers(csrf, ipv4=address)),
+                           json={"name": "second", "kind": "client"})
+    assert created.status_code == 201
+
+
+def test_local_operator_cannot_clear_freeze_or_enter_quarantine(tmp_path):
+    h = make_harness(tmp_path)
+    h.seed_device("dev-control", device_id="dev_control", kind="infrastructure", ipv4="100.64.0.1")
+    ops.freeze(h.runtime, "e" * 32, 120)
+    helper = Runtime.open(h.settings, service_start=False)
+    try:
+        with pytest.raises(ProblemError, match="maintenance_in_progress"):
+            asyncio.run(issue_first_device(helper, "work-pc", "linux"))
+        assert ops.active_freeze(h.runtime)
+        ops.thaw(h.runtime, "e" * 32)
+        ops.enter_quarantine(h.db, backup_id="backup_first")
+        with pytest.raises(ProblemError, match="restore_quarantined"):
+            asyncio.run(issue_first_device(helper, "work-pc", "linux"))
+    finally:
+        helper.close()

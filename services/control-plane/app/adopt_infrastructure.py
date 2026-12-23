@@ -133,23 +133,6 @@ def _is_fake_runtime(runtime: Runtime) -> bool:
     return getattr(runtime.headscale, "status", None) == "fake"
 
 
-def _quarantined_conn(runtime: Runtime, conn) -> bool:
-    if runtime.restore_env:
-        return True
-    row = conn.execute(
-        select(schema.restore_state.c.quarantined).where(schema.restore_state.c.id == 1)
-    ).first()
-    return bool(row and row[0] == 1)
-
-
-def _freeze_active_conn(conn, ts: int) -> bool:
-    row = conn.execute(
-        select(schema.maintenance.c.freeze_id, schema.maintenance.c.expires_at)
-        .where(schema.maintenance.c.id == 1)
-    ).first()
-    return bool(row is not None and row[0] and row[1] is not None and int(row[1]) > ts)
-
-
 def _device_row(conn, device_id: str) -> dict[str, Any] | None:
     row = conn.execute(select(schema.devices).where(schema.devices.c.id == device_id)).first()
     return dict(row._mapping) if row is not None else None
@@ -331,9 +314,9 @@ async def adopt_infrastructure(
             node_id=node_id,
         )
         with runtime.db.write() as conn:
-            if _quarantined_conn(runtime, conn):
+            if ops.quarantined_in(runtime, conn):
                 raise AdoptError(ERR_QUARANTINED)
-            if _freeze_active_conn(conn, ts):
+            if ops.frozen_in(conn, ts):
                 raise AdoptError(ERR_FROZEN)
             current = _device_row(conn, device_id)
             matched = _validate_existing(
@@ -413,7 +396,7 @@ async def adopt_infrastructure(
 
 
 def _open_runtime(settings: Settings) -> Runtime:
-    return Runtime.open(settings, initialize=False)
+    return Runtime.open(settings, service_start=False)
 
 
 class _ArgumentParser(argparse.ArgumentParser):

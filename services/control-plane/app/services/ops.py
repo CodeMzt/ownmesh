@@ -51,6 +51,17 @@ def _is_active(row: dict[str, Any] | None, now: int) -> bool:
     return bool(row and row.get("freeze_id") and row.get("expires_at") is not None and int(row["expires_at"]) > now)
 
 
+def quarantined_in(runtime, conn) -> bool:
+    """Recheck on the writer connection after remote I/O."""
+    return runtime.restore_env or bool(conn.scalar(
+        select(schema.restore_state.c.quarantined).where(schema.restore_state.c.id == 1)
+    ))
+
+
+def frozen_in(conn, now: int) -> bool:
+    return _is_active(_freeze_row(conn), now)
+
+
 def _clear_freeze_tx(conn, row: dict[str, Any], *, reason: str, action: str, now: int, request_id: str = "") -> None:
     conn.execute(
         update(schema.maintenance)

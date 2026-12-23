@@ -14,6 +14,7 @@ All writes to credential files use same-directory temp + fsync + atomic rename.
 
 from __future__ import annotations
 
+import hashlib
 import ipaddress
 import json
 import os
@@ -41,6 +42,7 @@ from .render import IMAGE_ENV_KEYS, render_all, repair_render_permissions, write
 from .util import (
     IS_WINDOWS,
     MeshctlError,
+    atomic_write_bytes,
     atomic_write_text,
     ensure_dir,
     is_root,
@@ -1409,6 +1411,28 @@ def first_boot(
 ) -> dict[str, Any]:
     """Plan (default) or apply single-host / split-control first boot for an existing bootstrap state tree."""
 
+    ctx = _boot_context(
+        config_path=config_path, state_root=state_root, profile=profile, apply=apply,
+        timeout_s=timeout_s, runner=runner, headscale_transport=headscale_transport,
+        clock=clock, sleep=sleep, poll_interval_s=poll_interval_s, host_preflight=host_preflight,
+    )
+    return _apply(ctx) if apply else _inspect_state_for_plan(ctx)
+
+
+def _boot_context(
+    *,
+    config_path: Path,
+    state_root: Path | None = None,
+    profile: str = "single-host",
+    apply: bool = False,
+    timeout_s: int = DEFAULT_TIMEOUT_S,
+    runner: Callable[..., CommandResult] | None = None,
+    headscale_transport: httpx.BaseTransport | None = None,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
+    poll_interval_s: float = DEFAULT_POLL_INTERVAL_S,
+    host_preflight: Callable[[], None] | None = None,
+) -> _Context:
     if profile not in SUPPORTED_PROFILES:
         raise _error(
             "FB002",
@@ -1438,7 +1462,7 @@ def first_boot(
     root = root.expanduser().resolve()
     active_runner = runner if runner is not None else SubprocessRunner()
     active_host_preflight = host_preflight if host_preflight is not None else _check_host_prerequisites
-    ctx = _Context(
+    return _Context(
         dep=dep,
         config_path=config_path.resolve(),
         state_root=root,
@@ -1452,12 +1476,9 @@ def first_boot(
         poll_interval_s=poll_interval_s,
         host_preflight=active_host_preflight,
     )
-    if not apply:
-        return _inspect_state_for_plan(ctx)
-    return _apply(ctx)
 
 
-def _apply(ctx: _Context) -> dict[str, Any]:
+def _require_local_docker() -> None:
     docker_host = os.environ.get("DOCKER_HOST")
     if docker_host and not docker_host.startswith("unix://"):
         raise _error(
@@ -1472,6 +1493,60 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             "explicit Docker contexts are not allowed for first-boot",
             exit_code=2,
         )
+
+
+def first_device(
+    *, config_path: Path, state_root: Path | None, profile: str, name: str, platform: str, bundle_out: Path,
+) -> dict[str, Any]:
+    """Transfer the first client's sealed enrollment over the local Compose pipe."""
+    if not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,31}", name) or not re.fullmatch(r"[a-z0-9-]{1,32}", platform):
+        raise _error("FB012", "invalid device name or platform", exit_code=2)
+    if (str(bundle_out) == "-" or not bundle_out.parent.is_dir()
+            or bundle_out.exists() or bundle_out.is_symlink()):
+        raise _error("FB012", "--bundle-out must be a new file in an existing private directory", exit_code=2)
+    _require_local_docker()
+    ctx = _boot_context(config_path=config_path, state_root=state_root, profile=profile)
+    _validate_bootstrapped_state(ctx)
+    args = ["exec", "-T", "control-plane", "python", "-m", "app.cli",
+            "--config", "/etc/ownmesh/control.toml", "first-device", "--name", name, "--platform", platform]
+    argv = ctx.compose_argv(args)
+    # A previously selected remote Docker context must not receive credentials.
+    argv[1:1] = ["--host", os.environ.get("DOCKER_HOST") or "unix:///var/run/docker.sock"]
+    try:
+        result = ctx.runner(argv, timeout_s=20, env=_compose_env(ctx.state_root))
+        if result.returncode:
+            hints = {
+                "conflict": "use the same pending device or enroll additional devices from the console",
+                "device_state_invalid": "verify control adoption and check whether the first device is already joining",
+                "restore_quarantined": "complete restore reconciliation first",
+                "maintenance_in_progress": "retry after maintenance",
+                "headscale_unavailable": "check Headscale and its control API key",
+            }
+            raise _error("FB013", "local first-device issuance failed",
+                         hint=hints.get(result.stderr.strip(), "check the local control stack and image version"))
+        raw = result.stdout.encode("utf-8")
+        if not 0 < len(raw) <= 8192:
+            raise ValueError
+        bundle = json.loads(raw)
+        instance = ctx.dep["instance"]
+        if (bundle["purpose"] != "enroll" or bundle["device"]["name"] != name
+                or bundle["device"]["kind"] != "client" or not bundle["signature"]
+                or not bundle["token"] or not bundle["membership_key"]
+                or bundle["origin"] != "https://" + instance["admin_host"]
+                or bundle["portal_origin"] != "https://" + instance["portal_host"]):
+            raise ValueError
+    except (KeyError, ValueError, TypeError, RecursionError):
+        raise _error("FB013", "invalid first-device reply from local control service") from None
+    try:
+        atomic_write_bytes(bundle_out, raw, mode=0o600, strict_permissions=True, create_parents=False, exclusive=True)
+    except OSError:
+        raise _error("FB014", "cannot create private bundle file", hint="retry with a fresh path and the same device") from None
+    return {"ok": True, "admin_url": bundle["origin"], "bundle_out": str(bundle_out),
+            "fingerprint": hashlib.sha256(b"OwnMesh bootstrap v1\n" + raw).hexdigest()}
+
+
+def _apply(ctx: _Context) -> dict[str, Any]:
+    _require_local_docker()
     state = _validate_bootstrapped_state(ctx)
     ctx.host_preflight()
     try:
@@ -1731,7 +1806,7 @@ def _apply(ctx: _Context) -> dict[str, Any]:
         ]
     )
     limitations = [
-        "egress registration, firewall installation and first device bundle remain separate steps",
+        "egress registration, firewall installation and meshctl device add for the first client are separate steps",
         "plan mode does not start services or contact Headscale",
     ]
     if ctx.profile == "control":

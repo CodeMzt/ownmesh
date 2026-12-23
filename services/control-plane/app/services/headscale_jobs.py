@@ -12,6 +12,7 @@ from sqlalchemy import select, update
 from app.adapters.headscale import HeadscaleClient
 from app.db import schema
 from app.errors import ProblemError
+from app.services import devices, ops
 from app.services.ops import active_freeze
 from app.services.store import OUTBOX_CLAIM_LEASE_S, now_s
 
@@ -138,15 +139,56 @@ async def dispatch_headscale(runtime, *, now: int | None = None) -> bool:
     return True
 
 
+def _joining_clients(now: int):
+    """Only a consumed bundle can start automatic adoption."""
+    d, t = schema.devices.c, schema.subscription_tokens.c
+    return select(schema.devices).join(schema.subscription_tokens, t.device_id == d.id).where(
+        d.kind.in_(devices.TARGET_KINDS), d.status == "pending",
+        d.headscale_preauth_id.is_not(None), d.preauth_expires_at > now - 60,
+        d.headscale_node_id.is_(None), d.address_conflict.is_(None),
+        t.activated_at.is_not(None), t.revoked_at.is_(None),
+        (t.expires_at.is_(None)) | (t.expires_at > now),
+    )
+
+
+async def reconcile_join(runtime, after: str = "") -> str:
+    """Check one joining device per idle tick, round-robin across slow joins."""
+    if runtime.is_quarantined() or active_freeze(runtime):
+        return after
+    did = schema.devices.c.id
+    with runtime.db.read() as conn:
+        row = conn.execute(_joining_clients(now_s()).order_by(did <= after, did).limit(1)).mappings().first()
+    if not row:
+        return ""
+    snapshot = dict(row)
+    device_id = snapshot["id"]
+    try:
+        async with devices.prepare_action(runtime, snapshot, "recheck", now_s()) as prepared:
+            if prepared["node"] is None:
+                return device_id
+            with runtime.db.write() as conn:
+                now = now_s()
+                if ops.quarantined_in(runtime, conn) or ops.frozen_in(conn, now):
+                    return device_id
+                current = conn.execute(_joining_clients(now).where(did == device_id)).mappings().first()
+                if current == snapshot:
+                    devices.reconcile_device(runtime, conn, snapshot, now, **prepared)
+    except ProblemError as exc:
+        logger.warning("Headscale join check failed: %s", exc.code)
+    return device_id
+
+
 async def _worker(runtime) -> None:
+    cursor = ""
     while True:
         try:
             if await dispatch_headscale(runtime):
                 await asyncio.sleep(0)
                 continue
+            cursor = await reconcile_join(runtime, cursor)
         except Exception:
             # Avoid exception text as it may contain upstream or SQL data.
-            logger.error("Headscale outbox dispatch failed")
+            logger.error("Headscale background work failed")
         await asyncio.sleep(2)
 
 

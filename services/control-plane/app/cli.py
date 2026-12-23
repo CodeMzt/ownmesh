@@ -8,6 +8,7 @@ restore quarantine status/entry/reconciliation, and serving one listener.
 from __future__ import annotations
 
 import argparse
+import asyncio
 import getpass
 import json
 import os
@@ -95,6 +96,34 @@ def _cmd_init(args) -> int:
     runtime.close()
     print(json.dumps(summary))
     return 0
+
+
+def _cmd_first_device(args) -> int:
+    """Private pipe to meshctl. Never print a credential at a terminal."""
+    from app.errors import ProblemError
+    from app.first_device import issue_first_device
+    from app.runtime import Runtime
+
+    if sys.stdout.isatty():
+        print("Use meshctl device add --bundle-out FILE", file=sys.stderr)
+        return 2
+    try:
+        settings = _load(args)
+        if settings.development.fake_headscale or not settings.headscale.base_url:
+            raise ProblemError("headscale_unavailable")
+        runtime = Runtime.open(settings, service_start=False)
+        try:
+            raw = asyncio.run(issue_first_device(runtime, args.name, args.platform))
+        finally:
+            runtime.close()
+        sys.stdout.buffer.write(raw)
+        sys.stdout.buffer.flush()
+        return 0
+    except ProblemError as exc:
+        print(exc.code, file=sys.stderr)
+    except Exception:
+        print("first_device_failed", file=sys.stderr)
+    return 1
 
 
 def _cmd_key(args) -> int:
@@ -341,6 +370,10 @@ def build_parser() -> argparse.ArgumentParser:
     init.add_argument("--totp-seed", help="Base32 TOTP seed (prefer OWNMESH_TOTP_SEED)")
     init.add_argument("--no-admin", action="store_true", help="do not set an admin verifier")
 
+    first = sub.add_parser("first-device", help="local handoff to meshctl device add")
+    first.add_argument("--name", required=True)
+    first.add_argument("--platform", required=True)
+
     key = sub.add_parser("key", help="signing-key lifecycle")
     key_sub = key.add_subparsers(dest="key_action", required=True)
     klist = key_sub.add_parser("list")
@@ -378,6 +411,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return _cmd_db_upgrade(args) if args.db_action == "upgrade" else _cmd_db_current(args)
         if args.command == "init":
             return _cmd_init(args)
+        if args.command == "first-device":
+            return _cmd_first_device(args)
         if args.command == "key":
             return _cmd_key(args)
         if args.command == "restore":

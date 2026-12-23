@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
+import subprocess
 from pathlib import Path
 
 import pytest
@@ -14,7 +16,7 @@ from meshctl.cli import app
 from meshctl.doctor import run_doctor
 from meshctl.hostagent import build_initial_pins, host_agent_config, verify_policy_keys, write_policy_keys
 from meshctl.keys import load_manifest, rotate_key
-from meshctl.util import b64u_encode, json_dumps_pretty
+from meshctl.util import MeshctlError, b64u_encode, json_dumps_pretty
 
 runner = CliRunner()
 
@@ -36,7 +38,7 @@ def test_build_initial_pins_from_manifest_and_rotation(state_env):
 
 
 def test_policy_keys_write_refuses_overwrite_and_verify_catches_problems(tmp_path, state_env):
-    out = tmp_path / "host-agent" / "policy-keys.json"
+    out = tmp_path / "host-agent" / "initial-pins.json"
     pins = build_initial_pins(state_env.secrets)
     write_policy_keys(pins, out)
     assert out.is_file()
@@ -77,45 +79,114 @@ def test_policy_keys_write_refuses_overwrite_and_verify_catches_problems(tmp_pat
     assert any(i["code"] == "HA108" for i in verify_policy_keys(p3)["issues"])
 
 
-def test_host_agent_config_shape(example_dep):
-    cfg = host_agent_config(example_dep, platform="linux")
-    assert cfg["listen"]["port"] == 22380 and cfg["listen"]["public"] is False
-    assert cfg["policy_url"] == "https://internal.example.test/internal/v1/host-policy"
-    assert cfg["pin_state_path"] == "/var/lib/ownmesh/host-agent/policy-keys.json"
-    assert set(cfg["ssh"]["subsystems"]) == {"sftp", "ownmesh-transfer", "ownmesh-rfb"}
-    for denied in ("direct-tcpip", "shell", "arbitrary-exec", "agent-forwarding", "remote-forwarding"):
-        assert denied in cfg["ssh"]["denied"]
-    assert cfg["raw_vnc"]["bind"] == "127.0.0.1:5900"
-    win = host_agent_config(example_dep, platform="windows")
-    assert win["pin_state_path"] == r"%ProgramData%\OwnMesh\host-agent\policy-keys.json"
-    with pytest.raises(Exception) as exc:
-        host_agent_config(example_dep, platform="solaris")
-    assert getattr(exc.value, "code", "") == "HA001"
+def test_host_agent_config_shape(example_dep, state_env, tmp_path):
+    pins = build_initial_pins(state_env.secrets)
+    cfg = host_agent_config(
+        example_dep,
+        platform="linux",
+        listen_address="100.64.0.42",
+        target_id="dev_work_pc",
+        target_name="work-pc",
+        files_root="/srv/ownmesh-share",
+        initial_pins=pins,
+    )
+    assert "schema" not in cfg
+
+    assert cfg["listen"] == "100.64.0.42:22380"
+    assert cfg["internal_origin"] == "https://internal.example.test"
+    assert cfg["state_dir"] == "/var/lib/ownmesh/host-agent"
+    assert cfg["host_key_path"] == "/var/lib/ownmesh/host-agent/host_key"
+    assert cfg["policy_keys_file"] == "/var/lib/ownmesh/host-agent/policy-keys.json"
+    assert cfg["vnc_backend"] == "tcp://127.0.0.1:5900"
+    for key in cfg["initial_pins"]["host_policy_keys"] + cfg["initial_pins"]["password_ticket_keys"]:
+        assert set(key) == {"kid", "purpose", "public_key", "not_before", "not_after"}
+
+    win = host_agent_config(
+        example_dep,
+        platform="windows",
+        listen_address="fd7a:115c:a1e0::42",
+        target_id="dev_win_pc",
+        target_name="win-pc",
+        files_root=r"C:\OwnMesh\Share",
+        initial_pins=pins,
+    )
+    assert win["listen"] == "[fd7a:115c:a1e0::42]:22380"
+    assert win["policy_keys_file"] == r"C:\ProgramData\OwnMesh\host-agent\policy-keys.json"
+
+    for bad in (
+        {"platform": "solaris"},
+        {"listen_address": "adopted-overlay-address"},
+        {"listen_address": "127.0.0.1"},
+        {"files_root": "relative/path"},
+        {"platform": "windows", "files_root": r"%ProgramData%\OwnMesh\Share"},
+    ):
+        with pytest.raises(MeshctlError) as exc:
+            host_agent_config(
+                example_dep,
+                **{
+                    "platform": "linux",
+                    "listen_address": "100.64.0.42",
+                    "target_id": "dev_pc",
+                    "target_name": "pc-1",
+                    "files_root": "/srv/share",
+                    "initial_pins": pins,
+                    **bad,
+                },
+            )
+        assert exc.value.code == "HA001", bad
+
+    # missing/inverted validity window fails closed instead of defaulting not_after=now
+    bad_sec = tmp_path / "bad-secrets"
+    bad_sec.mkdir()
+    bad_manifest = json.loads((state_env.secrets / "keys-manifest.json").read_text(encoding="utf-8"))
+    for entry in bad_manifest["keys"]:
+        if entry.get("purpose") == "host-policy":
+            entry["not_after"] = entry["not_before"]
+    (bad_sec / "keys-manifest.json").write_text(json_dumps_pretty(bad_manifest), encoding="utf-8")
+    with pytest.raises(MeshctlError) as exc:
+        build_initial_pins(bad_sec)
+    assert exc.value.code == "HA002"
 
 
 def test_cli_host_agent_init_and_verify(state_env, repo, tmp_path):
     dep_file = repo / "deploy" / "deployment.example.toml"
     cfg = tmp_path / "agent" / "config.json"
-    pins = tmp_path / "agent" / "policy-keys.json"
-    res = runner.invoke(app, ["host-agent", "init-config", "--config", str(dep_file), "--out", str(cfg), "--pins-out", str(pins), "--secrets-dir", str(state_env.secrets), "--platform", "linux", "--json"])
+    pins = tmp_path / "agent" / "initial-pins.json"
+    common = [
+        "host-agent", "init-config", "--config", str(dep_file), "--out", str(cfg),
+        "--listen-address", "100.64.0.42", "--target-id", "dev_work_pc", "--target-name", "work-pc",
+        "--files-root", "/srv/ownmesh-share", "--secrets-dir", str(state_env.secrets), "--platform", "linux",
+    ]
+
+    res = runner.invoke(app, [*common, "--pins-out", str(pins), "--json"])
     assert res.exit_code == 0, res.output
     payload = json.loads(res.stdout)
     assert payload["config"] == cfg.as_posix() and payload["pins"] == pins.as_posix()
     assert len(payload["initial_pins"]) == 2
-    # no private material written
     pins_text = pins.read_text(encoding="utf-8")
     assert "seed" not in pins_text and "private" not in pins_text
     for kf in (state_env.secrets / "signing").glob("*.key"):
         assert kf.read_bytes().hex() not in pins_text
-    # second run without --force refuses to overwrite existing files
-    res = runner.invoke(app, ["host-agent", "init-config", "--config", str(dep_file), "--out", str(cfg), "--pins-out", str(pins), "--secrets-dir", str(state_env.secrets)])
+    # --pins-out refuses policy-keys.json and initialized pin-store dirs without writing config
+    cfg_blocked = tmp_path / "blocked" / "config.json"
+    live_dir = tmp_path / "live-store"
+    live_dir.mkdir()
+    (live_dir / "policy-keys.initialized").write_text('{"schema_version":1,"initialized":true}\n', encoding="utf-8")
+    for bad_pins in (tmp_path / "blocked" / "policy-keys.json", live_dir / "initial-pins.json"):
+        res = runner.invoke(app, [*common[:4], "--out", str(cfg_blocked), *common[6:], "--pins-out", str(bad_pins)])
+        assert res.exit_code == 2 and "HA005" in res.output
+        assert not cfg_blocked.exists()
+    # refuse overwrite of existing config without --force, and never overwrite existing --pins-out
+    res = runner.invoke(app, common)
     assert res.exit_code == 1 and "HA004" in res.output
-    # --force overwrites explicitly (never recommended for persisted pins)
-    res = runner.invoke(app, ["host-agent", "init-config", "--config", str(dep_file), "--out", str(cfg), "--pins-out", str(pins), "--secrets-dir", str(state_env.secrets), "--force"])
+    res = runner.invoke(app, [*common, "--pins-out", str(pins), "--force"])
+    assert res.exit_code == 1 and "HA003" in res.output
+    res = runner.invoke(app, [*common, "--force", "--json"])
     assert res.exit_code == 0, res.output
-    # config-only overwrite with --force is allowed (pins_out omitted)
-    res = runner.invoke(app, ["host-agent", "init-config", "--config", str(dep_file), "--out", str(cfg), "--force", "--json"])
-    assert res.exit_code == 0, res.output
+    live_pins = live_dir / "policy-keys.json"
+    live_pins.write_text("learned pins", encoding="utf-8")
+    res = runner.invoke(app, [*common[:4], "--out", str(live_pins), *common[6:], "--force"])
+    assert res.exit_code == 2 and live_pins.read_text(encoding="utf-8") == "learned pins"
     # verify CLI
     res = runner.invoke(app, ["host-agent", "verify-pins", str(pins), "--json"])
     assert res.exit_code == 0, res.output
@@ -124,6 +195,30 @@ def test_cli_host_agent_init_and_verify(state_env, repo, tmp_path):
     res = runner.invoke(app, ["host-agent", "verify-pins", str(pins)])
     assert res.exit_code == 3
 
+
+def test_cli_init_config_passes_go_check_config(state_env, repo, tmp_path):
+    go_bin = shutil.which("go")
+    if go_bin is None:
+        pytest.skip("Go toolchain not available")
+    windows = os.name == "nt"
+    binary = tmp_path / ("host-agent.exe" if windows else "host-agent")
+    subprocess.run(
+        [go_bin, "build", "-o", str(binary), "./cmd/host-agent"],
+        cwd=repo / "services" / "host-agent", env={**os.environ, "GOTOOLCHAIN": "local"},
+        check=True, timeout=120,
+    )
+    for address, listen in (("100.64.0.42", "100.64.0.42:22380"), ("fd7a:115c:a1e0::42", "[fd7a:115c:a1e0::42]:22380")):
+        cfg = tmp_path / ("v6.json" if ":" in address else "v4.json")
+        res = runner.invoke(app, [
+            "host-agent", "init-config", "--config", str(state_env.dep_file), "--out", str(cfg),
+            "--secrets-dir", str(state_env.secrets), "--platform", "windows" if windows else "linux",
+            "--listen-address", address, "--target-id", "dev_work_pc", "--target-name", "work-pc",
+            "--files-root", str(tmp_path / "shared"),
+        ])
+        assert res.exit_code == 0, res.output
+        chk = subprocess.run([str(binary), "-config", str(cfg), "-check-config"], capture_output=True, text=True, timeout=30)
+        assert chk.returncode == 0, chk.stdout + chk.stderr
+        assert f"listen={listen}" in chk.stdout
 
 def test_doctor_clean_state_and_detections(state_env, repo, tmp_path):
     dep_file = repo / "deploy" / "deployment.example.toml"

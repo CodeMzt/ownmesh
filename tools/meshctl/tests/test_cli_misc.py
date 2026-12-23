@@ -57,7 +57,6 @@ def test_config_init_writes_example_and_refuses_overwrite(tmp_path, repo):
 def test_placeholders_fail_clearly_with_exit_4():
     cases = [
         (["device", "list"], "API001"),
-        (["device", "add", "laptop"], "API001"),
         (["device", "revoke", "laptop"], "API001"),
         (["target", "list"], "API001"),
         (["target", "enroll"], "API001"),

@@ -138,6 +138,7 @@ class Runtime:
         settings: Settings,
         *,
         initialize: bool = False,
+        service_start: bool = True,
         admin_password: str | None = None,
         totp_secret: str | None = None,
         env: dict[str, str] | None = None,
@@ -199,8 +200,10 @@ class Runtime:
             egress_metrics=HttpEgressMetricsAdapter() if egress_metrics is None else egress_metrics,
         )
         db.on_revisions = runtime.hub.committed
-        reconcile_auth_digests(runtime)
-        clear_freeze_on_startup(runtime)
+        # A local helper may run alongside the server during a backup.
+        if service_start:
+            reconcile_auth_digests(runtime)
+            clear_freeze_on_startup(runtime)
         return runtime
 
     # -- helpers -------------------------------------------------------------------

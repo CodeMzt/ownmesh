@@ -1,18 +1,20 @@
-"""Host-agent auxiliary helpers: non-secret config + initial durable policy-key pins."""
+"""Host-agent auxiliary helpers: Go-compatible config + installation pin material."""
 
 from __future__ import annotations
 
+import ipaddress
 import json
+import ntpath
+import posixpath
 import re
 from pathlib import Path
 from typing import Any
 
-from .keys import PURPOSE_ALIASES, load_manifest
+from .keys import load_manifest
 from .util import (
     MeshctlError,
     atomic_write_text,
     b64u_decode,
-    ensure_dir,
     isoformat_z,
     json_dumps_pretty,
     now_utc,
@@ -22,15 +24,84 @@ from .util import (
 
 PIN_PURPOSES = ("host-policy", "password-ticket")
 KNOWN_PIN_PURPOSES = {"host-policy", "password-ticket"}
+DEFAULT_LISTEN_PORT = 22380
+DEFAULT_VNC_BACKEND = "tcp://127.0.0.1:5900"
+PLATFORM_STATE_DIRS = {
+    "linux": "/var/lib/ownmesh/host-agent",
+    "windows": r"C:\ProgramData\OwnMesh\host-agent",
+}
 PLATFORM_PATHS = {
     "linux": "/var/lib/ownmesh/host-agent/policy-keys.json",
-    "windows": r"%ProgramData%\OwnMesh\host-agent\policy-keys.json",
+    "windows": r"C:\ProgramData\OwnMesh\host-agent\policy-keys.json",
 }
 FORBIDDEN_KEY_FIELDS = {"seed", "seed_hex", "private_key", "secret", "password", "token", "grants", "lease"}
+WIN_ABS_RE = re.compile(r"^[A-Za-z]:[\\/]")
+PIN_FIELDS = ("kid", "purpose", "public_key", "not_before", "not_after")
 
+
+def _format_listen(dep: dict[str, Any], listen_address: str) -> str:
+    try:
+        ip = ipaddress.ip_address(listen_address.strip())
+    except (AttributeError, ValueError) as exc:
+        raise MeshctlError(f"listen_address {listen_address!r} must be an adopted overlay IPv4 or IPv6 address", code="HA001", exit_code=2) from exc
+    overlay = dep.get("overlay", {}) if isinstance(dep.get("overlay"), dict) else {}
+    cidr = overlay.get("ipv4_cidr" if ip.version == 4 else "ipv6_cidr") or (
+        "100.64.0.0/16" if ip.version == 4 else "fd7a:115c:a1e0::/48"
+    )
+    try:
+        net = ipaddress.ip_network(cidr, strict=True)
+    except ValueError as exc:
+        raise MeshctlError("invalid deployment overlay CIDR", code="HA001", exit_code=2) from exc
+    if ip not in net or ip == net.network_address or (ip.version == 4 and ip == net.broadcast_address):
+        raise MeshctlError(f"listen_address {ip} must be inside overlay CIDR {net}", code="HA001", exit_code=2)
+    return f"[{ip}]:{DEFAULT_LISTEN_PORT}" if ip.version == 6 else f"{ip}:{DEFAULT_LISTEN_PORT}"
+
+
+def _internal_origin(dep: dict[str, Any]) -> str:
+    control = dep.get("control", {}) if isinstance(dep.get("control"), dict) else {}
+    inst = dep.get("instance", {}) if isinstance(dep.get("instance"), dict) else {}
+    raw = control.get("internal_url") or (
+        f"https://{inst['internal_host']}" if inst.get("internal_host") else f"https://internal.{inst.get('domain', 'example.test')}"
+    )
+    return str(raw).strip().rstrip("/")
+
+
+def _check_files_root(files_root: str, platform: str) -> str:
+    val = files_root.strip() if isinstance(files_root, str) else ""
+    if not val or any(c in val for c in ("\x00", "\r", "\n")):
+        raise MeshctlError("files_root must be a non-empty absolute path", code="HA001", exit_code=2)
+    ok = val.startswith("/") if platform == "linux" else bool(WIN_ABS_RE.match(val))
+    if not ok:
+        raise MeshctlError(f"files_root must be an absolute {platform} path: {files_root!r}", code="HA001", exit_code=2)
+    return posixpath.normpath(val) if platform == "linux" else ntpath.normpath(val)
+
+
+def _go_initial_pins(initial_pins: dict[str, Any]) -> dict[str, list[dict[str, str]]]:
+    if not isinstance(initial_pins, dict) or not isinstance(initial_pins.get("keys"), list):
+        raise MeshctlError("expected installation pins from build_initial_pins", code="HA002", exit_code=2)
+
+    hp: list[dict[str, str]] = []
+    pt: list[dict[str, str]] = []
+    for entry in initial_pins["keys"]:
+        if not isinstance(entry, dict) or entry.get("purpose") not in PIN_PURPOSES:
+            raise MeshctlError("invalid initial pin entry", code="HA002", exit_code=2)
+        if any(not entry.get(f) for f in PIN_FIELDS):
+            raise MeshctlError(f"initial pin {entry.get('kid')!r} missing required fields", code="HA002", exit_code=2)
+        obj = {f: entry[f] for f in PIN_FIELDS}
+        (hp if obj["purpose"] == "host-policy" else pt).append(obj)
+    if not hp:
+        raise MeshctlError("no active host-policy signing key in initial_pins", code="HA002")
+    return {"host_policy_keys": hp, "password_ticket_keys": pt}
+
+
+def _check_output(path: Path) -> None:
+    # Enforce the same boundary for --out and --pins-out, including --force.
+    name = path.name.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    if name in {"policy-keys.json", "policy-keys.initialized"} or path.is_symlink():
+        raise MeshctlError("refusing to replace host-agent state or symlink", code="HA005", exit_code=2)
 
 def build_initial_pins(secrets_dir: Path, *, now=None) -> dict[str, Any]:
-    """Derive first-boot installation pins from active host-policy/password-ticket keys in the manifest."""
+    """Derive first-boot installation pin material from active host-policy/password-ticket keys in the manifest."""
     now = now or now_utc()
     manifest = load_manifest(Path(secrets_dir))
     keys: list[dict[str, Any]] = []
@@ -40,15 +111,18 @@ def build_initial_pins(secrets_dir: Path, *, now=None) -> dict[str, Any]:
         purpose = entry.get("purpose")
         if purpose not in PIN_PURPOSES or entry.get("status") != "active":
             continue
+        not_before, not_after = entry.get("not_before"), entry.get("not_after")
+        if not not_before or not not_after or parse_iso8601(str(not_before)) >= parse_iso8601(str(not_after)):
+            raise MeshctlError(f"active pin {entry.get('kid')!r} requires valid not_before < not_after", code="HA002")
         keys.append(
             {
                 "kid": entry["kid"],
                 "purpose": purpose,
                 "public_key": entry["public_key"],
-                "not_before": entry.get("not_before") or isoformat_z(now),
-                "not_after": entry.get("not_after") or isoformat_z(now),
+                "not_before": not_before,
+                "not_after": not_after,
                 "status": "active",
-                "fingerprint": entry.get("fingerprint") or "sha256:" + sha256_hex(b64u_decode(entry["public_key"])),
+                "fingerprint": entry.get("fingerprint") or key_fp(b64u_decode(entry["public_key"])),
             }
         )
     if not any(k["purpose"] == "host-policy" for k in keys):
@@ -58,18 +132,19 @@ def build_initial_pins(secrets_dir: Path, *, now=None) -> dict[str, Any]:
         "installation_pins": True,
         "policy_revision": None,
         "written_at": isoformat_z(now),
-        "note": "Installation pins apply only when no persisted policy-keys.json exists (first boot). After learning and persisting keys, restart MUST use persisted state and fail closed on corruption.",
+        "note": "Installation pin material only (not persisted policy-keys.json). Embed in host-agent.json initial_pins for genuine first boot only; never overwrite persisted policy-keys.json.",
         "keys": keys,
         "tombstones": [],
     }
 
 
-def write_policy_keys(pins: dict[str, Any], out_path: Path, *, force: bool = False) -> Path:
+def write_policy_keys(pins: dict[str, Any], out_path: Path) -> Path:
     out_path = Path(out_path)
-    if out_path.exists() and not force:
+    _check_output(out_path)
+    if out_path.exists():
         raise MeshctlError(f"{out_path} already exists; refusing to overwrite persisted host pins (installation pins only apply on genuine first boot)", code="HA003")
-    ensure_dir(out_path.parent, mode=0o700)
-    atomic_write_text(out_path, json_dumps_pretty(pins), mode=0o600)
+    out_path.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    atomic_write_text(out_path, json_dumps_pretty(pins), mode=0o600, exclusive=True)
     return out_path
 
 
@@ -134,34 +209,34 @@ def key_fp(raw: bytes) -> str:
     return "sha256:" + sha256_hex(raw)
 
 
-def host_agent_config(dep: dict[str, Any], *, platform: str = "linux") -> dict[str, Any]:
-    inst = dep.get("instance", {})
-    domain = inst.get("domain", "example.test")
-    internal_host = inst.get("internal_host", f"internal.{domain}")
+def host_agent_config(
+    dep: dict[str, Any],
+    *,
+    platform: str = "linux",
+    listen_address: str,
+    target_id: str,
+    target_name: str,
+    files_root: str,
+    initial_pins: dict[str, Any],
+) -> dict[str, Any]:
+    """Build a host-agent config matching Go `services/host-agent` strict decoding."""
     if platform not in PLATFORM_PATHS:
         raise MeshctlError("platform must be linux or windows", code="HA001", exit_code=2)
+    if not re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,63}", target_id) or not re.fullmatch(r"[a-z0-9][a-z0-9-]{1,31}", target_name):
+        raise MeshctlError("invalid target ID or name", code="HA001", exit_code=2)
+    state_dir = PLATFORM_STATE_DIRS[platform]
+    host_key_path = posixpath.join(state_dir, "host_key") if platform == "linux" else ntpath.join(state_dir, "host_key")
     return {
-        "schema": 1,
-        "platform": platform,
-        "listen": {"address": "adopted-overlay-address", "port": 22380, "scope": "overlay-only", "public": False},
-        "policy_url": f"https://{internal_host}/internal/v1/host-policy",
-        "policy_poll_interval_s": 15,
-        "policy_poll_max_interval_s": 30,
-        "policy_lease_default_s": 120,
-        "policy_lease_max_s": 300,
-        "pin_state_path": PLATFORM_PATHS[platform],
+        "listen": _format_listen(dep, listen_address),
+        "host_key_path": host_key_path,
+        "state_dir": state_dir,
         "policy_keys_file": PLATFORM_PATHS[platform],
-        "grants": "memory-only; never persisted; fresh nonce-bearing lease required after every restart",
-        "initial_pins": "installation config supplies initial pins ONLY when no persisted policy-keys.json exists",
-        "ssh": {
-            "subsystems": ["sftp", "ownmesh-transfer", "ownmesh-rfb"],
-            "exec_channels": ["file-op", "clipboard", "password-rotation"],
-            "denied": ["direct-tcpip", "shell", "arbitrary-exec", "agent-forwarding", "x11-forwarding", "remote-forwarding"],
-            "auth": "publickey-only with keys delivered by signed host policy",
-        },
-        "raw_vnc": {"bind": "127.0.0.1:5900", "reachable_by": "host-agent service identity only"},
-        "transfer": {"temp_prefix": ".ownmesh-part-", "temp_mode": "0600", "host_allocated_transfer_ids": True},
-        "secrets": "none stored on host; policy-keys.json holds public pins/tombstones only",
+        "internal_origin": _internal_origin(dep),
+        "target_id": target_id,
+        "target_name": target_name,
+        "vnc_backend": DEFAULT_VNC_BACKEND,
+        "files_root": _check_files_root(files_root, platform),
+        "initial_pins": _go_initial_pins(initial_pins),
     }
 
 
@@ -172,18 +247,41 @@ def write_host_agent_artifacts(
     config_out: Path,
     pins_out: Path | None,
     platform: str = "linux",
+    listen_address: str,
+    target_id: str,
+    target_name: str,
+    files_root: str,
     force: bool = False,
 ) -> dict[str, Any]:
-    config = host_agent_config(dep, platform=platform)
+    pins = build_initial_pins(secrets_dir)
+    config = host_agent_config(
+        dep,
+        platform=platform,
+        listen_address=listen_address,
+        target_id=target_id,
+        target_name=target_name,
+        files_root=files_root,
+        initial_pins=pins,
+    )
     config_out = Path(config_out)
+    _check_output(config_out)
+    if config_out.name.lower() in {"host_key", "host_key.pub"}:
+        raise MeshctlError("refusing to replace a host key", code="HA005", exit_code=2)
+    target_pins = Path(pins_out) if pins_out is not None else None
+    if target_pins is not None:
+        _check_output(target_pins)
+        if target_pins.resolve() == config_out.resolve() or (target_pins.parent / "policy-keys.initialized").exists():
+            raise MeshctlError("use a separate installation pin export outside the live store", code="HA005", exit_code=2)
+        if target_pins.exists():
+            raise MeshctlError("installation pin export already exists", code="HA003")
+
     if config_out.exists() and not force:
         raise MeshctlError(f"{config_out} already exists; pass --force to overwrite non-secret host-agent config", code="HA004")
-    ensure_dir(config_out.parent, mode=0o700)
-    atomic_write_text(config_out, json_dumps_pretty(config), mode=0o644)
+    config_out.parent.mkdir(parents=True, mode=0o700, exist_ok=True)
+    atomic_write_text(config_out, json_dumps_pretty(config), mode=0o644, exclusive=not force)
     result: dict[str, Any] = {"config": config_out.as_posix(), "pins": None}
-    if pins_out is not None:
-        pins = build_initial_pins(secrets_dir)
-        write_policy_keys(pins, Path(pins_out), force=force)
-        result["pins"] = Path(pins_out).as_posix()
+    if target_pins is not None:
+        write_policy_keys(pins, target_pins)
+        result["pins"] = target_pins.as_posix()
         result["initial_pins"] = [{"kid": k["kid"], "purpose": k["purpose"], "fingerprint": k["fingerprint"]} for k in pins["keys"]]
     return result
