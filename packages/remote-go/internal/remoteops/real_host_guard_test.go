@@ -235,18 +235,29 @@ func readHexVector(t *testing.T, name string) string {
 	return strings.TrimSpace(string(data))
 }
 
-func waitEventTimeout(t *testing.T, ch <-chan transport.CallbackEvent, kind string, timeout time.Duration) transport.CallbackEvent {
+func waitEventTimeout(t *testing.T, ch <-chan transport.CallbackEvent, kind string, timeout time.Duration, peer *hostAgentPeer) transport.CallbackEvent {
 	t.Helper()
 	timer := time.NewTimer(timeout)
 	defer timer.Stop()
+	var seen []string
 	for {
 		select {
 		case ev := <-ch:
+			seen = append(seen, fmt.Sprintf("%s(code=%q,w=%d,h=%d)", ev.Kind, ev.Code, ev.Width, ev.Height))
 			if ev.Kind == kind {
 				return ev
 			}
+			if kind != "closed" && (ev.Kind == "error" || ev.Kind == "closed") {
+				t.Fatalf("unexpected %s while waiting for %q (seen=%v, stderr=%s)", ev.Kind, kind, seen, peer.stderr.String())
+			}
 		case <-timer.C:
-			t.Fatalf("timed out after %s waiting for event %q", timeout, kind)
+			var traceInfo string
+			if peer != nil {
+				snap := peer.trace()
+				b, _ := json.Marshal(snap)
+				traceInfo = string(b)
+			}
+			t.Fatalf("timed out after %s waiting for event %q (seen=%v, trace=%s, stderr=%s)", timeout, kind, seen, traceInfo, peer.stderr.String())
 		}
 	}
 }
@@ -347,7 +358,7 @@ func TestRealHostGuard(t *testing.T) {
 			t.Fatalf("unexpected rfb.open result: %s", string(raw))
 		}
 
-		firstEv := waitEventTimeout(t, events, "first_frame", 10*time.Second)
+		firstEv := waitEventTimeout(t, events, "first_frame", 10*time.Second, peer)
 		if firstEv.Width != realGuardWidth || firstEv.Height != realGuardHeight {
 			e.Destroy()
 			t.Fatalf("session %d first_frame size = %dx%d, want %dx%d", i+1, firstEv.Width, firstEv.Height, realGuardWidth, realGuardHeight)
@@ -375,7 +386,7 @@ func TestRealHostGuard(t *testing.T) {
 				e.Destroy()
 				t.Fatalf("session %d rfb.close failed: %s", i+1, string(closeRaw))
 			}
-			waitEventTimeout(t, events, "closed", 5*time.Second)
+			waitEventTimeout(t, events, "closed", 5*time.Second, peer)
 			e.Destroy()
 			continue
 		}
@@ -428,7 +439,7 @@ func TestRealHostGuard(t *testing.T) {
 
 		revokeStart := time.Now()
 		peer.expectTrue("revoke")
-		waitEventTimeout(t, events, "closed", 5*time.Second)
+		waitEventTimeout(t, events, "closed", 5*time.Second, peer)
 		t.Logf("revoke closed active ownmesh-rfb relay in %s", time.Since(revokeStart))
 		e.Destroy()
 	}
