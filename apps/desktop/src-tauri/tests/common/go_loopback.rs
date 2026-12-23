@@ -148,7 +148,44 @@ async fn run_flow(tiger: bool) {
     assert!(connect_with_signer(&cfg, wrong).await.is_err());
     let mut ssh = connect_with_signer(&cfg, signer.clone()).await.unwrap();
     assert!(ssh.open_ownmesh_rfb().await.is_err());
-    assert!(ssh.open_ownmesh_transfer().await.is_err());
+    {
+        use ownmesh_desktop_lib::core::transfer::{
+            framing::{DownloadBeginParams, UploadBeginParams},
+            TransferClient, TransferError, CHUNK_SIZE,
+        };
+        let ch = ssh.open_ownmesh_transfer().await.unwrap();
+        let mut tc = TransferClient::new(ch.into_stream());
+        assert!(matches!(
+            tc.upload_begin(&UploadBeginParams {
+                dest_rel_dir: "Documents",
+                dest_name: "nope.txt",
+                size: 1,
+                source_mtime_ns: 0,
+                chunk_size: CHUNK_SIZE,
+            })
+            .await,
+            Err(TransferError::GrantDenied)
+        ));
+        let dl = tc
+            .download_begin(&DownloadBeginParams {
+                path: "Documents/hello.txt",
+                chunk_size: CHUNK_SIZE,
+                root_hash: None,
+                expected_size: None,
+                expected_mtime_ns: None,
+                compute_sha256: None,
+                expected_sha256: None,
+            })
+            .await
+            .unwrap();
+        let (read_res, data) = tc
+            .download_read(&dl.transfer_id, 0, CHUNK_SIZE as i64)
+            .await
+            .unwrap();
+        assert_eq!(data, b"hello sftp\n");
+        assert!(read_res.eof);
+        tc.download_close(&dl.transfer_id).await.unwrap();
+    }
     for exec in FixedExec::ALL {
         assert!(ssh.exec_fixed(exec).await.is_err());
     }
