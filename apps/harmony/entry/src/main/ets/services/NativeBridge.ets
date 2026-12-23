@@ -61,11 +61,15 @@ export interface RemoteBridge {
   submitPassword(sessionId: string, password: string, remember: boolean): Promise<BridgeResult>;
   setPixelFormatCanonical(sessionId: string): Promise<BridgeResult>;
   offerEncodings(sessionId: string, encodings: number[]): Promise<BridgeResult>;
+  // Forwards rfb.quality ({"requested_fps":15|30|60}) to the Go engine.
   setRequestedCadence(sessionId: string, updatesPerSecond: number): Promise<BridgeResult>;
+  // Returns Go's result JSON object as payload.
   pointer(sessionId: string, buttons: number, x: number, y: number): Promise<BridgeResult>;
   key(sessionId: string, keysym: number, down: boolean): Promise<BridgeResult>;
   clipboardSend(sessionId: string, text: string): Promise<BridgeResult>;
+  // Fetches remote clipboard text (rfb.clipboard.fetch); payload is result.text.
   clipboardReceive(sessionId: string): Promise<BridgeResult>;
+  // Sends canonical {"index":displayIndex} for rfb.display; payload is Go's result JSON.
   selectDisplay(sessionId: string, displayIndex: number): Promise<BridgeResult>;
   attachSurface(sessionId: string, surfaceId: string, width: number, height: number): number;
   surfaceStatus(handle: number): number;

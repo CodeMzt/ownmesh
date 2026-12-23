@@ -46,6 +46,11 @@ export function trustSignPairingChallenge(message: string): Promise<string>;
 // remoteSubmitPassword finishes rfb.open with desktop_password (remember ignored).
 // remoteSetPixelFormatCanonical/remoteOfferEncodings are local assertions only;
 // the Go handshake emits the actual wire bytes.
+// remoteSetRequestedCadence forwards rfb.quality ({"requested_fps":15|30|60})
+// to the engine. remotePointer, remoteKey, remoteClipboardSend, and
+// remoteSelectDisplay (sends canonical {"index":displayIndex}) return Go's
+// result JSON object as payload. remoteClipboardReceive (rfb.clipboard.fetch)
+// extracts result.text directly as payload.
 export function remoteOpen(requestJson: string): Promise<string>;
 export function remoteClose(sessionId: string): Promise<string>;
 export function remoteSetPixelFormatCanonical(sessionId: string): Promise<string>;

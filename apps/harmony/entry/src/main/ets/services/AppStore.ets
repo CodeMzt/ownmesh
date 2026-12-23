@@ -2613,7 +2613,13 @@ export class AppStore {
     }
     const read = await Platform.readText();
     if (!read.ok) {
-      this.remote.noticeKey = 'remote.clipboardEmpty';
+      if (read.reason === 'clipboard_permission_required') {
+        this.remote.noticeKey = 'remote.clipboardPermissionRequired';
+      } else if (read.reason === 'empty') {
+        this.remote.noticeKey = 'remote.clipboardEmpty';
+      } else {
+        this.remote.noticeKey = 'errors.generic';
+      }
       return;
     }
     const check = validateClipboardText(read.text);

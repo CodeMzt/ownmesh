@@ -1681,6 +1681,10 @@
       "value": "粘贴到远程"
     },
     {
+      "name": "remote_clipboardPermissionRequired",
+      "value": "读取本机剪贴板需要受限权限 READ_PASTEBOARD；为保持最小权限，OwnMesh 未申请该权限。"
+    },
+    {
       "name": "remote_clipboardSent",
       "value": "剪贴板文本已发送"
     },

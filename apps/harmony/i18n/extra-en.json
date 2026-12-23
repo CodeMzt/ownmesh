@@ -230,6 +230,7 @@
   "remote.clipboardSent": "Clipboard text sent",
   "remote.clipboardCopied": "Copied from remote",
   "remote.clipboardEmpty": "The local clipboard has no text.",
+  "remote.clipboardPermissionRequired": "Reading the local clipboard requires the restricted READ_PASTEBOARD permission, which OwnMesh omits to stay permission-minimal.",
   "remote.display": "Display",
   "remote.displayOne": "Display {index}",
   "remote.inputNotSent": "Input wasn't sent: the remote engine isn't linked.",

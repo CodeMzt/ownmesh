@@ -423,6 +423,7 @@ function buildEn(): Map<string, string> {
   m.set('remote.clipboardCopy', 'Copy from remote');
   m.set('remote.clipboardEmpty', 'The local clipboard has no text.');
   m.set('remote.clipboardPaste', 'Paste to remote');
+  m.set('remote.clipboardPermissionRequired', 'Reading the local clipboard requires the restricted READ_PASTEBOARD permission, which OwnMesh omits to stay permission-minimal.');
   m.set('remote.clipboardSent', 'Clipboard text sent');
   m.set('remote.clipboardTooLarge', 'Clipboard text must be 64 KiB or smaller and contain no NUL characters.');
   m.set('remote.clipboardUnavailable', 'Clipboard requires control permission and the clipboard grant.');
@@ -1028,6 +1029,7 @@ function buildZh(): Map<string, string> {
   m.set('remote.clipboardCopy', '从远程复制');
   m.set('remote.clipboardEmpty', '本机剪贴板没有文本。');
   m.set('remote.clipboardPaste', '粘贴到远程');
+  m.set('remote.clipboardPermissionRequired', '读取本机剪贴板需要受限权限 READ_PASTEBOARD；为保持最小权限，OwnMesh 未申请该权限。');
   m.set('remote.clipboardSent', '剪贴板文本已发送');
   m.set('remote.clipboardTooLarge', '剪贴板文本不得超过 64 KiB，且不能包含 NUL 字符。');
   m.set('remote.clipboardUnavailable', '剪贴板需要控制权限及剪贴板授权。');
@@ -1211,5 +1213,5 @@ function buildZh(): Map<string, string> {
 
 export const CATALOG_EN: Map<string, string> = buildEn();
 export const CATALOG_ZH: Map<string, string> = buildZh();
-export const CATALOG_LOGICAL_KEYS: number = 598;
+export const CATALOG_LOGICAL_KEYS: number = 599;
 export const CATALOG_PLURAL_FAMILIES: number = 2;

@@ -1681,6 +1681,10 @@
       "value": "Paste to remote"
     },
     {
+      "name": "remote_clipboardPermissionRequired",
+      "value": "Reading the local clipboard requires the restricted READ_PASTEBOARD permission, which OwnMesh omits to stay permission-minimal."
+    },
+    {
       "name": "remote_clipboardSent",
       "value": "Clipboard text sent"
     },

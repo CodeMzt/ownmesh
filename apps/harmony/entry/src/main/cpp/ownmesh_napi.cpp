@@ -21,6 +21,7 @@
 
 namespace {
 constexpr uint64_t kMaxRequestJson = 65536;
+constexpr size_t kMaxResponseJson = 1u << 20;
 constexpr int32_t kMaxEncodings = 64;
 constexpr const char* kCanonicalPixelFormatHex = "000000002018000100ff00ff00ff100800000000";
 constexpr const char* kCanonicalEncodingsHex =
@@ -84,18 +85,43 @@ bool GetI32(const std::string& json, const char* key, int32_t* value) {
     return true;
 }
 
-bool GetBool(const std::string& json, const char* key, bool* value) {
-    size_t pos = 0;
-    if (!FindValue(json, key, &pos)) return false;
-    if (json.compare(pos, 4, "true") == 0) {
-        *value = true;
-        return true;
+bool ParseHex4(const std::string& json, size_t pos, uint32_t* out) {
+    if (pos + 4 > json.size()) return false;
+    uint32_t value = 0;
+    for (size_t i = 0; i < 4; ++i) {
+        const char c = json[pos + i];
+        uint32_t digit = 0;
+        if (c >= '0' && c <= '9') {
+            digit = static_cast<uint32_t>(c - '0');
+        } else if (c >= 'a' && c <= 'f') {
+            digit = static_cast<uint32_t>(c - 'a' + 10);
+        } else if (c >= 'A' && c <= 'F') {
+            digit = static_cast<uint32_t>(c - 'A' + 10);
+        } else {
+            return false;
+        }
+        value = (value << 4) | digit;
     }
-    if (json.compare(pos, 5, "false") == 0) {
-        *value = false;
-        return true;
+    *out = value;
+    return true;
+}
+
+void AppendUtf8(uint32_t cp, std::string* out) {
+    if (cp < 0x80u) {
+        out->push_back(static_cast<char>(cp));
+    } else if (cp < 0x800u) {
+        out->push_back(static_cast<char>(0xC0u | (cp >> 6)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else if (cp < 0x10000u) {
+        out->push_back(static_cast<char>(0xE0u | (cp >> 12)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
+    } else {
+        out->push_back(static_cast<char>(0xF0u | (cp >> 18)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 12) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | ((cp >> 6) & 0x3Fu)));
+        out->push_back(static_cast<char>(0x80u | (cp & 0x3Fu)));
     }
-    return false;
 }
 
 bool ParseJsonStringAt(const std::string& json, size_t quote, std::string* value, size_t* end) {
@@ -121,11 +147,26 @@ bool ParseJsonStringAt(const std::string& json, size_t quote, std::string* value
                 case 'n': out += '\n'; break;
                 case 'r': out += '\r'; break;
                 case 't': out += '\t'; break;
-                case 'u':
-                    if (pos + 4 > json.size()) return false;
+                case 'u': {
+                    uint32_t unit = 0;
+                    if (!ParseHex4(json, pos, &unit)) return false;
                     pos += 4;
-                    out += '?';
+                    if (unit >= 0xD800u && unit <= 0xDBFFu) {
+                        if (pos + 2 > json.size() || json[pos] != '\\' || json[pos + 1] != 'u') {
+                            return false;
+                        }
+                        uint32_t low = 0;
+                        if (!ParseHex4(json, pos + 2, &low) || low < 0xDC00u || low > 0xDFFFu) {
+                            return false;
+                        }
+                        pos += 6;
+                        unit = 0x10000u + (((unit - 0xD800u) << 10) | (low - 0xDC00u));
+                    } else if (unit >= 0xDC00u && unit <= 0xDFFFu) {
+                        return false;
+                    }
+                    AppendUtf8(unit, &out);
                     break;
+                }
                 default: out += esc; break;
             }
         } else {
@@ -280,6 +321,7 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
                         const char c = json[k];
                         if (inString) {
                             if (c == '\\') {
+                                if (k + 1 >= json.size()) return false;
                                 k += 2;
                                 continue;
                             }
@@ -302,8 +344,15 @@ bool FindTopLevelField(const std::string& json, const char* key, size_t* valueSt
                         }
                         ++k;
                     }
-                    *valueEnd = k;
-                    value->assign(json, j, k - j);
+                    if (inString || valueDepth != 0) return false;
+                    size_t trimmedEnd = k;
+                    while (trimmedEnd > j &&
+                           (json[trimmedEnd - 1] == ' ' || json[trimmedEnd - 1] == '\t' ||
+                            json[trimmedEnd - 1] == '\r' || json[trimmedEnd - 1] == '\n')) {
+                        --trimmedEnd;
+                    }
+                    *valueEnd = trimmedEnd;
+                    value->assign(json, j, trimmedEnd - j);
                     return true;
                 }
             }
@@ -397,15 +446,60 @@ bool SetTopLevelStringField(const std::string& json, const char* key, const std:
     return true;
 }
 
+// Copies a heap-allocated string returned by mesh_* up to maxBytes and always
+// frees it when non-null. Sets *tooLarge if the string exceeds maxBytes.
+bool TakeBoundedMeshString(char* raw, size_t maxBytes, std::string* out, bool* tooLarge) {
+    *tooLarge = false;
+    if (raw == nullptr) return false;
+    size_t len = 0;
+    while (len <= maxBytes && raw[len] != '\0') ++len;
+    if (len > maxBytes) {
+        mesh_free(raw);
+        *tooLarge = true;
+        return false;
+    }
+    out->assign(raw, len);
+    mesh_free(raw);
+    return true;
+}
+
 bool GoIsOk(const std::string& envelope) {
-    bool ok = false;
-    return GetBool(envelope, "ok", &ok) && ok;
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
+    std::string value;
+    bool present = false;
+    bool isString = false;
+    if (!FindTopLevelField(envelope, "ok", &valueStart, &valueEnd, &value, &present, &isString)) {
+        return false;
+    }
+    return present && !isString && value == "true";
 }
 
 std::string GoCode(const std::string& envelope) {
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
     std::string code;
-    if (GetString(envelope, "code", &code) && !code.empty()) return code;
+    bool present = false;
+    bool isString = false;
+    if (FindTopLevelField(envelope, "code", &valueStart, &valueEnd, &code, &present, &isString) &&
+        present && isString && !code.empty()) {
+        return code;
+    }
     return "internal_error";
+}
+
+bool ExtractGoResult(const std::string& envelope, std::string* resultJson) {
+    size_t valueStart = 0;
+    size_t valueEnd = 0;
+    std::string value;
+    bool present = false;
+    bool isString = false;
+    if (!FindTopLevelField(envelope, "result", &valueStart, &valueEnd, &value, &present, &isString)) {
+        return false;
+    }
+    if (!present || isString || value.empty() || value[0] != '{') return false;
+    *resultJson = std::move(value);
+    return true;
 }
 
 bool ReadOpenResult(const std::string& envelope, int32_t* width, int32_t* height, std::string* title) {
@@ -856,6 +950,15 @@ public:
         if (updatesPerSecond != 15 && updatesPerSecond != 30 && updatesPerSecond != 60) {
             return BridgeFail("invalid_request");
         }
+        if (!SessionExists(handle)) return BridgeFail("session_not_found");
+        const std::string call = "{\"v\":1,\"op\":\"rfb.quality\",\"params\":{\"requested_fps\":" +
+                                 std::to_string(updatesPerSecond) + "}}";
+        std::string response;
+        bool tooLarge = false;
+        if (!TakeBoundedMeshString(mesh_call(handle, call.c_str(), -1), kMaxResponseJson, &response, &tooLarge)) {
+            return BridgeFail(tooLarge ? "response_too_large" : "internal_error");
+        }
+        if (!GoIsOk(response)) return BridgeFail(GoCode(response));
         {
             std::lock_guard<std::mutex> lock(g_sessions_mu);
             auto it = g_sessions.find(handle);
@@ -869,14 +972,32 @@ public:
 class RfbOpWork : public AsyncRequest {
 public:
     uint64_t handle = 0;
+    std::string op;
     std::string request;
+    ~RfbOpWork() override { ClearString(&request); }
     std::string Run() override {
         if (!SessionExists(handle)) return BridgeFail("session_not_found");
-        char* raw = mesh_call(handle, request.c_str(), -1);
-        const std::string response = raw != nullptr ? raw : "";
-        if (raw != nullptr) mesh_free(raw);
+        std::string response;
+        bool tooLarge = false;
+        if (!TakeBoundedMeshString(mesh_call(handle, request.c_str(), -1), kMaxResponseJson, &response, &tooLarge)) {
+            return BridgeFail(tooLarge ? "response_too_large" : "internal_error");
+        }
         if (!GoIsOk(response)) return BridgeFail(GoCode(response));
-        return BridgeOk("{}");
+        std::string resultJson;
+        if (!ExtractGoResult(response, &resultJson)) return BridgeFail("invalid_response");
+        if (op == "rfb.clipboard.fetch") {
+            size_t valueStart = 0;
+            size_t valueEnd = 0;
+            std::string text;
+            bool present = false;
+            bool isString = false;
+            if (!FindTopLevelField(resultJson, "text", &valueStart, &valueEnd, &text, &present, &isString) ||
+                !present || !isString) {
+                return BridgeFail("invalid_response");
+            }
+            return BridgeOk(text);
+        }
+        return BridgeOk(resultJson);
     }
 };
 
@@ -1085,11 +1206,12 @@ napi_value RemoteInputOp(napi_env env, napi_callback_info info, const char* op, 
     } else if (std::strcmp(op, "rfb.display") == 0) {
         int32_t display = 0;
         if (napi_get_value_int32(env, args[1], &display) != napi_ok) return nullptr;
-        paramsJson = "{\"display_index\":" + std::to_string(display) + "}";
+        paramsJson = "{\"index\":" + std::to_string(display) + "}";
     }
     auto* work = new (std::nothrow) RfbOpWork();
     if (work == nullptr) return nullptr;
     work->handle = handle;
+    work->op = op;
     work->request = std::string("{\"v\":1,\"op\":\"") + op + "\",\"params\":" + paramsJson + "}";
     return StartAsync(env, work);
 }

@@ -230,6 +230,7 @@
   "remote.clipboardSent": "剪贴板文本已发送",
   "remote.clipboardCopied": "已从远程复制",
   "remote.clipboardEmpty": "本机剪贴板没有文本。",
+  "remote.clipboardPermissionRequired": "读取本机剪贴板需要受限权限 READ_PASTEBOARD；为保持最小权限，OwnMesh 未申请该权限。",
   "remote.display": "显示器",
   "remote.displayOne": "显示器 {index}",
   "remote.inputNotSent": "输入未发送：远程引擎尚未接入。",
