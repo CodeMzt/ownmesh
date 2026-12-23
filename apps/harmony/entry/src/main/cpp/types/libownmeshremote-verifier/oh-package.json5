@@ -1,0 +1,8 @@
+{
+  "name": "libownmeshremote.so",
+  "version": "1.0.0",
+  "description": "Narrow NAPI type contract for the offline bootstrap verifier linked in the standard HAP.",
+  "types": "./Index.d.ts",
+  "author": "OwnMesh",
+  "license": "GPL-3.0-or-later"
+}

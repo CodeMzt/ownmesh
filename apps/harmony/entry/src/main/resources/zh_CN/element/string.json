@@ -1077,6 +1077,10 @@
       "value": "隧道步骤需要 sing-box VPN 扩展内核，此构建尚未接入。未更改任何配置或 VPN 状态。"
     },
     {
+      "name": "onboarding_bundleInvalidTitle",
+      "value": "配置包未通过校验"
+    },
+    {
       "name": "onboarding_cancelSetup",
       "value": "取消设置"
     },
@@ -1085,8 +1089,16 @@
       "value": "与链接一致"
     },
     {
+      "name": "onboarding_checkFailed",
+      "value": "未通过"
+    },
+    {
       "name": "onboarding_checkFingerprint",
       "value": "指纹一致"
+    },
+    {
+      "name": "onboarding_checkPassed",
+      "value": "通过"
     },
     {
       "name": "onboarding_checkSignature",
@@ -1225,6 +1237,10 @@
       "value": "用途"
     },
     {
+      "name": "onboarding_fingerprintMismatchTitle",
+      "value": "指纹不一致"
+    },
+    {
       "name": "onboarding_fingerprintSummary",
       "value": "指纹摘要"
     },
@@ -1249,12 +1265,28 @@
       "value": "校验 bundle"
     },
     {
+      "name": "onboarding_manualFingerprintHint",
+      "value": "输入独立渠道提供的 64 位十六进制指纹（支持分组）"
+    },
+    {
+      "name": "onboarding_manualFingerprintInvalid",
+      "value": "请先输入来自独立渠道的 64 位十六进制指纹。"
+    },
+    {
+      "name": "onboarding_manualFingerprintLabel",
+      "value": "独立指纹"
+    },
+    {
       "name": "onboarding_manualTitle",
       "value": "手动导入 bundle"
     },
     {
       "name": "onboarding_nativeTrustMissing",
       "value": "签名验证需要 packages/remote-go 的原生信任模块，此构建尚未接入。不会保存任何内容。"
+    },
+    {
+      "name": "onboarding_networkFailedTitle",
+      "value": "网络连接失败"
     },
     {
       "name": "onboarding_pasteLocator",
@@ -1283,6 +1315,14 @@
     {
       "name": "onboarding_previewSimulate",
       "value": "预览：模拟已验证的 bundle"
+    },
+    {
+      "name": "onboarding_profileInvalidBody",
+      "value": "获取的网络配置未通过校验，未启用隧道。"
+    },
+    {
+      "name": "onboarding_profileInvalidTitle",
+      "value": "配置校验失败"
     },
     {
       "name": "onboarding_progressTitle",
@@ -1317,6 +1357,10 @@
       "value": "再次检查"
     },
     {
+      "name": "onboarding_retryVpn",
+      "value": "重试启动 VPN"
+    },
+    {
       "name": "onboarding_reviewLocator",
       "value": "核对链接"
     },
@@ -1335,6 +1379,62 @@
     {
       "name": "onboarding_scanUnavailable",
       "value": "此设备无法使用二维码扫描，请粘贴加入链接。"
+    },
+    {
+      "name": "onboarding_secureStoreTitle",
+      "value": "安全存储不可用"
+    },
+    {
+      "name": "onboarding_stageHandoffSource",
+      "value": "阶段：交接配置文件缺失"
+    },
+    {
+      "name": "onboarding_stageHandoffStage",
+      "value": "阶段：写入交接配置"
+    },
+    {
+      "name": "onboarding_stageProfileCheck",
+      "value": "阶段：网络配置校验"
+    },
+    {
+      "name": "onboarding_stageVpnHandoff",
+      "value": "阶段：隧道配置交接"
+    },
+    {
+      "name": "onboarding_stageVpnKernel",
+      "value": "阶段：隧道内核启动"
+    },
+    {
+      "name": "onboarding_stageVpnPlatform",
+      "value": "阶段：系统 VPN 接口"
+    },
+    {
+      "name": "onboarding_stageVpnProfile",
+      "value": "阶段：应用隧道配置"
+    },
+    {
+      "name": "onboarding_stageVpnStart",
+      "value": "阶段：隧道启动"
+    },
+    {
+      "name": "onboarding_stageVpnStartDenied",
+      "value": "阶段：系统 VPN 授权"
+    },
+    {
+      "name": "onboarding_stageVpnStartTimeout",
+      "value": "阶段：等待隧道启动超时"
+    },
+    {
+      "name": "onboarding_stageVpnState",
+      "value": "阶段：隧道状态校验"
+    },
+    {
+      "name": "onboarding_stageVpnStop",
+      "value": "阶段：停止旧隧道"
+    },
+    {
+      "name": "onboarding_stageVpnStopTimeout",
+      "value": "阶段：等待旧隧道停止超时"
     },
     {
       "name": "onboarding_stepFinal",
@@ -1377,8 +1477,44 @@
       "value": "bundle 不可用"
     },
     {
+      "name": "onboarding_vpnDeniedBody",
+      "value": "系统拒绝启动私有隧道，请允许 VPN 权限后重试。"
+    },
+    {
+      "name": "onboarding_vpnDeniedTitle",
+      "value": "VPN 启动被拒绝"
+    },
+    {
+      "name": "onboarding_vpnFailedBody",
+      "value": "私有隧道在就绪前停止，请重试启动。"
+    },
+    {
+      "name": "onboarding_vpnFailedTitle",
+      "value": "私有隧道启动失败"
+    },
+    {
+      "name": "onboarding_vpnHandoffBody",
+      "value": "无法将已校验的配置交给 VPN 扩展，请重试以重新准备。"
+    },
+    {
+      "name": "onboarding_vpnHandoffTitle",
+      "value": "隧道配置交接失败"
+    },
+    {
       "name": "onboarding_vpnPermissionBody",
       "value": "OwnMesh 需要添加 VPN 配置，将此设备连接到你的私有组网。它不会通过我们的服务器转发流量。"
+    },
+    {
+      "name": "onboarding_vpnProfileBody",
+      "value": "VPN 扩展未接受当前配置，请检查部署配置后重试。"
+    },
+    {
+      "name": "onboarding_vpnTimeoutBody",
+      "value": "私有隧道未在规定时间内就绪，可直接重试，无需重新导入配置。"
+    },
+    {
+      "name": "onboarding_vpnTimeoutTitle",
+      "value": "私有隧道启动超时"
     },
     {
       "name": "overview_devicesEmpty",
@@ -2275,6 +2411,26 @@
     {
       "name": "settings_vpnCleared",
       "value": "VPN 状态已清理"
+    },
+    {
+      "name": "settings_vpnConnect",
+      "value": "仅连接组网"
+    },
+    {
+      "name": "settings_vpnConnectExit",
+      "value": "组网并使用出口"
+    },
+    {
+      "name": "settings_vpnDisconnect",
+      "value": "断开组网（仅组网）"
+    },
+    {
+      "name": "settings_vpnDisconnectExit",
+      "value": "断开组网（已用出口）"
+    },
+    {
+      "name": "settings_vpnExitUnavailable",
+      "value": "出口当前不可用，请仅连接组网"
     },
     {
       "name": "shell_notLinked",

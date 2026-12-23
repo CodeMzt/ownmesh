@@ -14,155 +14,13 @@ import { getBootstrapVerifier } from './BootstrapVerifier';
 import { SecureStore, secureStore } from './SecureStore';
 import { ThemeMode } from './ThemeService';
 import { LanguageMode } from './I18n';
-import { JsonObject, parseJsonObject, jsonStr, jsonObjArr, jsonObj, jsonHas } from './Json';
-
-export const TRUST_STATE_ALIAS: string = 'trust_state_v1';
-export const SUBSCRIPTION_TOKEN_ALIAS: string = 'subscription_token_v1';
-
-export interface TrustedAuthorityKey {
-  kid: string;
-  purpose: string;
-  publicKey: string;
-  notBefore: string;
-  notAfter: string;
-  status: string;
-}
-
-export interface TrustedKeyRef {
-  kid: string;
-  purpose: string;
-  publicKey: string;
-  notBefore: string;
-  notAfter: string;
-}
-
-export interface TrustState {
-  schema: number;
-  instanceId: string;
-  origin: string;
-  portalOrigin: string;
-  internalOrigin: string;
-  headscaleUrl: string;
-  subscriptionUrl: string;
-  deviceId: string;
-  deviceName: string;
-  deviceKind: string;
-  authorityKeys: TrustedAuthorityKey[];
-  hostPolicyKeys: TrustedKeyRef[];
-  passwordTicketKeys: TrustedKeyRef[];
-  verifiedAtMs: number;
-}
+import { StoredTrust } from './StoredTrust';
 
 export interface TrustVerdict {
   ok: boolean;
   code: string;
   signerKid: string;
   preview: boolean;
-}
-
-export function trustStateFromBundle(view: BootstrapBundleView, verifiedAtMs: number): TrustState {
-  const authority: TrustedAuthorityKey[] = [];
-  for (let i = 0; i < view.authorityKeys.length; i++) {
-    const k = view.authorityKeys[i];
-    authority.push({
-      kid: k.kid,
-      purpose: k.purpose,
-      publicKey: k.publicKey,
-      notBefore: k.notBefore,
-      notAfter: k.notAfter,
-      status: k.status,
-    });
-  }
-  const host: TrustedKeyRef[] = [];
-  for (let i = 0; i < view.hostPolicyKeys.length; i++) {
-    const k = view.hostPolicyKeys[i];
-    host.push({ kid: k.kid, purpose: k.purpose, publicKey: k.publicKey, notBefore: k.notBefore, notAfter: k.notAfter });
-  }
-  const ticket: TrustedKeyRef[] = [];
-  for (let i = 0; i < view.passwordTicketKeys.length; i++) {
-    const k = view.passwordTicketKeys[i];
-    ticket.push({ kid: k.kid, purpose: k.purpose, publicKey: k.publicKey, notBefore: k.notBefore, notAfter: k.notAfter });
-  }
-  return {
-    schema: 1,
-    instanceId: view.instanceId,
-    origin: view.origin,
-    portalOrigin: view.portalOrigin,
-    internalOrigin: view.internalOrigin,
-    headscaleUrl: view.headscaleUrl,
-    subscriptionUrl: view.subscriptionUrl,
-    deviceId: view.deviceId,
-    deviceName: view.deviceName,
-    deviceKind: view.deviceKind,
-    authorityKeys: authority,
-    hostPolicyKeys: host,
-    passwordTicketKeys: ticket,
-    verifiedAtMs: verifiedAtMs,
-  };
-}
-
-export function serializeTrustState(state: TrustState): string {
-  return JSON.stringify(state);
-}
-
-function parseAuthorityKeys(arr: JsonObject[]): TrustedAuthorityKey[] {
-  const out: TrustedAuthorityKey[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    const k = arr[i];
-    out.push({
-      kid: jsonStr(k, 'kid', ''),
-      purpose: jsonStr(k, 'purpose', ''),
-      publicKey: jsonStr(k, 'publicKey', ''),
-      notBefore: jsonStr(k, 'notBefore', ''),
-      notAfter: jsonStr(k, 'notAfter', ''),
-      status: jsonStr(k, 'status', ''),
-    });
-  }
-  return out;
-}
-
-function parseKeyRefs(arr: JsonObject[]): TrustedKeyRef[] {
-  const out: TrustedKeyRef[] = [];
-  for (let i = 0; i < arr.length; i++) {
-    const k = arr[i];
-    out.push({
-      kid: jsonStr(k, 'kid', ''),
-      purpose: jsonStr(k, 'purpose', ''),
-      publicKey: jsonStr(k, 'publicKey', ''),
-      notBefore: jsonStr(k, 'notBefore', ''),
-      notAfter: jsonStr(k, 'notAfter', ''),
-    });
-  }
-  return out;
-}
-
-export function parseTrustState(raw: string): TrustState | null {
-  const obj = parseJsonObject(raw);
-  if (obj === null) {
-    return null;
-  }
-  const instanceId = jsonStr(obj, 'instanceId', '');
-  const deviceId = jsonStr(obj, 'deviceId', '');
-  const origin = jsonStr(obj, 'origin', '');
-  if (instanceId.length === 0 || deviceId.length === 0 || origin.length === 0) {
-    return null;
-  }
-  return {
-    schema: 1,
-    instanceId: instanceId,
-    origin: origin,
-    portalOrigin: jsonStr(obj, 'portalOrigin', ''),
-    internalOrigin: jsonStr(obj, 'internalOrigin', ''),
-    headscaleUrl: jsonStr(obj, 'headscaleUrl', ''),
-    subscriptionUrl: jsonStr(obj, 'subscriptionUrl', ''),
-    deviceId: deviceId,
-    deviceName: jsonStr(obj, 'deviceName', ''),
-    deviceKind: jsonStr(obj, 'deviceKind', ''),
-    authorityKeys: parseAuthorityKeys(jsonObjArr(obj, 'authorityKeys')),
-    hostPolicyKeys: parseKeyRefs(jsonObjArr(obj, 'hostPolicyKeys')),
-    passwordTicketKeys: parseKeyRefs(jsonObjArr(obj, 'passwordTicketKeys')),
-    verifiedAtMs: Date.now(),
-  };
 }
 
 // Preview-only stand-in for design review. It performs no cryptography and the UI
@@ -181,40 +39,9 @@ class PreviewTrustVerifier {
 
 const previewVerifier: PreviewTrustVerifier = new PreviewTrustVerifier();
 
-export class TrustService {
-  private store: SecureStore;
-
+export class TrustService extends StoredTrust {
   constructor(store: SecureStore) {
-    this.store = store;
-  }
-
-  async loadTrustState(): Promise<TrustState | null> {
-    const raw = await this.store.getSecret(TRUST_STATE_ALIAS);
-    if (raw === null) {
-      return null;
-    }
-    return parseTrustState(raw);
-  }
-
-  async saveTrustState(state: TrustState, token: string): Promise<boolean> {
-    // Secrets are written to the Asset Store only; on any failure the caller must
-    // treat onboarding as failed and keep the previous state untouched where possible.
-    const trustOk = await this.store.putSecret(TRUST_STATE_ALIAS, serializeTrustState(state));
-    if (!trustOk) {
-      return false;
-    }
-    const tokenOk = await this.store.putSecret(SUBSCRIPTION_TOKEN_ALIAS, token);
-    return tokenOk;
-  }
-
-  async loadSubscriptionToken(): Promise<string | null> {
-    return this.store.getSecret(SUBSCRIPTION_TOKEN_ALIAS);
-  }
-
-  async clear(): Promise<boolean> {
-    const a = await this.store.removeSecret(TRUST_STATE_ALIAS);
-    const b = await this.store.removeSecret(SUBSCRIPTION_TOKEN_ALIAS);
-    return a && b;
+    super(store);
   }
 
   verifyBundleForMode(validation: BundleValidation, previewMode: boolean,

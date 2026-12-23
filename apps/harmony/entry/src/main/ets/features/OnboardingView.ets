@@ -9,7 +9,7 @@
 import { appStore, AppStore } from '../services/AppStore';
 import { BundleValidation, BootstrapBundleView, AuthorityKeyView } from '../core/bundleRules';
 import { formatFingerprintSummary } from '../core/bootstrapLocator';
-import { OnboardingStage } from '../core/onboardingMachine';
+import { OnboardingStage, isOnboardingFinished } from '../core/onboardingMachine';
 import { NoticeBar, StatusPill, OmButton, InlineButton, InfoRow, SectionTitle } from '../components/Ui';
 import {
   SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, RADIUS_MD, RADIUS_LG, RADIUS_SM, RADIUS_PILL, FONT_TITLE2, FONT_TITLE3,
@@ -146,11 +146,25 @@ export struct OnboardingView {
     return 'danger';
   }
 
-  private signatureTextKey(): string {
+  private signatureLabel(): string {
     if (this.signatureOk()) {
-      return this.store.onboardingPreviewSim ? 'onboarding.checkSignaturePreview' : 'onboarding.checkSignature';
+      return this.store.t(this.store.onboardingPreviewSim ? 'onboarding.checkSignaturePreview' : 'onboarding.checkSignature');
     }
-    return 'onboarding.checkSignatureNative';
+    const code = this.store.pendingTrust !== null ? this.store.pendingTrust.code : '';
+    if (code === 'native_not_linked') {
+      return this.store.t('onboarding.checkSignatureNative');
+    }
+    if (code === 'independent_fingerprint_required' || code === 'fingerprint_mismatch') {
+      return this.store.t('onboarding.fingerprintMismatchTitle');
+    }
+    return this.store.t('onboarding.bundleInvalidTitle');
+  }
+
+  private signatureFailureBodyKey(): string {
+    if (this.store.pendingTrust !== null && this.store.pendingTrust.code === 'native_not_linked') {
+      return 'onboarding.nativeTrustMissing';
+    }
+    return 'errors.bootstrapInvalid';
   }
 
   private checkTone(passed: boolean): string {
@@ -229,13 +243,105 @@ export struct OnboardingView {
     return this.store.onboarding.errorCode;
   }
 
+  private isFailureResult(): boolean {
+    return this.store.onboardingMode === 'result' ||
+      this.store.onboarding.stage === 'failed' ||
+      this.store.onboarding.stage === 'stopped';
+  }
+
+  private isPendingResult(): boolean {
+    return this.store.onboarding.stage === 'pending_activation';
+  }
+
+  private isFingerprintMismatch(): boolean {
+    const reason = this.store.onboardingReason;
+    return this.store.onboardingError === 'errors.fingerprintMismatch' ||
+      reason === 'fingerprint_mismatch' ||
+      reason === 'portal_origin_mismatch' ||
+      reason === 'bootstrap_id_mismatch';
+  }
+
+  private isCompletedConnected(): boolean {
+    return isOnboardingFinished(this.store.onboarding.stage);
+  }
+
+  private progressLabelKey(): string {
+    if (this.isFailureResult() || this.isPendingResult()) {
+      return this.resultTitleKey();
+    }
+    const idx = Math.min(this.progressStep(), PROGRESS_KEYS.length - 1);
+    if (idx === PROGRESS_KEYS.length - 1 && !this.isCompletedConnected()) {
+      return 'onboarding.pendingTitle';
+    }
+    return PROGRESS_KEYS[idx];
+  }
+
+  private reasonCode(): string {
+    const raw = this.store.onboardingReason;
+    if (raw.startsWith('secure_store_failed:')) {
+      return 'secure_store_failed';
+    }
+    return raw.length > 0 ? raw : this.errorCode();
+  }
+
+  private isVpnOrHandoffFailure(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code.startsWith('vpn_') || code.startsWith('handoff_') ||
+      reason.startsWith('vpn_') || reason.startsWith('handoff_');
+  }
+
+  private isVpnUnlinked(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code === 'vpn_not_linked' || code === 'vpn_kernel_not_linked' ||
+      reason === 'vpn_not_linked' || reason === 'vpn_kernel_not_linked';
+  }
+
+  private isVpnTimeout(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code === 'vpn_start_timeout' || reason === 'vpn_start_timeout' ||
+      code === 'vpn_stop_timeout' || reason === 'vpn_stop_timeout';
+  }
+
+  private isVpnDenied(): boolean {
+    return this.errorCode() === 'vpn_start_denied' || this.reasonCode() === 'vpn_start_denied';
+  }
+
+  private isVpnHandoff(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code.startsWith('handoff_') || reason.startsWith('handoff_') ||
+      code === 'vpn_handoff_failed' || reason === 'vpn_handoff_failed';
+  }
+
+  private isVpnProfileFailure(): boolean {
+    return this.errorCode() === 'vpn_profile_failed' || this.reasonCode() === 'vpn_profile_failed';
+  }
+
+  private isProfileInvalid(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code === 'profile_invalid' || reason === 'profile_invalid' ||
+      code === 'join_profile_invalid' || reason === 'join_profile_invalid';
+  }
+
+  private isNetworkFailure(): boolean {
+    const code = this.errorCode();
+    const reason = this.reasonCode();
+    return code === 'network_unreachable' || reason === 'network_unreachable' ||
+      code === 'timeout' || reason === 'timeout';
+  }
+
   private resultTitleKey(): string {
     const code = this.errorCode();
+    const reason = this.reasonCode();
+    if (this.isFingerprintMismatch()) {
+      return 'onboarding.fingerprintMismatchTitle';
+    }
     if (code === 'bundle_unavailable') {
       return 'onboarding.unavailableTitle';
-    }
-    if (code === 'bundle_fetch_failed') {
-      return 'onboarding.fetchFailedTitle';
     }
     if (code === 'bootstrap_consumed') {
       return 'onboarding.consumedTitle';
@@ -243,25 +349,50 @@ export struct OnboardingView {
     if (code === 'device_disabled') {
       return 'onboarding.disabledTitle';
     }
-    if (code === 'vpn_not_linked') {
+    if (this.isVpnUnlinked()) {
       return 'onboarding.applyUnavailable';
+    }
+    if (this.isVpnTimeout()) {
+      return 'onboarding.vpnTimeoutTitle';
+    }
+    if (this.isVpnDenied()) {
+      return 'onboarding.vpnDeniedTitle';
+    }
+    if (this.isVpnHandoff()) {
+      return 'onboarding.vpnHandoffTitle';
+    }
+    if (this.isVpnProfileFailure() || this.isProfileInvalid()) {
+      return 'onboarding.profileInvalidTitle';
+    }
+    if (this.isVpnOrHandoffFailure()) {
+      return 'onboarding.vpnFailedTitle';
+    }
+    if (code === 'secure_store_failed' || reason === 'secure_store_failed') {
+      return 'onboarding.secureStoreTitle';
+    }
+    if (this.isNetworkFailure()) {
+      return 'onboarding.networkFailedTitle';
+    }
+    if (code === 'bundle_fetch_failed' || code === 'poll_failed') {
+      return 'onboarding.fetchFailedTitle';
+    }
+    if (code === 'native_trust_missing' || this.store.onboardingError === 'onboarding.nativeTrustMissing') {
+      return 'onboarding.checkSignatureNative';
     }
     if (this.store.onboarding.stage === 'pending_activation') {
       return 'onboarding.pendingTitle';
     }
-    return 'errors.bootstrapInvalid';
+    return 'onboarding.bundleInvalidTitle';
   }
 
   private resultBodyKey(): string {
-    if (this.store.onboardingError.length > 0) {
-      return this.store.onboardingError;
-    }
     const code = this.errorCode();
+    const reason = this.reasonCode();
+    if (this.isFingerprintMismatch()) {
+      return 'errors.fingerprintMismatch';
+    }
     if (code === 'bundle_unavailable') {
       return 'onboarding.unavailableBody';
-    }
-    if (code === 'bundle_fetch_failed' || code === 'poll_failed') {
-      return 'onboarding.fetchFailedBody';
     }
     if (code === 'bootstrap_consumed') {
       return 'onboarding.consumedBody';
@@ -269,8 +400,35 @@ export struct OnboardingView {
     if (code === 'device_disabled') {
       return 'onboarding.disabledBody';
     }
-    if (code === 'vpn_not_linked') {
+    if (this.isVpnUnlinked()) {
       return 'onboarding.applyUnavailableBody';
+    }
+    if (this.isVpnTimeout()) {
+      return 'onboarding.vpnTimeoutBody';
+    }
+    if (this.isVpnDenied()) {
+      return 'onboarding.vpnDeniedBody';
+    }
+    if (this.isVpnHandoff()) {
+      return 'onboarding.vpnHandoffBody';
+    }
+    if (this.isVpnProfileFailure()) {
+      return 'onboarding.vpnProfileBody';
+    }
+    if (this.isProfileInvalid()) {
+      return 'onboarding.profileInvalidBody';
+    }
+    if (this.isVpnOrHandoffFailure()) {
+      return 'onboarding.vpnFailedBody';
+    }
+    if (code === 'secure_store_failed' || reason === 'secure_store_failed') {
+      return 'errors.secureStoreFailed';
+    }
+    if (this.isNetworkFailure()) {
+      return 'errors.networkUnreachable';
+    }
+    if (code === 'bundle_fetch_failed' || code === 'poll_failed') {
+      return 'onboarding.fetchFailedBody';
     }
     if (code === 'native_trust_missing') {
       return 'onboarding.nativeTrustMissing';
@@ -278,15 +436,70 @@ export struct OnboardingView {
     if (this.store.onboarding.stage === 'pending_activation') {
       return 'onboarding.pendingBody';
     }
+    if (this.store.onboardingError.length > 0) {
+      return this.store.onboardingError;
+    }
     return 'errors.bootstrapInvalid';
+  }
+
+  private resultStageKey(): string {
+    const reason = this.reasonCode();
+    if (reason === 'vpn_start_timeout') {
+      return 'onboarding.stageVpnStartTimeout';
+    }
+    if (reason === 'vpn_stop_timeout') {
+      return 'onboarding.stageVpnStopTimeout';
+    }
+    if (reason === 'vpn_start_denied') {
+      return 'onboarding.stageVpnStartDenied';
+    }
+    if (reason === 'vpn_handoff_failed') {
+      return 'onboarding.stageVpnHandoff';
+    }
+    if (reason === 'handoff_source_missing') {
+      return 'onboarding.stageHandoffSource';
+    }
+    if (reason === 'handoff_stage_failed') {
+      return 'onboarding.stageHandoffStage';
+    }
+    if (reason === 'vpn_profile_failed') {
+      return 'onboarding.stageVpnProfile';
+    }
+    if (reason === 'vpn_platform_failed') {
+      return 'onboarding.stageVpnPlatform';
+    }
+    if (reason === 'vpn_kernel_failed') {
+      return 'onboarding.stageVpnKernel';
+    }
+    if (reason === 'vpn_start_failed') {
+      return 'onboarding.stageVpnStart';
+    }
+    if (reason === 'vpn_stop_failed') {
+      return 'onboarding.stageVpnStop';
+    }
+    if (reason === 'vpn_not_owned' || reason === 'vpn_not_running' || reason === 'vpn_generation_mismatch') {
+      return 'onboarding.stageVpnState';
+    }
+    if (reason === 'profile_invalid' || reason === 'join_profile_invalid') {
+      return 'onboarding.stageProfileCheck';
+    }
+    if (this.isVpnOrHandoffFailure() && !this.isVpnUnlinked()) {
+      return 'onboarding.stageVpnStart';
+    }
+    return '';
   }
 
   private resultTone(): string {
     const code = this.errorCode();
-    if (code === 'vpn_not_linked' || code === 'bundle_unavailable' || code === 'bootstrap_consumed' || code === 'device_disabled') {
+    if (this.isVpnUnlinked() || this.isVpnTimeout() || this.isVpnDenied() ||
+      code === 'bundle_unavailable' || code === 'bootstrap_consumed' || code === 'device_disabled') {
       return 'warn';
     }
     return 'danger';
+  }
+
+  private showRetryVpn(): boolean {
+    return this.isVpnOrHandoffFailure() && this.store.canRetryVpn();
   }
 
   private showRetryFetch(): boolean {
@@ -294,8 +507,7 @@ export struct OnboardingView {
   }
 
   private showRetryPoll(): boolean {
-    return (this.store.onboarding.stage === 'pending_activation' || this.errorCode() === 'poll_failed') &&
-      this.store.onboardingPreviewSim;
+    return this.store.onboarding.stage === 'pending_activation' || this.errorCode() === 'poll_failed';
   }
 
   private showPreviewSimulate(): boolean {
@@ -316,14 +528,22 @@ export struct OnboardingView {
           Column()
             .height(4)
             .layoutWeight(1)
-            .backgroundColor(index <= this.progressStep() ? $r('app.color.om_accent') : $r('app.color.om_border_strong'))
+            .backgroundColor(
+              this.isFailureResult()
+                ? (index <= this.progressStep()
+                  ? (this.resultTone() === 'warn' ? $r('app.color.om_status_warn') : $r('app.color.om_status_danger'))
+                  : $r('app.color.om_border_strong'))
+                : (index <= this.progressStep() ? $r('app.color.om_accent') : $r('app.color.om_border_strong'))
+            )
             .borderRadius(2)
         }, (key: string, index: number) => key + index.toString())
       }
       .width('100%')
-      Text(this.store.t(PROGRESS_KEYS[Math.min(this.progressStep(), PROGRESS_KEYS.length - 1)]))
+      Text(this.store.t(this.progressLabelKey()))
         .fontSize(FONT_CAPTION)
-        .fontColor($r('app.color.om_ink_secondary'))
+        .fontColor(this.isFailureResult()
+          ? (this.resultTone() === 'warn' ? $r('app.color.om_status_warn') : $r('app.color.om_status_danger'))
+          : $r('app.color.om_ink_secondary'))
         .width('100%')
     }
     .width('100%')
@@ -429,6 +649,23 @@ export struct OnboardingView {
         .placeholderColor($r('app.color.om_ink_tertiary'))
         .onChange((value: string) => {
           this.store.onboardingManualInput = value;
+          this.store.onboardingError = '';
+        })
+      SectionTitle({ text: this.store.t('onboarding.manualFingerprintLabel') })
+      TextInput({
+        placeholder: this.store.t('onboarding.manualFingerprintHint'),
+        text: this.store.onboardingManualFingerprint,
+      })
+        .height(FIELD_HEIGHT)
+        .width('100%')
+        .backgroundColor($r('app.color.om_surface_subtle'))
+        .borderRadius(RADIUS_SM)
+        .fontSize(FONT_CALLOUT)
+        .fontFamily(FONT_FAMILY_MONO)
+        .fontColor($r('app.color.om_ink_primary'))
+        .placeholderColor($r('app.color.om_ink_tertiary'))
+        .onChange((value: string) => {
+          this.store.onboardingManualFingerprint = value;
           this.store.onboardingError = '';
         })
       if (this.store.onboardingError.length > 0) {
@@ -575,7 +812,7 @@ export struct OnboardingView {
         .fontSize(FONT_CALLOUT)
         .fontColor($r('app.color.om_ink_primary'))
         .layoutWeight(1)
-      Text(passed ? this.store.t('common.done') : this.store.t('errors.unknown'))
+      Text(passed ? this.store.t('onboarding.checkPassed') : this.store.t('onboarding.checkFailed'))
         .fontSize(FONT_CAPTION)
         .fontColor(passed ? $r('app.color.om_status_ok') : $r('app.color.om_status_danger'))
     }
@@ -683,7 +920,7 @@ export struct OnboardingView {
               .fontSize(FONT_CALLOUT)
               .fontColor($r('app.color.om_ink_primary'))
               .layoutWeight(1)
-            StatusPill({ text: this.store.t(this.signatureTextKey()), tone: this.signatureTone() })
+            StatusPill({ text: this.signatureLabel(), tone: this.signatureTone() })
           }
           .width('100%')
         }
@@ -706,7 +943,7 @@ export struct OnboardingView {
         NoticeBar({ text: this.store.t('onboarding.previewSimNote'), tone: 'warn' })
       }
       if (!this.signatureOk() && this.store.pendingBundle !== null) {
-        NoticeBar({ text: this.store.t('onboarding.nativeTrustMissing'), tone: 'danger' })
+        NoticeBar({ text: this.store.t(this.signatureFailureBodyKey()), tone: 'danger' })
       }
       if (this.store.onboardingError.length > 0) {
         NoticeBar({ text: this.store.t(this.store.onboardingError), tone: 'danger' })
@@ -821,12 +1058,20 @@ export struct OnboardingView {
         .fontColor($r('app.color.om_ink_primary'))
         .width('100%')
       NoticeBar({ text: this.store.t(this.resultBodyKey()), tone: this.resultTone() })
-      if (this.store.onboardingReason.length > 0) {
-        Text(this.store.onboardingReason)
+      if (this.resultStageKey().length > 0) {
+        Text(this.store.t(this.resultStageKey()))
           .fontSize(FONT_CAPTION)
-          .fontFamily(FONT_FAMILY_MONO)
-          .fontColor($r('app.color.om_ink_tertiary'))
+          .fontColor($r('app.color.om_ink_secondary'))
           .width('100%')
+      }
+      if (this.showRetryVpn()) {
+        OmButton({
+          label: this.store.t('onboarding.retryVpn'),
+          kind: 'primary',
+          onTap: () => {
+            this.store.retryVpn();
+          },
+        })
       }
       if (this.showRetryFetch()) {
         Text(this.store.t('onboarding.fetchFailedBody'))
@@ -875,31 +1120,51 @@ export struct OnboardingView {
 
   @Builder
   doneSection() {
-    Column({ space: SPACE_4 }) {
-      Image($r('app.media.ownmesh_mark')).width(48).height(48).objectFit(ImageFit.Contain).alignSelf(ItemAlign.Start)
-      Text(this.store.t('onboarding.doneTitle'))
-        .fontSize(FONT_TITLE2)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.om_ink_primary'))
-        .width('100%')
-      Text(this.store.t('onboarding.doneBody'))
-        .fontSize(FONT_BODY)
-        .fontColor($r('app.color.om_ink_secondary'))
-        .lineHeight(22)
-        .width('100%')
-      if (this.store.previewMode) {
-        NoticeBar({ text: this.store.t('onboarding.previewSimNote'), tone: 'warn' })
+    if (this.isCompletedConnected()) {
+      Column({ space: SPACE_4 }) {
+        Image($r('app.media.ownmesh_mark')).width(48).height(48).objectFit(ImageFit.Contain).alignSelf(ItemAlign.Start)
+        Text(this.store.t('onboarding.doneTitle'))
+          .fontSize(FONT_TITLE2)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.om_ink_primary'))
+          .width('100%')
+        Text(this.store.t('onboarding.doneBody'))
+          .fontSize(FONT_BODY)
+          .fontColor($r('app.color.om_ink_secondary'))
+          .lineHeight(22)
+          .width('100%')
+        if (this.store.previewMode) {
+          NoticeBar({ text: this.store.t('onboarding.previewSimNote'), tone: 'warn' })
+        }
+        OmButton({
+          label: this.store.t('onboarding.doneAction'),
+          kind: 'primary',
+          onTap: () => {
+            this.store.onboardingCancel();
+          },
+        })
       }
-      OmButton({
-        label: this.store.t('onboarding.doneAction'),
-        kind: 'primary',
-        onTap: () => {
-          this.store.onboardingCancel();
-        },
-      })
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    } else {
+      Column({ space: SPACE_4 }) {
+        Text(this.store.t('onboarding.pendingTitle'))
+          .fontSize(FONT_TITLE2)
+          .fontWeight(FontWeight.Bold)
+          .fontColor($r('app.color.om_ink_primary'))
+          .width('100%')
+        NoticeBar({ text: this.store.t('onboarding.pendingBody'), tone: 'warn' })
+        OmButton({
+          label: this.store.t('common.back'),
+          kind: 'secondary',
+          onTap: () => {
+            this.store.onboardingBackToEntry();
+          },
+        })
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
     }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
   }
 
   @Builder
@@ -944,7 +1209,7 @@ export struct OnboardingView {
           }
         }
         .width('100%')
-        if (this.store.onboardingMode !== 'done') {
+        if (this.store.onboardingMode !== 'done' || !this.isCompletedConnected()) {
           this.progressHeader()
         }
         Column({ space: SPACE_4 }) {

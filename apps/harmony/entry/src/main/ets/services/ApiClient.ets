@@ -23,6 +23,7 @@ import {
   SessionView, emptySession, parseSession, DeviceRecord, DevicesPayload, parseDevicesPayload, CreateDeviceRequest,
   DeviceActionOutcome, BundlePayload, ActionFields, OverviewRecord, parseOverview, AccessMatrixRecord, parseAccessMatrix,
   TrustedKeysPayload, parseTrustedKeys, SessionsPayload, parseSessions, InventoryRaw, parseDevice,
+  PairingChallengeRecord, parsePairingChallenge, PairedKeyRecord, parsePairedKey,
 } from './Models';
 import { JsonObject, parseJsonObject, jsonStr, jsonNum, jsonBool, jsonObj } from './Json';
 
@@ -77,7 +78,7 @@ export class SessionMemory {
 }
 
 export interface ControlApi {
-  getSession(): Promise<ApiResult<SessionView>>;
+  getSession(afterVpnStart?: boolean): Promise<ApiResult<SessionView>>;
   loginPassword(password: string, code: string): Promise<ApiResult<SessionView>>;
   stepUp(password: string, code: string): Promise<ApiResult<SessionView>>;
   logout(): Promise<ApiResult<boolean>>;
@@ -88,6 +89,9 @@ export interface ControlApi {
   saveAccessRule(sourceId: string, targetId: string, grant: Grant): Promise<ApiResult<AccessMatrixRecord>>;
   getTrustedDevices(): Promise<ApiResult<TrustedKeysPayload>>;
   revokeTrustedDevice(keyId: string): Promise<ApiResult<boolean>>;
+  requestPairingChallenge(purpose: string, sshPublic: string | null): Promise<ApiResult<PairingChallengeRecord>>;
+  registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string, label: string): Promise<ApiResult<PairedKeyRecord>>;
+  loginWithPairingKey(nonce: string, publicPoint: string, signature: string): Promise<ApiResult<SessionView>>;
   getSessions(): Promise<ApiResult<SessionsPayload>>;
   revokeSession(sessionId: string): Promise<ApiResult<boolean>>;
   getOverview(): Promise<ApiResult<OverviewRecord>>;
@@ -121,7 +125,8 @@ export class HttpControlApi implements ControlApi {
     this.session = session;
   }
 
-  private async call(method: string, path: string, body: RequestBody | null, idempotencyKey: string): Promise<HttpResult> {
+  private async call(method: string, path: string, body: RequestBody | null, idempotencyKey: string,
+    timeoutMs: number = this.timeoutMs): Promise<HttpResult> {
     const origin = this.session.origin;
     const headers: Record<string, string> = {};
     headers['Accept'] = 'application/json';
@@ -146,7 +151,7 @@ export class HttpControlApi implements ControlApi {
       body: body !== null ? JSON.stringify(body) : '',
       hasBody: body !== null,
       maxBytes: this.maxBytes,
-      timeoutMs: this.timeoutMs,
+      timeoutMs: timeoutMs,
       allowRedirects: false,
       useProxy: false,
     };
@@ -195,12 +200,21 @@ export class HttpControlApi implements ControlApi {
     return view;
   }
 
-  async getSession(): Promise<ApiResult<SessionView>> {
-    const result = await this.call('GET', '/api/v1/session', null, '');
+  async getSession(afterVpnStart: boolean = false): Promise<ApiResult<SessionView>> {
+    // A TUN heartbeat can precede the first peer map. Retry just this
+    // read once, without replaying credentials, enrollment or writes.
+    let result = await this.call('GET', '/api/v1/session', null, '', afterVpnStart ? 5000 : this.timeoutMs);
+    if (afterVpnStart && !result.ok && (result.errorCode === 'network_unreachable' || result.errorCode === 'timeout')) {
+      await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 1200); });
+      result = await this.call('GET', '/api/v1/session', null, '');
+    }
     if (!result.ok || result.status < 200 || result.status >= 300) {
       return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
     }
     const json = parseJsonObject(result.body);
+    if (json === null || typeof json['authenticated'] !== 'boolean') {
+      return apiErr<SessionView>(problemFromCode('internal_error', result.status, 0));
+    }
     const view = this.applySession(json, result);
     return apiOk<SessionView>(view);
   }
@@ -357,6 +371,44 @@ export class HttpControlApi implements ControlApi {
   async revokeTrustedDevice(keyId: string): Promise<ApiResult<boolean>> {
     const result = await this.call('DELETE', '/api/v1/trusted-devices/' + encodeURIComponent(keyId), null, newIdempotencyKey());
     return this.handle<boolean>(result, (_obj: JsonObject | null) => true, false);
+  }
+
+  async requestPairingChallenge(purpose: string, sshPublic: string | null): Promise<ApiResult<PairingChallengeRecord>> {
+    const body: RequestBody = newBody();
+    body['purpose'] = purpose;
+    if (sshPublic !== null && sshPublic.length > 0) {
+      body['sshPublic'] = sshPublic;
+    }
+    const result = await this.call('POST', '/api/v1/pairing/challenge', body, '');
+    return this.handle<PairingChallengeRecord>(result, (obj: JsonObject | null) => parsePairingChallenge(obj), true);
+  }
+
+  async registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string, label: string): Promise<ApiResult<PairedKeyRecord>> {
+    const body: RequestBody = newBody();
+    body['purpose'] = 'register';
+    body['nonce'] = nonce;
+    body['public'] = publicPoint;
+    body['signature'] = signature;
+    body['sshPublic'] = sshPublic;
+    if (label.length > 0) {
+      body['label'] = label;
+    }
+    const result = await this.call('POST', '/api/v1/pairing', body, '');
+    return this.handle<PairedKeyRecord>(result, (obj: JsonObject | null) => parsePairedKey(obj), true);
+  }
+
+  async loginWithPairingKey(nonce: string, publicPoint: string, signature: string): Promise<ApiResult<SessionView>> {
+    const body: RequestBody = newBody();
+    body['purpose'] = 'login';
+    body['nonce'] = nonce;
+    body['public'] = publicPoint;
+    body['signature'] = signature;
+    const result = await this.call('POST', '/api/v1/pairing', body, '');
+    if (!result.ok || result.status < 200 || result.status >= 300) {
+      return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
+    }
+    const view = this.applySession(parseJsonObject(result.body), result);
+    return apiOk<SessionView>(view);
   }
 
   async getSessions(): Promise<ApiResult<SessionsPayload>> {

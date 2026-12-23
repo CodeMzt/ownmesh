@@ -67,3 +67,33 @@ test('build-hap.ps1 emits G3-09 metadata JSON and SHA256SUMS with unsigned flag'
   assert.match(src, /UTF8Encoding\(\$false\)/);
   assert.match(src, /Write-Output "Copied to: \$dest"/);
 });
+
+test('manual bundle import requires normalized 64-hex independent fingerprint and binds it through confirm', () => {
+  const store = read('entry/src/main/ets/services/AppStore.ets');
+  const fnMatch = /function normalizeManualFingerprint\(input: string\): string \| null \{[\s\S]*?\n\}/.exec(store);
+  assert.ok(fnMatch, 'normalizeManualFingerprint exists in AppStore.ets');
+  const jsBody = fnMatch[0]
+    .replace('function normalizeManualFingerprint(input: string): string | null', 'return function(input)')
+    .replace(/:\s*string/g, '');
+  const normalize = new Function(jsBody)();
+  const hex = 'a00af0b821b17540f97ca7bbc49096e499e276a1c50b8386f9385ca3fdcbd703';
+  const groupedDash = hex.toUpperCase().match(/.{4}/g).join('-');
+  const groupedSpace = hex.toUpperCase().match(/.{4}/g).join(' ');
+  const groupedColon = hex.match(/.{2}/g).join(':');
+  assert.equal(normalize(hex), hex);
+  assert.equal(normalize(groupedDash), hex);
+  assert.equal(normalize(`  ${groupedSpace}\n`), hex);
+  assert.equal(normalize(groupedColon), hex);
+  for (const bad of ['', '   ', hex.slice(0, 63), hex + '0', 'g'.repeat(64), `ownmesh://join/v1?f=${hex}`, `${hex}_`]) {
+    assert.equal(normalize(bad), null, `must reject ${bad}`);
+  }
+  const queueStart = store.indexOf('private queueBundleForConfirm(');
+  const queueBody = store.slice(queueStart, store.indexOf('\n  }', queueStart));
+  assert.match(queueBody, /this\.pendingLocatorBinding = binding === null \? null : \{ s: binding\.s, b: binding\.b, f: binding\.f \};/);
+  assert.match(queueBody, /this\.onboardingManualFingerprint = '';/);
+  const submitStart = store.indexOf('onboardingSubmitManual(): void {');
+  const submitBody = store.slice(submitStart, store.indexOf('\n  }', submitStart));
+  assert.match(submitBody, /this\.pendingLocatorBinding = null;/);
+  assert.match(submitBody, /this\.locatorReview = null;/);
+  assert.match(submitBody, /s: parsed\.bundle\.portalOrigin,\s*b: parsed\.bundle\.bootstrapId,\s*f: manualFingerprint,/);
+});

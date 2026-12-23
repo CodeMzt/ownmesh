@@ -139,6 +139,24 @@ test('first join, waiting and final cannot exchange credentials or state paths',
   }
 });
 
+test('join accepts an auth_key within the signed bundle membership_key limit', () => {
+  const key256 = 'K'.repeat(256);
+  const okProfile = candidate('join');
+  okProfile.endpoints[0].auth_key = key256;
+  const ok = prepare(okProfile, 'join', { ...bundle, membership_key: key256 });
+  assert.ok(ok.ok);
+  assert.equal(JSON.parse(ok.kernelJson).endpoints[0].auth_key, key256);
+
+  const mismatchProfile = candidate('join');
+  mismatchProfile.endpoints[0].auth_key = 'L'.repeat(256);
+  rejected(prepare(mismatchProfile, 'join', { ...bundle, membership_key: key256 }));
+
+  const key257 = 'K'.repeat(257);
+  const tooLongProfile = candidate('join');
+  tooLongProfile.endpoints[0].auth_key = key257;
+  rejected(prepare(tooLongProfile, 'join', { ...bundle, membership_key: key257 }));
+});
+
 test('offline checker forwards only the prepared, final overlay bytes and fails closed', async () => {
   const profile = prepare(candidate());
   let forwarded = false;

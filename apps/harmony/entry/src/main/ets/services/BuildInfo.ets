@@ -8,4 +8,6 @@ export const APP_VERSION_CODE: number = 1000000;
 export const BUNDLE_NAME: string = 'test.ownmesh.app';
 export const LICENSE_ID: string = 'GPL-3.0-or-later';
 export const RELEASE_SIGNED: boolean = false;
-export const ENGINE_STATUS: string = 'not_linked';
+export const ENGINE_STATUS: string = 'bootstrap_verifier_only';
+// Enabled only when the extension, native kernel and NAPI bridge are staged together.
+export const VPN_RUNTIME_LINKED: boolean = false;

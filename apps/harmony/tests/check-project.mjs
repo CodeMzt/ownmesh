@@ -276,16 +276,31 @@ check('design tokens: every semantic color role is generated in light and dark',
   }
 });
 
-check('no native library is linked or shipped in this build', () => {
+check('only the narrow offline bootstrap verifier is wired in the standard HAP', () => {
   assert.equal(entryProfile.buildOption.externalNativeOptions, undefined);
-  assert.deepEqual(Object.keys(entryPkg.dependencies ?? {}), []);
-  assert.ok(!existsSync(join(appRoot, 'entry/libs')), 'entry/libs must not exist');
+  assert.equal(entryProfile.buildOption.nativeLib?.debugSymbol?.strip, false, 'preserve audited .so digests');
+  assert.deepEqual(entryPkg.dependencies ?? {}, {
+    'libownmeshremote.so': 'file:./src/main/cpp/types/libownmeshremote-verifier',
+  });
+  const verifierPkg = json5(join(appRoot, 'entry/src/main/cpp/types/libownmeshremote-verifier/oh-package.json5'));
+  assert.equal(verifierPkg.name, 'libownmeshremote.so');
+  assert.equal(verifierPkg.types, './Index.d.ts');
+  const verifierTypes = readFileSync(join(appRoot, 'entry/src/main/cpp/types/libownmeshremote-verifier/Index.d.ts'), 'utf8').replace(/\r\n/g, '\n');
+  const smokeTypes = readFileSync(join(appRoot, 'tools/native-smoke/Index.d.ts'), 'utf8').replace(/\r\n/g, '\n');
+  assert.equal(verifierTypes, smokeTypes, 'verifier types must match tools/native-smoke/Index.d.ts');
+  assert.doesNotMatch(verifierTypes, /remoteOpen|filesBeginUpload|attachSurface|trustSignPairingChallenge/);
+  assert.ok(!existsSync(join(appRoot, 'entry/libs')), 'entry/libs must not be committed; tools/build-hap.ps1 stages audited .so files');
   assert.equal(buildProfile.app.signingConfigs.length, 0, 'no signing material in repository');
   const pkgRoot = json5(join(appRoot, 'oh-package.json5'));
   assert.deepEqual(Object.keys(pkgRoot.dependencies ?? {}), []);
   const bridge = etsSources.get(join(appRoot, 'entry/src/main/ets/services/NativeBridge.ets'));
   assert.match(bridge, /class NotLinkedNativeBridge/);
-  assert.ok(!/^\s*import\s+[^\n]*from\s+'libownmeshremote\.so'/m.test([...etsSources.values()].join('\n')), 'native module must not be imported');
+  const importers = [...etsSources.entries()]
+    .filter(([, text]) => /^\s*import\s+[^\n]*from\s+'libownmeshremote\.so'/m.test(text))
+    .map(([file]) => rel(file));
+  assert.deepEqual(importers, ['entry/src/main/ets/services/BootstrapVerifier.ets']);
+  const buildInfo = etsSources.get(join(appRoot, 'entry/src/main/ets/services/BuildInfo.ets'));
+  assert.match(buildInfo, /ENGINE_STATUS: string = 'bootstrap_verifier_only'/);
   assert.ok(existsSync(join(appRoot, 'entry/src/main/cpp/types/libownmeshremote/Index.d.ts')));
   assert.ok(existsSync(join(appRoot, 'entry/src/main/cpp/README.md')));
 });
@@ -323,7 +338,19 @@ check('onboarding trust gate is fail-closed (no trust-anyway path)', () => {
   const trust = etsSources.get(join(appRoot, 'entry/src/main/ets/services/TrustService.ets'));
   assert.match(trust, /verifyLocatorTrust\(getBootstrapVerifier\(\)/);
   const provider = etsSources.get(join(appRoot, 'entry/src/main/ets/services/BootstrapVerifier.ets'));
-  assert.match(provider, /return null;/);
+  assert.match(provider, /return new NativeBootstrap\(\);/);
+  assert.match(provider, /native\.engineVersion\(\)/);
+  assert.match(provider, /native\.trustVerifyBundle\(raw, locatorFingerprint, nowMs\)/);
+  assert.doesNotMatch(provider, /return null;/);
+  const onboardingView = etsSources.get(join(appRoot, 'entry/src/main/ets/features/OnboardingView.ets'));
+  assert.match(onboardingView, /pendingTrust\.code === 'native_not_linked'/);
+  assert.match(store, /verdict\.code === 'native_not_linked'/);
+  assert.match(store, /onboardingPickFile\(\)[\s\S]*?Platform\.pickTextFile\(this\.appContext, 8192, \['\.json', '\.txt', '\.ownmesh'\]\)[\s\S]*?this\.onboardingSubmitManual\(\)/);
+  assert.match(store, /onboardingSubmitManual\(\)[\s\S]*?normalizeManualFingerprint\(rawFingerprint\)[\s\S]*?mode: 'locator', locator: binding[\s\S]*?trustService\.verifyBundleForMode\(validation, false, binding, this\.trust !== null\)/);
+  assert.doesNotMatch(store, /onboardingSubmitManual\(\)[\s\S]*?verifyBundleForMode\(validation, this\.previewMode, null/);
+  assert.doesNotMatch(store, /f:\s*(validation|parsed)\.fingerprint/);
+  assert.match(store, /confirmApplyBundle\(\)[\s\S]*?trustService\.verifyBundleForMode\(validation, false, this\.pendingLocatorBinding, this\.trust !== null\)/);
+  assert.match(onboardingView, /onboardingManualFingerprint/);
   assert.match(store, /f: review\.f/);
   assert.match(store, /if \(!this\.vpn\.kernelLinked\)/);
   assert.match(store, /startJoin\(profile\.kernelJson\)/);

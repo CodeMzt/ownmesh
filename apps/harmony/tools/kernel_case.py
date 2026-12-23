@@ -1,12 +1,15 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Generate the isolated HAP's public, credential-free, offline diagnostic."""
 
+import hashlib
 import json
 import os
 import re
 import shutil
 import subprocess
 import sys
+import zipfile
+from pathlib import Path
 from types import SimpleNamespace
 
 from ohos_build import APP, LOCK, require, sha
@@ -120,7 +123,7 @@ def prepare(entry):
     )
 
 
-def notices(entry, go_home, directory, abis):
+def notices(entry, go_home, directory, abis, header=None):
     dest = entry / "src/main/resources/rawfile/licenses"
     shutil.copyfile(go_home / "LICENSE", dest / "Go-LICENSE.txt")
     deps = set()
@@ -165,7 +168,7 @@ def notices(entry, go_home, directory, abis):
                     )
                     deps.add(row)
     lines = [
-        "OwnMesh local diagnostic. No distribution or signing artifacts.",
+        header or "OwnMesh local diagnostic. No distribution or signing artifacts.",
         "See apps/harmony/entry/src/main/cpp/README.md for sources and version pins.",
         "Go runtime from "
         + LOCK["ohos_go"]["repository"]
@@ -194,3 +197,58 @@ def notices(entry, go_home, directory, abis):
         )
     (dest / "Dependencies.txt").write_text("\n".join(lines) + "\n", encoding="utf-8")
     return {path.name: sha(path) for path in dest.iterdir() if path.is_file()}
+
+
+def zip_hash(archive, name):
+    with archive.open(name) as stream:
+        return hashlib.file_digest(stream, "sha256").hexdigest()
+
+
+def stage_project(project):
+    for folder in ("AppScope", "entry/src", "hvigor"):
+        shutil.copytree(APP / folder, project / folder)
+    for name in ("build-profile.json5", "hvigorfile.ts", "oh-package.json5"):
+        for folder in (Path(), Path("entry")):
+            shutil.copyfile(APP / folder / name, project / folder / name)
+    (project / "tools").mkdir()
+    shutil.copyfile(APP / "tools/build-hap.ps1", project / "tools/build-hap.ps1")
+    build = json.loads((project / "build-profile.json5").read_text(encoding="utf8"))
+    require(
+        not build["app"]["signingConfigs"]
+        and not any("signingConfig" in p for p in build["app"]["products"]),
+        "HAP cannot use a signing configuration",
+    )
+    return project / "entry"
+
+
+def disable_bootstrap_verifier(entry):
+    (entry / "src/main/ets/services/BootstrapVerifier.ets").write_text(
+        "// SPDX-License-Identifier: GPL-3.0-or-later\n"
+        "import { BootstrapVerifier } from '../core/locatorTrust';\n\n"
+        "export function getBootstrapVerifier(): BootstrapVerifier | null {\n"
+        "  return null;\n"
+        "}\n",
+        encoding="utf8",
+    )
+
+
+def verify_packages(hap, expected_native, licenses):
+    native = [name for name in hap.namelist() if name.endswith(".so")]
+    require(
+        set(native) == set(expected_native) and len(native) == len(expected_native),
+        f"unexpected native contents: {sorted(native)}",
+    )
+    for name, digest in expected_native.items():
+        require(zip_hash(hap, name) == digest, f"packaged {name} differs")
+    if licenses is not None:
+        actual = {
+            n.removeprefix("resources/rawfile/licenses/")
+            for n in hap.namelist()
+            if n.startswith("resources/rawfile/licenses/") and not n.endswith("/")
+        }
+        require(actual == set(licenses), "packaged license set mismatch")
+        for name, digest in licenses.items():
+            require(
+                zip_hash(hap, "resources/rawfile/licenses/" + name) == digest,
+                f"packaged license {name} differs",
+            )

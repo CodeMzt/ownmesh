@@ -6,7 +6,6 @@ The generated HAP must not be signed or distributed as a production client.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
@@ -16,7 +15,13 @@ import tempfile
 import zipfile
 from pathlib import Path
 
-from kernel_case import notices, prepare
+from kernel_case import (
+    disable_bootstrap_verifier,
+    notices,
+    prepare,
+    stage_project,
+    verify_packages,
+)
 from ohos_build import sha
 
 APP = Path(__file__).resolve().parents[1]
@@ -25,19 +30,7 @@ ABIS = ("arm64-v8a", "x86_64")
 
 
 def stage(project, directory, go_home, kernel):
-    for folder in ("AppScope", "entry/src", "hvigor"):
-        shutil.copytree(APP / folder, project / folder)
-    for name in ("build-profile.json5", "hvigorfile.ts", "oh-package.json5"):
-        for folder in (Path(), Path("entry")):
-            shutil.copyfile(APP / folder / name, project / folder / name)
-    (project / "tools").mkdir()
-    shutil.copyfile(APP / "tools/build-hap.ps1", project / "tools/build-hap.ps1")
-    build = json.loads((project / "build-profile.json5").read_text(encoding="utf8"))
-    if build["app"]["signingConfigs"] or any(
-        "signingConfig" in p for p in build["app"]["products"]
-    ):
-        raise SystemExit("Verification HAP cannot use a signing configuration.")
-    entry = project / "entry"
+    entry = stage_project(project)
     options = entry / "build-profile.json5"
     settings = json.loads(options.read_text(encoding="utf8"))
     # Keep the audited input files byte-identical when packaging prebuilt .so files.
@@ -47,6 +40,7 @@ def stage(project, directory, go_home, kernel):
         probe = APP / "tools/kernel-check"
         core, bridge = "libownmeshcheck.so", "libownmeshcheck_napi"
         prepare(entry)
+        disable_bootstrap_verifier(entry)
     else:
         probe = APP / "tools/native-smoke"
         core, bridge = "libmeshremote.so", "libownmeshremote"
@@ -63,19 +57,14 @@ def stage(project, directory, go_home, kernel):
     package = json.loads(manifest.read_text(encoding="utf8"))
     package["dependencies"] = {bridge + ".so": "file:./src/main/cpp/types/" + bridge}
     manifest.write_text(json.dumps(package), encoding="utf8")
-    names = set()
+    expected = {}
     for arch in ABIS:
         dest = entry / "libs" / arch
         dest.mkdir(parents=True)
         for name in (core, bridge + ".so"):
             shutil.copyfile(directory / arch / name, dest / name)
-            names.add(f"libs/{arch}/{name}")
-    return names, notices(entry, go_home, directory, ABIS)
-
-
-def zip_hash(archive, name):
-    with archive.open(name) as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
+            expected[f"libs/{arch}/{name}"] = sha(dest / name)
+    return expected, notices(entry, go_home, directory, ABIS)
 
 
 def main():
@@ -113,7 +102,7 @@ def main():
             raise SystemExit("Invalid staging directory")
         expected, licenses = stage(project, directory, args.ohos_go, kernel)
         subprocess.run(
-            [powershell, "-NoProfile", "-File", project / "tools/build-hap.ps1"],
+            [powershell, "-NoProfile", "-File", project / "tools/build-hap.ps1", "-Staged"],
             cwd=project,
             env=dict(os.environ, OWNMESH_HAP_OUT=""),
             check=True,
@@ -122,17 +111,7 @@ def main():
             project / "entry/build/default/outputs/default/entry-default-unsigned.hap"
         )
         with zipfile.ZipFile(built) as hap:
-            native = [name for name in hap.namelist() if name.endswith(".so")]
-            if set(native) != expected or len(native) != len(expected):
-                raise SystemExit("Unexpected native contents in the verification HAP")
-            for name in native:
-                if zip_hash(hap, name) != sha(
-                    directory / Path(name).relative_to("libs")
-                ):
-                    raise SystemExit(f"Packaged {name} differs from the audited build")
-            for name, digest in licenses.items():
-                if zip_hash(hap, "resources/rawfile/licenses/" + name) != digest:
-                    raise SystemExit("Packaged license mismatch")
+            verify_packages(hap, expected, licenses)
             if kernel:
                 module = json.loads(hap.read("module.json"))["module"]
                 if module.get("requestPermissions") or not any(

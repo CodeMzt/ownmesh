@@ -1077,6 +1077,10 @@
       "value": "The tunnel step needs the sing-box VPN extension kernel, which isn't linked in this build. No profile or VPN state was changed."
     },
     {
+      "name": "onboarding_bundleInvalidTitle",
+      "value": "Bundle rejected"
+    },
+    {
       "name": "onboarding_cancelSetup",
       "value": "Cancel setup"
     },
@@ -1085,8 +1089,16 @@
       "value": "Matches the link"
     },
     {
+      "name": "onboarding_checkFailed",
+      "value": "Failed"
+    },
+    {
       "name": "onboarding_checkFingerprint",
       "value": "Fingerprint matches"
+    },
+    {
+      "name": "onboarding_checkPassed",
+      "value": "Passed"
     },
     {
       "name": "onboarding_checkSignature",
@@ -1225,6 +1237,10 @@
       "value": "Purpose"
     },
     {
+      "name": "onboarding_fingerprintMismatchTitle",
+      "value": "Fingerprint mismatch"
+    },
+    {
       "name": "onboarding_fingerprintSummary",
       "value": "Fingerprint summary"
     },
@@ -1249,12 +1265,28 @@
       "value": "Validate bundle"
     },
     {
+      "name": "onboarding_manualFingerprintHint",
+      "value": "64-char hex from another trusted channel (groups allowed)"
+    },
+    {
+      "name": "onboarding_manualFingerprintInvalid",
+      "value": "Enter the 64-character hex fingerprint from an independent channel before continuing."
+    },
+    {
+      "name": "onboarding_manualFingerprintLabel",
+      "value": "Independent fingerprint"
+    },
+    {
       "name": "onboarding_manualTitle",
       "value": "Import a bundle manually"
     },
     {
       "name": "onboarding_nativeTrustMissing",
       "value": "Signature verification needs the native trust module from packages/remote-go, which isn't linked in this build. Nothing is stored."
+    },
+    {
+      "name": "onboarding_networkFailedTitle",
+      "value": "Network connection failed"
     },
     {
       "name": "onboarding_pasteLocator",
@@ -1283,6 +1315,14 @@
     {
       "name": "onboarding_previewSimulate",
       "value": "Preview: simulate a verified bundle"
+    },
+    {
+      "name": "onboarding_profileInvalidBody",
+      "value": "The fetched network profile didn't pass validation. Nothing was activated."
+    },
+    {
+      "name": "onboarding_profileInvalidTitle",
+      "value": "Profile check failed"
     },
     {
       "name": "onboarding_progressTitle",
@@ -1317,6 +1357,10 @@
       "value": "Check again"
     },
     {
+      "name": "onboarding_retryVpn",
+      "value": "Retry VPN setup"
+    },
+    {
       "name": "onboarding_reviewLocator",
       "value": "Review link"
     },
@@ -1335,6 +1379,62 @@
     {
       "name": "onboarding_scanUnavailable",
       "value": "QR scanning isn't available on this device. Paste the join link instead."
+    },
+    {
+      "name": "onboarding_secureStoreTitle",
+      "value": "Secure storage unavailable"
+    },
+    {
+      "name": "onboarding_stageHandoffSource",
+      "value": "Stage: handoff profile missing"
+    },
+    {
+      "name": "onboarding_stageHandoffStage",
+      "value": "Stage: writing handoff profile"
+    },
+    {
+      "name": "onboarding_stageProfileCheck",
+      "value": "Stage: network profile validation"
+    },
+    {
+      "name": "onboarding_stageVpnHandoff",
+      "value": "Stage: tunnel handoff"
+    },
+    {
+      "name": "onboarding_stageVpnKernel",
+      "value": "Stage: tunnel kernel startup"
+    },
+    {
+      "name": "onboarding_stageVpnPlatform",
+      "value": "Stage: system VPN setup"
+    },
+    {
+      "name": "onboarding_stageVpnProfile",
+      "value": "Stage: applying tunnel profile"
+    },
+    {
+      "name": "onboarding_stageVpnStart",
+      "value": "Stage: tunnel startup"
+    },
+    {
+      "name": "onboarding_stageVpnStartDenied",
+      "value": "Stage: VPN authorization"
+    },
+    {
+      "name": "onboarding_stageVpnStartTimeout",
+      "value": "Stage: waiting for tunnel startup"
+    },
+    {
+      "name": "onboarding_stageVpnState",
+      "value": "Stage: tunnel state check"
+    },
+    {
+      "name": "onboarding_stageVpnStop",
+      "value": "Stage: stopping previous tunnel"
+    },
+    {
+      "name": "onboarding_stageVpnStopTimeout",
+      "value": "Stage: waiting for previous tunnel to stop"
     },
     {
       "name": "onboarding_stepFinal",
@@ -1377,8 +1477,44 @@
       "value": "Bundle unavailable"
     },
     {
+      "name": "onboarding_vpnDeniedBody",
+      "value": "The system declined to start the private tunnel. Allow VPN access and try again."
+    },
+    {
+      "name": "onboarding_vpnDeniedTitle",
+      "value": "VPN permission denied"
+    },
+    {
+      "name": "onboarding_vpnFailedBody",
+      "value": "The private tunnel stopped before becoming ready. You can retry starting it."
+    },
+    {
+      "name": "onboarding_vpnFailedTitle",
+      "value": "Couldn't start tunnel"
+    },
+    {
+      "name": "onboarding_vpnHandoffBody",
+      "value": "Couldn't pass the validated profile to the VPN extension. Retry to prepare it again."
+    },
+    {
+      "name": "onboarding_vpnHandoffTitle",
+      "value": "Tunnel handoff failed"
+    },
+    {
       "name": "onboarding_vpnPermissionBody",
       "value": "OwnMesh needs to add a VPN profile to connect this device to your private mesh. It does not route traffic through our servers."
+    },
+    {
+      "name": "onboarding_vpnProfileBody",
+      "value": "The VPN extension rejected the prepared profile. Check the deployment settings and try again."
+    },
+    {
+      "name": "onboarding_vpnTimeoutBody",
+      "value": "The private tunnel didn't become ready in time. You can retry without re-importing the bundle."
+    },
+    {
+      "name": "onboarding_vpnTimeoutTitle",
+      "value": "Tunnel startup timed out"
     },
     {
       "name": "overview_devicesEmpty",
@@ -2275,6 +2411,26 @@
     {
       "name": "settings_vpnCleared",
       "value": "VPN state cleared"
+    },
+    {
+      "name": "settings_vpnConnect",
+      "value": "Connect to mesh"
+    },
+    {
+      "name": "settings_vpnConnectExit",
+      "value": "Connect with exit routing"
+    },
+    {
+      "name": "settings_vpnDisconnect",
+      "value": "Disconnect (mesh only)"
+    },
+    {
+      "name": "settings_vpnDisconnectExit",
+      "value": "Disconnect (exit routing)"
+    },
+    {
+      "name": "settings_vpnExitUnavailable",
+      "value": "Exit routing is unavailable. Connect to the mesh only."
     },
     {
       "name": "shell_notLinked",

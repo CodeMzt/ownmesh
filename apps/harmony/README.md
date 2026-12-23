@@ -1,9 +1,13 @@
 # OwnMesh for HarmonyOS
 
 The HarmonyOS Stage-model client uses ArkTS and ArkUI V2. It includes the onboarding
-and management flows for a self-hosted OwnMesh instance. The default HAP keeps VPN
-and native trust verification disabled. Two optional diagnostic builds isolate
-the bootstrap verifier and the offline sing-box configuration check.
+and management flows for a self-hosted OwnMesh instance. The standard unsigned HAP
+links only the narrow offline bootstrap verifier (`libmeshremote.so` +
+`libownmeshremote.so` for `arm64-v8a` and `x86_64`), keeping remote desktop, files,
+and the sing-box VPN kernel disabled (`ENGINE_STATUS = 'bootstrap_verifier_only'`).
+HUKS P-256 pairing/SSH key code (`services/HuksPairing.ets`) is implemented in ArkTS
+but remains hardware-unverified. Optional diagnostic and `arm64-v8a` tablet VPN trial
+staging tools are kept separate from the standard HAP.
 
 Bundle name `test.ownmesh.app` (example/test; rename to the release namespace before
 publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
@@ -18,17 +22,16 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 | Pure domain logic, including profile validation, materialization, signed-inventory, host-policy and ticket golden vectors and RFB session/event lifecycle | Node/TS tests with frozen contract vectors and synthetic profiles | `tests/*.test.mjs` (`node --import ./tests/register.mjs --test "tests/*.test.mjs"`; latest local result: **64 tests passed**) |
 | i18n (en + zh-CN, 596 logical strings, 2 plural families) and design tokens generators | Implemented; drift-checked | `tools/gen-i18n.mjs --check`, `tools/gen-tokens.mjs --check` |
 | E2E against a control plane | **Not performed** (no server/session in this environment) | — |
-| Go trust / RFB / files via NAPI | Default HAP disabled. Optional unsigned build contains only a bootstrap verifier. 8.5b RFB NAPI/presenter is isolated to the disposable fixture HAP | `services/BootstrapVerifier.ets`, `services/NativeBridge.ets`, `pages/RemoteSurface.ets`, `entry/src/main/cpp/` |
+| Go trust / RFB / files via NAPI | Standard HAP links only the narrow bootstrap verifier (`engineVersion` + `trustVerifyBundle`, typed by `entry/src/main/cpp/types/libownmeshremote-verifier`). RFB/files/inventory/signing remain unlinked (`NotLinkedNativeBridge`); 8.5b RFB NAPI/presenter stays isolated to the disposable fixture HAP | `services/BootstrapVerifier.ets`, `services/NativeBridge.ets`, `pages/RemoteSurface.ets`, `entry/src/main/cpp/` |
 | Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
 | Configuration-only libbox diagnostic | Windows host validation and two OpenHarmony ELF checks passed. An isolated check-only HAP packages its own NAPI bridge | [Sources and tests](entry/src/main/cpp/README.md#offline-configuration-diagnostic) |
-| sing-box VPN kernel | **Not linked** — VPN extension is a fail-closed no-op; UI never reports connected in real mode | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets` |
-| HUKS P-256 pairing/SSH keys | **Not implemented** — device-key sign-in/registration disabled with explanation | `features/SignInView.ets` |
-| Real device / emulator run, screenshots, HDC install | HarmonyOS 6.1.1 (API 24) x86_64 emulator: fixture HAP install/launch, Raw/Tight first frame, close/reopen x4 and XComponent destroy/rebuild passed; raw logs/screenshots/wire traces under `$OWNMESH_EVIDENCE_BASE/harmony/<UTC>/SHA256SUMS`. No hardware device run yet | `tools/emulator-rfb-test.py` |
+| sing-box VPN kernel | **Not linked in standard HAP** — extension is a fail-closed stub (`UnlinkedVpnController`); the separate `arm64-v8a` debug trial enrolled, reconnected and routed traffic on a physical tablet | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets`, `tools/stage-vpn-tablet.py` |
+| HUKS P-256 pairing/SSH keys | **Implemented in ArkTS (`admin_login` + `ssh_access`), hardware unverified** — wired into sign-in/registration and labeled unverified in UI | `services/HuksPairing.ets`, `services/AppStore.ets`, `features/SignInView.ets`, `features/SecurityPage.ets` |
+| Real device / emulator run, screenshots, HDC install | HarmonyOS 6.1.1 (API 24) x86_64 emulator: fixture HAP install/launch, Raw/Tight first frame, close/reopen x4 and XComponent destroy/rebuild passed; raw logs/screenshots/wire traces under `$OWNMESH_EVIDENCE_BASE/harmony/<UTC>/SHA256SUMS`. A debug-signed arm64 tablet also ran the separate VPN trial | `tools/emulator-rfb-test.py` |
 | Release signing | **Not present by design** — official HAPs are signed offline (ADR-0010) | `signingConfigs: []` |
 
-Nothing in this directory claims that remote desktop, file transfer, VPN, or trust
-verification works end to end. Those paths are implemented to the service boundary and
-fail closed until the native libraries exist.
+The tablet trial covers networking. Remote desktop and file transfer still need
+the production engine, host identity binding and hardware tests.
 
 ## Open and build in DevEco Studio
 
@@ -46,24 +49,80 @@ fail closed until the native libraries exist.
 
    ```powershell
    $env:DEVECO_STUDIO_HOME = '<DevEco Studio installation>'
-   pwsh -File tools/build-hap.ps1
-   # optional: -OutDir <dir> copies OwnMesh-unsigned.hap; -SdkHome overrides the SDK path
+   $env:OWNMESH_HARMONY_TOOLS = '<tools directory containing ohos-go>'
+   # or set $env:OWNMESH_OHOS_GO directly; builds & audits arm64-v8a + x86_64 verifier
+   powershell -NoProfile -File tools/build-hap.ps1
+   # optional: -OutDir <dir> copies OwnMesh-unsigned.hap + metadata + SHA256SUMS
    # artifact: entry/build/default/outputs/default/entry-default-unsigned.hap
    ```
 
-   Or directly:
+   `tools/build-hap.ps1` calls `tools/build-standard-hap.py`, which rebuilds and audits
+   `libmeshremote.so` and `libownmeshremote.so` via `tools/check-native-abi.py`, stages a
+   clean temporary copy with Go/module notices, runs `ohpm`/`hvigorw` with `-Staged`, and
+   verifies dual-ABI ELF metadata, digests, notices, manifest permissions/deep link/VPN
+   extension, `ets/modules.abc` bindings, and absence of fixture markers or signing files.
+   Tracked `entry/libs` stays absent and `entry/src/main/resources/rawfile/licenses/LICENSE`
+   stays clean. Manual JSON/file import (`Platform.pickTextFile`) routes through the
+   main onboarding validator and requires a manually entered independent 64-hex
+   fingerprint (`onboardingManualFingerprint`), failing closed with
+   `independent_fingerprint_required` when absent or invalid. The optional diagnostic
+   builders (`tools/build-verifier-hap.py`, `tools/build-rfb-fixture-hap.py`) remain
+   isolated and pass `-Staged` with the sync verifier disabled in `kernel-check` and
+   `rfb-fixture`.
+
+4. For local debug auto-signing in DevEco Studio, export a standalone unsigned
+   project outside the repository (reusing audited prebuilt `arm64-v8a`/`x86_64`
+   libraries and notices without touching `build-hap.ps1` or copying signing config):
 
    ```powershell
-   ohpm install --all
-   hvigorw --mode module -p product=default -p module=entry@default --no-daemon assembleHap
+   python -B tools/build-standard-hap.py --ohos-go "$env:OWNMESH_HARMONY_TOOLS\ohos-go" --export-dir <export-dir-outside-repo>
    ```
 
-4. Running on a device/emulator requires a debug signature (DevEco Studio automatic
+   The target path must not already exist and must sit outside this repository. Open
+   that exported folder in DevEco Studio, let it sync, and enable automatic debug
+   signing locally under **File → Project Structure → Signing Configs** (do not copy
+   signing material back into the repository).
+
+   **Optional `arm64-v8a` tablet VPN trial staging (NOT part of the standard HAP):**
+   The standalone trial flow keeps the standard bootstrap verifier, strips `x86_64`,
+   links `libownmeshvpn.so` + `libownmeshvpn_napi.so`, registers local types/notices,
+   copies `tools/vpn-napi/{VpnPlatform,OwnMeshVpnAbility}.ets`, and flips
+   `VPN_RUNTIME_LINKED` to `true` only inside the fresh out-of-repo staged copy
+   (rejecting `.sign`/key files and non-empty `signingConfigs`). Shortest full build
+   sequence (from `apps/harmony`; run Go builds serially with `GOMAXPROCS=2` and `-p=1`):
+
+   ```powershell
+   python -B tools/build-vpn-runtime.py --ohos-go <ohos-go> --reference <singbox_harmony> --sdk <deveco-sdk> --gopath <gopath>
+   python -B tools/vpn-napi/build.py --sdk <deveco-sdk> --vpn-lib-dir build/vpn-runtime --out build/vpn-runtime --abi arm64-v8a
+   python -B tools/build-standard-hap.py --ohos-go <ohos-go> --export-dir <standard-export-dir>
+   python -B tools/stage-vpn-tablet.py --project <standard-export-dir> --out-dir <tablet-trial-dir> --sdk <deveco-sdk>
+   # After building the unsigned HAP in DevEco/Hvigor:
+   python -B tools/stage-vpn-tablet.py --verify <unsigned-hap> --manifest <tablet-trial-dir>\stage-manifest.json --sdk <deveco-sdk>
+   ```
+
+   Use a local DevEco debug signature on the staged project. Verify the resulting
+   signed HAP against the same manifest before installation. On a physical tablet
+   the first enrollment entered mesh-only mode. Disconnect to change modes.
+   **Connect to mesh** keeps default routes on the physical link and strips exit
+   credentials and tunnel DNS from the running configuration. **Connect with exit
+   routing** opts into the advertised exit. A reconnect fetches a fresh final
+   subscription using stored trust and never replays the enrollment key.
+
+   The VPN extension resolves infrastructure on the physical link and binds its
+   own sockets there. When the exit and portal share a host, the exit may be unable
+   to call back to itself. The portal's direct TCP exception requires a matching
+   physical IP, port and TLS name. Check the anonymous overlay session read, portal
+   discovery and a separate public HTTPS read alongside per-device exit counters.
+   Verify login separately. Disconnect before changing physical networks and
+   reconnect after the switch. Automatic handover, remote desktop, file transfer
+   and hardware HUKS remain unverified.
+
+5. Running on a device/emulator requires a debug signature (DevEco Studio automatic
    signing with your own developer certificate or a local debug profile). No signing
    material is stored in this repository, and `build-profile.json5` intentionally has
    `signingConfigs: []`. Official artifacts are signed only in the offline release
    signing environment (ADR-0010).
-5. Deep links: `ownmesh://join/v1?s=...&b=...&f=...` are declared in `module.json5`
+6. Deep links: `ownmesh://join/v1?s=...&b=...&f=...` are declared in `module.json5`
    (`ohos.want.action.viewData`). Opening one only validates the locator locally and
    shows the review screen; no request is made until the user taps **Fetch bundle**.
 
@@ -75,8 +134,9 @@ fail closed until the native libraries exist.
   `core/bundleRules.ts`, `core/onboardingMachine.ts`, `services/BootstrapService.ets`,
   `services/TrustService.ets`)
   - Entry: QR scan (ScanKit, `ohos.permission.CAMERA`, in-use only), paste locator,
-    manual JSON paste or file pick (≤ 8 KiB), and — only in Preview data — a clearly
-    labelled simulation entry.
+    manual JSON paste or file pick (≤ 8 KiB) paired with a manually entered
+    independent 64-hex fingerprint (`independent_fingerprint_required` if absent or
+    invalid), and — only in Preview data — a clearly labelled simulation entry.
   - Locator review: canonical `ownmesh://join/v1?s=&b=&f=` validation before any
     network access (ASCII ≤ 512 bytes, exact `s,b,f` order, canonical percent-encoding,
     `b` 32 hex, `f` 64 hex, portal origin host, 8×4 uppercase fingerprint summary, full
@@ -100,8 +160,9 @@ fail closed until the native libraries exist.
     (`vpn_not_linked`); the trust state and subscription token are written to the
     Asset Store only after signature verification and a successful final restart.
 - **Sign-in** (`features/SignInView.ets`): admin password + TOTP, restore-quarantine
-  banner with non-dismissible explanation, disabled device-key sign-in and key
-  registration with explicit “needs native HUKS signer” copy.
+  banner with non-dismissible explanation, and HUKS P-256 device-key sign-in / key
+  registration (`services/HuksPairing.ets`, distinct `admin_login` + `ssh_access`
+  keys; marked hardware unverified).
 - **Overview** (`features/OverviewPage.ets`): brand hero (Orbit wordmark, “Own your
   mesh.”), status summary cards (VPN, devices, exit/traffic, security, quick actions),
   and the orbital device island (hub + peripheral chips positioned on rings) with an
@@ -174,7 +235,7 @@ surfaces.
 | `services/BootstrapService.ets` | Portal-only bootstrap lookup and `/sub/{token}` profile fetch with `X-OwnMesh-Bootstrap`, ETag and uniform 404 handling |
 | `services/TrustService.ets` | Trust state from confirmed bundle; Asset Store persistence; native trust verification (fail-closed) |
 | `services/SecureStore.ets` | Asset Store secrets (`DEVICE_FIRST_UNLOCKED`, `SYNC_TYPE.NEVER`, no plaintext fallback) + Preferences for non-secret UI prefs |
-| `services/VpnController.ets` | VPN boundary (`UnlinkedVpnController` fails closed; `PreviewVpnController` is preview-only) |
+| `services/VpnController.ets` | The standard HAP fails closed, the trial uses `ExtensionVpnController`, and preview remains isolated |
 | `services/NativeBridge.ets` | remote-go NAPI contract and `NotLinkedNativeBridge` |
 | `services/Platform.ets` | Clipboard, document picker (8 KiB read cap), folder picker, ScanKit QR |
 | `services/I18n.ets`, `services/ThemeService.ets` | Runtime catalog lookup/plurals; theme application |
@@ -206,8 +267,8 @@ The native input drops the `profile` envelope and replaces the exact logical
 `mesh/<device_id>` with a private `filesDir` child keyed by a hash of instance and
 device IDs. Both phases reuse that directory. The module declares no backup
 extension and the real apply path disables UIAbility state restoration. Actual
-filesystem permissions, backup behavior, CA provisioning, signature verification
-and kernel acceptance still need native integration and device tests.
+filesystem permissions, backup behavior and custom CA provisioning still need
+verification beyond the public-CA tablet trial.
 
 ### Design system and i18n generation
 
@@ -227,8 +288,9 @@ and kernel acceptance still need native integration and device tests.
 
 ## Security and trust boundaries
 
-- **No compiled identity**: origins, `headscale_url`, DNS rules, authority keys, and
-  tokens come only from a validated bootstrap bundle at runtime.
+- **No unverified trust**: origins, `headscale_url`, DNS rules, authority keys, and
+  tokens come only from a validated bootstrap bundle at runtime; manual import
+  requires an independently entered fingerprint rather than trusting the file alone.
 - **Onboarding order**: strict size/JSON/schema/unknown-field check → `v=1` → locator
   binding (`portal_origin`, `bootstrap_id`, full fingerprint over the complete signed
   bundle including `signature`) → canonical distinct origins and subscription URL
@@ -286,10 +348,12 @@ and separate unsigned verifier HAP. The complete proposed NAPI surface is in
   `trustSignPairingChallenge`) is mandatory for onboarding and inventory-based
   security decisions; the ArkTS structural validator is a pre-check, never a substitute.
 - The sing-box kernel runs only in the VPN extension process (`OwnMeshVpnAbility`,
-  `type: "vpn"`, not exported) through a Want + transaction generation and an atomic
-  snapshot/lock contract; the UI process never loads the kernel library.
-- HUKS P-256 pairing and SSH sign-only keys are not implemented; the sign-in buttons
-  that depend on them are disabled with explicit copy.
+  `type: "vpn"`, not exported). A short-lived encrypted file and a one-use
+  Asset Store key carry the request. The private generation marker works even
+  when the OS omits Want parameters. The UI checks the lock and advancing heartbeat
+  before testing network access. It never loads the VPN kernel library.
+- HUKS P-256 pairing/SSH key code (`services/HuksPairing.ets`) is wired into sign-in
+  and registration, but hardware execution and server interoperability remain unverified.
 
 ### 8.5b RFB NAPI adapter and presenter (W11/W12/W13)
 
@@ -461,16 +525,13 @@ not a host, and these checks do not claim a mobile host policy/pin state machine
 - No real control-plane or portal requests were exercised: API parsing, step-up, device
   actions, Idempotency-Key retry/replay header handling, access saves, and
   bootstrap/portal fetches are compile-checked and logic-tested only.
-- Bootstrap signature verification passed on the host C ABI. The optional HAP's
-  NAPI methods have not run under HarmonyOS. Signed inventory and pairing-key
-  signing are unavailable. Real onboarding stops before any subscription or trust
-  state is committed.
-- VPN start/stop Wants, profile validation in the extension, snapshot/lock contract,
-  and network rebind are not implemented beyond the fail-closed extension stub.
+- Signed inventory and real-device HUKS execution remain unverified; the optional
+  `arm64-v8a` tablet VPN trial is separate from the standard HAP. Verify network
+  handover, background recovery and a phone installation before broader use.
 - Remote desktop pixels/input/clipboard and file transfers are not functional without
   `libownmeshremote.so`; RFB SetPixelFormat/SetEncodings are only sent on the linked
   path and are not exercised on wire here.
-- HUKS keys, Asset-Store-backed profile pointers, journal locator AEAD registry,
+- Asset-Store-backed profile pointers, journal locator AEAD registry,
   desktop-password binding, and background dataTransfer continuous task are not
   implemented.
 - General API view models still need contract checks against the exported admin

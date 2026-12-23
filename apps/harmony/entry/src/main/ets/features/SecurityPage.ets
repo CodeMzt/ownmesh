@@ -314,6 +314,28 @@ export struct SecurityPage {
         .fontSize(FONT_CAPTION)
         .fontColor($r('app.color.om_ink_tertiary'))
         .width('100%')
+      OmButton({
+        label: this.store.t('auth.registerKey'),
+        kind: 'secondary',
+        active: !this.store.previewMode && this.store.trust !== null && this.store.signedIn && !this.store.pairingBusy,
+        busy: this.store.pairingBusy,
+        onTap: () => {
+          this.store.registerDeviceKeyRequest();
+        },
+      })
+      Text('HUKS P-256 (admin_login + ssh_access) · hardware unverified')
+        .fontSize(FONT_CAPTION)
+        .fontColor($r('app.color.om_ink_tertiary'))
+        .width('100%')
+      if (this.store.pairingError.length > 0) {
+        NoticeBar({
+          text: this.store.pairingError.indexOf('.') >= 0 ? this.store.t(this.store.pairingError) : this.store.pairingError,
+          tone: 'danger',
+        })
+      }
+      if (this.store.pairingNotice.length > 0) {
+        NoticeBar({ text: this.store.t(this.store.pairingNotice), tone: 'ok' })
+      }
       if (this.store.trustedKeys.length === 0) {
         Text(this.store.t('security.noTrustedDevices'))
           .fontSize(FONT_CALLOUT)

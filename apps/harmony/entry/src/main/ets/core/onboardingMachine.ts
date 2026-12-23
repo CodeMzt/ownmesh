@@ -46,7 +46,7 @@ export interface OnboardingState {
 export type OnboardingEventType =
   'reset' | 'locator_ok' | 'fetch_start' | 'fetch_fail' | 'bundle_confirm' | 'bundle_reject' | 'confirm' |
   'apply_blocked' | 'join_profile_fetched' | 'final_profile_fetched' | 'vpn_up' | 'vpn_fail' | 'poll' |
-  'poll_tick' | 'retry_poll' | 'profile_switched' | 'vpn_restarted' | 'signed_in' | 'sign_in_failed' | 'preview_tick';
+  'poll_tick' | 'retry_poll' | 'retry_vpn' | 'profile_switched' | 'vpn_restarted' | 'signed_in' | 'sign_in_failed' | 'preview_tick';
 
 export interface OnboardingEvent {
   type: OnboardingEventType;
@@ -266,6 +266,18 @@ export function reduceOnboarding(state: OnboardingState, event: OnboardingEvent)
       }
       if (state.stage === 'failed' && state.errorCode === 'poll_failed') {
         return copyWith(state, { stage: 'polling_final', pollStartedAtMs: now, errorCode: '', errorReason: '', retryable: false });
+      }
+      return state;
+    }
+    case 'retry_vpn': {
+      if (state.stage !== 'failed' || state.errorCode !== 'vpn_failed' || !state.retryable) {
+        return state;
+      }
+      if (event.phase === 'join' && state.mode === 'enroll_overlay') {
+        return copyWith(state, { stage: 'joining', errorCode: '', errorReason: '', retryable: false });
+      }
+      if (event.phase === 'final') {
+        return copyWith(state, { stage: 'switching', errorCode: '', errorReason: '', retryable: false });
       }
       return state;
     }

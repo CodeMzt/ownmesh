@@ -3,6 +3,8 @@
   "version": "1.0.0",
   "description": "OwnMesh entry HAP: UI, onboarding, API client, and native service boundaries.",
   "license": "GPL-3.0-or-later",
-  "dependencies": {}
+  "dependencies": {
+    "libownmeshremote.so": "file:./src/main/cpp/types/libownmeshremote-verifier"
+  }
 }
 

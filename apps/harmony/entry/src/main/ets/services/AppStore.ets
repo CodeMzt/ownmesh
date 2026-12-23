@@ -7,14 +7,16 @@ import { common } from '@kit.AbilityKit';
 import {
   SessionView, emptySession, DeviceRecord, OverviewRecord, AccessMatrixRecord, TrustedKeyRecord, SessionRecord,
   BundlePayload, DeviceActionOutcome, ActionFields, emptyActionFields, CreateDeviceRequest, SessionsPayload,
-  TrustedKeysPayload, actionLabelKey, deviceDisplayName,
+  TrustedKeysPayload, PairedKeyRecord, actionLabelKey, deviceDisplayName,
 } from './Models';
 import { ControlApi, HttpControlApi, SessionMemory, ApiResult, newIdempotencyKey } from './ApiClient';
 import { PreviewApi } from './PreviewApi';
 import { getNativeBridge, PostureFrameSink } from './NativeBridge';
 import { parseJsonObject, jsonStr, jsonNum } from './Json';
-import { VpnController, VpnSnapshot, UnlinkedVpnController, PreviewVpnController } from './VpnController';
-import { TrustService, trustService, TrustState, TrustVerdict, trustStateFromBundle } from './TrustService';
+import { VpnController, VpnSnapshot, UnlinkedVpnController, PreviewVpnController, ExtensionVpnController } from './VpnController';
+import { VPN_RUNTIME_LINKED } from './BuildInfo';
+import { trustService, TrustVerdict } from './TrustService';
+import { finalProfileBinding, TrustState, trustStateFromBundle } from './StoredTrust';
 import { fetchBootstrapBundle, fetchPortalProfile, BootstrapFetchResult, ProfileFetchResult } from './BootstrapService';
 import { secureStore, uiPreferences } from './SecureStore';
 import { StepUpState, ConfirmState, RemoteUiState, FilesUiState } from './OnboardingUi';
@@ -22,7 +24,8 @@ import { LanguageMode, ResolvedLanguage, resolveLanguage, translate, translatePl
 import { ThemeMode, themeModeOf, applyThemeMode } from './ThemeService';
 import * as Platform from './Platform';
 import {
-  BootstrapBundleView, BundleValidation, validateBundle, formatFingerprintDisplay, isValidDeviceName, BundleChecks,
+  BootstrapBundleView, BundleValidation, LocatorBinding, validateBundle, formatFingerprintDisplay, isValidDeviceName,
+  BundleChecks,
 } from '../core/bundleRules';
 import { ParsedLocator, parseLocator } from '../core/bootstrapLocator';
 import {
@@ -57,9 +60,11 @@ import {
   TransferQueue, TransferItem, TransferMutation, MAX_QUEUE_DEPTH, RATE_LIMIT_OPTIONS_KIB, ConflictDecision,
 } from '../core/transfers';
 import { PollingCoordinator, LIVE_INTERVAL_MS, LIVE_STALE_AFTER_MS, INVENTORY_INTERVAL_MS, INVENTORY_STALE_AFTER_MS } from '../core/polling';
-import { utf8ByteLength } from '../core/sha256';
+import { sha256Hex, utf8ByteLength } from '../core/sha256';
 import { formatClockTime, formatUtcTimestamp } from '../core/format';
 import { MobileProfile, prepareMobileProfile } from '../core/mobileProfile';
+import { verifyPairingChallenge, sanitizePairingLabel } from '../core/pairing';
+import { ensurePairingKeys, getExistingLoginKey, signWithLoginKey } from './HuksPairing';
 
 export const GATE_LOADING: string = 'loading';
 export const GATE_ONBOARDING: string = 'onboarding';
@@ -134,6 +139,7 @@ export class AppStore {
   @Trace onboardingMode: string = 'entry';
   @Trace onboardingLocatorInput: string = '';
   @Trace onboardingManualInput: string = '';
+  @Trace onboardingManualFingerprint: string = '';
   @Trace onboardingError: string = '';
   @Trace onboardingReason: string = '';
   @Trace locatorReview: ParsedLocator | null = null;
@@ -175,10 +181,14 @@ export class AppStore {
   @Trace accessError: string = '';
   @Trace trustedKeys: TrustedKeyRecord[] = [];
   @Trace trustedKeysLimit: number = 0;
+  @Trace pairingBusy: boolean = false;
+  @Trace pairingError: string = '';
+  @Trace pairingNotice: string = '';
   @Trace sessions: SessionRecord[] = [];
   @Trace sessionsTotpEnabled: boolean = false;
 
   // VPN snapshot and remote/files UI state.
+  @Trace vpnBusy: boolean = false;
   @Trace vpn: VpnSnapshot = {
     state: 'unavailable', kernelLinked: false, profilePhase: '', egressAvailable: false, addresses: [],
     updatedAtMs: 0, generation: 0, message: '',
@@ -193,6 +203,7 @@ export class AppStore {
   private api: ControlApi = this.httpApi;
   private unlinkedVpn: UnlinkedVpnController = new UnlinkedVpnController();
   private previewVpn: PreviewVpnController = new PreviewVpnController();
+  private extensionVpn: ExtensionVpnController | null = null;
   private vpnController: VpnController = this.unlinkedVpn;
   private queue: TransferQueue = new TransferQueue();
   private cadence: CadenceController = new CadenceController('balanced');
@@ -205,6 +216,10 @@ export class AppStore {
   private appContext: common.UIAbilityContext | null = null;
   private foreground: boolean = true;
   private activeOnboardingBundle: BundleValidation | null = null;
+  private pendingLocatorBinding: LocatorBinding | null = null;
+  private cachedProfilePhase: string = '';
+  private cachedRawProfile: string = '';
+  private cachedProfileExpiresMs: number = 0;
   private pollingProfile: boolean = false;
   private writeIntents: DeviceWriteIntents = new DeviceWriteIntents();
   private writeEpoch: number = 0;
@@ -302,6 +317,7 @@ export class AppStore {
 
   onForeground(): void {
     this.foreground = true;
+    this.refreshFinalVpn();
     this.polling.resumeAll(Date.now());
   }
 
@@ -355,6 +371,7 @@ export class AppStore {
   private async enterPreviewMode(persist: boolean): Promise<void> {
     this.stopOnboardingTimer();
     this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
     this.stopFilesTimer();
     this.previewMode = true;
     if (persist) {
@@ -394,6 +411,7 @@ export class AppStore {
   private async enterRealMode(persist: boolean): Promise<void> {
     this.stopOnboardingTimer();
     this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
     this.stopFilesTimer();
     this.previewMode = false;
     if (persist) {
@@ -408,8 +426,16 @@ export class AppStore {
     this.onboardingActive = false;
     this.onboarding = emptyOnboarding();
     this.api = this.httpApi;
-    this.vpnController = this.unlinkedVpn;
-    this.vpn = this.unlinkedVpn.snapshot();
+    if (VPN_RUNTIME_LINKED && this.appContext !== null) {
+      if (this.extensionVpn === null) {
+        this.extensionVpn = new ExtensionVpnController(this.appContext);
+      }
+      this.vpnController = this.extensionVpn;
+    } else {
+      this.extensionVpn = null;
+      this.vpnController = this.unlinkedVpn;
+    }
+    this.vpn = this.vpnController.snapshot();
     this.resetProtectedUi();
     const stored: TrustState | null = await trustService.loadTrustState();
     this.trust = stored;
@@ -419,8 +445,89 @@ export class AppStore {
     this.files = new FilesUiState();
     this.queue = new TransferQueue();
     this.refreshGate();
-    if (this.trust !== null) {
+    this.refreshFinalVpn();
+    if (this.trust !== null && (!VPN_RUNTIME_LINKED || this.vpnActive())) {
       this.tryRestoreSession();
+    }
+  }
+
+  canManageVpn(): boolean {
+    return !this.previewMode && this.extensionVpn !== null && this.trust !== null &&
+      this.vpnController === this.extensionVpn && !this.onboardingActive;
+  }
+
+  vpnActive(): boolean {
+    return this.vpn.state === 'connected' || this.vpn.state === 'overlay_only';
+  }
+
+  private refreshFinalVpn(): void {
+    const controller = this.extensionVpn;
+    if (!this.vpnBusy && controller !== null && this.canManageVpn()) {
+      controller.refreshFinal();
+      this.vpn = controller.snapshot();
+    }
+  }
+
+  async toggleVpn(useExit: boolean = false): Promise<void> {
+    const controller = this.extensionVpn;
+    const state = this.trust;
+    if (this.vpnBusy || !this.canManageVpn() || controller === null || state === null || this.appContext === null) return;
+    this.vpnBusy = true;
+    this.signInError = '';
+    try {
+      if (this.vpnActive()) {
+        const stopped = await controller.stop();
+        if (!stopped.ok) {
+          this.toast('errors.generic', true);
+          return;
+        }
+        this.sessionMemory.clear();
+        this.resetProtectedUi();
+        this.refreshGate();
+        return;
+      }
+      const binding = finalProfileBinding(state);
+      const token = await trustService.loadSubscriptionToken();
+      if (!binding || token === null || state.subscriptionUrl !== state.portalOrigin + '/sub/' + token) {
+        this.signInError = 'errors.secureStoreFailed';
+        return;
+      }
+      const result = await fetchPortalProfile(state.subscriptionUrl, '', '');
+      if (state !== this.trust || !this.canManageVpn()) return;
+      if (!result.ok) {
+        this.signInError = result.code === 'device_disabled' ? 'onboarding.disabledBody' : 'errors.networkUnreachable';
+        return;
+      }
+      // A resume may use only an already enrolled final profile. Never issue
+      // another join key or retain a bootstrap bundle for reconnects.
+      const profile = prepareMobileProfile(result.rawJson, binding, 'final', this.appContext.filesDir);
+      if (!profile.ok || profile.phase !== 'final') {
+        this.signInError = 'errors.bootstrapInvalid';
+        return;
+      }
+      if (useExit && !profile.egressAvailable) {
+        this.signInError = 'settings.vpnExitUnavailable';
+        return;
+      }
+      controller.setPendingSource(result.rawJson, binding, sha256Hex(binding));
+      const started = await controller.startFinal(profile.kernelJson, useExit);
+      if (state !== this.trust || !this.canManageVpn()) {
+        if (started.ok) await controller.stop();
+        return;
+      }
+      if (!started.ok) {
+        this.signInError = 'errors.networkUnreachable';
+        return;
+      }
+      this.vpn = controller.snapshot();
+      if (!(await this.tryRestoreSession(true))) {
+        // An accepted TUN fd alone doesn't establish admin reachability.
+        await controller.stop();
+        this.signInError = 'errors.networkUnreachable';
+      }
+    } finally {
+      this.vpn = controller.snapshot();
+      this.vpnBusy = false;
     }
   }
 
@@ -442,6 +549,9 @@ export class AppStore {
     this.accessDirty = false;
     this.accessError = '';
     this.trustedKeys = [];
+    this.pairingBusy = false;
+    this.pairingError = '';
+    this.pairingNotice = '';
     this.sessions = [];
     this.deviceDetailId = '';
     this.activeBundle = null;
@@ -522,8 +632,8 @@ export class AppStore {
 
   // ---------- session ----------
 
-  private async tryRestoreSession(): Promise<void> {
-    const result = await this.api.getSession();
+  private async tryRestoreSession(afterVpnStart: boolean = false): Promise<boolean> {
+    const result = await this.api.getSession(afterVpnStart);
     if (result.ok && result.value !== null) {
       this.session = result.value;
       if (result.value.authenticated) {
@@ -532,11 +642,13 @@ export class AppStore {
         this.refreshGate();
         await this.refreshAll();
       }
-      return;
+      return true;
     }
     if (result.problem !== null && result.problem.code === 'restore_quarantined') {
       this.quarantined = true;
+      return true;
     }
+    return false;
   }
 
   private sessionExpired(): void {
@@ -910,11 +1022,14 @@ export class AppStore {
   startOnboarding(): void {
     this.stopOnboardingTimer();
     this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
+    this.pendingLocatorBinding = null;
     this.onboardingActive = true;
     this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
     this.onboardingMode = 'entry';
     this.onboardingLocatorInput = '';
     this.onboardingManualInput = '';
+    this.onboardingManualFingerprint = '';
     this.onboardingError = '';
     this.onboardingReason = '';
     this.locatorReview = null;
@@ -926,12 +1041,16 @@ export class AppStore {
 
   closeOnboarding(): void {
     this.stopOnboardingTimer();
+    this.abandonTrialVpn();
     this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
+    this.pendingLocatorBinding = null;
     this.onboardingActive = false;
     this.onboarding = emptyOnboarding();
     this.onboardingMode = 'entry';
     this.onboardingLocatorInput = '';
     this.onboardingManualInput = '';
+    this.onboardingManualFingerprint = '';
     this.onboardingError = '';
     this.onboardingReason = '';
     this.locatorReview = null;
@@ -955,6 +1074,13 @@ export class AppStore {
     this.onboardingMode = mode;
     this.onboardingError = '';
     this.onboardingReason = '';
+    if (mode === 'entry' || mode === 'manual') {
+      this.pendingLocatorBinding = null;
+      this.pendingBundle = null;
+      this.pendingTrust = null;
+      this.locatorReview = null;
+      this.onboardingManualFingerprint = '';
+    }
   }
 
   async onboardingScanQr(): Promise<void> {
@@ -987,6 +1113,11 @@ export class AppStore {
       return;
     }
     this.locatorReview = parsed.locator;
+    this.pendingLocatorBinding = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+    this.onboardingManualInput = '';
+    this.onboardingManualFingerprint = '';
     this.onboardingLocatorInput = '';
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'locator_ok' });
     this.onboardingMode = 'review';
@@ -994,8 +1125,13 @@ export class AppStore {
 
   onboardingSubmitManual(): void {
     const text = this.onboardingManualInput;
+    const rawFingerprint = this.onboardingManualFingerprint;
     this.onboardingError = '';
     this.onboardingReason = '';
+    this.locatorReview = null;
+    this.pendingLocatorBinding = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
     if (text.trim().length === 0) {
       this.onboardingError = 'onboarding.emptyInput';
       return;
@@ -1005,24 +1141,49 @@ export class AppStore {
       this.onboardingReason = 'too_large';
       return;
     }
-    // Manual import never fetches: validate locally, then compute the fingerprint.
-    const validation = validateBundle(text, { mode: 'manual', locator: null, nowSec: Math.floor(Date.now() / 1000) });
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (this.previewMode) {
+      const validation = validateBundle(text, { mode: 'manual', locator: null, nowSec: nowSec });
+      if (!validation.ok) {
+        this.handleBundleReject(validation.reason);
+        return;
+      }
+      const verdict = trustService.verifyBundleForMode(validation, true, null, this.trust !== null);
+      this.queueBundleForConfirm(validation, verdict, null);
+      return;
+    }
+    const manualFingerprint = normalizeManualFingerprint(rawFingerprint);
+    if (manualFingerprint === null) {
+      this.onboardingError = 'onboarding.manualFingerprintInvalid';
+      this.onboardingReason = 'independent_fingerprint_required';
+      return;
+    }
+    // Parse only to read portal_origin and bootstrap_id; never substitute validation.fingerprint.
+    const parsed = validateBundle(text, { mode: 'manual', locator: null, nowSec: nowSec });
+    if (!parsed.ok || parsed.bundle === null) {
+      this.handleBundleReject(parsed.reason);
+      return;
+    }
+    const binding: LocatorBinding = {
+      s: parsed.bundle.portalOrigin,
+      b: parsed.bundle.bootstrapId,
+      f: manualFingerprint,
+    };
+    const validation = validateBundle(text, { mode: 'locator', locator: binding, nowSec: nowSec });
     if (!validation.ok) {
       this.handleBundleReject(validation.reason);
       return;
     }
-    const verdict = trustService.verifyBundleForMode(validation, this.previewMode);
-    this.onboardingPreviewSim = verdict.preview;
-    if (!verdict.ok) {
-      // Signature verification is mandatory before any state is stored.
-      this.pendingBundle = validation;
-      this.queueBundleForConfirm(validation, verdict);
-      return;
-    }
-    this.queueBundleForConfirm(validation, verdict);
+    const verdict = trustService.verifyBundleForMode(validation, false, binding, this.trust !== null);
+    this.queueBundleForConfirm(validation, verdict, binding);
   }
 
   private handleBundleReject(reason: string): void {
+    this.clearCachedProfile();
+    this.pendingLocatorBinding = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+    this.onboardingManualFingerprint = '';
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'bundle_reject', reason: reason, errorCode: 'bootstrap_invalid' });
     this.onboardingMode = 'result';
     this.onboardingReason = reason;
@@ -1055,7 +1216,7 @@ export class AppStore {
     this.onboardingSubmitManual();
   }
 
-  private queueBundleForConfirm(validation: BundleValidation, verdict: TrustVerdict): void {
+  private queueBundleForConfirm(validation: BundleValidation, verdict: TrustVerdict, binding: LocatorBinding | null): void {
     const view = validation.bundle;
     if (view === null) {
       this.handleBundleReject(validation.reason);
@@ -1063,6 +1224,7 @@ export class AppStore {
     }
     this.pendingBundle = validation;
     this.pendingTrust = verdict;
+    this.pendingLocatorBinding = binding === null ? null : { s: binding.s, b: binding.b, f: binding.f };
     this.onboardingPreviewSim = verdict.preview;
     this.onboardingError = '';
     this.onboardingReason = '';
@@ -1072,6 +1234,7 @@ export class AppStore {
     });
     this.onboardingLocatorInput = '';
     this.onboardingManualInput = '';
+    this.onboardingManualFingerprint = '';
     this.onboardingMode = 'confirm';
   }
 
@@ -1094,9 +1257,10 @@ export class AppStore {
       this.onboardingError = reason === 'unavailable' ? 'onboarding.unavailableBody' : 'onboarding.fetchFailedBody';
       return;
     }
+    const binding: LocatorBinding = { s: review.s, b: review.b, f: review.f };
     const validation = validateBundle(result.rawJson, {
       mode: 'locator',
-      locator: { s: review.s, b: review.b, f: review.f },
+      locator: binding,
       nowSec: Math.floor(Date.now() / 1000),
     });
     if (!validation.ok) {
@@ -1104,8 +1268,8 @@ export class AppStore {
       return;
     }
     const verdict = trustService.verifyBundleForMode(validation, this.previewMode,
-      { s: review.s, b: review.b, f: review.f }, this.trust !== null);
-    this.queueBundleForConfirm(validation, verdict);
+      binding, this.trust !== null);
+    this.queueBundleForConfirm(validation, verdict, binding);
   }
 
   onboardingRetryFetch(): void {
@@ -1117,9 +1281,20 @@ export class AppStore {
     this.onboardingReason = '';
   }
 
+  private abandonTrialVpn(): void {
+    if (this.activeOnboardingBundle !== null && !this.previewMode && this.extensionVpn !== null &&
+      this.vpnController === this.extensionVpn && this.vpnController.snapshot().profilePhase === 'join') {
+      this.extensionVpn.stop();
+    }
+  }
+
   onboardingBackToEntry(): void {
     this.stopOnboardingTimer();
+    this.abandonTrialVpn();
     this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
+    this.pendingLocatorBinding = null;
+    this.onboardingManualFingerprint = '';
     this.onboarding = reduceOnboarding(emptyOnboarding(), { type: 'reset', preview: this.previewMode });
     this.onboardingMode = 'entry';
     this.onboardingError = '';
@@ -1146,7 +1321,7 @@ export class AppStore {
     }
     const verdict = trustService.verifyBundleForMode(validation, true);
     this.onboardingPreviewSim = true;
-    this.queueBundleForConfirm(validation, verdict);
+    this.queueBundleForConfirm(validation, verdict, null);
   }
 
   async confirmApplyBundle(): Promise<void> {
@@ -1156,9 +1331,7 @@ export class AppStore {
       return;
     }
     if (!this.previewMode) {
-      const review = this.locatorReview;
-      const checked = trustService.verifyBundleForMode(validation, false, review === null ? null :
-        { s: review.s, b: review.b, f: review.f }, this.trust !== null);
+      const checked = trustService.verifyBundleForMode(validation, false, this.pendingLocatorBinding, this.trust !== null);
       if (!checked.ok || verdict.preview || checked.signerKid !== verdict.signerKid) {
         this.handleBundleReject('bootstrap_invalid');
         return;
@@ -1167,7 +1340,9 @@ export class AppStore {
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'confirm' });
     if (this.onboarding.stage === 'failed') {
       this.onboardingMode = 'result';
-      this.onboardingError = 'onboarding.nativeTrustMissing';
+      this.onboardingError = verdict.code === 'native_not_linked'
+        ? 'onboarding.nativeTrustMissing'
+        : 'errors.bootstrapInvalid';
       this.onboardingReason = this.onboarding.errorCode;
       return;
     }
@@ -1259,25 +1434,111 @@ export class AppStore {
     if (join) {
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'join_profile_fetched' });
       this.onboardingMode = 'applying';
-      const started = await this.vpnController.startJoin(profile.kernelJson);
-      if (this.activeOnboardingBundle !== validation) return;
-      if (!started.ok) {
-        this.handleApplyFailure(started.code);
-        return;
-      }
-      const joined = await this.vpnController.markJoinRunning();
-      if (this.activeOnboardingBundle !== validation) return;
-      if (!joined.ok) {
-        this.handleApplyFailure(joined.code);
-        return;
-      }
-      this.vpn = this.vpnController.snapshot();
-      this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_up', phase: 'join', nowMs: Date.now() });
-      this.startFinalProfilePolling(view);
+      await this.startJoinProfile(profile, view, validation, first.rawJson);
       return;
     }
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'final_profile_fetched' });
-    await this.switchToFinalProfile(profile, view);
+    await this.switchToFinalProfile(profile, view, first.rawJson);
+  }
+
+  private clearCachedProfile(): void {
+    this.cachedProfilePhase = '';
+    this.cachedRawProfile = '';
+    this.cachedProfileExpiresMs = 0;
+  }
+
+  private cacheProfile(phase: string, rawProfile: string, expiresIso: string): void {
+    const expMs: number = Date.parse(expiresIso);
+    this.cachedProfilePhase = phase;
+    this.cachedRawProfile = rawProfile;
+    this.cachedProfileExpiresMs = Number.isNaN(expMs) ? 0 : expMs;
+  }
+
+  private async startJoinProfile(profile: MobileProfile, view: BootstrapBundleView,
+    validation: BundleValidation, rawProfile: string): Promise<void> {
+    this.cacheProfile('join', rawProfile, view.expires);
+    if (this.extensionVpn !== null && this.vpnController === this.extensionVpn) {
+      this.extensionVpn.setPendingSource(rawProfile, validation.rawJson, validation.fingerprint);
+    }
+    const started = await this.vpnController.startJoin(profile.kernelJson);
+    if (this.activeOnboardingBundle !== validation) {
+      if (started.ok) await this.vpnController.stop();
+      return;
+    }
+    if (!started.ok) {
+      this.handleApplyFailure(started.code);
+      return;
+    }
+    const joined = await this.vpnController.markJoinRunning();
+    if (this.activeOnboardingBundle !== validation) return;
+    if (!joined.ok) {
+      this.handleApplyFailure(joined.code);
+      return;
+    }
+    this.clearCachedProfile();
+    this.vpn = this.vpnController.snapshot();
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_up', phase: 'join', nowMs: Date.now() });
+    this.startFinalProfilePolling(view);
+  }
+
+  canRetryVpn(): boolean {
+    if (this.previewMode || !this.vpn.kernelLinked || this.appContext === null) {
+      return false;
+    }
+    const validation = this.activeOnboardingBundle;
+    if (validation === null || !validation.ok || validation.bundle === null ||
+      this.pendingTrust === null || this.pendingTrust.preview || !this.pendingTrust.ok) {
+      return false;
+    }
+    if (this.cachedRawProfile.length === 0 ||
+      (this.cachedProfilePhase !== 'join' && this.cachedProfilePhase !== 'final')) {
+      return false;
+    }
+    if (this.onboarding.stage !== 'failed' || this.onboarding.errorCode !== 'vpn_failed' || !this.onboarding.retryable) {
+      return false;
+    }
+    return this.cachedProfileExpiresMs > Date.now();
+  }
+
+  async retryVpn(): Promise<void> {
+    if (!this.canRetryVpn()) {
+      if (this.cachedProfileExpiresMs > 0 && this.cachedProfileExpiresMs <= Date.now()) {
+        this.clearCachedProfile();
+      }
+      return;
+    }
+    const validation = this.activeOnboardingBundle as BundleValidation;
+    const view = validation.bundle as BootstrapBundleView;
+    const phase = this.cachedProfilePhase;
+    const rawProfile = this.cachedRawProfile;
+    const checked = trustService.verifyBundleForMode(validation, false, this.pendingLocatorBinding, this.trust !== null);
+    if (!checked.ok || checked.preview || this.pendingTrust === null || checked.signerKid !== this.pendingTrust.signerKid) {
+      this.handleBundleReject('bootstrap_invalid');
+      return;
+    }
+    if (this.appContext === null) {
+      this.handleApplyFailure('profile_invalid');
+      return;
+    }
+    const profile = prepareMobileProfile(rawProfile, validation.rawJson, phase,
+      this.appContext.filesDir, this.vpn.addresses);
+    if (!profile.ok || profile.kernelJson.length === 0) {
+      this.clearCachedProfile();
+      this.handleApplyFailure('profile_invalid');
+      return;
+    }
+    this.onboarding = reduceOnboarding(this.onboarding, { type: 'retry_vpn', phase: phase });
+    if (this.onboarding.stage === 'failed') {
+      return;
+    }
+    this.onboardingMode = 'applying';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    if (phase === 'join') {
+      await this.startJoinProfile(profile, view, validation, rawProfile);
+      return;
+    }
+    await this.switchToFinalProfile(profile, view, rawProfile);
   }
 
   private handleApplyFailure(code: string): void {
@@ -1288,8 +1549,25 @@ export class AppStore {
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'disabled' });
       this.onboardingError = 'onboarding.disabledBody';
     } else {
-      this.onboarding = reduceOnboarding(this.onboarding, { type: 'apply_blocked', errorCode: code, reason: code });
-      this.onboardingError = 'onboarding.fetchFailedBody';
+      const stage = this.onboarding.stage;
+      if (stage === 'joining' || stage === 'restarting_vpn' || stage === 'switching') {
+        this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_fail', reason: code });
+      } else {
+        this.onboarding = reduceOnboarding(this.onboarding, { type: 'apply_blocked', errorCode: code, reason: code });
+      }
+      if (code === 'secure_store_failed') {
+        this.onboardingError = 'errors.secureStoreFailed';
+      } else if (code === 'profile_invalid' || code === 'handoff_source_missing' || code === 'handoff_stage_failed') {
+        this.onboardingError = 'errors.bootstrapInvalid';
+      } else if (code === 'vpn_kernel_not_linked' || code === 'vpn_not_linked') {
+        this.onboardingError = 'onboarding.applyUnavailableBody';
+      } else if (code === 'network_unreachable' || code === 'timeout') {
+        this.onboardingError = 'errors.networkUnreachable';
+      } else if (code.indexOf('vpn_') === 0) {
+        this.onboardingError = 'errors.generic';
+      } else {
+        this.onboardingError = 'onboarding.fetchFailedBody';
+      }
     }
     this.onboardingMode = 'result';
     this.onboardingReason = code;
@@ -1329,12 +1607,24 @@ export class AppStore {
         this.stopOnboardingTimer();
         this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'final', nowMs: now });
         this.onboardingMode = 'applying';
-        await this.switchToFinalProfile(profile, view);
+        await this.switchToFinalProfile(profile, view, result.rawJson);
         return;
       }
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'join', nowMs: now });
     } else if (!result.ok) {
+      if (result.code === 'network_unreachable' || result.code === 'timeout') {
+        // The OS changes its network during VPN establishment. Allow the
+        // existing bounded polling window to absorb transient failures.
+        this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll_tick', nowMs: now });
+        if (this.onboarding.stage !== 'pending_activation') return;
+        this.stopOnboardingTimer();
+        this.onboardingMode = 'result';
+        this.onboardingError = 'errors.networkUnreachable';
+        this.onboardingReason = result.code;
+        return;
+      }
       this.stopOnboardingTimer();
+      this.abandonTrialVpn();
       this.handleApplyFailure(result.code);
       return;
     }
@@ -1347,29 +1637,36 @@ export class AppStore {
     }
   }
 
-  private async switchToFinalProfile(profile: MobileProfile, view: BootstrapBundleView): Promise<void> {
+  private async switchToFinalProfile(profile: MobileProfile, view: BootstrapBundleView, rawProfile: string = ''): Promise<void> {
     const validation = this.activeOnboardingBundle;
     if (!profile.ok || profile.phase !== 'final' || profile.kernelJson.length === 0 ||
       validation === null || validation.bundle !== view || this.previewMode || !this.vpn.kernelLinked) {
       this.handleApplyFailure('profile_invalid');
       return;
     }
-    const egressAvailable = profile.egressAvailable;
+    this.cacheProfile('final', rawProfile, view.expires);
+    const egressAvailable = false; // First enrollment never replaces the default route.
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'profile_switched', egressAvailable: egressAvailable });
     this.onboardingMode = 'applying';
     // Atomic switch uses the same persistent state directory and node identity; the
     // tunnel restarts on the final profile before sign-in.
+    if (this.extensionVpn !== null && this.vpnController === this.extensionVpn) {
+      this.extensionVpn.setPendingSource(rawProfile, validation.rawJson, validation.fingerprint);
+    }
     const restarted = await this.vpnController.startFinal(profile.kernelJson, egressAvailable);
-    if (this.activeOnboardingBundle !== validation) return;
+    if (this.activeOnboardingBundle !== validation) {
+      if (restarted.ok) await this.vpnController.stop();
+      return;
+    }
     if (!restarted.ok) {
       this.handleApplyFailure(restarted.code);
       return;
     }
-    const state = trustStateFromBundle(view, Date.now());
+    const state = trustStateFromBundle(view, Date.now(), validation.rawJson);
     if (!(await trustService.saveTrustState(state, view.token))) {
-      await this.vpnController.stop();
+      const stopRes = await this.vpnController.stop();
       this.handleApplyFailure('secure_store_failed');
-      this.onboardingError = 'errors.secureStoreFailed';
+      this.onboardingReason = stopRes.ok ? 'secure_store_failed' : 'secure_store_failed:' + stopRes.code;
       return;
     }
     if (this.activeOnboardingBundle !== validation) return;
@@ -1377,16 +1674,31 @@ export class AppStore {
     this.sessionMemory.origin = state.origin;
     this.sessionMemory.deviceId = state.deviceId;
     this.vpn = this.vpnController.snapshot();
+    this.signedIn = false;
+    this.stopOnboardingTimer();
+    this.activeOnboardingBundle = null;
+    this.clearCachedProfile();
+    this.pendingLocatorBinding = null;
+    this.onboardingActive = false;
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_restarted' });
-    this.onboardingMode = 'result';
-    this.onboardingError = 'onboarding.nativeTrustMissing';
-    this.onboardingReason = 'sign_in_required_after_apply';
+    this.onboardingMode = 'entry';
+    this.onboardingLocatorInput = '';
+    this.onboardingManualInput = '';
+    this.onboardingManualFingerprint = '';
+    this.onboardingError = '';
+    this.onboardingReason = '';
+    this.locatorReview = null;
+    this.pendingBundle = null;
+    this.pendingTrust = null;
+    this.refreshGate();
   }
 
   onboardingRetryPoll(): void {
     const next = reduceOnboarding(this.onboarding, { type: 'retry_poll', nowMs: Date.now() });
     this.onboarding = next;
     if (next.stage === 'polling_final') {
+      this.onboardingError = '';
+      this.onboardingReason = '';
       this.onboardingMode = 'applying';
       if (next.previewSimulation) {
         this.startOnboardingPreviewSimulation(this.activeOnboardingBundle !== null ? this.activeOnboardingBundle.bundle as BootstrapBundleView : this.emptyPreviewView());
@@ -1917,6 +2229,132 @@ export class AppStore {
       (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
   }
 
+  async signInWithDeviceKey(): Promise<void> {
+    if (this.signInBusy || this.pairingBusy || this.previewMode || this.trust === null) {
+      return;
+    }
+    const trust = this.trust;
+    this.signInBusy = true;
+    this.pairingBusy = true;
+    this.signInError = '';
+    try {
+      const key = await getExistingLoginKey();
+      if (!key.ok) {
+        this.signInError = key.code;
+        return;
+      }
+      const ch = await this.api.requestPairingChallenge('login', null);
+      if (!ch.ok || ch.value === null) {
+        this.signInError = ch.problem !== null ? problemMessageKey(ch.problem.code) : 'errors.generic';
+        return;
+      }
+      const check = verifyPairingChallenge(trust.origin, 'login', trust.deviceId, null,
+        ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
+      if (!check.ok) {
+        this.signInError = check.code;
+        return;
+      }
+      const signed = await signWithLoginKey(check.expectedMessage);
+      if (!signed.ok) {
+        this.signInError = signed.code;
+        return;
+      }
+      const result = await this.api.loginWithPairingKey(ch.value.nonce, key.publicPoint, signed.signature);
+      if (result.ok && result.value !== null) {
+        this.resetDeviceWriteState();
+        this.session = result.value;
+        this.signedIn = true;
+        this.signInError = '';
+        this.refreshGate();
+        await this.refreshAll();
+        return;
+      }
+      if (result.problem !== null && result.problem.code === 'restore_quarantined') {
+        this.quarantined = true;
+      }
+      this.signInError = result.problem !== null ? problemMessageKey(result.problem.code) : 'errors.generic';
+    } finally {
+      this.signInBusy = false;
+      this.pairingBusy = false;
+    }
+  }
+
+  registerDeviceKeyRequest(): void {
+    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn) {
+      return;
+    }
+    this.pairingError = '';
+    this.pairingNotice = '';
+    if (!this.isFreshNow()) {
+      this.requireStepUp('auth.registerKey', () => this.registerDeviceKeyInternal(false));
+      return;
+    }
+    this.registerDeviceKeyInternal(true);
+  }
+
+  private async registerDeviceKeyInternal(allowStepUp: boolean): Promise<void> {
+    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn) {
+      return;
+    }
+    const trust = this.trust;
+    const epoch = this.writeEpoch;
+    const uiEpoch = this.actionUiEpoch;
+    this.pairingBusy = true;
+    this.pairingError = '';
+    this.pairingNotice = '';
+    try {
+      const keys = await ensurePairingKeys();
+      if (!keys.ok) {
+        this.pairingError = keys.code;
+        return;
+      }
+      const attempt = async (_allow: boolean): Promise<FreshAttemptResult<PairedKeyRecord> | null> => {
+        const ch = await this.api.requestPairingChallenge('register', keys.sshPublic);
+        if (!ch.ok || ch.value === null) {
+          return { ok: false, value: null, problem: ch.problem };
+        }
+        const check = verifyPairingChallenge(trust.origin, 'register', trust.deviceId, keys.sshPublic,
+          ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
+        if (!check.ok) {
+          this.pairingError = check.code;
+          return { ok: false, value: null, problem: null };
+        }
+        const signed = await signWithLoginKey(check.expectedMessage);
+        if (!signed.ok) {
+          this.pairingError = signed.code;
+          return { ok: false, value: null, problem: null };
+        }
+        const registered = await this.api.registerPairingKey(ch.value.nonce, keys.loginPublic,
+          signed.signature, keys.sshPublic, sanitizePairingLabel(trust.deviceName));
+        return { ok: registered.ok && registered.value !== null, value: registered.value, problem: registered.problem };
+      };
+      const callbacks: FreshRequestCallbacks<PairedKeyRecord> = {
+        onSuccess: async (_value: PairedKeyRecord): Promise<void> => {
+          this.pairingNotice = 'devices.actionDone';
+          await this.refreshSecurity();
+          this.toast('devices.actionDone', false);
+        },
+        onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+          if (problem !== null) {
+            this.pairingError = problemMessageKey(problem.code);
+          } else if (this.pairingError.length === 0) {
+            this.pairingError = 'errors.generic';
+          }
+        },
+        onSessionExpired: (): void => {
+          this.sessionExpired();
+        },
+        onStepUpRequired: (labelKey: string): void => {
+          this.stepUp = new StepUpState(labelKey);
+        },
+      };
+      await this.stepUpScheduler.runFresh<PairedKeyRecord>('auth.registerKey', allowStepUp, attempt, callbacks,
+        (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
+    } finally {
+      this.pairingBusy = false;
+    }
+  }
+
   revokeTrustedKeyRequest(keyId: string, skipConfirm: boolean): void {
     if (!skipConfirm) {
       this.openConfirm('revoke-key', 'security.revokeKeyTitle', 'security.revokeKeyBody', 'security.revoke', keyId, true);
@@ -2017,6 +2455,10 @@ export class AppStore {
   }
 
   private async forgetNetwork(): Promise<void> {
+    if (this.vpnBusy || (!this.previewMode && this.extensionVpn !== null && !(await this.extensionVpn.clearState()))) {
+      this.toast('errors.generic', true);
+      return;
+    }
     await trustService.clear();
     if (this.previewMode) {
       await this.updatePreviewMode(false);
@@ -3007,6 +3449,11 @@ export class AppStore {
   currentBundleNote(): string {
     return this.previewMode && this.activeBundle !== null ? 'devices.previewWrite' : 'devices.bundleOnce';
   }
+}
+
+function normalizeManualFingerprint(input: string): string | null {
+  const cleaned = input.replace(/[\s:-]+/g, '').toLowerCase();
+  return /^[0-9a-f]{64}$/.test(cleaned) ? cleaned : null;
 }
 
 function onboardingProgressStepSafe(stage: OnboardingStage): number {

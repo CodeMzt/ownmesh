@@ -435,3 +435,40 @@ export function deviceDisplayName(device: DeviceRecord): string {
 export function parseStringArray(json: JsonObject, key: string): string[] {
   return jsonStrArr(json, key);
 }
+
+export interface PairingChallengeRecord {
+  nonce: string;
+  message: string;
+  expiresAt: string;
+}
+
+export interface PairedKeyRecord {
+  id: string;
+  kind: string;
+  sshKeyId: string;
+}
+
+export function parsePairingChallenge(json: JsonObject | null): PairingChallengeRecord | null {
+  if (json === null) {
+    return null;
+  }
+  const nonce = jsonStr(json, 'nonce', '');
+  const message = jsonStr(json, 'message', '');
+  const expiresAt = jsonStr(json, 'expires_at', '');
+  if (nonce.length === 0 || message.length === 0) {
+    return null;
+  }
+  return { nonce: nonce, message: message, expiresAt: expiresAt };
+}
+
+export function parsePairedKey(json: JsonObject | null): PairedKeyRecord | null {
+  if (json === null) {
+    return null;
+  }
+  const id = jsonStr(json, 'id', '');
+  const kind = jsonStr(json, 'kind', '');
+  if (id.length === 0 || kind !== 'admin_login') {
+    return null;
+  }
+  return { id: id, kind: kind, sshKeyId: jsonStr(json, 'ssh_key_id', '') };
+}

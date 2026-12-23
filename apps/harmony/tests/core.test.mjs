@@ -309,6 +309,37 @@ test('onboarding state machine: overlay enroll two-phase flow', () => {
   assert.equal(onboardingProgressStep(s.stage), 5);
 });
 
+test('onboarding state machine: vpn_fail and retry_vpn resume same phase without resetting', () => {
+  let s = emptyOnboarding();
+  s = reduceOnboarding(s, { type: 'bundle_confirm', purpose: 'enroll', kind: 'client', signatureOk: true });
+  s = reduceOnboarding(s, { type: 'confirm' });
+  s = reduceOnboarding(s, { type: 'join_profile_fetched' });
+  assert.equal(s.stage, 'joining');
+  // apply_blocked is ignored while joining; vpn_fail transitions cleanly to failed.
+  assert.equal(reduceOnboarding(s, { type: 'apply_blocked', errorCode: 'vpn_start_failed' }).stage, 'joining');
+  s = reduceOnboarding(s, { type: 'vpn_fail', reason: 'vpn_start_failed' });
+  assert.equal(s.stage, 'failed');
+  assert.equal(s.errorCode, 'vpn_failed');
+  assert.equal(s.retryable, true);
+  // Retrying join returns to joining and keeps joinFetched=true.
+  const retryJoin = reduceOnboarding(s, { type: 'retry_vpn', phase: 'join' });
+  assert.equal(retryJoin.stage, 'joining');
+  assert.equal(retryJoin.errorCode, '');
+  assert.equal(retryJoin.profiles.joinFetched, true);
+  // Retrying final transitions through switching -> restarting_vpn.
+  let f = reduceOnboarding(s, { type: 'retry_vpn', phase: 'final' });
+  assert.equal(f.stage, 'switching');
+  f = reduceOnboarding(f, { type: 'profile_switched', egressAvailable: false });
+  assert.equal(f.stage, 'restarting_vpn');
+  f = reduceOnboarding(f, { type: 'vpn_fail', reason: 'vpn_stop_timeout' });
+  assert.equal(f.stage, 'failed');
+  assert.equal(f.errorCode, 'vpn_failed');
+  assert.equal(reduceOnboarding(f, { type: 'retry_vpn', phase: 'final' }).stage, 'switching');
+  // Non-vpn failures never trigger retry_vpn.
+  const nonVpn = reduceOnboarding(emptyOnboarding(), { type: 'bundle_reject', reason: 'expired' });
+  assert.equal(reduceOnboarding(nonVpn, { type: 'retry_vpn', phase: 'join' }).stage, 'failed');
+});
+
 test('onboarding state machine: overlay-only, proxy_only, reauth, errors, preview', () => {
   // Pending egress -> overlay_only.
   let s = emptyOnboarding();

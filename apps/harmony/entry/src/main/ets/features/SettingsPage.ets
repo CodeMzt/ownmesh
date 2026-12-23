@@ -293,6 +293,38 @@ export struct SettingsPage {
         }
       }
       .width('100%')
+      if (this.store.canManageVpn()) {
+        if (this.store.vpnActive()) {
+          OmButton({
+            label: this.store.t(this.store.vpn.egressAvailable ? 'settings.vpnDisconnectExit' : 'settings.vpnDisconnect'),
+            kind: 'secondary',
+            active: !this.store.vpnBusy,
+            busy: this.store.vpnBusy,
+            onTap: () => {
+              this.store.toggleVpn();
+            },
+          })
+        } else {
+          OmButton({
+            label: this.store.t('settings.vpnConnect'),
+            kind: 'primary',
+            active: !this.store.vpnBusy,
+            busy: this.store.vpnBusy,
+            onTap: () => {
+              this.store.toggleVpn();
+            },
+          })
+          OmButton({
+            label: this.store.t('settings.vpnConnectExit'),
+            kind: 'secondary',
+            active: !this.store.vpnBusy,
+            busy: this.store.vpnBusy,
+            onTap: () => {
+              this.store.toggleVpn(true);
+            },
+          })
+        }
+      }
       Text(this.store.t('settings.vpnClearBody'))
         .fontSize(FONT_CAPTION)
         .fontColor($r('app.color.om_ink_tertiary'))

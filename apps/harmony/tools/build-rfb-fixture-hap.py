@@ -8,17 +8,15 @@ ohos_build.py and kernel_case.py; never signs or distributes the artifact.
 """
 
 import argparse
-import hashlib
 import json
 import os
 import shutil
 import subprocess
-import sys
 import tempfile
 import zipfile
 from pathlib import Path
 
-from kernel_case import notices
+from kernel_case import notices, disable_bootstrap_verifier, stage_project, verify_packages
 from ohos_build import sha
 
 APP = Path(__file__).resolve().parents[1]
@@ -28,17 +26,7 @@ ABI = "x86_64"
 
 
 def stage(project, libs, go_home, page):
-    for folder in ("AppScope", "entry/src", "hvigor"):
-        shutil.copytree(APP / folder, project / folder)
-    for name in ("build-profile.json5", "hvigorfile.ts", "oh-package.json5"):
-        for folder in (Path(), Path("entry")):
-            shutil.copyfile(APP / folder / name, project / folder / name)
-    (project / "tools").mkdir()
-    shutil.copyfile(APP / "tools/build-hap.ps1", project / "tools/build-hap.ps1")
-    build = json.loads((project / "build-profile.json5").read_text(encoding="utf8"))
-    if build["app"]["signingConfigs"] or any("signingConfig" in p for p in build["app"]["products"]):
-        raise SystemExit("Fixture HAP must stay unsigned")
-    entry = project / "entry"
+    entry = stage_project(project)
     options = entry / "build-profile.json5"
     settings = json.loads(options.read_text(encoding="utf8"))
     settings["buildOption"]["nativeLib"] = {"debugSymbol": {"strip": False}}
@@ -48,6 +36,8 @@ def stage(project, libs, go_home, page):
     package["dependencies"] = {"libownmeshremote.so": "file:./src/main/cpp/types/libownmeshremote"}
     package_path.write_text(json.dumps(package), encoding="utf8")
     shutil.copyfile(page, entry / "src/main/ets/pages/Index.ets")
+    # The fixture maps libownmeshremote.so to the async 8.5b contract; disable the sync provider.
+    disable_bootstrap_verifier(entry)
     dest = entry / "libs" / ABI
     dest.mkdir(parents=True)
     expected = {}
@@ -62,11 +52,6 @@ def stage(project, libs, go_home, page):
         raise SystemExit("Fixture marker missing from staged libmeshremote.so")
     licenses = notices(entry, go_home, libs, (ABI,))
     return expected, licenses
-
-
-def zip_hash(archive, name):
-    with archive.open(name) as stream:
-        return hashlib.file_digest(stream, "sha256").hexdigest()
 
 
 def main():
@@ -94,7 +79,7 @@ def main():
         expected, licenses = stage(project, libs, args.ohos_go, page)
         env = dict(os.environ, OWNMESH_HAP_OUT="")
         subprocess.run(
-            [powershell, "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", project / "tools/build-hap.ps1"],
+            [powershell, "-NoProfile", "-File", project / "tools/build-hap.ps1", "-Staged"],
             cwd=project,
             env=env,
             check=True,
@@ -104,20 +89,12 @@ def main():
             manifest = json.loads(hap.read("module.json"))
             if manifest["app"]["bundleName"] != "test.ownmesh.app":
                 raise SystemExit("Wrong bundle in fixture HAP")
-            native = sorted(name for name in hap.namelist() if name.endswith(".so"))
-            if set(native) != set(expected):
-                raise SystemExit(f"Unexpected native contents: {native}")
-            for name, digest in expected.items():
-                if zip_hash(hap, name) != digest:
-                    raise SystemExit(f"Packaged {name} differs from the audited build")
-            for name, digest in licenses.items():
-                if zip_hash(hap, "resources/rawfile/licenses/" + name) != digest:
-                    raise SystemExit(f"Packaged license {name} differs")
+            verify_packages(hap, expected, licenses)
             if b"frame OK seq=" not in hap.read("ets/modules.abc"):
                 raise SystemExit("Fixture test page missing from HAP")
         shutil.copyfile(built, args.out)
     print(f"Built fixture HAP {args.out} bytes={args.out.stat().st_size} sha256={sha(args.out)}")
-    print("Unsigned, test-only. Default HAP remains native-free.")
+    print("Unsigned, test-only. Standard HAP contains only the narrow bootstrap verifier.")
 
 
 if __name__ == "__main__":

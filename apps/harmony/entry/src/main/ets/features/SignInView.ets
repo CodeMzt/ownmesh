@@ -76,6 +76,29 @@ export struct SignInView {
           if (this.store.previewMode) {
             NoticeBar({ text: this.store.t('auth.previewNote'), tone: 'warn' })
           }
+          if (this.store.canManageVpn() && !this.store.vpnActive()) {
+            Column({ space: SPACE_2 }) {
+              OmButton({
+                label: this.store.t('settings.vpnConnect'),
+                kind: 'primary',
+                active: !this.store.vpnBusy,
+                busy: this.store.vpnBusy,
+                onTap: () => {
+                  this.store.toggleVpn();
+                },
+              })
+              OmButton({
+                label: this.store.t('settings.vpnConnectExit'),
+                kind: 'secondary',
+                active: !this.store.vpnBusy,
+                busy: this.store.vpnBusy,
+                onTap: () => {
+                  this.store.toggleVpn(true);
+                },
+              })
+            }
+            .width('100%')
+          }
           Text(this.store.t('auth.passwordLabel'))
             .fontSize(FONT_SUBHEAD)
             .fontWeight(FontWeight.Medium)
@@ -117,7 +140,7 @@ export struct SignInView {
             .fontColor($r('app.color.om_ink_tertiary'))
             .width('100%')
           if (this.store.signInError.length > 0) {
-            NoticeBar({ text: this.store.t(this.store.signInError), tone: 'danger' })
+            NoticeBar({ text: this.store.signInError.indexOf('.') >= 0 ? this.store.t(this.store.signInError) : this.store.signInError, tone: 'danger' })
           }
           OmButton({
             label: this.store.signInBusy ? this.store.t('auth.signingIn') : this.store.t('auth.signIn'),
@@ -130,11 +153,13 @@ export struct SignInView {
           OmButton({
             label: this.store.t('auth.deviceKeySignIn'),
             kind: 'secondary',
-            active: false,
+            active: !this.store.previewMode && this.store.trust !== null && !this.store.signInBusy,
+            busy: this.store.pairingBusy,
             onTap: () => {
+              this.store.signInWithDeviceKey();
             },
           })
-          Text(this.store.t('auth.deviceKeyUnavailable'))
+          Text(this.store.t('auth.deviceKeyHint') + ' (HUKS P-256 · hardware unverified)')
             .fontSize(FONT_CAPTION)
             .fontColor($r('app.color.om_ink_tertiary'))
             .lineHeight(17)
@@ -146,11 +171,22 @@ export struct SignInView {
             onTap: () => {
             },
           })
-          Text(this.store.t('auth.registerKeyUnavailable'))
+          Text(this.store.t('security.saveNeedsLogin') + ' (HUKS P-256 · hardware unverified)')
             .fontSize(FONT_CAPTION)
             .fontColor($r('app.color.om_ink_tertiary'))
             .lineHeight(17)
             .width('100%')
+          if (this.store.canManageVpn() && this.store.vpnActive()) {
+            OmButton({
+              label: this.store.t(this.store.vpn.egressAvailable ? 'settings.vpnDisconnectExit' : 'settings.vpnDisconnect'),
+              kind: 'secondary',
+              active: !this.store.vpnBusy,
+              busy: this.store.vpnBusy,
+              onTap: () => {
+                this.store.toggleVpn();
+              },
+            })
+          }
         }
         .width('100%')
         .constraintSize({ maxWidth: 440 })
@@ -168,7 +204,7 @@ export struct SignInView {
         })
       }
       .width('100%')
-      .padding({ left: CONTENT_PADDING_COMPACT, right: CONTENT_PADDING_COMPACT, top: 56, bottom: 40 })
+      .padding({ left: CONTENT_PADDING_COMPACT, right: CONTENT_PADDING_COMPACT, top: SPACE_6, bottom: 40 })
       .alignItems(HorizontalAlign.Center)
     }
     .width('100%')

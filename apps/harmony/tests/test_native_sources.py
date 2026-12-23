@@ -3,6 +3,8 @@
 
 import base64
 import hashlib
+import importlib.util
+import json
 import re
 import stat
 import sys
@@ -285,6 +287,166 @@ class TestRfbNativeBoundary(unittest.TestCase):
         page = (self.tools / "rfb-fixture-page.ets").read_text(encoding="utf-8")
         self.assertIn("CloseReopen", page)
         self.assertIn("RebuildSurface", page)
+
+
+class TestStandardHapBoundary(unittest.TestCase):
+    """Verify the standard unsigned HAP audit rejects bad ABIs, extras, signing, and fixtures."""
+
+    def setUp(self):
+        self.app = Path(__file__).resolve().parents[1]
+        self.tools = self.app / "tools"
+        spec = importlib.util.spec_from_file_location(
+            "build_standard_hap", self.tools / "build-standard-hap.py"
+        )
+        self.mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(self.mod)
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.root = Path(tmp.name)
+        self.verifier_dir = self.root / "verifier"
+        self.libs = {}
+        for abi in ("arm64-v8a", "x86_64"):
+            d = self.verifier_dir / abi
+            d.mkdir(parents=True)
+            for name in ("libmeshremote.so", "libownmeshremote.so"):
+                data = f"clean-{abi}-{name}".encode()
+                (d / name).write_bytes(data)
+                self.libs[f"libs/{abi}/{name}"] = data
+
+    def _module_json(self, *, vpn_exported=False, include_vpn=True, include_uri=True):
+        skills = (
+            [{"uris": [{"scheme": "ownmesh", "host": "join", "path": "v1"}]}]
+            if include_uri
+            else []
+        )
+        extensions = (
+            [{"name": "OwnMeshVpnAbility", "type": "vpn", "exported": vpn_exported}]
+            if include_vpn
+            else []
+        )
+        return json.dumps(
+            {
+                "app": {"bundleName": "test.ownmesh.app"},
+                "module": {
+                    "name": "entry",
+                    "type": "entry",
+                    "abilities": [{"name": "EntryAbility", "skills": skills}],
+                    "extensionAbilities": extensions,
+                    "requestPermissions": [
+                        {"name": "ohos.permission.CAMERA"},
+                        {"name": "ohos.permission.GET_NETWORK_INFO"},
+                        {"name": "ohos.permission.INTERNET"},
+                    ],
+                },
+            }
+        ).encode()
+
+    def _write_hap(
+        self,
+        *,
+        libs=None,
+        module_bytes=None,
+        abc=b"libownmeshremote.so\0trustVerifyBundle\0engineVersion\0",
+        extra=None,
+        licenses=("LICENSE", "Go-LICENSE.txt", "Dependencies.txt"),
+    ):
+        path = self.root / "standard.hap"
+        entries = {
+            "module.json": module_bytes if module_bytes is not None else self._module_json(),
+            "resources.index": b"idx",
+            "ets/modules.abc": abc,
+        }
+        for name in licenses:
+            entries[f"resources/rawfile/licenses/{name}"] = f"lic-{name}".encode()
+        entries.update(self.libs if libs is None else libs)
+        if extra:
+            entries.update(extra)
+        with zipfile.ZipFile(path, "w") as zf:
+            for name, data in entries.items():
+                zf.writestr(name, data)
+        return path
+
+    def test_valid_unsigned_standard_hap_passes(self):
+        hap = self._write_hap()
+        self.mod.verify_standard_hap(hap, verifier_dir=self.verifier_dir)
+
+    def test_rejects_bad_abi_extras_digest_fixture_signing_and_manifest(self):
+        missing_arm = {k: v for k, v in self.libs.items() if not k.startswith("libs/arm64-v8a/")}
+        missing_x86 = {k: v for k, v in self.libs.items() if not k.startswith("libs/x86_64/")}
+        missing_shim = {k: v for k, v in self.libs.items() if not k.endswith("libownmeshremote.so")}
+        tampered = dict(self.libs)
+        tampered["libs/arm64-v8a/libmeshremote.so"] = b"tampered"
+        cases = [
+            ("missing_arm64", {"libs": missing_arm}),
+            ("missing_x86_64", {"libs": missing_x86}),
+            ("missing_shim", {"libs": missing_shim}),
+            ("extra_cxx", {"extra": {"libs/x86_64/libc++_shared.so": b"cxx"}}),
+            ("extra_kernel", {"extra": {"libs/arm64-v8a/libownmeshcheck.so": b"chk"}}),
+            ("tampered_digest", {"libs": tampered}),
+            (
+                "fixture_so",
+                {
+                    "libs": {
+                        **self.libs,
+                        "libs/x86_64/libmeshremote.so": b"ownmesh-rfbfixture-transport-tcp-v1",
+                    }
+                },
+            ),
+            ("signing_meta", {"extra": {"META-INF/CERT.RSA": b"sig"}}),
+            ("missing_vpn", {"module_bytes": self._module_json(include_vpn=False)}),
+            ("exported_vpn", {"module_bytes": self._module_json(vpn_exported=True)}),
+            ("missing_deeplink", {"module_bytes": self._module_json(include_uri=False)}),
+            ("missing_abc_binding", {"abc": b"libownmeshremote.so\0engineVersion\0"}),
+            ("fixture_abc", {"abc": b"libownmeshremote.so\0trustVerifyBundle\0engineVersion\0frame OK seq="}),
+            ("missing_notice", {"licenses": ("LICENSE",)}),
+        ]
+        for label, kwargs in cases:
+            with self.subTest(case=label):
+                hap = self._write_hap(**kwargs)
+                with self.assertRaises(SystemExit):
+                    self.mod.verify_standard_hap(
+                        hap,
+                        verifier_dir=None if label == "fixture_so" else self.verifier_dir,
+                    )
+
+    def test_diagnostic_builders_stay_isolated_and_use_staged_mode(self):
+        verifier = (self.tools / "build-verifier-hap.py").read_text(encoding="utf-8")
+        fixture = (self.tools / "build-rfb-fixture-hap.py").read_text(encoding="utf-8")
+        helper = (self.tools / "kernel_case.py").read_text(encoding="utf-8")
+        self.assertIn('"-Staged"', verifier)
+        self.assertIn('"-Staged"', fixture)
+        self.assertIn("disable_bootstrap_verifier", verifier)
+        self.assertIn("disable_bootstrap_verifier", fixture)
+        self.assertNotIn("Bypass", fixture)
+        self.assertIn("BootstrapVerifier.ets", helper)
+        self.assertIn("return null;", helper)
+
+    def test_export_project_rejects_repo_and_existing_dirs(self):
+        for target in (self.app / "build/should-fail-in-repo", self.root):
+            with self.assertRaises(SystemExit):
+                self.mod.export_project(target, self.verifier_dir, self.root, None)
+        dest = self.root / "exported"
+        fake_go = self.root / "go"
+        fake_go.mkdir()
+        (fake_go / "LICENSE").write_text("go-lic", encoding="utf8")
+        for abi in ("arm64-v8a", "x86_64"):
+            report = {
+                "sha256": hashlib.sha256((self.verifier_dir / abi / "libmeshremote.so").read_bytes()).hexdigest(),
+                "napi_sha256": hashlib.sha256((self.verifier_dir / abi / "libownmeshremote.so").read_bytes()).hexdigest(),
+            }
+            (self.verifier_dir / abi / "sources.json").write_text(json.dumps(report), encoding="utf8")
+        with unittest.mock.patch.object(
+            self.mod, "notices", return_value={"LICENSE": "x", "Go-LICENSE.txt": "y", "Dependencies.txt": "z"}
+        ):
+            out, _ = self.mod.export_project(dest, self.verifier_dir, fake_go, None)
+        self.assertEqual(out, dest.resolve())
+        cfg = json.loads((out / "build-profile.json5").read_text(encoding="utf8"))
+        self.assertEqual(cfg["app"]["signingConfigs"], [])
+        for abi in ("arm64-v8a", "x86_64"):
+            for name in ("libmeshremote.so", "libownmeshremote.so"):
+                self.assertEqual((out / "entry/libs" / abi / name).read_bytes(), self.libs[f"libs/{abi}/{name}"])
+        with self.assertRaises(SystemExit):
+            self.mod.export_project(dest, self.verifier_dir, fake_go, None)
 
 
 if __name__ == "__main__":

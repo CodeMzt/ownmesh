@@ -10,6 +10,7 @@ import { ControlApi, ApiResult, apiOk, apiErr } from './ApiClient';
 import {
   SessionView, DevicesPayload, CreateDeviceRequest, DeviceActionOutcome, BundlePayload, ActionFields, OverviewRecord,
   AccessMatrixRecord, AccessRuleRecord, TrustedKeysPayload, SessionsPayload, InventoryRaw, DeviceRecord, SessionRecord,
+  PairingChallengeRecord, PairedKeyRecord,
 } from './Models';
 import { DeviceAction } from '../core/devices';
 import { Grant, normalizeGrant } from '../core/grants';
@@ -398,6 +399,18 @@ export class PreviewApi implements ControlApi {
     this.trustedKeys.keys = this.trustedKeys.keys.filter((k) => k.id !== keyId);
     this.sessions.sessions = this.sessions.sessions.filter((s) => s.current || s.id !== keyId);
     return apiOk<boolean>(true);
+  }
+
+  async requestPairingChallenge(_purpose: string, _sshPublic: string | null): Promise<ApiResult<PairingChallengeRecord>> {
+    return this.fail<PairingChallengeRecord>('native_not_linked', 0, '');
+  }
+
+  async registerPairingKey(_nonce: string, _publicPoint: string, _signature: string, _sshPublic: string, _label: string): Promise<ApiResult<PairedKeyRecord>> {
+    return this.fail<PairedKeyRecord>('native_not_linked', 0, '');
+  }
+
+  async loginWithPairingKey(_nonce: string, _publicPoint: string, _signature: string): Promise<ApiResult<SessionView>> {
+    return this.fail<SessionView>('native_not_linked', 0, '');
   }
 
   async getSessions(): Promise<ApiResult<SessionsPayload>> {

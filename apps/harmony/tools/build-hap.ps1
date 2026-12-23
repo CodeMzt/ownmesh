@@ -3,13 +3,21 @@
 # No absolute tool paths, user names, or signing material live in this script:
 #   -StudioHome / DEVECO_STUDIO_HOME : DevEco Studio installation directory
 #   -SdkHome    / DEVECO_SDK_HOME    : SDK directory (defaults to <StudioHome>\sdk)
+#   -OhosGo     / OWNMESH_OHOS_GO    : pinned OpenHarmony Go checkout (or <Tools>\ohos-go)
+#   -Tools      / OWNMESH_HARMONY_TOOLS : optional tools directory containing ohos-go
+#   -Python                          : Python interpreter for standard HAP staging
 #   -OutDir     / OWNMESH_HAP_OUT    : optional directory to copy the unsigned HAP into
+#   -Staged                          : internal mode for pre-staged isolated projects
 # Signing is intentionally absent: official HAPs are signed only offline under the
 # release-signing custody rule (ADR-0010, docs/design/13 §6, docs/design/09 §3.6).
 param(
   [string]$StudioHome = $env:DEVECO_STUDIO_HOME,
   [string]$SdkHome = $env:DEVECO_SDK_HOME,
-  [string]$OutDir = $env:OWNMESH_HAP_OUT
+  [string]$OhosGo = $env:OWNMESH_OHOS_GO,
+  [string]$Tools = $env:OWNMESH_HARMONY_TOOLS,
+  [string]$Python = '',
+  [string]$OutDir = $env:OWNMESH_HAP_OUT,
+  [switch]$Staged
 )
 
 $ErrorActionPreference = 'Stop'
@@ -33,17 +41,43 @@ $env:PATH = "$nodeBin;$ohpmBin;$hvigorBin;$toolchains;$env:PATH"
 
 Push-Location -LiteralPath $appRoot
 try {
-  # Native tools write progress/warnings to stderr; Windows PowerShell 5 would turn
-  # those records into terminating errors under 'Stop', so rely on exit codes here.
-  $ErrorActionPreference = 'Continue'
-  & (Join-Path $ohpmBin 'ohpm.bat') install --all
-  $ohpmExit = $LASTEXITCODE
-  if ($ohpmExit -ne 0) { throw "ohpm install failed with exit code $ohpmExit" }
-  & (Join-Path $hvigorBin 'hvigorw.bat') --mode module -p product=default -p module=entry@default --no-daemon assembleHap
-  $hvigorExit = $LASTEXITCODE
-  if ($hvigorExit -ne 0) { throw "hvigor assembleHap failed with exit code $hvigorExit" }
-  $ErrorActionPreference = 'Stop'
   $artifact = Join-Path $appRoot 'entry\build\default\outputs\default\entry-default-unsigned.hap'
+  if ($Staged) {
+    # Native tools write progress/warnings to stderr; Windows PowerShell 5 would turn
+    # those records into terminating errors under 'Stop', so rely on exit codes here.
+    $ErrorActionPreference = 'Continue'
+    & (Join-Path $ohpmBin 'ohpm.bat') install --all
+    $ohpmExit = $LASTEXITCODE
+    if ($ohpmExit -ne 0) { throw "ohpm install failed with exit code $ohpmExit" }
+    & (Join-Path $hvigorBin 'hvigorw.bat') --mode module -p product=default -p module=entry@default --no-daemon assembleHap
+    $hvigorExit = $LASTEXITCODE
+    if ($hvigorExit -ne 0) { throw "hvigor assembleHap failed with exit code $hvigorExit" }
+    $ErrorActionPreference = 'Stop'
+  } else {
+    if ([string]::IsNullOrWhiteSpace($OhosGo) -and -not [string]::IsNullOrWhiteSpace($Tools)) {
+      $OhosGo = Join-Path $Tools 'ohos-go'
+    }
+    if ([string]::IsNullOrWhiteSpace($OhosGo) -or -not (Test-Path -LiteralPath $OhosGo)) {
+      throw 'Set OWNMESH_OHOS_GO (or OWNMESH_HARMONY_TOOLS containing ohos-go) or pass -OhosGo to build the standard HAP with the native bootstrap verifier.'
+    }
+    if ([string]::IsNullOrWhiteSpace($Python)) {
+      $repoRoot = Split-Path -Parent (Split-Path -Parent $appRoot)
+      $venvPython = Join-Path $repoRoot '.venv\Scripts\python.exe'
+      if (Test-Path -LiteralPath $venvPython) {
+        $Python = $venvPython
+      } else {
+        $pyCmd = Get-Command python -ErrorAction SilentlyContinue
+        if ($null -eq $pyCmd) { throw 'Python 3 is required to build and verify the standard HAP.' }
+        $Python = $pyCmd.Source
+      }
+    }
+    $builder = Join-Path $PSScriptRoot 'build-standard-hap.py'
+    $ErrorActionPreference = 'Continue'
+    & $Python -I -B $builder --ohos-go $OhosGo --sdk $SdkHome --out $artifact
+    $buildExit = $LASTEXITCODE
+    $ErrorActionPreference = 'Stop'
+    if ($buildExit -ne 0) { throw "Standard HAP build/verification failed with exit code $buildExit" }
+  }
   if (-not (Test-Path -LiteralPath $artifact)) { throw "Expected unsigned HAP not found: $artifact" }
   $hash = (Get-FileHash -LiteralPath $artifact -Algorithm SHA256).Hash.ToLowerInvariant()
   $size = (Get-Item -LiteralPath $artifact).Length
