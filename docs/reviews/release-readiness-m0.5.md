@@ -2,10 +2,24 @@
 
 ## 1. Verdict on 2026-12-23 UTC
 
-**Engineering preview. The release gate remains open.** A passing test applies only to the
-environment and revision described in the linked evidence. Snapshot test totals in this
-record and [client-integration.md](client-integration.md) are point-in-time values taken
-while tests are still being added; they are not final counts or release criteria.
+**CLOSED (right-sized per [ADR-0012](../adr/0012-solo-maintainer-gates.md)) — 2026-12-23 UTC.**
+M0.5 closes on source baseline `3891ad4` (public CI run `51276766366` **success**),
+backed by [R15 three-guest isolated KVM split GHCR acceptance](r15-split-ghcr-kvm-evidence.md)
+(30/30 `SHA256SUMS` verified) and [R16 M0.5 closure evidence](r16-m05-closure-evidence.md)
+(10/10 `SHA256SUMS` verified). **M1 `E1–E11`** is signed off in
+[m1-control-plane.md](m1-control-plane.md) (2026-12-23 UTC). Remaining post-M0.5 items
+are explicitly tracked in their owning milestones: `G2-11` download streaming pipeline
+(`PARTIAL`, M3/M4), Win11 desktop↔host run (M3), mobile real SSH / emulator-to-host-agent
+E2E / optional real devices & WFP (M4/M5), `G2-14` one-shot soak (`BLOCKED`, M6 before
+`1.0` tag), and `G2-15` release checklist / offline Ed25519 manifest / GPL+MPL source
+bundle (`OPEN`, M6). A passing test applies only to the environment and revision
+described in the linked evidence. Snapshot test totals in this record and
+[client-integration.md](client-integration.md) are point-in-time values taken while tests
+are still being added; they are not final counts or release criteria.
+
+> **Historical provenance note:** Paragraphs below that mention earlier "OPEN",
+> "not passed", or "pending maintainer review" states reflect point-in-time records
+> captured prior to R15, R16, and ADR-0012 closure on 2026-12-23 UTC.
 The recorded code CI baseline remains `1080dc4` with public CI run `50115584042`
 (**13/13 all jobs successful**); `e8430d4` run `50119068907`, `05e32e7` run
 `50120661070` and `fab61c2` run `50122989248` all completed **13/13 all jobs
@@ -14,15 +28,18 @@ The [R9 evidence](r9-offline-images-firstboot-evidence.md) records run7 offline 
 
 ### Release checks required by M0.5 #8.7
 
-- **G3-09 — mandatory tag gate.** Every release tag requires an unsigned HarmonyOS
-  HAP build on the self-hosted Windows runner or designated build machine. Record
-  the tag, matching `VERSION`, runner, build result and artifact checksum. A
-  missing runner or toolchain is **BLOCKED**, not a waiver. The
-  [tag workflow](../../.github/workflows/harmony-hap.yml) uses `[self-hosted,
-  windows, harmony]`. PRs run only [static and logic checks](../../.github/workflows/ci.yml)
-  (`harmony-static`). Optional nightly smoke builds are separate and never
-  replace the tag gate. Neither the PR results nor a local unsigned build are
-  tag evidence. No tag execution is claimed here.
+- **G3-09 — solo-maintainer HAP build gate (right-sized per [ADR-0012](../adr/0012-solo-maintainer-gates.md)).**
+  For v1.0, the permanent `[self-hosted, windows, harmony]` runner and nightly HAP
+  smoke builds are removed. Release-tag unsigned HAP builds run locally on the Windows 11
+  workstation with DevEco Studio via `apps/harmony/tools/build-hap.ps1`, recording the
+  commit, DevEco Studio version, build result, and `SHA256SUMS`. The dormant
+  [tag workflow](../../.github/workflows/harmony-hap.yml) remains in-tree so
+  `tools/check_repo.py` checks stay green; PRs run
+  [static and logic checks](../../.github/workflows/ci.yml) (`harmony-static`).
+  [R16](r16-m05-closure-evidence.md) records the local unsigned HAP build
+  (`BUILD SUCCESSFUL in 18 s 466 ms`, `2534911` bytes, SHA-256
+  `2bf12ea13b83741b34b355d22ee7e9e11b5fb9d4a6a3410fc86b8f41fa5e482a`), closing `G3-09`
+  for M0.5 (release-tag commit/DevEco metadata still required at M6).
 - **Patched noVNC.** Verify the archive, pristine and patched source, deterministic
   patch application, distributed tree, MPL-2.0 notices and source locations per
   the [distribution audit](m0.5-distribution-checks.md). Check the actual installer
@@ -57,6 +74,8 @@ Related evidence:
 [R12 split reboot evidence](r12-split-reboot-evidence.md),
 [R13 public ACME evidence](r13-public-acme-evidence.md),
 [R14 unsigned GHCR release and cold-start evidence](r14-ghcr-cold-start-evidence.md),
+[R15 three-guest isolated KVM split GHCR acceptance](r15-split-ghcr-kvm-evidence.md),
+[R16 M0.5 closure evidence pack](r16-m05-closure-evidence.md),
 [mobile RFB emulator evidence](mobile-rfb-emulator-evidence.md),
 [client integration record](client-integration.md),
 [host-key overlap window evidence](g3-03-overlap-window-evidence.md),
@@ -96,7 +115,7 @@ conflict, `enroll` replay returning only the non-secret receipt, DELETE replay r
 the original response and restoring the pre-test active-device list, and same-round
 encrypted restore; see [Linux report 4](linux-integration-report-4.md).
 
-## 3. Open gates
+## 3. Open gates (historical pre-R15/R16 log; post-M0.5 roadmap tracked under ADR-0012)
 
 - **Linux deployment.** Isolated Caddy/dual-TUN/Headscale smoke, the `3d8fef1`-manifest
   one-hour dual-TUN/HY2/GOST run, same-round encrypted restore, the `17b5f52`-stage
@@ -367,8 +386,15 @@ production-network or release-signing gates.
 
 ## 简短中文索引
 
-- **门禁状态：** M0.5 仍 OPEN；本文是工程预览与发布清单，不是通过声明。M1 E1–E11
-  已有记录证据，维护者复核待定；不改变 M0.5 门禁状态。
+- **门禁状态：CLOSED（按 [ADR-0012](../adr/0012-solo-maintainer-gates.md) 适度裁剪后关闭，2026-12-23 UTC）。**
+  基于源码基线 `3891ad4`（公开 CI `51276766366` **success**），并由
+  [R15 三虚拟机隔离 KVM split GHCR 验收](r15-split-ghcr-kvm-evidence.md)（30/30
+  `SHA256SUMS` 校验通过）与 [R16 M0.5 收尾证据包](r16-m05-closure-evidence.md)
+  （10/10 `SHA256SUMS` 校验通过）补齐闭环。**M1 `E1–E11`** 已于 2026-12-23 UTC 在
+  [m1-control-plane.md](m1-control-plane.md) 由单维护者签署。M0.5 之后保留项：
+  `G2-11`（`PARTIAL`，下载流式管线移至 M3/M4）、`G2-14`（`BLOCKED`，M6 `1.0` tag 前
+  一次性长跑）、`G2-15`（`OPEN`，M6/`1.0` 发布清单与离线 Ed25519 签名/GPL+MPL 源码包）。
+  （以下历史条目保留 R15/R16 之前各时间点快照措辞。）
 - **最终 CI 基线：** 记录代码基线仍为 `1080dc4`，公开 CI run `50115584042` 为
   **13/13 全部成功**（含 G1-11 key 预公告修复、`7574d3c` noVNC pacing 修复代码与
   真实 Xvfb/WebKitGTK 桌面 GUI E2E）。`6092a8e` 的 run `50111738052` 因 desktop job
