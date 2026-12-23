@@ -2,7 +2,7 @@
 // HUKS P-256 non-exportable sign-only key provider for device pairing.
 // Uses two independent aliases (admin_login and ssh_access); private keys never
 // leave HUKS and only uncompressed public points plus raw P1363 signatures cross
-// the service boundary. Real-device behavior is not yet verified on hardware.
+// the service boundary.
 
 import { huks } from '@kit.UniversalKeystoreKit';
 import { util } from '@kit.ArkTS';
@@ -70,7 +70,8 @@ function signInitOptions(): huks.HuksOptions {
 
 async function keyExists(alias: string): Promise<boolean> {
   const opts: huks.HuksOptions = { properties: storageProps() };
-  return huks.isKeyItemExist(alias, opts);
+  // isKeyItemExist rejects a missing alias (12000011), preventing first registration.
+  return huks.hasKeyItem(alias, opts);
 }
 
 async function ensureAlias(alias: string): Promise<boolean> {

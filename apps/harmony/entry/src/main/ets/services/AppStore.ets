@@ -2240,7 +2240,7 @@ export class AppStore {
     try {
       const key = await getExistingLoginKey();
       if (!key.ok) {
-        this.signInError = key.code;
+        this.signInError = 'auth.deviceKeyUnavailable';
         return;
       }
       const ch = await this.api.requestPairingChallenge('login', null);
@@ -2251,12 +2251,12 @@ export class AppStore {
       const check = verifyPairingChallenge(trust.origin, 'login', trust.deviceId, null,
         ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
       if (!check.ok) {
-        this.signInError = check.code;
+        this.signInError = 'auth.deviceKeyUnavailable';
         return;
       }
       const signed = await signWithLoginKey(check.expectedMessage);
       if (!signed.ok) {
-        this.signInError = signed.code;
+        this.signInError = 'auth.deviceKeyUnavailable';
         return;
       }
       const result = await this.api.loginWithPairingKey(ch.value.nonce, key.publicPoint, signed.signature);
@@ -2305,7 +2305,7 @@ export class AppStore {
     try {
       const keys = await ensurePairingKeys();
       if (!keys.ok) {
-        this.pairingError = keys.code;
+        this.pairingError = 'auth.registerKeyUnavailable';
         return;
       }
       const attempt = async (_allow: boolean): Promise<FreshAttemptResult<PairedKeyRecord> | null> => {
@@ -2316,12 +2316,12 @@ export class AppStore {
         const check = verifyPairingChallenge(trust.origin, 'register', trust.deviceId, keys.sshPublic,
           ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
         if (!check.ok) {
-          this.pairingError = check.code;
+          this.pairingError = 'auth.registerKeyUnavailable';
           return { ok: false, value: null, problem: null };
         }
         const signed = await signWithLoginKey(check.expectedMessage);
         if (!signed.ok) {
-          this.pairingError = signed.code;
+          this.pairingError = 'auth.registerKeyUnavailable';
           return { ok: false, value: null, problem: null };
         }
         const registered = await this.api.registerPairingKey(ch.value.nonce, keys.loginPublic,

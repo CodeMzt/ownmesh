@@ -26,7 +26,7 @@
     },
     {
       "name": "auth_deviceKeyUnavailable",
-      "value": "Device key sign-in needs the native P-256 signer (HUKS), which isn't linked in this build."
+      "value": "Device sign-in failed. Sign in with your password and check the device key under Security."
     },
     {
       "name": "auth_or",
@@ -54,7 +54,7 @@
     },
     {
       "name": "auth_registerKeyUnavailable",
-      "value": "Registering the pairing key needs the native HUKS signer, which isn't linked in this build."
+      "value": "Could not register this key. Unlock the device and try again."
     },
     {
       "name": "auth_sessionEnded",

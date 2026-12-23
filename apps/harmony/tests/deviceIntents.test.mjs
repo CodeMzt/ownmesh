@@ -8,7 +8,7 @@ import {
   DeviceActionGate, DeviceWriteIntents, createDeviceWriteBody, deviceActionWriteBody, intentSignature,
   isIdempotencyKey, isOneTimeBundleAction, replayFlags, replayOmissionNoticeKey, shouldRetainWriteIntent,
 } from '../entry/src/main/ets/core/deviceIntents.ts';
-import { headerValueIgnoreCase, isReplayedHeader } from '../entry/src/main/ets/core/httpHeaders.ts';
+import { adminSessionCookie, headerValueIgnoreCase, isReplayedHeader } from '../entry/src/main/ets/core/httpHeaders.ts';
 import { CATALOG_EN, CATALOG_ZH } from '../entry/src/main/ets/i18n/catalog.ts';
 
 const here = dirname(fileURLToPath(import.meta.url));
@@ -312,4 +312,18 @@ test('logout reset invalidates an old action response without releasing a new se
   assert.equal(gate.isActive(), true);
   assert.equal(gate.isCurrent(next), true);
   assert.equal(gate.finish(next), true);
+});
+
+test('only the session pair survives NetworkKit cookie representations', () => {
+  const value = 'b'.repeat(43);
+  const pair = 'mesh_admin_session=' + value;
+  const raw = pair + '; Max-Age=120; Path=/; HttpOnly; Secure; SameSite=Strict';
+  const jar = '#HttpOnly_admin.example.test\tFALSE\t/\tTRUE\t12345\tmesh_admin_session\t' + value;
+  assert.equal(adminSessionCookie({ 'set-cookie': [raw] }, 'unrelated=1'), pair);
+  assert.equal(adminSessionCookie({}, raw), pair);
+  assert.equal(adminSessionCookie({}, jar), pair);
+  assert.equal(adminSessionCookie({ 'Set-Cookie': 'mesh_admin_session=; Max-Age=0' }, jar), '');
+  assert.equal(adminSessionCookie({}, 'other=' + value), '');
+  assert.equal(adminSessionCookie({}, pair + 'x'), '');
+  assert.equal(adminSessionCookie({}, pair + '\rInjected: x'), '');
 });

@@ -56,15 +56,8 @@ export class SessionMemory {
   deviceId: string = '';
   origin: string = '';
 
-  captureCookie(cookies: string): void {
-    if (cookies.length === 0) {
-      return;
-    }
-    // The transport returns the original Set-Cookie string; keep only the first name=value pair.
-    const first = cookies.split(';')[0].trim();
-    if (first.indexOf('=') > 0) {
-      this.cookie = first;
-    }
+  captureCookie(pair: string): void {
+    if (pair.length > 0) this.cookie = pair;
   }
 
   clear(): void {
@@ -186,6 +179,16 @@ export class HttpControlApi implements ControlApi {
     return apiErr<T>(problem);
   }
 
+  private acceptLogin(result: HttpResult): ApiResult<SessionView> {
+    const json = parseJsonObject(result.body);
+    const view = parseSession(json);
+    if (!view.authenticated || !view.csrf || !result.cookies || view.deviceId !== this.session.deviceId) {
+      this.session.clear();
+      return apiErr<SessionView>(problemFromCode('internal_error', result.status, 0));
+    }
+    return apiOk<SessionView>(this.applySession(json, result));
+  }
+
   private applySession(json: JsonObject | null, result: HttpResult): SessionView {
     const view = parseSession(json);
     if (view.csrf.length > 0) {
@@ -229,8 +232,7 @@ export class HttpControlApi implements ControlApi {
     if (!result.ok || result.status < 200 || result.status >= 300) {
       return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
     }
-    const view = this.applySession(parseJsonObject(result.body), result);
-    return apiOk<SessionView>(view);
+    return this.acceptLogin(result);
   }
 
   async stepUp(password: string, code: string): Promise<ApiResult<SessionView>> {
@@ -407,8 +409,7 @@ export class HttpControlApi implements ControlApi {
     if (!result.ok || result.status < 200 || result.status >= 300) {
       return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
     }
-    const view = this.applySession(parseJsonObject(result.body), result);
-    return apiOk<SessionView>(view);
+    return this.acceptLogin(result);
   }
 
   async getSessions(): Promise<ApiResult<SessionsPayload>> {

@@ -5,9 +5,9 @@ and management flows for a self-hosted OwnMesh instance. The standard unsigned H
 links only the narrow offline bootstrap verifier (`libmeshremote.so` +
 `libownmeshremote.so` for `arm64-v8a` and `x86_64`), keeping remote desktop, files,
 and the sing-box VPN kernel disabled (`ENGINE_STATUS = 'bootstrap_verifier_only'`).
-HUKS P-256 pairing/SSH key code (`services/HuksPairing.ets`) is implemented in ArkTS
-but remains hardware-unverified. Optional diagnostic and `arm64-v8a` tablet VPN trial
-staging tools are kept separate from the standard HAP.
+The separate `arm64-v8a` tablet VPN trial registered two distinct HUKS P-256
+keys and used the login key to open an authenticated session on real hardware.
+Remote SSH authentication with the second key still needs the native engine.
 
 Bundle name `test.ownmesh.app` (example/test; rename to the release namespace before
 publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
@@ -26,7 +26,7 @@ publishing), vendor `OwnMesh`, version `1.0.0` read from repository `VERSION`.
 | Native verifier | `GOOS=openharmony` arm64-v8a and x86_64 ELF checks passed, including packaged library hashes. The separate Linux link probe remains available | [Pins, builds and runtime limits](entry/src/main/cpp/README.md) |
 | Configuration-only libbox diagnostic | Windows host validation and two OpenHarmony ELF checks passed. An isolated check-only HAP packages its own NAPI bridge | [Sources and tests](entry/src/main/cpp/README.md#offline-configuration-diagnostic) |
 | sing-box VPN kernel | **Not linked in standard HAP** — extension is a fail-closed stub (`UnlinkedVpnController`); the separate `arm64-v8a` debug trial enrolled, reconnected and routed traffic on a physical tablet | `services/VpnController.ets`, `ets/vpn/OwnMeshVpnAbility.ets`, `tools/stage-vpn-tablet.py` |
-| HUKS P-256 pairing/SSH keys | **Implemented in ArkTS (`admin_login` + `ssh_access`), hardware unverified** — wired into sign-in/registration and labeled unverified in UI | `services/HuksPairing.ets`, `services/AppStore.ets`, `features/SignInView.ets`, `features/SecurityPage.ets` |
+| HUKS P-256 pairing/SSH keys | Registered `admin_login` + `ssh_access` and verified device-key sign-in on a tablet | `services/HuksPairing.ets`, `services/AppStore.ets`, `features/SignInView.ets`, `features/SecurityPage.ets` |
 | Real device / emulator run, screenshots, HDC install | HarmonyOS 6.1.1 (API 24) x86_64 emulator: fixture HAP install/launch, Raw/Tight first frame, close/reopen x4 and XComponent destroy/rebuild passed; raw logs/screenshots/wire traces under `$OWNMESH_EVIDENCE_BASE/harmony/<UTC>/SHA256SUMS`. A debug-signed arm64 tablet also ran the separate VPN trial | `tools/emulator-rfb-test.py` |
 | Release signing | **Not present by design** — official HAPs are signed offline (ADR-0010) | `signingConfigs: []` |
 
@@ -114,8 +114,8 @@ the production engine, host identity binding and hardware tests.
    physical IP, port and TLS name. Check the anonymous overlay session read, portal
    discovery and a separate public HTTPS read alongside per-device exit counters.
    Verify login separately. Disconnect before changing physical networks and
-   reconnect after the switch. Automatic handover, remote desktop, file transfer
-   and hardware HUKS remain unverified.
+   reconnect after the switch. Automatic handover, remote desktop and file transfer
+   remain unverified.
 
 5. Running on a device/emulator requires a debug signature (DevEco Studio automatic
    signing with your own developer certificate or a local debug profile). No signing
@@ -162,7 +162,7 @@ the production engine, host identity binding and hardware tests.
 - **Sign-in** (`features/SignInView.ets`): admin password + TOTP, restore-quarantine
   banner with non-dismissible explanation, and HUKS P-256 device-key sign-in / key
   registration (`services/HuksPairing.ets`, distinct `admin_login` + `ssh_access`
-  keys; marked hardware unverified).
+  keys). Register under Security after a fresh password login.
 - **Overview** (`features/OverviewPage.ets`): brand hero (Orbit wordmark, “Own your
   mesh.”), status summary cards (VPN, devices, exit/traffic, security, quick actions),
   and the orbital device island (hub + peripheral chips positioned on rings) with an
@@ -352,8 +352,10 @@ and separate unsigned verifier HAP. The complete proposed NAPI surface is in
   Asset Store key carry the request. The private generation marker works even
   when the OS omits Want parameters. The UI checks the lock and advancing heartbeat
   before testing network access. It never loads the VPN kernel library.
-- HUKS P-256 pairing/SSH key code (`services/HuksPairing.ets`) is wired into sign-in
-  and registration, but hardware execution and server interoperability remain unverified.
+- HUKS key lookup uses `hasKeyItem` so that a missing alias allows first registration.
+  In the tablet trial the server accepted registration (201) and a subsequent signed
+  login (200) after explicit sign-out. A trusted-key session still needs password
+  confirmation for operations requiring fresh authentication.
 
 ### 8.5b RFB NAPI adapter and presenter (W11/W12/W13)
 
@@ -525,7 +527,7 @@ not a host, and these checks do not claim a mobile host policy/pin state machine
 - No real control-plane or portal requests were exercised: API parsing, step-up, device
   actions, Idempotency-Key retry/replay header handling, access saves, and
   bootstrap/portal fetches are compile-checked and logic-tested only.
-- Signed inventory and real-device HUKS execution remain unverified; the optional
+- Signed inventory verification for remote targets is still open. The optional
   `arm64-v8a` tablet VPN trial is separate from the standard HAP. Verify network
   handover, background recovery and a phone installation before broader use.
 - Remote desktop pixels/input/clipboard and file transfers are not functional without

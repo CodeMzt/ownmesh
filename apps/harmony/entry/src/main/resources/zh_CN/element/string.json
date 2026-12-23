@@ -26,7 +26,7 @@
     },
     {
       "name": "auth_deviceKeyUnavailable",
-      "value": "设备密钥登录需要原生 P-256 签名器（HUKS），此构建尚未接入。"
+      "value": "设备密钥登录失败。请用密码登录，在安全页检查本机密钥。"
     },
     {
       "name": "auth_or",
@@ -54,7 +54,7 @@
     },
     {
       "name": "auth_registerKeyUnavailable",
-      "value": "注册配对密钥需要原生 HUKS 签名器，此构建尚未接入。"
+      "value": "未能注册本机密钥。请解锁设备后重试。"
     },
     {
       "name": "auth_sessionEnded",

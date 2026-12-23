@@ -7,7 +7,7 @@
 
 import { http } from '@kit.NetworkKit';
 import { BusinessError } from '@kit.BasicServicesKit';
-import { headerValueIgnoreCase, isReplayedHeader } from '../core/httpHeaders';
+import { adminSessionCookie, headerValueIgnoreCase, isReplayedHeader } from '../core/httpHeaders';
 
 export interface HttpRequestSpec {
   method: string;
@@ -88,7 +88,7 @@ export async function httpRequest(spec: HttpRequestSpec): Promise<HttpResult> {
       status: status,
       body: body,
       contentType: headerValueIgnoreCase(response.header, 'content-type'),
-      cookies: response.cookies !== undefined && response.cookies !== null ? response.cookies : '',
+      cookies: adminSessionCookie(response.header, response.cookies),
       retryAfter: headerValueIgnoreCase(response.header, 'retry-after'),
       replayed: isReplayedHeader(response.header),
       errorCode: '',
