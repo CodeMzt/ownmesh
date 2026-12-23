@@ -4,8 +4,8 @@ Navigation entry point for OwnMesh documentation, in English and Simplified Chin
 English is canonical for design documents; user-facing guides have matching zh-CN mirrors under
 `docs/zh-CN/`.
 
-> **Status (English, 2026-12-14):** the v1.0 design baseline is complete — 16 design documents,
-> 11 ADRs, and the brand system, with Simplified Chinese mirrors under `docs/zh-CN/`. The
+> **Status (English, 2026-12-14; gate right-sizing updated 2026-12-23):** the v1.0 design baseline is complete — 16 design documents,
+> 12 ADRs (including [ADR-0012](adr/0012-solo-maintainer-gates.md) right-sizing v1.0 release, CI, and governance gates for a solo maintainer), and the brand system, with Simplified Chinese mirrors under `docs/zh-CN/`. The
 > independent GPT-6-Astra xhigh review completed four rounds; Round 4 returned **APPROVE WITH
 > REQUIRED CHANGES** with a single remaining Major finding, G4-01, which has since been fixed
 > in the design, ADR-0004, the config contracts and the review/decision records, so the design
@@ -24,7 +24,7 @@ English is canonical for design documents; user-facing guides have matching zh-C
 > full target architecture; where implementation, commands, or status differ, the component
 > README and the current repository state are authoritative.
 >
-> **状态（简体中文，2026-12-14）：** v1.0 设计基线已完成——16 份设计文档、11 份 ADR 与品牌体系，
+> **状态（简体中文，2026-12-14；2026-12-23 更新门禁裁剪）：** v1.0 设计基线已完成——16 份设计文档、12 份 ADR（含面向个人维护者裁剪 v1.0 发布、CI 与治理门禁的 [ADR-0012](zh-CN/adr/0012-solo-maintainer-gates.md)）与品牌体系，
 > 简体中文镜像位于 `docs/zh-CN/`。GPT-6-Astra xhigh 独立评审共 4 轮；第 4 轮结论为
 > **APPROVE WITH REQUIRED CHANGES**，唯一剩余 Major 为 G4-01，随后已在设计、ADR-0004、配置契约
 > 与评审/决议记录中修复，设计可按条件冻结。M0 contracts 已在 `contracts/` 中实现并通过校验；M0
@@ -76,7 +76,7 @@ canonical, and mirrors must stay within the translation window
 
 ### Architecture decision records
 
-Eleven ADRs live in `docs/adr/` (English) with mirrors in `docs/zh-CN/adr/`:
+Twelve ADRs live in `docs/adr/` (English) with mirrors in `docs/zh-CN/adr/`:
 
 | ADR | Decision |
 |---|---|
@@ -91,6 +91,7 @@ Eleven ADRs live in `docs/adr/` (English) with mirrors in `docs/zh-CN/adr/`:
 | [0009](adr/0009-rust-rfb-auth-bridge.md) | Rust terminates RFB auth; loopback token-bound WebSocket bridge to the pinned patched noVNC |
 | [0010](adr/0010-release-signing-custody.md) | Unsigned CI build → offline/HSM signing → verify-and-publish release job |
 | [0011](adr/0011-signed-trust-documents.md) | Canonical Ed25519 JSON trust documents: inventory, target certificates, bundles, host policies, tickets |
+| [0012](adr/0012-solo-maintainer-gates.md) | Solo-maintainer right-sizing of v1.0 release, CI, and governance gates (preserving all 9 security invariants) |
 
 ### Reviews and decision records
 
@@ -205,6 +206,7 @@ results. The status column reflects the current tree; no component claims a pass
 | 0009 | [0009](zh-CN/adr/0009-rust-rfb-auth-bridge.md) | Rust RFB 认证桥 |
 | 0010 | [0010](zh-CN/adr/0010-release-signing-custody.md) | 发布签名托管 |
 | 0011 | [0011](zh-CN/adr/0011-signed-trust-documents.md) | 已签名信任文档 |
+| 0012 | [0012](zh-CN/adr/0012-solo-maintainer-gates.md) | 个人维护者门禁裁剪 |
 
 ### 评审记录、组件与政策
 

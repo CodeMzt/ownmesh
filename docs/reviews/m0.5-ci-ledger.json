@@ -52,6 +52,7 @@
     {"commit": "626b547", "run_id": "51269461662", "conclusion": "cancelled"},
     {"commit": "36471ce", "run_id": "51270402279", "conclusion": "cancelled"},
     {"commit": "be98caf", "run_id": "51272802303", "conclusion": "cancelled"},
-    {"commit": "a1b7303", "run_id": "51273574828", "conclusion": "success"}
+    {"commit": "a1b7303", "run_id": "51273574828", "conclusion": "success"},
+    {"commit": "3891ad4", "run_id": "51276766366", "conclusion": "success"}
   ]
 }

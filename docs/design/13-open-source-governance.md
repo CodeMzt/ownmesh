@@ -2,6 +2,19 @@
 
 Status: Draft for review · Owner: Maintainers · Depends on: `00-product-scope.md`, `01-system-architecture.md`, `10-deployment-and-operations.md`, `12-quality-testing-release.md`, `14-delivery-roadmap.md`, `15-guards.md`
 
+> **Solo-maintainer right-sizing ([ADR-0012](../adr/0012-solo-maintainer-gates.md), 2026-12-23):**
+> OwnMesh v1.0 launches with a single founder/maintainer. Under ADR-0012, the following
+> multi-team or enterprise clauses below are superseded/deferred for v1.0: immediate founder
+> ADR decisions (no 7-day lazy consensus, multi-role approvals, 1 d/3 d/5 d review SLAs,
+> 400-line PR cap, multi-witness ceremonies, or 90-day initial-key pre-announcement);
+> best-effort `SECURITY.md` handling (no contractual SLAs); GitHub releases/tags/repo for
+> corresponding source (no separate 3-year archive infra); v1.0 MUST = `SHA256SUMS` +
+> offline Ed25519 manifest + reproducible rebuild + `THIRD_PARTY_NOTICES.md` + GPL/MPL
+> source bundle (Sigstore/OIDC, SLSA provenance, and full CycloneDX SBOM matrix deferred to
+> 1.0.x/post-1.0); design/ADR `docs/zh-CN/` mirrors best-effort at milestones (user-facing
+> docs & UI catalogs remain bilingual); dormant second-maintainer dual-custody wording is
+> retained for future growth.
+
 This document defines licensing, repository rules, decision making, documentation and bilingual workflow, CI/CD gates, release signing, security disclosure, and compatibility policy for the public OwnMesh project. MUST, MUST NOT, SHOULD, SHOULD NOT, and MAY follow RFC 2119. Examples use `example.test`; e-mail addresses ending in `example.test` are placeholders that MUST be replaced before publication. No personal domain, IP, path, or name belongs in governance files.
 
 ## Table of contents
@@ -54,7 +67,12 @@ This document defines licensing, repository rules, decision making, documentatio
 | `chore` | Maintenance and version bumps | No entry |
 | `revert` | Reverts a previous commit, referenced in the body | Category of the reverted change |
 
-**PR scope and review.** A PR MUST address one concern, MUST keep tests and contracts in the same change, MUST update UI string catalogs and user-facing documentation bilingually in the same PR, and MUST keep design-doc and ADR zh-CN mirrors within the 10-working-day window of §4; it SHOULD stay under 400 changed lines excluding generated files, lockfiles, and fixtures, and maintainers MAY ask to split above 800. Generated files MUST be in their own commits. UI changes include screenshots in both languages; breaking or design-level changes link an accepted ADR. First reviewer response is targeted within three business days and one business day for sensitive paths.
+**PR scope and review (right-sized per ADR-0012).** A PR SHOULD address one concern, keep
+tests and contracts in the same change, and update UI string catalogs and user-facing
+documentation bilingually in the same PR. Design-doc and ADR `zh-CN` mirrors are updated
+best-effort at milestones. While solo, the 400-line PR cap, multi-role approvals, and
+1 d/3 d/5 d reviewer-response SLAs are dropped. Generated files stay in clean commits and
+breaking/design-level changes link an accepted ADR.
 
 | CODEOWNERS pattern | Required reviewers | Approval rule |
 |---|---|---|
@@ -155,7 +173,7 @@ reports involving the maintainer go to an external uninvolved reviewer.
 | `docs/troubleshooting/` | Symptom-first guide mirroring design `10` §5.6, redaction guidance | Same-PR bilingual updates |
 | `docs/README.md` | Documentation index and translation status | Bilingual |
 
-**ADR index.** The current ADR files are `0001-clean-repository-gpl.md` (GPL-3.0-or-later clean repository), `0002-control-plane-stack.md`, `0003-runtime-configuration-and-trust.md`, `0004-deployment-profiles.md`, `0005-frontend-stack-and-i18n.md`, `0006-mobile-shared-go-engine.md`, `0007-performance-budgets.md` (single performance ledger in `11`), `0008-visual-direction.md` (visual and interaction direction), `0009-rust-rfb-auth-bridge.md` (Rust RFB authentication bridge: loopback WebSocket, single-use token, CSP), `0010-release-signing-custody.md` (unsigned build CI and offline/HSM release signing; single-maintainer launch token, two-person custody after a second maintainer), and `0011-signed-trust-documents.md` (signed inventory and trust documents; per-subject revision/sequence, dual-sign overlap, retired verify-only keys). New ADRs use the next free number; all references MUST resolve to these files. The round-1 decisions G1-01–G1-24, round-2 decisions G2-01–G2-15, and round-3 decisions G3-01–G3-09 are implemented in the owning documents `00`–`15` and these ADRs (with ADR-0004/0007/0009/0010/0011 updated as applicable); no additional ADR is required by those resolutions.
+**ADR index.** The current ADR files are `0001-clean-repository-gpl.md` (GPL-3.0-or-later clean repository), `0002-control-plane-stack.md`, `0003-runtime-configuration-and-trust.md`, `0004-deployment-profiles.md`, `0005-frontend-stack-and-i18n.md`, `0006-mobile-shared-go-engine.md`, `0007-performance-budgets.md` (single performance ledger in `11`), `0008-visual-direction.md` (visual and interaction direction), `0009-rust-rfb-auth-bridge.md` (Rust RFB authentication bridge: loopback WebSocket, single-use token, CSP), `0010-release-signing-custody.md` (unsigned build CI and offline/HSM release signing; single-maintainer launch token, two-person custody after a second maintainer), `0011-signed-trust-documents.md` (signed inventory and trust documents; per-subject revision/sequence, dual-sign overlap, retired verify-only keys), and `0012-solo-maintainer-gates.md` (solo-maintainer right-sizing of v1.0 release, CI, and governance gates). New ADRs use the next free number; all references MUST resolve to these files. The round-1 decisions G1-01–G1-24, round-2 decisions G2-01–G2-15, and round-3 decisions G3-01–G3-09 are implemented in the owning documents `00`–`15` and these ADRs (with ADR-0004/0007/0009/0010/0011/0012 updated as applicable).
 
 - **Translation synchronization.** English is the source of truth. Every English Markdown file has a zh-CN mirror at the same path under `docs/zh-CN/` with front matter `translation_of` and `source_rev` (the commit that was translated). UI string catalogs and user-facing documents—including READMEs, CLI help, error remediation, and release notes for security fixes—MUST be updated bilingually in the same PR. Design documents and ADRs MAY land first in English when the zh-CN update is tracked by an issue and the mirror lands within 10 working days; CI flags stale mirrors by comparing `source_rev` with the source file's last change and applies `i18n:stale`, which is a release blocker for user-facing documents. The `1.0.0` release MUST ship complete EN/zh-CN pairs for the design set `00`–`15`, ADRs `0001`–`0011`, all user-facing documentation, and all UI catalogs; stale design or ADR mirrors are a 1.0 release blocker.
 - **Translation review and contributors.** At least one `zh-CN` reviewer approves each translation (at launch, the maintainer reviews and records the approval until a separate `zh-CN` reviewer exists); machine translation is allowed only as an unreviewed draft that a human edits and approves. Code blocks, commands, configuration keys, error codes, license text, and the product name stay untranslated. Translation PRs need no area-owner code review unless they change code, and a named translation reviewer role is recorded in `MAINTAINERS.md`. Release notes and security advisories are translated before or on the day of publication.
@@ -303,7 +321,9 @@ flowchart LR
 | Disclosure | 90 days or the fix release, whichever comes first; GitHub Security Advisories, CHANGELOG Security, CVE request when warranted, reporter credit |
 | Bounty and team | No monetary bounty; public credit unless declined; security team scope and conflict-of-interest rules |
 
-**Security response SLA.** The targets below apply to every report; severity is assigned during triage and may be raised when exploitation is observed. Active-exploitation containment applies regardless of the initial severity classification.
+**Security response SLA (best-effort per ADR-0012).** While solo, the response targets
+below are aspirational best-effort goals, not contractual SLAs. Active-exploitation
+containment is prioritized as quickly as feasible.
 
 | Stage or severity | Target |
 |---|---|

@@ -2,6 +2,19 @@
 
 Status: Draft for review · Depends on: `10-deployment-and-operations.md`, `11-performance-engineering.md`, `13-open-source-governance.md`, `15-guards.md`
 
+> **Solo-maintainer right-sizing ([ADR-0012](../adr/0012-solo-maintainer-gates.md), 2026-12-23):**
+> Release, coverage, runner, and supply-chain gates in this document are right-sized for a
+> solo maintainer under ADR-0012 while preserving all 9 core security invariants. Key v1.0
+> deltas: no rigid ≥90%/≥80% branch-coverage CI gate; one-shot manual soak (4–6 h hosted OR
+> 12–24 h local Linux) instead of a permanent `soak-24h` runner; local Win11 DevEco HAP
+> builds (`build-hap.ps1`) instead of a permanent self-hosted HarmonyOS runner; Linux
+> nftables on hosted CI and no privileged Windows WFP nightly runner; `amd64` server images
+> required (`arm64` optional post-1.0); 1 pre-1.0 restore drill; 1 manual Win11 desktop↔host
+> run and non-blocking LCP; Windows Authenticode optional when labeled `unsigned`; v1.0
+> release MUST = `SHA256SUMS` + offline Ed25519 manifest + reproducible rebuild +
+> `THIRD_PARTY_NOTICES.md` + GPL/MPL source bundle (Sigstore/OIDC, SLSA provenance, and full
+> CycloneDX SBOM matrix deferred to 1.0.x/post-1.0).
+
 ## 1. Quality goals
 
 - **Correctness where trust lives.** Authentication, authorization, key handling, host-policy
@@ -33,18 +46,18 @@ Status: Draft for review · Depends on: `10-deployment-and-operations.md`, `11-p
   passed, skipped, or waived. Scope reduction is an owner-recorded decision per
   `14-delivery-roadmap.md`. A missing `soak` runner or durable 24 h evidence is BLOCKED
   and is never replaced by several fresh 6 h GitHub-hosted runs (G2-14).
-- **Security depth where trust lives.** Security and protocol critical modules require ≥90%
-  branch coverage; other critical packages require ≥80% line/branch coverage; UI packages
-  carry no vanity coverage gate.
-- **Reproducible releases.** CI build jobs produce unsigned artifacts with hashes, SBOM, and
-  build provenance from a tagged commit. The offline release-signing environment (air-gapped
-  workstation or org HSM/hardware token) signs the Ed25519 release manifest and platform
-  packages: at launch the single maintainer uses an offline hardware token;
-  two-person custody is required once a second maintainer is appointed (G1-21, ADR-0010,
-  `13` §6). The publish job only verifies signatures and publishes. Container images use
-  keyless Sigstore/OIDC signing plus provenance. Release classification and custody come
-  from one rule per artifact/stage in `13` §5/§6 and ADR-0010; mobile signing uses that
-  same launch/second-maintainer custody rule and defines no separate rule (G2-15).
+- **Security depth where trust lives (ADR-0012).** Security and protocol critical modules
+  carry explicit positive, negative, and golden-vector tests; rigid ≥90%/≥80% branch-coverage
+  CI gates are dropped for v1.0.
+- **Reproducible releases (ADR-0012).** For v1.0, CI build jobs produce unsigned artifacts
+  plus `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, and the GPL/MPL source bundle from a tagged
+  commit; the offline maintainer environment signs the Ed25519 release manifest (single key
+  at launch; dormant two-person custody clause retained if a second maintainer joins,
+  ADR-0010). Reproducible rebuild comparison is recorded. Sigstore/OIDC keyless image
+  signing, SLSA provenance, and the full per-artifact CycloneDX SBOM matrix are deferred to
+  1.0.x/post-1.0; Windows Authenticode is optional when artifacts are clearly labeled
+  `unsigned`. Release classification and custody come from one rule per artifact/stage in
+  `13` §5/§6 and ADR-0010 (G2-15).
 
 ## 2. Test pyramid and layers
 
@@ -978,7 +991,7 @@ and optional nightly smoke builds are distinct and never a release exemption (G3
 |---|---|---|---|---|---|
 | `nightly` (includes `soak-short`) | ubuntu-24.04 + privileged self-hosted Linux/Windows (guards kernel) | Nightly | Compose acceptance single-host/split with real pinned Headscale and egress-proxy/egress-ctl, clean split pending-egress startup, G2 acceptance (Caddy admin off, public hs allowlist, clean split, per-service UID/TLS renewal, lifecycle reset-enrollment, step-up 403/429, backup helper/freeze/quiesce), G3 closure cases (sealed bundle locator persistence/restart/authority rotation/master rotation/terminal erasure/backup restore + real Caddy route; missed rotation K0-only catch-up; host rotation restart with persisted pins/fresh lease/no new bundle/no stale grants; egress production-UID firewall + registration/TLS staging + public HY2 auth + denied private/loopback/control/overlay/metadata/link-local/CGNAT/multicast + UDS peer UID + TLS old-pair fallback; actual packaged patched noVNC through Rust bridge/host guard/real TightVNC/TigerVNC with exact wire offers/colors/pacing/clipboard/release WebView + patch reproducibility/MPL notices; Caddy+HY2 coexistence with `ss`/process UDP 443 ownership, Caddy h1/h2, public external HY2 auth, overlay-only SOCKS/traffic/metrics), GetTickCount64/resume-close, maintenance helper path/sole `maintenance_in_progress`, bootstrap locator/public-lookup acceptance (mesh-only allowlist, uniform 404, no-store/no ETag/no CORS, log redaction, non-consumption, 8 KiB cap, QR Q/H capacity), local ACME CA, emulator jobs, fuzz seeds, benchmarks, Lighthouse, scans, SBOM drift, guards kernel tests, `soak-short` ≤180 min (hosted), synthetic perf | 180 min | Nightly gate |
 | `soak-short` | ubuntu-24.04 (GitHub-hosted) | Nightly | Short soak + Compose acceptance + synthetic perf on single-host and split; completes within 180 min including setup; unbounded growth/timeout fails | 180 min | Nightly gate |
-| `soak-24h` | **`runs-on: [self-hosted, linux, soak]`** (dedicated self-hosted Linux runner/VM labeled `soak`) or an externally supervised VM; never GitHub-hosted for the 24 h workload | Weekly, 1.0 RC, manual dispatch | Continuous ≥24 h soak on one stack (single-host and split) with synthetic perf probes; upload durable evidence (metrics, logs, SHA-256 checksums, start/end timestamps); cleanup check (destroy/recycle stack/volumes, rotate temporary credentials, verify no residual containers/volumes); hosted workflow may only dispatch/collect artifacts; missing runner/evidence = BLOCKED, never replaced by several fresh 6 h hosted runs | 1620 min (27 h) | Weekly evidence; 1.0 RC gate |
+| `soak-24h` (superseded by ADR-0012) | Manual one-shot run (GitHub-hosted Linux 4–6 h OR local Ubuntu host 12–24 h) | Once before 1.0 tag | Saved metrics, logs, `SHA256SUMS`, and cleanup check; no permanent `[self-hosted, linux, soak]` runner or weekly 24 h cadence required | 4–6 h / 12–24 h | 1.0 RC gate |
 | `release` | protected `release` environment | Tags, after `build` and offline signing | Verify tag/version, Ed25519 release manifest and platform signatures, hashes, SBOMs, image keyless signatures/provenance, patched noVNC patch/source/MPL-notice inclusion in the release source bundle, HAP mandatory tag-build evidence wording (PR static/optional nightly smoke distinct), G3 closure evidence; publish only | 30 min | Release gate |
 
 - **Nightly (job ≤180 min, hosted):** Compose acceptance for single-host and split with the
@@ -1164,11 +1177,11 @@ synthetic test evidence.
 
 - Severity: S0 security/data loss/remote compromise; S1 core feature broken with no
   workaround; S2 degraded feature; S3 cosmetic. S0/S1 block release.
-- Track: test flakiness rate, escaped defects, coverage thresholds (security/protocol critical
-  modules ≥90% branch coverage; other critical packages ≥80% line/branch coverage; no vanity
-  coverage gate for UI), mean time to restore from backup in drills, and security findings
-  aging. Third-party penetration-test findings, when run, are tracked as residual risk with
-  an owner; the test is recommended but not a 1.0 release blocker.
+- Track: test flakiness rate, escaped defects, focused security/protocol negative-test
+  coverage (rigid ≥90%/≥80% branch-coverage CI gate dropped per ADR-0012), restore-drill
+  result (1 pre-1.0 drill), and security findings aging. Third-party penetration-test
+  findings, when run, are tracked as residual risk with an owner; the test is recommended
+  but not a 1.0 release blocker.
 - Evidence gaps are tracked as BLOCKED with the missing runner/device/build machine/soak
   environment and an owner; they block release and are not closed as skipped or waived.
 - Post-incident reviews for S0/S1 and any privacy/trust issue become ADR or test updates

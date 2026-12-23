@@ -9,7 +9,7 @@ source_rev: 5232bee0b333066af5ff43741f3421e5d00e06a2
 
 OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本；面向用户的指南在 `docs/zh-CN/` 下提供对应的简体中文镜像。
 
-> **状态（简体中文，基线 2026-12-14；最新门禁记录见 `docs/reviews/`）：** v1.0 设计基线已完成——16 份设计文档、11 份 ADR 与品牌体系，简体中文镜像位于 `docs/zh-CN/`。GPT-6-Astra xhigh 独立评审共 4 轮；第 4 轮结论为 **APPROVE WITH REQUIRED CHANGES**，唯一剩余 Major 为 G4-01，随后已在设计、ADR-0004、配置契约与评审/决议记录中修复，设计可按条件冻结。M0 contracts 已在 `contracts/` 中实现并通过校验；M0 基础与 M0.5 纵向切片组件（控制面、主机代理、出口代理、共享 Go 引擎、`meshctl`、guards、Rust 桌面核心 + Tauri 2 外壳、Web 控制台、Android/HarmonyOS 应用逻辑、部署骨架）已落地并有组件测试，但 **M0.5 集成门禁尚未通过（OPEN）**，尚无已签名的发布产物或已分发的 GHCR 镜像。带日期的测试矩阵、隔离/公网验证记录与环境阻塞项见 [M0.5 退出清单](../reviews/m0.5-exit.md)、[M0.5 证据索引](../reviews/m0.5-evidence-index.md)、[M0.5 发布就绪报告](../reviews/release-readiness-m0.5.md) 与 [Linux 集成报告](../reviews/linux-integration-report.md)；各组件 README 仍是其行为与限制的权威来源。另见 [开发里程碑与证据](development/milestones-and-evidence.md) 与 [设计 14 · 交付路线图](design/14-delivery-roadmap.md)。设计文档描述完整目标架构；实现、命令或状态有出入时，以组件 README 与当前仓库实际状态为准。
+> **状态（简体中文，基线 2026-12-14；2026-12-23 更新门禁裁剪；最新门禁记录见 `docs/reviews/`）：** v1.0 设计基线已完成——16 份设计文档、12 份 ADR（含面向个人维护者裁剪 v1.0 发布、CI 与治理门禁的 [ADR-0012](adr/0012-solo-maintainer-gates.md)）与品牌体系，简体中文镜像位于 `docs/zh-CN/`。GPT-6-Astra xhigh 独立评审共 4 轮；第 4 轮结论为 **APPROVE WITH REQUIRED CHANGES**，唯一剩余 Major 为 G4-01，随后已在设计、ADR-0004、配置契约与评审/决议记录中修复，设计可按条件冻结。M0 contracts 已在 `contracts/` 中实现并通过校验；M0 基础与 M0.5 纵向切片组件（控制面、主机代理、出口代理、共享 Go 引擎、`meshctl`、guards、Rust 桌面核心 + Tauri 2 外壳、Web 控制台、Android/HarmonyOS 应用逻辑、部署骨架）已落地并有组件测试，但 **M0.5 集成门禁尚未通过（OPEN）**，尚无已签名的发布产物或已分发的 GHCR 镜像。带日期的测试矩阵、隔离/公网验证记录与环境阻塞项见 [M0.5 退出清单](../reviews/m0.5-exit.md)、[M0.5 证据索引](../reviews/m0.5-evidence-index.md)、[M0.5 发布就绪报告](../reviews/release-readiness-m0.5.md) 与 [Linux 集成报告](../reviews/linux-integration-report.md)；各组件 README 仍是其行为与限制的权威来源。另见 [开发里程碑与证据](development/milestones-and-evidence.md) 与 [设计 14 · 交付路线图](design/14-delivery-roadmap.md)。设计文档描述完整目标架构；实现、命令或状态有出入时，以组件 README 与当前仓库实际状态为准。
 
 ## 按角色导航
 
@@ -45,7 +45,7 @@ OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本
 
 ## 架构决策记录（ADR）
 
-11 份 ADR 的简体中文镜像位于 `docs/zh-CN/adr/`，英文位于 `docs/adr/`：
+12 份 ADR 的简体中文镜像位于 `docs/zh-CN/adr/`，英文位于 `docs/adr/`：
 
 | ADR | 决议主题 |
 |---|---|
@@ -60,6 +60,7 @@ OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本
 | [0009](adr/0009-rust-rfb-auth-bridge.md) | Rust 终结 RFB 认证；通过回环令牌绑定 WebSocket 桥连接固定的补丁版 noVNC |
 | [0010](adr/0010-release-signing-custody.md) | 未签名 CI 构建 → 离线/HSM 签名 → 验证并发布的流水线 |
 | [0011](adr/0011-signed-trust-documents.md) | 规范化 Ed25519 JSON 信任文档：清单、目标证书、引导包、主机策略、票据 |
+| [0012](adr/0012-solo-maintainer-gates.md) | 个人维护者 v1.0 发布、CI 与治理门禁裁剪（保留全部 9 项安全不变量） |
 
 ## 评审与决议记录
 

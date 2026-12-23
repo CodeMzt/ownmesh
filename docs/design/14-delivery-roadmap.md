@@ -2,6 +2,16 @@
 
 Status: Draft for review · Depends on: all design documents (`00`–`15`), `contracts/`, and the ADR set
 
+> **Solo-maintainer right-sizing ([ADR-0012](../adr/0012-solo-maintainer-gates.md), 2026-12-23):**
+> OwnMesh v1.0 is built and released by one solo maintainer (Win11 + DevEco Studio, one
+> Ubuntu Docker/KVM host, one single-host public VPS, GitHub Actions public CI — no
+> dedicated self-hosted runners, 24 h soak VM, second VPS, secondary NS, or
+> multi-maintainer team). ADR-0012 preserves all 9 security invariants and supersedes
+> excessive enterprise gates below (`soak-24h` runner, permanent HarmonyOS/WFP self-hosted
+> runners, second VPS/NS, real 7/30/180-day waits, M0.5 mobile-hardware/download-stream
+> gates, `arm64` server images, 4-machine simultaneous desktop matrix, quarterly restore
+> calendar, and Sigstore/SLSA/full SBOM/lazy-consensus requirements).
+
 This roadmap turns the design into verifiable increments. Each milestone has a demoable
 outcome, explicit exit criteria, and tests that run from a clean checkout. Work is split
 into workstreams with disjoint directory ownership so parallel contributors/subagents can
@@ -72,37 +82,39 @@ evidence and must be produced on the named runners/build machines:
   lifecycle proxy_only/reset-enrollment, SetPixelFormat + host transfer upload/resume), and
   the six G3 closure cases (locator persistence, missed rotation, host rotation restart,
   egress firewall, real desktop negotiation, UDP coexistence).
-- **HarmonyOS HAP build** as a mandatory release-tag gate on a self-hosted Windows runner
-  or designated build machine; PRs run static checks only (`harmony-static`); optional
-  nightly smoke builds are distinct and never a release exemption.
-- **Android build**, Windows and Linux host integration, and the real pinned
-  Headscale/Compose single-host and split acceptance.
-- **Guards kernel tests** nightly on privileged self-hosted Linux/Windows runners;
-  **pre-1.0 continuous 24 h soak on the self-hosted `soak` runner/VM (or externally
-  supervised VM) + benchmark ledger** with durable metrics/logs/checksums/timestamps and
-  cleanup evidence; **backup/restore quarantine** and **Fresh** evidence; **G2-01..G2-15
-  focused acceptance evidence**; **G3-01..G3-09 closure evidence** including
-  GetTickCount64/resume-close, maintenance helper actual path and sole
-  `maintenance_in_progress` code, patched noVNC MPL/source/patch checks, and HAP tag-gate
-  wording in release checks.
+- **HarmonyOS HAP build (right-sized per ADR-0012):** local unsigned HAP build on the
+  Windows 11 DevEco Studio workstation via `apps/harmony/tools/build-hap.ps1` (recording
+  commit, DevEco version, and `SHA256SUMS` for release tags); PRs run static checks only
+  (`harmony-static`); `.github/workflows/harmony-hap.yml` stays as a dormant reference
+  workflow.
+- **Android build**, Windows and Linux host integration (1 Win11 + 1 Linux pair; 4-machine
+  simultaneous matrix dropped per ADR-0012), and real pinned Headscale/Compose acceptance
+  (single-host public VPS ACME/GHCR + two-guest KVM split acceptance; no second VPS or
+  secondary NS required per ADR-0012).
+- **Guards kernel tests** (Linux nftables namespace tests stay on hosted CI; permanent
+  privileged Windows WFP nightly runner dropped per ADR-0012 — guards stay disabled by
+  default and manual elevated Win11 testing is required before ever enabling WFP by
+  default); **pre-1.0 soak** (one-shot manual 4–6 h hosted OR 12–24 h local Ubuntu host
+  run once before the 1.0 tag with saved metrics and `SHA256SUMS`, replacing the permanent
+  `soak` runner per ADR-0012); **backup/restore quarantine** (1 pre-1.0 drill) and
+  **Fresh** evidence; **G2-01..G2-15** and **G3-01..G3-09** evidence as right-sized by
+  ADR-0012 (including logical-time boundary tests + KVM `±1 s` clock skew, `TestRealHostGuard`
+  + `rfbfixture` traces for M0.5, R11 default-masquerade QUIC 404 caveat,
+  GetTickCount64/resume-close, read-only `ops.token`/sole `maintenance_in_progress`, and
+  patched noVNC MPL/source/patch checks).
 
-If a required CI runner, device, build machine, or soak runner/VM is missing, the result is
-**BLOCKED**. The owner records the missing environment and either provides it or an
-explicit scope reduction/deferral in the release review; it is never written as passed,
-skipped, or waived. A missing `soak` runner/evidence is never replaced by several fresh
-6 h GitHub-hosted runs (G2-14).
+If a required v1.0 environment or check is missing, the result is **BLOCKED** — never
+written as passed, skipped, or waived.
 
-### 1.3 Launch governance and signing (G1-21)
+### 1.3 Launch governance and signing (G1-21; right-sized per ADR-0012)
 
 The initial open-source launch has one human maintainer/founder; release manager and
-security officer roles may be held by that person until more maintainers exist. Release
-signing is performed by the maintainer offline with a hardware token (build → offline
-sign → publish verify unchanged, ADR-0010). Once a second maintainer is appointed,
-two-person custody becomes mandatory; do not describe dual control as a launch fact.
-Significant decisions while <3 maintainers need maintainer approval + 7-day lazy
-consensus; once ≥3 maintainers exist, two approvals are required (see `13` §3). The release
-checklist has one classification/custody rule per artifact and stage (`12` §6, `13` §5,
-ADR-0010; G2-15); mobile signing cites that same rule and defines no separate custody rule.
+security officer roles are held by that person. Release signing is performed offline with a
+single key/token (build → offline sign → publish verify unchanged, ADR-0010); the
+two-person custody clause stays dormant until a second maintainer is appointed. Under
+ADR-0012, the founder makes ADR decisions immediately (7-day lazy consensus, multi-role
+approvals, and review SLAs are dropped while solo). The release checklist keeps one
+classification/custody rule per artifact and stage (`12` §6, `13` §5, ADR-0010; G2-15).
 
 ### 1.4 G2 acceptance evidence matrix
 
@@ -121,7 +133,7 @@ ADR-0010; G2-15); mobile signing cites that same rule and defines no separate cu
 | G2-11 host transfer | Real begin/resume/write/commit/abort; malicious peer other transfer_id/temp/raw SFTP temp rejected; crash/expiry cleanup; client-local download temp | M0.5 focused example; M2; M3/M4/M5 |
 | G2-12 SetPixelFormat | Legal fixed format accepted and hostile pixel formats/encodings rejected; complete handshake→SetPixelFormat→SetEncodings→first-frame trace with actual packaged patched noVNC/mobile decoders | M0.5 focused example; M2; M3/M4/M5 |
 | G2-13 step-up locality | Wrong password/wrong or replayed TOTP/rate limit → 403 `step_up_failed` or 429 preserving session/CSRF/draft; success retry; only 401 `session_invalid` global logout; Web/Tauri/mobile | M1; M3/M4/M5 |
-| G2-14 self-hosted soak | `soak-24h` on self-hosted Linux `soak` runner/VM, continuous 24 h, timeout 1620 min, durable evidence and cleanup/credential rotation, missing runner = BLOCKED | M6; 1.0 RC gate |
+| G2-14 soak (ADR-0012) | One-shot manual run once before 1.0 tag (4–6 h GitHub-hosted Linux OR 12–24 h local Ubuntu host) with saved metrics/logs/`SHA256SUMS`; permanent `[self-hosted, linux, soak]` runner & weekly 24 h cadence dropped | M6; 1.0 RC gate |
 | G2-15 gate/custody | Lab LCP single classification; one release-checklist classification/custody rule; mobile signing cites 13/ADR-0010 launch/second-maintainer rule | M6; release checklist |
 
 ### 1.5 G3 acceptance evidence matrix
@@ -136,7 +148,7 @@ ADR-0010; G2-15); mobile signing cites that same rule and defines no separate cu
 | G3-06 Caddy+HY2 coexistence | Caddy `protocols h1 h2` only/no HTTP3/UDP 443; UDP socket ownership via `ss`/process; real external HY2 connection authenticates through UDS/ctl/control; Caddy HTTPS h1/h2 works; SOCKS/traffic/metrics overlay-only in single-host and split; HY2 public `0.0.0.0:443/udp` | M0.5 closure case 6; M2; nightly |
 | G3-07 monotonic clock | `GetTickCount64` suspend-inclusive lease behavior + resume-close/refresh fallback tests; open channel closes at deadline across suspend; no `QueryUnbiasedInterruptTime` suspend-inclusive residue in docs/code/tests | M1/M2; PR/nightly |
 | G3-08 maintenance contract | `ops.token` only in read-only immutable secrets root `secrets.dir/ops.token`; host helper actual path reads host secrets path/volume; freeze/thaw response codes and contract snapshot use sole `maintenance_in_progress` (503), no `maintenance_freeze` API error; DB setting name may remain | M0.5/M1/M2; PR/nightly |
-| G3-09 Harmony release wording | Release-tag unsigned HAP build mandatory on self-hosted Windows runner/designated build machine; PR static/logic only (`harmony-static`); optional nightly smoke builds distinct; release checklist wording retains canonical gate; no "self-hosted builds optional" release exemption | Release checklist/CI; M0.5/M6 |
+| G3-09 Harmony release build (ADR-0012) | Local unsigned HAP build via `apps/harmony/tools/build-hap.ps1` on Win11 DevEco Studio, recording commit/DevEco version/`SHA256SUMS` for release tags; PR static/logic only (`harmony-static`); `.github/workflows/harmony-hap.yml` kept as dormant reference; permanent self-hosted runner & nightly smoke dropped | Release checklist/CI; M0.5/M6 |
 
 ## 2. Milestones
 
