@@ -45,6 +45,13 @@
     {"commit": "7a99b90", "run_id": "50362963955", "conclusion": "success"},
     {"commit": "8ef0ad7", "run_id": "50369483259", "conclusion": "cancelled"},
     {"commit": "c2340fc", "run_id": "50370337461", "conclusion": "success"},
-    {"commit": "de9e736", "run_id": "50380362030", "conclusion": "success"}
+    {"commit": "de9e736", "run_id": "50380362030", "conclusion": "success"},
+    {"commit": "359f54e", "run_id": "51262118351", "conclusion": "success"},
+    {"commit": "359f54e02186", "run_id": "51266297476", "conclusion": "success", "workflow": "release-images.yml"},
+    {"commit": "4a655fc", "run_id": "51266375133", "conclusion": "cancelled"},
+    {"commit": "626b547", "run_id": "51269461662", "conclusion": "cancelled"},
+    {"commit": "36471ce", "run_id": "51270402279", "conclusion": "cancelled"},
+    {"commit": "be98caf", "run_id": "51272802303", "conclusion": "cancelled"},
+    {"commit": "a1b7303", "run_id": "51273574828", "conclusion": "success"}
   ]
 }

@@ -105,7 +105,7 @@
   `e8430d4` 的 run `50119068907` 已完成 **13/13 全部成功**；`05e32e7` 的 run
   `50120661070` 与 `fab61c2` 的 run `50122989248` 均已 **13/13 全部成功**；
   `fab61c2` 的目标权威前置条件修复见
-  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动无独立 run id 记录（已被后续绿色运行替代）；`c67e78d` first-boot preflight `FB015`/`FB016` run `50291859652` 取消（本地 meshctl 全量及 `check_repo`/`check_contracts` 通过）；`6adaac2` run `50292067217` 取消，`e4e5675` run `50293399773` 与 `3199af7` run `50294325972` 取消，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）；`db33b5a` run `50302083131` 取消；`854c37d` run `50305543620`、`2f4ca22` run `50307703396`、`d23d947` run `50353762287`、`c34ada3` run `50355956426`、`c4ccd4a` run `50360876457`、`7a99b90` run `50362963955`、`c2340fc` run `50370337461` 与 `de9e736` run `50380362030`（未签名 GHCR 镜像发布工作流，尚未 dispatch）均 **success**（`ce79a32` run `50313103179` 与 `8ef0ad7` run `50369483259` 取消，`7170d84` run `50351396162` 失败且两处竞态已在 `d23d947` 修复）。
+  [authority overlap evidence](authority-overlap-evidence.md)；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动无独立 run id 记录（已被后续绿色运行替代）；`c67e78d` first-boot preflight `FB015`/`FB016` run `50291859652` 取消（本地 meshctl 全量及 `check_repo`/`check_contracts` 通过）；`6adaac2` run `50292067217` 取消，`e4e5675` run `50293399773` 与 `3199af7` run `50294325972` 取消，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）；`db33b5a` run `50302083131` 取消；`854c37d` run `50305543620`、`2f4ca22` run `50307703396`、`d23d947` run `50353762287`、`c34ada3` run `50355956426`、`c4ccd4a` run `50360876457`、`7a99b90` run `50362963955`、`c2340fc` run `50370337461`、`de9e736` run `50380362030`（未签名 GHCR 镜像发布工作流，后续已在 [R14](r14-ghcr-cold-start-evidence.md) dispatch）、`359f54e` run `51262118351`、`release-images.yml` run `51266297476`（`359f54e02186`）与 `a1b7303` run `51273574828`（13/13，含 `TestRealHostGuard` 共享 Go 引擎 → 真实 host-agent RFB guard → `Xtigervnc 1.13.1` PASS 与 5 个真实 bug 修复；移动端模拟器真 host-guard trace 仍缺，`8.5b`/`G2-12`/`G3-05` 仍 PARTIAL）均 **success**（`ce79a32` run `50313103179`、`8ef0ad7` run `50369483259`、`4a655fc` run `51266375133`、`626b547` run `51269461662`、`36471ce` run `51270402279` 与 `be98caf` run `51272802303` 取消，`7170d84` run `50351396162` 失败且两处竞态已在 `d23d947` 修复）。
 * 原生 systemd socket activation 与 Ubuntu Jammy nftables 1.0.2 firewall verifier
   聚焦补证（R6）：见
   [split systemd/nftables 1.0.2 verifier 证据](split-systemd-nft102-evidence.md)。
@@ -141,7 +141,7 @@
   冷启动仍未覆盖（单机公网 HY2 验收已由 R11 记录；R12 另记录隔离 KVM 双 guest
   split active+firewall/reboot/outage bounded PASS，但非生产
   host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
-  R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、6（`BOOT013`）已由 `d23d947`/`7a99b90` 文档化，finding 3 仍 open、finding 5 可选/未改），M0.5 仍 OPEN，M1 E1–E11 证据
+  R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、3 已由 `ed03975` 修复（split 实机复验待做）、6（`BOOT013`）已由 `d23d947`/`7a99b90` 文档化，finding 5 可选/未改），M0.5 仍 OPEN，M1 E1–E11 证据
   待维护者复核。最终
   CI 历史基线 `1080dc4`/`50115584042` 13/13 保留；`e8430d4` run `50119068907`
   已完成 **13/13**；`05e32e7` run `50120661070` 与 `fab61c2` run
@@ -236,7 +236,7 @@
   verifier-reconciled），无 re-adoption/re-registration；`subscription_rev`
   4→6→10→12→13/14 来自 `services/traffic.py:_health` active↔degraded 转换
   （control reboot +4 为 boot-time collector flap = finding 5；语义未改）。
-  R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、6（`BOOT013`）已由 `d23d947`/`7a99b90` 文档化（finding 3 仍 open、finding 5 可选/未改；实机复验待做；原文为 egress-ctl 不随新 join token 重启；split DNS/hosts
+  R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、3 已由 `ed03975` 修复（split 实机复验待做）、6（`BOOT013`）已由 `d23d947`/`7a99b90` 文档化（finding 5 可选/未改；实机复验待做；原文为 egress-ctl 不随新 join token 重启；split DNS/hosts
   快照未文档化；split drop-in 手工；boot 时 egress-ctl bind 崩溃循环；boot
   degraded flap；config 不得在 `/etc/ownmesh`/busybox `install -o` 限制）。边界：
   隔离 KVM 非生产硬件；私有 L2 无 NAT/互联网；仅 internal CA/无 ACME（单机公网
