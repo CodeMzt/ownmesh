@@ -1,6 +1,5 @@
 //! Honest system status, verified refresh, and updater-disabled responses.
-//! Zero fake success: network-service integration and an in-app updater are not
-//! shipped in this build (`createUpdaterArtifacts: false`).
+//! Stored overlay addresses reflect the last verified profile, not live connectivity.
 
 use serde::Serialize;
 use serde_json::json;
@@ -42,10 +41,13 @@ impl AppCore {
     /// Return real instance metadata and honest network-service availability.
     pub fn network_status(&self) -> NetworkStatusView {
         let rt = lock(&self.runtime);
+        let overlay = rt.instance.as_ref().and_then(|r| r.overlay.as_ref());
         let profile_phase = if rt.fail_closed.is_some() {
             "fail_closed"
         } else if rt.instance.is_none() {
             "unconfigured"
+        } else if let Some(o) = overlay {
+            if o.addresses.is_empty() { "join" } else { "final" }
         } else {
             "trust_seeded_only"
         };
@@ -54,9 +56,10 @@ impl AppCore {
             instance_id: rt.instance.as_ref().map(|i| i.instance_id.clone()),
             profile_phase,
             egress_available: false,
-            overlay_addresses: Vec::new(),
+            overlay_addresses: overlay.into_iter()
+                .flat_map(|o| &o.addresses).map(ToString::to_string).collect(),
             headscale_url: rt.instance.as_ref().and_then(|i| i.headscale_url.clone()),
-            network_service_installed: false,
+            network_service_installed: overlay.is_some(),
             source: "instance_metadata",
         }
     }
@@ -79,12 +82,13 @@ impl AppCore {
             }
         }
         let inv = self.inventory_fetch_verified().await?;
+        let status = self.network_status();
         Ok(NetworkRefreshView {
             refreshed: true,
             inventory_revision: Some(inv.revision),
             inventory_sequence: Some(inv.sequence),
-            network_service_installed: false,
-            status: self.network_status(),
+            network_service_installed: status.network_service_installed,
+            status,
         })
     }
 

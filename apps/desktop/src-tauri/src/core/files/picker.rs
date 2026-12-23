@@ -46,7 +46,7 @@ impl AppCore {
         };
         window
             .run_on_main_thread(move || {
-                let _ = tx.send(choose_native(&owner, title));
+                let _ = tx.send(choose_native(&owner, title, true));
             })
             .map_err(|_| CommandError::internal())?;
         let Some(path) = rx.await.map_err(|_| CommandError::internal())?? else {
@@ -123,27 +123,27 @@ impl AppCore {
 }
 
 #[cfg(windows)]
-fn choose_native(
+pub(in crate::core) fn choose_native(
     window: &tauri::WebviewWindow,
     title: &str,
+    folder: bool,
 ) -> Result<Option<PathBuf>, CommandError> {
-    Ok(rfd::FileDialog::new()
-        .set_parent(window)
-        .set_title(title)
-        .pick_folder())
+    let dialog = rfd::FileDialog::new().set_parent(window).set_title(title);
+    Ok(if folder { dialog.pick_folder() } else { dialog.pick_file() })
 }
 
 #[cfg(target_os = "linux")]
-fn choose_native(
+pub(in crate::core) fn choose_native(
     window: &tauri::WebviewWindow,
     title: &str,
+    folder: bool,
 ) -> Result<Option<PathBuf>, CommandError> {
     use gtk::prelude::{FileChooserExt, NativeDialogExt};
     let owner = window.gtk_window().map_err(|_| CommandError::internal())?;
     let dialog = gtk::FileChooserNative::new(
         Some(title),
         Some(&owner),
-        gtk::FileChooserAction::SelectFolder,
+        if folder { gtk::FileChooserAction::SelectFolder } else { gtk::FileChooserAction::Open },
         None,
         None,
     );
@@ -158,7 +158,7 @@ fn choose_native(
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
-fn choose_native(_: &tauri::WebviewWindow, _: &str) -> Result<Option<PathBuf>, CommandError> {
+pub(in crate::core) fn choose_native(_: &tauri::WebviewWindow, _: &str, _: bool) -> Result<Option<PathBuf>, CommandError> {
     Err(denied())
 }
 

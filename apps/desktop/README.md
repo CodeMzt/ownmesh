@@ -18,11 +18,37 @@ apps/desktop/
   README.md                  # this file
 ```
 
-The desktop shell reuses the Web console and includes control, manual text clipboard
-and file transfer paths. The Linux GUI tests use provisioned identities. A clean
-install still lacks a working first-run path, network activation, device key
-registration and native password prompt. See [installed acceptance](../../docs/reviews/release-readiness-v1.0.md).
+The desktop shell reuses the Web console and includes control, manual text clipboard,
+file transfer paths, first-device onboarding (`src-tauri/src/core/onboarding.rs` and
+`onboarding/service.rs`), user-initiated P-256 device-key registration
+(`core/device_key.rs`), a Rust-owned native desktop password prompt
+(`remote_store_password` in `core/remote_ops.rs`), and a safe `libsecret` 0.9 Linux
+Secret Service vault (`vault/linux.rs`). Real-device and cross-OS acceptance are not
+all verified yet; see [installed acceptance](../../docs/reviews/release-readiness-v1.0.md).
 The Enroll action below delivers a bundle for another device from a configured session.
+
+## First-run setup and boundaries
+
+* **Unused network service only.** First-device onboarding accepts an unused Tailscale
+  service (`NeedsLogin` with no existing tailnet, user, peer, or addresses). Already-bound
+  machines fail closed with `NETWORK_IN_USE`. OwnMesh does not auto-migrate, does not
+  modify existing accounts, and does not take over egress (`--accept-dns=false`,
+  `--accept-routes=false`).
+* **Tailscale CLI locations and permissions.** Windows uses the default install path
+  `C:\Program Files\Tailscale\tailscale.exe` (auth key passed over a PID-verified
+  single-instance named pipe). Linux uses `/usr/bin/tailscale` (auth key piped via
+  `/dev/stdin`); the desktop user must already be authorized to run the local Tailscale
+  CLI. No auth key is placed in argv, environment variables, logs, or disk files.
+* **Device pairing prerequisite.** After signing in, registering the device's distinct
+  P-256 `admin_login` and `ssh_access` keys (`device_key_register`) requires a fresh
+  admin session and explicit user action. Existing server/local keys are never silently
+  overwritten.
+* **Desktop password prompt.** `remote_store_password` collects the target's OwnMesh
+  desktop password (not an OS account password and not an arbitrary VNC password) inside
+  a native Rust dialog, never via WebView IPC. It is stored only in the OS vault bound
+  to target ID, pinned host-key fingerprint, and this device's signer public key.
+* **Linux dependency.** Building the desktop shell on Linux requires `libsecret-1-dev`
+  alongside GTK 3 and WebKitGTK 4.1; runtime `.deb` packages depend on `libsecret-1-0`.
 
 Enroll and Rotate token open a native **Save As** dialog before requesting
 new credentials. Choose a new JSON file in a private local directory.
@@ -301,11 +327,16 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
 ## Not implemented here / honest gaps
 
 * **Packaging and native integration.** Unsigned installers have been built.
-  Verify the installed WebView, native password prompt and connection to a real server.
+  Verify the installed WebView, first-device onboarding, device-key pairing, native
+  password prompt, Linux `libsecret` keyring, and connections to real servers across
+  target OSes.
 
-* **OS vault live backends**: Windows CNG non-exportable P-256 signing and Linux Secret
-  Service keyring integration are architecture/trait + fail-closed cfg modules only. No
-  light/real-vault test was run on this machine; no temporary key files are written.
+* **OS vault and signer backends**: `src-tauri` includes Windows Credential Manager and
+  a safe `libsecret` 0.9 Linux Secret Service vault (`src-tauri/src/vault/linux.rs`; no
+  plaintext fallback, locked/unavailable distinct from missing). In `ownmesh-ssh`, the
+  Windows CNG non-exportable P-256 handle signer and Linux Secret Service handle signer
+  remain trait + fail-closed cfg modules only. No live-vault test was run on this
+  machine; no temporary key files are written.
 * **Host-agent and VNC integration**. The opt-in loopback test compiles a separate
   Go test peer running the production host-agent SSH listener, policy verifier,
   SFTP service and RFB guard. It checks rejected keys and channels, read-only SFTP,

@@ -14,7 +14,7 @@ use std::time::Duration;
 use tokio::sync::Mutex;
 use tokio::time::timeout;
 
-mod picker;
+pub(super) mod picker;
 pub use picker::FolderSelection;
 
 const MAX_ENTRIES: usize = 4096;

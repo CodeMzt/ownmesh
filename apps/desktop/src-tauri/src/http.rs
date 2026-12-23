@@ -205,6 +205,13 @@ pub(crate) fn native_roots() -> Result<RootCertStore, CommandError> {
 
 /// Build a hardened HTTP client. Pins are only accepted for `https://` origins.
 pub fn build_http_client(origin: &str, pin_strings: &[String]) -> Result<reqwest::Client, CommandError> {
+    build_http_client_resolved(origin, pin_strings, None)
+}
+
+/// Override just this origin's address. TLS still verifies the original DNS name.
+pub(super) fn build_http_client_resolved(
+    origin: &str, pin_strings: &[String], address: Option<std::net::Ipv4Addr>,
+) -> Result<reqwest::Client, CommandError> {
     let pins = parse_pins(pin_strings)?;
     if !pins.is_empty() && !origin.starts_with("https://") {
         return Err(CommandError::invalid_input(
@@ -219,6 +226,11 @@ pub fn build_http_client(origin: &str, pin_strings: &[String]) -> Result<reqwest
         .timeout(HTTP_REQUEST_TIMEOUT)
         .pool_max_idle_per_host(0)
         .user_agent(USER_AGENT);
+    if let Some(ip) = address {
+        let url = reqwest::Url::parse(origin).map_err(|_| CommandError::internal())?;
+        let host = url.domain().ok_or_else(CommandError::internal)?;
+        builder = builder.resolve(host, (ip, 443).into());
+    }
     if !pins.is_empty() {
         let roots = native_roots()?;
         let tls = pinned_tls_config(&pins, roots)?;

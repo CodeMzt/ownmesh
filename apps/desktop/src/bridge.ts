@@ -46,6 +46,18 @@ export interface RemoteQualityOutcome {
   continuous_updates: boolean;
   enforced_by: string;
 }
+export interface FirstDevicePreview {
+  fingerprint: string;
+  instance_id: string;
+  origin: string;
+  portal_origin: string;
+  device: { id: string; name: string; kind: string };
+  expires: string;
+}
+export interface FirstDeviceStatus {
+  phase: 'waiting_for_network' | 'ready';
+  origin: string;
+}
 interface State {
   configured: boolean;
   session: {
@@ -64,6 +76,14 @@ interface Outcome { status: number; ok: boolean; idempotent_replayed?: boolean; 
 
 export const desktop = {
   state: () => invoke<State>('session_state'),
+  firstDeviceStatus: () => invoke<FirstDeviceStatus | null>('first_device_status'),
+  firstDevicePick: () => invoke<FirstDevicePreview | null>('first_device_pick'),
+  firstDeviceConfirm: (fingerprint: string) =>
+    invoke<FirstDeviceStatus>('first_device_confirm', { fingerprint }),
+  firstDeviceCancel: () => invoke<void>('first_device_cancel'),
+  firstDeviceResume: () => invoke<FirstDeviceStatus>('first_device_resume'),
+  deviceKeyNeeded: () => invoke<boolean>('device_key_needed'),
+  registerKey: () => invoke<void>('device_key_register'),
   inventory: () => invoke<Inventory>('inventory_fetch_verified'),
   openFiles: (target_id: string) => invoke<FileSession>('files_connect', { target_id }),
   list: ({ session_id, remote_root_id }: FileSession, path: string) =>
@@ -74,6 +94,8 @@ export const desktop = {
   setQuality: (session_id: string, preset: RemotePacing) =>
     invoke<RemoteQualityOutcome>('remote_quality', { session_id, preset }),
   closeScreen: (session_id: string) => invoke<void>('remote_disconnect', { session_id }),
+  storePassword: (target_id: string) =>
+    invoke<{ target_id: string; saved: boolean }>('remote_store_password', { target_id }),
   onDisconnect: (handler: (session_id: string) => void) =>
     listen<{ session_id: string }>('remote-session-ended', ({ payload }) => handler(payload.session_id)),
   onExpiry: (handler: () => void) => listen('auth-state-expired', handler),

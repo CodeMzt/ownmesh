@@ -3,8 +3,9 @@
 //! Secret material (subscription URL/token, journal AEAD key, sealed device P-256 seed,
 //! stored VNC credential) lives only in the OS vault:
 //! * Windows: Credential Manager generic credentials (per-user, DPAPI-protected by the OS).
-//! * Linux: Secret Service is **not wired** in this milestone; every operation fails closed
-//!   with [`VaultError::Unavailable`]. There is no plaintext file fallback anywhere.
+//! * Linux: Secret Service via system `libsecret-1.so.0` (loaded dynamically; no `secret-tool`
+//!   CLI and no plaintext file fallback). Locked/missing daemon fails closed with
+//!   [`VaultError::Unavailable`], distinct from missing keys (`Ok(None)`).
 //!
 //! [`MemoryVault`] and [`StaticSignerProvider`] exist only as explicitly-constructed test
 //! providers; the production wiring in [`crate::AppCore::new`] never uses them.
@@ -298,13 +299,23 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+#[cfg(target_os = "linux")]
+mod linux;
+
+#[cfg(target_os = "linux")]
+pub use linux::LinuxSecretServiceVault;
+
 /// Select the production OS vault backend for the current platform.
 pub fn os_vault() -> Arc<dyn SecretVault> {
     #[cfg(windows)]
     {
         Arc::new(WindowsCredentialVault)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    {
+        Arc::new(LinuxSecretServiceVault::new())
+    }
+    #[cfg(not(any(windows, target_os = "linux")))]
     {
         Arc::new(UnavailableVault::new("os-vault-unwired"))
     }

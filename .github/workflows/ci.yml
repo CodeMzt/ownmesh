@@ -553,7 +553,7 @@ jobs:
       - name: Install GTK and WebKit development packages
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev tigervnc-standalone-server tigervnc-tools xvfb dbus-x11 xauth x11-xserver-utils
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libsecret-1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev tigervnc-standalone-server tigervnc-tools xvfb dbus-x11 xauth x11-xserver-utils
       - name: Build desktop assets
         run: |
           npm --prefix apps/web ci

@@ -14,7 +14,7 @@ use tauri::{Emitter, State};
 use zeroize::Zeroizing;
 
 use crate::core::{
-    ApiRequest, AppCore, BundleApplyOutcome, BundleSummary, ForgetPasswordOutcome, HostPolicyView,
+    ApiRequest, AppCore, BundleSummary, ForgetPasswordOutcome, HostPolicyView,
     InstanceView, InventoryView, JournalCleanupView, JournalResumeView, JournalScanView,
     LogoutOutcome, PrepareOutcome, RootView, SessionSummaryView, TrustResetOutcome,
     TrustStatusView,
@@ -93,23 +93,43 @@ pub async fn bootstrap_lookup(
     core.bootstrap_lookup(&locator).await
 }
 
-/// Trust-seed step of bundle.apply (partial: no `/sub` consumption or network profile).
-#[tauri::command(rename_all = "snake_case")]
-pub async fn bundle_apply_trust(
-    state: State<'_, AppState>,
-    bundle_json: String,
-    confirm: bool,
-    locator: Option<String>,
-    replace_existing: Option<bool>,
-) -> Result<BundleApplyOutcome, CommandError> {
-    let core = core_of(&state);
-    core.bundle_apply_trust(
-        &bundle_json,
-        confirm,
-        locator.as_deref(),
-        replace_existing.unwrap_or(false),
-    )
-    .await
+#[tauri::command]
+pub async fn device_key_needed(state: State<'_, AppState>) -> Result<bool, CommandError> {
+    core_of(&state).device_key_needed()
+}
+
+#[tauri::command]
+pub async fn device_key_register(state: State<'_, AppState>) -> Result<(), CommandError> {
+    core_of(&state).ensure_device_key().await
+}
+
+#[tauri::command]
+pub async fn first_device_pick(
+    state: State<'_, AppState>, window: tauri::WebviewWindow,
+) -> Result<Option<JsonValue>, CommandError> {
+    state.core.first_device_pick(window).await
+}
+
+#[tauri::command]
+pub fn first_device_cancel(state: State<'_, AppState>) -> Result<(), CommandError> {
+    state.core.first_device_cancel()
+}
+
+#[tauri::command]
+pub async fn first_device_confirm(
+    state: State<'_, AppState>, fingerprint: String,
+) -> Result<JsonValue, CommandError> {
+    state.core.first_device_confirm(&fingerprint).await
+}
+
+#[tauri::command]
+pub fn first_device_status(state: State<'_, AppState>) -> Option<JsonValue> {
+    state.core.first_device_status()
+}
+
+#[tauri::command]
+pub async fn first_device_resume(state: State<'_, AppState>) -> Result<JsonValue, CommandError> {
+    state.core.first_device_resume().await
 }
 
 // ---------------------------------------------------------------------------------------
@@ -302,6 +322,13 @@ pub fn remote_quality(
     preset: String,
 ) -> Result<QualityOutcome, CommandError> {
     state.core.remote_quality(&session_id, &preset)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_store_password(
+    state: State<'_, AppState>, window: tauri::WebviewWindow, target_id: String,
+) -> Result<crate::core::remote_ops::StorePasswordOutcome, CommandError> {
+    state.core.remote_store_password(window, &target_id).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -524,7 +551,13 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         bootstrap_inspect,
         bootstrap_parse_locator,
         bootstrap_lookup,
-        bundle_apply_trust,
+        first_device_pick,
+        first_device_cancel,
+        first_device_confirm,
+        first_device_status,
+        first_device_resume,
+        device_key_needed,
+        device_key_register,
         inventory_fetch_verified,
         inventory_verify,
         host_policy_verify,
@@ -540,6 +573,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         remote_start_rfb,
         remote_disconnect,
         remote_quality,
+        remote_store_password,
         remote_forget_password,
         files_register_root,
         files_list_roots,

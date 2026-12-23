@@ -31,6 +31,7 @@ beforeEach(() => {
   native.invoke.mockReset();
   native.listen.mockResolvedValue(() => undefined);
   vi.spyOn(desktop, 'inventory').mockResolvedValue(inventory());
+  vi.spyOn(desktop, 'deviceKeyNeeded').mockResolvedValue(false);
 });
 afterEach(cleanup);
 

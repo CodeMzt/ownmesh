@@ -1,0 +1,158 @@
+{
+  "bundle": {
+    "authority_keys": [
+      {
+        "kid": "ta_a1",
+        "not_after": "2028-12-22T15:51:58Z",
+        "not_before": "2026-12-23T15:46:58Z",
+        "public_key": "h_B3YHFZHjzhM4xXNtCcJxNBk4yhrZVWAlriDIHV2YA",
+        "purpose": "target-authority",
+        "status": "active"
+      }
+    ],
+    "bootstrap_id": "9dc705f7722a31b6b9bf6a71697f082a",
+    "device": {
+      "id": "dev_8c1709ccba33",
+      "kind": "client",
+      "name": "work-pc"
+    },
+    "dns_rules": [
+      {
+        "address": "100.64.0.1",
+        "name": "admin.example.test"
+      },
+      {
+        "address": "100.64.0.1",
+        "name": "internal.example.test"
+      }
+    ],
+    "expires": "2026-12-23T16:06:58Z",
+    "headscale_url": "https://hs.example.test",
+    "host_policy_keys": [
+      {
+        "kid": "hp_a1",
+        "not_after": "2028-01-27T15:51:58Z",
+        "not_before": "2026-12-23T15:46:58Z",
+        "public_key": "O73IjlFrmlcDTZi3bSa0lVRUpY9-HCRGAKWNP7g2Vgc",
+        "purpose": "host-policy"
+      }
+    ],
+    "instance_id": "inst_5f759cb8e5e4",
+    "internal_origin": "https://internal.example.test",
+    "issued_at": "2026-12-23T15:51:58Z",
+    "membership_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "origin": "https://admin.example.test",
+    "password_ticket_keys": [
+      {
+        "kid": "pt_a1",
+        "not_after": "2028-01-27T15:51:58Z",
+        "not_before": "2026-12-23T15:46:58Z",
+        "public_key": "pfU6sFn9dM2LJK_4pl3sQY1gS88x-8AmGVknhyn9Ojk",
+        "purpose": "password-ticket"
+      }
+    ],
+    "portal_origin": "https://mesh.example.test",
+    "purpose": "enroll",
+    "signature": "U-3nuXUV7HKYcHr4vVjVJVMLWqKlQkPZRU5Wht9CFUFQj5FSuRPooH-SNYaWkAPJbspfa0gQNMA4uZlx5DQZAA",
+    "subscription_url": "https://mesh.example.test/sub/_CMT6_7hQtQN8n2fs8YKOCLDMHQOSStOkCbko8HtjJk",
+    "token": "_CMT6_7hQtQN8n2fs8YKOCLDMHQOSStOkCbko8HtjJk",
+    "v": 1
+  },
+  "join": {
+    "auth_key": "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+    "control_url": "https://hs.example.test",
+    "device": {
+      "id": "dev_8c1709ccba33",
+      "kind": "client",
+      "name": "work-pc"
+    },
+    "dns_rules": [],
+    "egress": null,
+    "egress_available": false,
+    "inbounds": [
+      {
+        "address": [
+          "169.254.169.102/32"
+        ],
+        "auto_route": false,
+        "strict_route": false,
+        "tag": "bootstrap-tun",
+        "type": "tun"
+      }
+    ],
+    "link_address": "169.254.169.102",
+    "outbounds": [
+      {
+        "tag": "direct",
+        "type": "direct"
+      }
+    ],
+    "phase": "join",
+    "pins": [],
+    "profile_version": 1,
+    "route": {
+      "auto_detect_interface": false,
+      "final": "direct",
+      "rules": []
+    },
+    "routes": [],
+    "state_directory": "/var/lib/ownmesh/client/dev_8c1709ccba33",
+    "type": "ownmesh-profile"
+  },
+  "final": {
+    "addresses": [
+      "100.64.0.42",
+      "fd7a:115c:a1e0::42"
+    ],
+    "control_url": "https://hs.example.test",
+    "device": {
+      "id": "dev_8c1709ccba33",
+      "kind": "client",
+      "name": "work-pc"
+    },
+    "dns_rules": [
+      {
+        "address": "100.64.0.1",
+        "name": "admin.example.test"
+      },
+      {
+        "address": "100.64.0.1",
+        "name": "internal.example.test"
+      }
+    ],
+    "egress": null,
+    "egress_available": false,
+    "inbounds": [
+      {
+        "address": [
+          "100.64.0.42/32",
+          "fd7a:115c:a1e0::42/128"
+        ],
+        "auto_route": true,
+        "strict_route": false,
+        "tag": "overlay-tun",
+        "type": "tun"
+      }
+    ],
+    "outbounds": [
+      {
+        "tag": "direct",
+        "type": "direct"
+      }
+    ],
+    "phase": "final",
+    "pins": [],
+    "profile_version": 1,
+    "route": {
+      "auto_detect_interface": true,
+      "final": "direct",
+      "rules": []
+    },
+    "routes": [
+      "100.64.0.0/16",
+      "fd7a:115c:a1e0::/48"
+    ],
+    "state_directory": "/var/lib/ownmesh/client/dev_8c1709ccba33",
+    "type": "ownmesh-profile"
+  }
+}

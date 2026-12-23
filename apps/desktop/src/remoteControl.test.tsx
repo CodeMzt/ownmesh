@@ -78,6 +78,7 @@ beforeEach(() => {
   native.listen.mockResolvedValue(() => undefined);
   vi.spyOn(desktop, 'onDisconnect').mockResolvedValue(() => undefined);
   vi.spyOn(desktop, 'closeScreen').mockResolvedValue();
+  vi.spyOn(desktop, 'deviceKeyNeeded').mockResolvedValue(false);
   vi.spyOn(desktop, 'start').mockResolvedValue({
     session_id: 'sess_1',
     single_use: true,
@@ -235,4 +236,46 @@ it('validates clipboard text length and forbids empty or NUL payloads', () => {
   expect(() => validateClipboardText('')).toThrow();
   expect(() => validateClipboardText('a\0b')).toThrow();
   expect(() => validateClipboardText('a'.repeat(MAX_CLIPBOARD_TEXT_BYTES + 1))).toThrow();
+});
+
+it('prompts via native Rust command on CREDENTIAL_REQUIRED without rendering a WebView password input', async () => {
+  vi.spyOn(desktop, 'inventory').mockResolvedValue(makeInventory('view'));
+  vi.spyOn(desktop, 'start').mockRejectedValue({ code: 'CREDENTIAL_REQUIRED' });
+  native.invoke.mockImplementation(async (cmd: string) => {
+    if (cmd === 'remote_connect') {
+      return { session_id: 'sess_1', target_id: 'dev_target', effective_mode: 'view', host_key_verified: true };
+    }
+    if (cmd === 'remote_store_password') {
+      return { target_id: 'dev_target', saved: true };
+    }
+    return undefined;
+  });
+  showRemote();
+  fireEvent.click(await screen.findByRole('button', { name: 'View screen' }));
+  const promptBtn = await screen.findByRole('button', { name: 'Enter desktop password' });
+  expect(document.querySelector('input[type="password"]')).toBeNull();
+  await act(async () => { fireEvent.click(promptBtn); });
+  expect(native.invoke).toHaveBeenCalledWith('remote_store_password', { target_id: 'dev_target' });
+  expect(screen.queryByRole('button', { name: 'Enter desktop password' })).toBeNull();
+});
+
+it('registers the local device key only after user click and supports retry after error', async () => {
+  const inv = vi.spyOn(desktop, 'inventory').mockResolvedValue(makeInventory('view'));
+  vi.spyOn(desktop, 'deviceKeyNeeded').mockResolvedValue(true);
+  const reg = vi.spyOn(desktop, 'registerKey')
+    .mockRejectedValueOnce({ code: 'FRESH_LOGIN_REQUIRED' })
+    .mockResolvedValueOnce();
+  showRemote();
+  const pairBtn = await screen.findByRole('button', { name: 'Pair this computer' });
+  expect(reg).not.toHaveBeenCalled();
+
+  await act(async () => { fireEvent.click(pairBtn); });
+  expect(reg).toHaveBeenCalledTimes(1);
+  expect(await screen.findByText('Sign in again to pair this computer.')).toBeTruthy();
+
+  const callsBeforeRetry = inv.mock.calls.length;
+  await act(async () => { fireEvent.click(pairBtn); });
+  expect(reg).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(screen.queryByRole('button', { name: 'Pair this computer' })).toBeNull());
+  expect(inv.mock.calls.length).toBeGreaterThan(callsBeforeRetry);
 });

@@ -59,6 +59,8 @@ function Viewer({ target }: { target: Target }) {
   const [clipboardReadValue, setClipboardReadValue] = useState('');
   const [clipboardMessage, setClipboardMessage] = useState('');
   const [clipboardBusy, setClipboardBusy] = useState(false);
+  const [credentialNeeded, setCredentialNeeded] = useState(false);
+  const [passwordBusy, setPasswordBusy] = useState(false);
   const [error, setError] = useState('');
 
   const clearSessionUi = useCallback(() => {
@@ -69,6 +71,7 @@ function Viewer({ target }: { target: Target }) {
     setClipboardReadValue('');
     setClipboardMessage('');
     setClipboardBusy(false);
+    setCredentialNeeded(false);
   }, []);
 
   useLayoutEffect(() => () => {
@@ -86,7 +89,10 @@ function Viewer({ target }: { target: Target }) {
         viewer.current = null;
         clearSessionUi();
       }
-      if (next === 'failed') setError(errorText(err, zh));
+      if (next === 'failed') {
+        setCredentialNeeded(codeOf(err) === 'CREDENTIAL_REQUIRED');
+        setError(errorText(err, zh));
+      }
       setState(next);
     };
     if (mode === 'control' && canControl) {
@@ -158,6 +164,23 @@ function Viewer({ target }: { target: Target }) {
       setClipboardMessage(clipboardErrorText(err, zh));
     } finally {
       setClipboardBusy(false);
+    }
+  };
+
+  const promptPassword = async () => {
+    setPasswordBusy(true);
+    try {
+      const result = await desktop.storePassword(target.target_id);
+      if (result.saved) {
+        setCredentialNeeded(false);
+        setError(zh ? '桌面密码已保存到系统凭据库，请重新点击连接。' : 'Desktop password saved to the OS vault. Click connect again.');
+      } else {
+        setError(zh ? '已取消输入桌面密码。' : 'Desktop password entry cancelled.');
+      }
+    } catch (err) {
+      setError(errorText(err, zh));
+    } finally {
+      setPasswordBusy(false);
     }
   };
 
@@ -242,7 +265,14 @@ function Viewer({ target }: { target: Target }) {
         {state === 'starting' && (zh ? '正在验证主机并连接…' : 'Verifying host and connecting…')}
         {state === 'connected' && (zh ? '已连接' : 'Connected')}
         {state === 'closed' && (zh ? '连接已结束，画面已清除。' : 'Disconnected. Screen cleared.')}
-        {state === 'failed' && error}
+        {state === 'failed' && <>
+          <span>{error}</span>
+          {credentialNeeded && (
+            <Button size="sm" icon="lock" loading={passwordBusy} onClick={() => { void promptPassword(); }}>
+              {zh ? '输入桌面密码' : 'Enter desktop password'}
+            </Button>
+          )}
+        </>}
       </div>
     </div>
   </>;
@@ -252,6 +282,48 @@ function usable(target: Target, inventory: Inventory, files: boolean) {
   return !target.revoked && !inventory.revoked_targets.includes(target.target_id)
     && target.certificate_valid_now && Date.parse(target.certificate.not_after) > Date.now()
     && (files ? ['read', 'write'].includes(target.grant.files) : ['view', 'control'].includes(target.grant.remote));
+}
+
+function LocalPairing({ zh, onPaired }: { zh: boolean; onPaired: () => void }) {
+  const [needed, setNeeded] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [message, setMessage] = useState('');
+  useEffect(() => {
+    let active = true;
+    desktop.deviceKeyNeeded().then(value => {
+      if (active) setNeeded(value === true);
+    }).catch(error => { if (active) setMessage(errorText(error, zh)); });
+    return () => { active = false; };
+  }, [zh]);
+
+  async function register() {
+    setBusy(true);
+    setMessage('');
+    try {
+      await desktop.registerKey();
+      setNeeded(false);
+      onPaired();
+    } catch (error) {
+      switch (codeOf(error)) {
+        case 'FRESH_LOGIN_REQUIRED':
+          setMessage(zh ? '请重新登录后再配对。' : 'Sign in again to pair this computer.');
+          break;
+        case 'DEVICE_STATE_INVALID': case 'DEVICE_KEY_MISSING':
+          setMessage(zh ? '请在安全设置中核对这台电脑的已注册密钥。' : 'Review the registered keys for this computer in Security.');
+          break;
+        default: setMessage(errorText(error, zh));
+      }
+    } finally { setBusy(false); }
+  }
+  if (!needed && !message) return null;
+  return <div className="om-card desk-pairing">
+    {needed && <>
+      <p>{zh ? '启用远控和文件访问会为这台电脑注册独立的登录密钥和 SSH 密钥，私钥由系统凭据库保管。'
+        : 'Pair this computer for remote desktop and files. Separate login and SSH keys are kept in the system vault.'}</p>
+      <Button size="sm" loading={busy} onClick={register}>{zh ? '配对本机' : 'Pair this computer'}</Button>
+    </>}
+    {message && <p role="alert">{message}</p>}
+  </div>;
 }
 
 export default function Devices() {
@@ -313,6 +385,7 @@ export default function Devices() {
       <h1 tabIndex={-1}>{title}</h1>
       <Button size="sm" icon="refresh" loading={pending} onClick={refresh}>{zh ? '刷新设备' : 'Refresh devices'}</Button>
     </div>
+    <LocalPairing zh={zh} onPaired={refresh} />
     {!inventory ? <div className="om-card desk-empty" role={error ? 'alert' : 'status'}>
       {error || (zh ? '正在验证设备列表…' : 'Verifying devices…')}
     </div> : <div className="desk-grid">

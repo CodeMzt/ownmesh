@@ -8,6 +8,8 @@
 pub mod files;
 pub mod remote_ops;
 pub mod system;
+mod onboarding;
+mod device_key;
 pub mod transfer;
 mod enrollment;
 
@@ -179,6 +181,8 @@ pub struct DeviceRecord {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct InstanceRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    overlay: Option<onboarding::Overlay>,
     schema: u32,
     instance_id: String,
     origin: String,
@@ -743,6 +747,7 @@ struct TransferJobs {
 }
 
 pub struct AppCore {
+    onboarding: tokio::sync::Mutex<Option<Zeroizing<String>>>,
     files_connecting: tokio::sync::Mutex<()>,
     folder_picker: tokio::sync::Mutex<()>,
     transfer_upload_slot: Arc<tokio::sync::Mutex<()>>,
@@ -989,6 +994,7 @@ impl AppCore {
             };
         }
         Arc::new(AppCore {
+            onboarding: tokio::sync::Mutex::new(None),
             files_connecting: tokio::sync::Mutex::new(()),
             folder_picker: tokio::sync::Mutex::new(()),
             transfer_upload_slot: Arc::new(tokio::sync::Mutex::new(())),
@@ -1318,13 +1324,21 @@ impl AppCore {
     /// Trust-seed step of `bundle.apply`: verifies the bundle, seeds authority trust state,
     /// initializes managed-host pin state, stores subscription URL/token in the OS vault and
     /// persists non-secret instance metadata. It does NOT consume `/sub`, fetch join/final
-    /// profiles or configure the local network service (tracked as NOT_IMPLEMENTED).
+    /// profiles or configure the local network service. Interactive enrollment uses first_device_confirm.
     pub async fn bundle_apply_trust(
         &self,
         bundle_json: &str,
         confirm: bool,
         locator: Option<&str>,
         replace_existing: bool,
+    ) -> Result<BundleApplyOutcome, CommandError> {
+        let _guard = self.onboarding.try_lock().map_err(|_| CommandError::coded("BUSY", true))?;
+        self.seed_instance(bundle_json, confirm, locator, replace_existing, None).await
+    }
+
+    async fn seed_instance(
+        &self, bundle_json: &str, confirm: bool, locator: Option<&str>,
+        replace_existing: bool, overlay: Option<onboarding::Overlay>,
     ) -> Result<BundleApplyOutcome, CommandError> {
         if !confirm {
             return Err(CommandError::coded("CONFIRMATION_REQUIRED", false)
@@ -1345,6 +1359,7 @@ impl AppCore {
         let seed_state = verified.seed_trust_state().map_err(|e| CommandError::from_trust(&e))?;
         let trust_state_json = om_to_json(&seed_state.to_persisted_value());
         let record = InstanceRecord {
+            overlay,
             schema: INSTANCE_SCHEMA,
             instance_id: bundle.instance_id.clone(),
             origin: bundle.origin.clone(),
@@ -1367,9 +1382,7 @@ impl AppCore {
                 .collect(),
             updated_at: now,
         };
-        let admin_client = build_http_client(&record.origin, &self.config.tls_pins_sha256)?;
-        let internal_client =
-            build_http_client(&record.internal_origin, &self.config.tls_pins_sha256)?;
+        let (admin_client, internal_client) = record.clients(&self.config)?;
 
         // Secrets first: if the OS vault is unavailable, fail closed before writing anything.
         self.vault
@@ -1425,7 +1438,7 @@ impl AppCore {
             host_pins_initialized,
             subscription_secrets_stored_in_vault: true,
             network_profile_applied: false,
-            note: "Authority trust and instance metadata seeded. Subscription profile consumption (/sub), join/final profile switching and local network service configuration are not implemented in this milestone.".to_string(),
+            note: "Authority trust and instance metadata seeded. This operation does not join a network.".to_string(),
         })
     }
 
@@ -3397,10 +3410,8 @@ fn load_persisted_instance(config: &CoreConfig, rt: &mut Runtime) -> Result<(), 
     let om = json_to_om(&record.trust_state).map_err(|_| "invalid_trust_state")?;
     let trust_state =
         TrustState::from_persisted_value(&om).map_err(|_| "invalid_trust_state")?;
-    let admin = build_http_client(&record.origin, &config.tls_pins_sha256)
-        .map_err(|_| "tls_client_build_failed")?;
-    let internal = build_http_client(&record.internal_origin, &config.tls_pins_sha256)
-        .map_err(|_| "tls_client_build_failed")?;
+    let (admin, internal) = record.clients(config).map_err(|_| "tls_client_build_failed")?;
+
     rt.instance = Some(record);
     rt.trust_state = trust_state;
     rt.admin_client = Some(admin);

@@ -22,9 +22,14 @@ src-tauri/
     lib.rs                    module wiring, Tauri builder, navigation allowlist, setup
     commands.rs               #[tauri::command] wrappers (thin, no business logic)
     core.rs                   AppCore: instance/trust/inventory/host policy/session/remote/journal
+    core/onboarding.rs        first-device native bundle picker, confirm & Headscale join flow
+    core/onboarding/service.rs  Tailscale CLI status/join (Windows named pipe, Linux /dev/stdin)
+    core/device_key.rs        post-login P-256 admin/SSH key provisioning & pairing registration
+    core/remote_ops.rs        clipboard, capture state, native password prompt, reset stub
     http.rs                   hardened reqwest client, handshake-time TLS pin verifier, RFC 9457 problem parsing
     remote.rs                 RemoteManager: SSH connect, VncAuth, bridge lifecycle, credentials, cadence
-    vault.rs                  SecretVault trait, Windows Credential Manager backend, fail-closed Linux, signer/credential providers
+    vault.rs                  SecretVault trait, Windows Credential Manager, signer/credential providers
+    vault/linux.rs            Linux Secret Service backend (safe libsecret 0.9, no plaintext fallback)
     logging.rs                tracing redaction layer + size-rotated app-data log file
     validate.rs               input validation + hard limits
     error.rs                  CommandError { code, message, retryable, details } + mappings
@@ -34,8 +39,9 @@ src-tauri/
 ## Environment and build
 
 On Windows the current tests use Rust 1.100.1 GNU, MinGW-w64, Node.js 22+
-and WebView2. The Linux build requires GTK 3 and WebKitGTK 4.1 development
-packages. Set toolchain paths for your environment.
+and WebView2. The Linux build requires GTK 3, WebKitGTK 4.1, and `libsecret-1-dev`
+development packages (runtime `.deb` depends on `libsecret-1-0`). Set toolchain paths
+for your environment.
 
 ```powershell
 # Use placeholder paths that match your machine / CI image.
@@ -169,6 +175,8 @@ type ApiOutcome = {
 | `bootstrap_parse_locator` | — | `locator` | Strict locator parse (≤512 bytes, canonical percent-encoding, dev-only loopback http gated). |
 | `bootstrap_lookup` | `bundle.fetch` | `locator` | Non-consuming `GET <s>/api/v1/bootstrap/<b>` (no cookie/token/body, no redirect, ≤8 KiB, 404 → `BUNDLE_FETCH_FAILED`), then full verification against the locator. Persists nothing; explicit user action required. |
 | `bundle_apply_trust` | partial `bundle.apply` | `bundle_json`, `confirm`, `locator?`, `replace_existing?` | Trust-seed only: verifies bundle, seeds authority `TrustState`, stores subscription URL/token in the OS vault, initializes managed-host pins on first boot, persists `<app-data>/instance.json` atomically. Does **not** consume `/sub`, join overlay, switch profiles or configure networking (`network_profile_applied: false`). |
+| `first_device_pick` / `first_device_cancel` / `first_device_confirm` / `first_device_status` / `first_device_resume` | first-run onboarding | native picker / `fingerprint` | Native file chooser + fingerprint confirmation for an unconfigured client/target using an unused Tailscale service (`NETWORK_IN_USE` if already bound). Windows uses `C:\Program Files\Tailscale\tailscale.exe` (PID-verified named pipe); Linux uses `/usr/bin/tailscale` (`/dev/stdin`, caller must be authorized to run the CLI). Passes `--accept-dns=false --accept-routes=false`; no auto-migration, old-account changes, or egress takeover. |
+| `device_key_needed` / `device_key_register` | pairing | — | Checks/registers distinct P-256 `admin_login` and `ssh_access` keys via `/api/v1/pairing/challenge` and `/api/v1/pairing`. Requires a fresh admin session and explicit user action; never silently overwrites existing keys. |
 | `inventory_fetch_verified` | `inventory.get_verified` | — | `GET /api/v1/inventory` through the Rust admin session, `ownmesh_trust::verify_inventory` under persisted trust state with current time, atomic high-water persistence, returns verified targets/grants/certificates. Rejects with fail-closed latch on rollback/equivocation/unknown-key/stale-cert; closes remote sessions on relevant change. |
 | `inventory_verify` | — | `envelope_json` | Same verification and persistence without HTTP. IPC requires a current login. |
 | `save_device_bundle` | — | `target_id`, `action`, `idempotency_key` | Native dialog and private output for `enroll` and `rotate-token`. Returns only a delivery receipt or a sanitized problem. |
@@ -185,6 +193,7 @@ type ApiOutcome = {
 | `remote_disconnect` | `remote.disconnect` | `session_id` | Closes bridge, drops RFB channel, disconnects SSH, emits `remote-session-ended`. |
 | `remote_quality` | `remote.quality` | `session_id`, `preset` (`smooth`/`balanced`/`low`) | Records requested update cadence (60/30/15 per second); never Continuous Updates. Auto is resolved client-side. |
 | `remote_forget_password` | `remote.forget_password` | `target_id` | Deletes the stored credential for the verified target/host-key/signer binding from the OS vault. |
+| `remote_store_password` | `remote.store_password` | `target_id` | Opens a Rust-owned native prompt (Windows `CredUIPromptForCredentialsW` with `CREDUI_FLAGS_DO_NOT_PERSIST`; Linux GTK dialog) for the target's OwnMesh desktop password — never an OS login or arbitrary VNC password, and never over WebView IPC. Re-verifies target/fingerprint/signer binding before saving to the OS vault. |
 | `files_pick_local_folder` | `files.pick_local_folder` | Optional existing `root_id` to reselect | Native chooser on the main thread. Returns `null` on cancellation or `{ selection_id, display_name }` on confirmation. |
 | `files_register_root` / `files_reselect_root` | Local folder registration | `selection_id` and, for replacement only, the original `root_id` | Redeems a one-use native selection within 120 s. Returns `{ root_id, display_name }`. Absolute paths stay in Rust. |
 | `files_list_roots` / `files_remove_root` | Local roots | `root_id` for removal | Manage the local root registry using opaque IDs. |
@@ -246,11 +255,15 @@ credentials in Rust).
   signed bootstrap bundle; `instance.json` stores non-secret metadata (origins, device,
   status-bearing authority trust state, bootstrap id, fingerprint).
 * **Secrets only in the OS vault or Rust memory.** Vault keys: `instance/subscription_token`,
-  `instance/subscription_url` (contains the token), `journal/aead_key_v1`,
-  `signer/p256_seed/<device_id>`, `vnc/credential/<target_id>/<binding-hash>`. Windows uses
-  Credential Manager generic credentials (`OwnMesh.Desktop.Vault/<key>`, per-user). Linux
-  Secret Service is not wired and every operation fails closed with `VAULT_UNAVAILABLE`; there
-  is no plaintext fallback. Session cookie and CSRF live only in Rust process memory.
+  `instance/subscription_url` (contains the token), `instance/membership_key`,
+  `journal/aead_key_v1`, `signer/p256_seed/<device_id>`,
+  `signer/admin_p256_seed/<device_id>`, `signer/ssh_registration/<device_id>`,
+  `vnc/credential/<target_id>/<binding-hash>`. Windows uses Credential Manager generic
+  credentials (`OwnMesh.Desktop.Vault/<key>`, per-user). Linux uses `vault/linux.rs`
+  built on safe `libsecret` 0.9 (build: `libsecret-1-dev`, runtime: `libsecret-1-0`; no
+  `secret-tool` CLI, no `unsafe`, no plaintext fallback; locked/unavailable states fail
+  closed with `VAULT_UNAVAILABLE`). Session cookie and CSRF live only in Rust process
+  memory.
 * **Admin HTTP client.** Fixed origin from instance config (never accepted from the
   WebView), environment/system proxies disabled (`no_proxy()` and reqwest built without
   `system-proxy`), redirects never followed, system trust store via rustls native roots,
@@ -264,9 +277,11 @@ credentials in Rust).
   `429 rate_limited` are returned as structured `ApiOutcome`s/dialog-local errors and never
   clear the session. Only a 401 (or `session_invalid`) clears cookie/CSRF/fresh state and
   emits `auth-state-expired`.
-* **Remote desktop (ADR-0009).** The WebView sends only `target_id` + `mode`; there is no
+* **Remote desktop (ADR-0009).** The WebView sends only `target_id` + `mode` (or requests
+  `remote_store_password(target_id)` to open the Rust-owned native prompt); there is no
   command that accepts a password, passphrase, VNC credential, bridge token or SSH key
-  material from the WebView. Rust verifies inventory/target certificate/grant/address, pins
+  material from the WebView. The prompt asks for the target's OwnMesh desktop password
+  (not an OS login or arbitrary VNC password). Rust verifies inventory/target certificate/grant/address, pins
   the SSH host key to the certificate fingerprint before authentication (no TOFU,
   known_hosts, ssh-agent or external `ssh.exe`), opens only the `ownmesh-rfb` subsystem via
   `ownmesh-ssh`, derives/uses the 8-byte VNC credential from the vault provider, zeroizes it,
@@ -374,22 +389,22 @@ Both routes refresh signed inventory every 15 seconds while visible.
 
 ## Remaining work / not implemented in this milestone
 
-1. **Native password prompt + credential enrollment.** ADR-0009 requires a Tauri/Rust-owned
-   native password dialog. Not implemented. Production `remote_start_rfb` therefore resolves
-   credentials only from the OS vault (`VaultCredentialProvider`); with no stored entry it
-   returns `CREDENTIAL_REQUIRED`. There is intentionally no WebView credential input path.
-   No command currently writes a VNC credential or the device P-256 seed into the vault
-   (provisioning/registration UI is part of the onboarding work below).
-2. **Full `bundle.apply` onboarding.** `/sub/{token}` consumption with
-   `X-OwnMesh-Bootstrap`, join→final profile fetch/validation, sing-box/network service
-   control, `profile.state`, `onboarding.retry_final`, `network.status`/`network.refresh`
-   and reauth flows are not implemented (`bundle_apply_trust` only seeds trust + vault
-   secrets). Custom `control_ca` trust from a bundle is not wired; system roots and operator
-   certificate pins are used instead.
-3. **Windows CNG non-exportable signer.** `VaultSignerProvider` unseals a 32-byte P-256 seed
-   from the OS vault into zeroized memory and uses `SoftwareP256Signer`; the CNG handle
-   backend in `ownmesh-ssh` remains unwired. Linux Secret Service vault/signer are unwired
-   (fail closed).
+1. **Native password prompt & device key registration (live verification pending).**
+   `remote_store_password` (`core/remote_ops.rs`) and `device_key_register`
+   (`core/device_key.rs`) are now wired without WebView credential IPC; live OS dialog,
+   vault round-trips, and password-ticket rotation (`UNSUPPORTED`) still require
+   verification/implementation.
+2. **First-device onboarding boundaries.** `first_device_*` (`core/onboarding.rs`,
+   `core/onboarding/service.rs`) joins Headscale using an unused local Tailscale service
+   only (Windows `C:\Program Files\Tailscale\tailscale.exe`, Linux `/usr/bin/tailscale`
+   with CLI authorization prerequisite; `--accept-dns=false --accept-routes=false`).
+   Already-bound computers are rejected (`NETWORK_IN_USE`), with no auto-migration, no
+   changes to old accounts, and no egress takeover. `reauth`, `proxy_only`, generic
+   `network.status`/`network.refresh`, and custom `control_ca` trust remain unwired.
+3. **OS vault & CNG signer.** `vault/linux.rs` implements the Linux Secret Service
+   backend via `libsecret` 0.9 (not yet verified against a live keyring).
+   `VaultSignerProvider` still unseals the 32-byte P-256 seed into zeroized memory; the
+   `ownmesh-ssh` CNG/Secret Service non-exportable handle backends remain unwired.
 4. **Files and controls.** File operations, streaming transfers, control and manual clipboard
    have handlers. Confirm picker and transfer behavior on installed platforms. Password
    rotation still returns `UNSUPPORTED`.

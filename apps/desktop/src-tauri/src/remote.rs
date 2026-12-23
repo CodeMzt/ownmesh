@@ -819,8 +819,8 @@ pub trait CredentialProvider: Send + Sync {
 
 /// Production provider: reads the stored VNC credential (or passphrase) for the exact
 /// target/host-key/client-key binding from the OS vault. Without a stored credential it
-/// fails with `CREDENTIAL_REQUIRED`; the Tauri-owned native password prompt that would
-/// provision it is a tracked M3 gap (no WebView credential field exists).
+/// fails with `CREDENTIAL_REQUIRED`. The user can then provision the binding via
+/// `remote_store_password` in a native dialog, outside the WebView.
 pub struct VaultCredentialProvider {
     vault: Arc<dyn SecretVault>,
 }
