@@ -50,8 +50,10 @@ boundary), the live isolated host-network egress/TLS lifecycle evidence
 root accept-loop/systemd simulation/private-bridge/public-external boundaries), the live
 isolated single-host host-network security-matrix run
 ([host-network-security-evidence.md](host-network-security-evidence.md): G2-02 closed,
-G2-09 closed per its authority clause, G2-05/G3-04/G3-06 still PARTIAL/BLOCKED for
-pinned-version/split public ACME/ACME renewal/DNS redundancy/overlay-SOCKS/
+G2-09 closed per its authority clause, G2-05 CLOSED for the isolated single-host
+scope with the Tailscale 1.88.4 relay rerun while external internet DERP/STUN
+remain open, G3-04/G3-06 still PARTIAL/BLOCKED for
+split public ACME/ACME renewal/DNS redundancy/overlay-SOCKS/
 split-reboot/signed-release/split boundaries; R11 records single-host public HY2
 acceptance and R13 records single-host public ACME DNS-01, public VPS reboot
 fail-closed/persistent and external HY2 over public TLS), the focused
@@ -77,7 +79,11 @@ nodekeys/IPs/registered_at/pin, nft restored, no new join token consumed and aud
 unchanged (8 events); T1 egress-ctl stop/restart (`last_error=metrics_transport`);
 T2 control-plane outage with egress-ctl persisted healthy and no re-registration;
 `subscription_rev` 4→6→10→12→13/14 from `services/traffic.py:_health` (finding 5
-recorded, semantics unchanged); findings 1–6 recorded unfixed. Boundaries are
+recorded, semantics unchanged); R12 findings 1/2/4 were subsequently addressed in
+`d23d947` (CI `50353762287` success; finding 4 cancellation hardened in
+`8ef0ad7`/`c2340fc`) and finding 6 (`BOOT013`) documented in `d23d947`/`7a99b90`
+(finding 3 manual split drop-in still open, finding 5 optional/unchanged; live
+re-verification pending). Boundaries are
 isolated KVM/private L2 link, no production host-network/systemd, internal CA/no
 ACME, external HY2 client over eth1 not run (R11 single-host public HY2 only),
 split external HY2/SOCKS path open, hard power loss incidental, T2 did not
@@ -100,7 +106,11 @@ split profile public ACME untested; R9 unsigned local images via one-time
 loopback registry (not GHCR/signed release); one production issuance/no renewal
 test; DNS same VPS/no secondary NS/shared failure domain; external HY2 client
 Linux hysteria 2.x only/no UDP probes beyond 443; deployment remains running;
-findings 1–4 pending task H (not fixed by R13 docs). **Statuses
+findings 1–4 were subsequently fixed by task H `7a99b90` (CI `50362963955`
+success) and hardened by task I `8ef0ad7`/`c2340fc` (CI `50370337461` success;
+live re-verification pending), and task J `de9e736` (CI `50380362030` success)
+added the unsigned GHCR image release workflow (**not yet dispatched**, pending
+audit fixes and dispatch). **Statuses
 unchanged:** #1b stays OPEN; #6/#8.4/#8.6 and G3-06 remain
 PARTIAL/BLOCKED for production host-network/systemd, split external HY2/Caddy
 coexistence, split full deny matrix, overlay SOCKS/UDP relay, split public ACME,
@@ -224,8 +234,9 @@ No machine names or local paths are recorded here.
   fixed PASS with per-category nft drop counters, ctl allowlist 3/3 and final-drop
   denials, UDS peer-UID and socket/dir ownership; G3-06 `ss` ownership (Caddy TCP 80/443
   only, hysteria `0.0.0.0:443/udp`), real HY2/GOST client auth, Caddy HTTPS `h1 h2` 200
-  and post-Caddy-restart HY2 retest. G2-05 stays PARTIAL/BLOCKED for the Tailscale
-  1.88.1 cached vs 1.88.4 contract drift and external internet DERP; G3-04/G3-06 stay
+  and post-Caddy-restart HY2 retest. G2-05 is CLOSED in the isolated single-host
+  scope with the Tailscale 1.88.4 relay rerun ([relay-only verification](host-network-security-evidence.md#relay-only-verification));
+  external internet DERP/STUN remain open. G3-04/G3-06 stay
   PARTIAL/BLOCKED for split production host-network and remaining split public
   ACME/ACME renewal/DNS redundancy/overlay-SOCKS/split-reboot/signed-release
   boundaries; single-host public HY2 acceptance is recorded by
@@ -290,8 +301,9 @@ No machine names or local paths are recorded here.
   persisted state, no re-registration; control restart → registration active,
   health fresh); audit log unchanged (8 events). `subscription_rev`
   4→6→10→12→13/14 from `services/traffic.py:_health` transitions (control boot
-  +4 collector flap = finding 5, semantics unchanged); findings 1–6 recorded
-  unfixed. Boundaries: isolated KVM not production hardware; private L2 link, no
+  +4 collector flap = finding 5, semantics unchanged); R12 §5 findings 1/2/4 were
+  subsequently fixed in `d23d947`/`8ef0ad7` and 6 (`BOOT013`) documented in
+  `d23d947`/`7a99b90` (finding 3 open, finding 5 optional/unchanged). Boundaries: isolated KVM not production hardware; private L2 link, no
   NAT/Internet; internal CA/no ACME; external HY2 client over eth1 not run (R11
   single-host public HY2 only), split external HY2/SOCKS path open; hard power
   loss incidental; T2 did not exercise pending→retry→active/fresh registration
@@ -332,7 +344,9 @@ No machine names or local paths are recorded here.
   local images via one-time loopback registry (not GHCR/signed release); one
   issuance/no renewal test; DNS same VPS/no secondary NS/shared failure domain;
   external HY2 client Linux hysteria 2.x only/no UDP probes beyond 443; deployment
-  remains running. Findings 1–4 pending task H (not fixed by R13 docs); re-confirmed
+  remains running. Findings 1–4 were subsequently fixed by task H `7a99b90` (CI
+  `50362963955` success) and hardened by task I `8ef0ad7`/`c2340fc` (CI
+  `50370337461` success; live re-verification pending); re-confirmed
   R11 defects 1/2/3/5 handled by task F `c34ada3`. Status unchanged: #1b OPEN;
   #6/#8.4/#8.6 and G3-04/G3-06 PARTIAL/BLOCKED; G2-06/G2-07 PARTIAL/BLOCKED;
   G2-09 keeps its existing isolated-scope CLOSED (Caddy-only DNS secret `0400
@@ -378,7 +392,7 @@ No machine names or local paths are recorded here.
   not split external HY2/full deny matrix; M0.5
   remains OPEN, #1a PARTIAL/#1b OPEN and #6/#8.4/G3-04 remain PARTIAL/BLOCKED, G2-09
   keeps its existing isolated-scope CLOSED status, and M1 E1–E11 keep recorded
-  evidence with maintainer review pending. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran host-agent store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful); `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb` run `50299437562` is **12/13** (sole meshctl outdated COPY assertions, fixed in `ed1dd1a`); `ed1dd1a` and `db33b5a` are pushed with CI not judged. Separate M0.5 evidence: [R9](r9-offline-images-firstboot-evidence.md) built the production images offline and completed isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-06/G2-07 remain OPEN/PARTIAL/BLOCKED); [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, offline re-analysis 8/8 PASS; G3-07 CLOSED for the single-Windows-11 user-mode Modern Standby boundary) and [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their remaining items. These are M0.5 items, not new M1 exit evidence.
+  evidence with maintainer review pending. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` has no separate run id recorded here and `c67e78d` run `50291859652` was cancelled (`c67e78d` local meshctl full tests and `check_repo`/`check_contracts` passed); `6adaac2` run `50292067217` was cancelled; later Windows-latest CI `1cf9d67` run `50294912224` and `b02005a` run `50297278757` completed **13/13 all jobs successful** covering store ACL/reparse/owner/workspace/final-path tests; `237fdcb` run `50299437562` is **12/13** (fixed in `ed1dd1a`); `db33b5a` run `50302083131` cancelled; `854c37d` run `50305543620`, `2f4ca22` run `50307703396`, `d23d947` run `50353762287`, `c34ada3` run `50355956426`, `c4ccd4a` run `50360876457`, `7a99b90` run `50362963955`, `c2340fc` run `50370337461` and `de9e736` run `50380362030` (unsigned GHCR workflow, **not yet dispatched**) completed **success** (`ce79a32` run `50313103179` and `8ef0ad7` run `50369483259` cancelled; `7170d84` run `50351396162` failure, races fixed in `d23d947`). Separate M0.5 evidence: [R9](r9-offline-images-firstboot-evidence.md) built the production images offline and completed isolated KVM/veth full split first-boot PASS (not host-network/systemd production acceptance; #1b/G2-06/G2-07 remain OPEN/PARTIAL/BLOCKED); [R10 real evidence](windows-suspend-r10-real-evidence.md) records the real Windows suspend/resume run PASS (run `suspend`, user-triggered S0 Modern Standby, offline re-analysis 8/8 PASS; G3-07 CLOSED for the single-Windows-11 user-mode Modern Standby boundary) and [R10 selftest](windows-suspend-r10-selftest-evidence.md) remains the non-suspend control PASS 16/16; #3b/#8.7 remain PARTIAL/BLOCKED for their remaining items. These are M0.5 items, not new M1 exit evidence.
 - Latest merged-line local mobile checks: Android `testDebugUnitTest` 23 XML suites,
   162 tests, 0 failures (1 expected skip `MobileProfileContractTest`) plus
   `assembleDebug`; HarmonyOS 64 Node tests, 14 project checks, i18n/tokens checks passed
@@ -517,11 +531,12 @@ No machine names or local paths are recorded here.
   [R12](r12-split-reboot-evidence.md) adds isolated KVM two-guest split
   active+firewall/reboot/outage bounded PASS (not production host-network/systemd,
   no split external HY2/Caddy coexistence, no fresh registration under outage,
-  findings 1–6 unfixed), and [R13](r13-public-acme-evidence.md) adds single-host
+  findings 1/2/4 fixed in `d23d947`/`8ef0ad7` and 6 documented, finding 3 open, finding 5 optional/unchanged), and [R13](r13-public-acme-evidence.md) adds single-host
   public ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2
   over public TLS evidence (single-host, R9 unsigned local images, one
-  issuance/no renewal, DNS same VPS/no secondary NS; findings 1–4 pending task H,
-  not fixed by R13 docs), leaving #1b OPEN and #6/#8.4/#8.6/G2-06/G2-07/G3-04/G3-06
+  issuance/no renewal, DNS same VPS/no secondary NS; findings 1–4 fixed by task H
+  `7a99b90` and hardened by `8ef0ad7`/`c2340fc`, live re-verification pending),
+  leaving #1b OPEN and #6/#8.4/#8.6/G2-06/G2-07/G3-04/G3-06
   PARTIAL/BLOCKED.
 - **WS8:** maintain this evidence index and the M0.5 review; do not promote M0.5. Formal
   release signing, SBOM/provenance, 24 h soak and mobile hardware are later gates, not M1

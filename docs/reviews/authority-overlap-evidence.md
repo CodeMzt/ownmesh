@@ -171,7 +171,7 @@ clause changed.
 - `e8430d4` run `50119068907` completed **13/13 all jobs successful**.
 - `05e32e7` run `50120661070` completed **13/13 all jobs successful**.
 - `fab61c2` run `50122989248` completed **13/13 all jobs successful**.
-- `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
+- `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` has no separate run id recorded here and `c67e78d` run `50291859652` was cancelled (`c67e78d` local meshctl full tests and `check_repo`/`check_contracts` passed); `6adaac2` run `50292067217` was cancelled; later Windows-latest CI `1cf9d67` run `50294912224` and `b02005a` run `50297278757` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13**; `6092a8e` run `50111738052` was cancelled and is not claimed.
 
@@ -228,4 +228,4 @@ clause changed.
   销毁；meshctl 不改 DB；clean 外部复验已在 clean `fab61c2` 通过（六场景/14 次允许
   操作/0003→0004 真实迁移链），但未覆盖真实 30/180 天等待、长进程/安装器/重启/ACL。
 - **CI：** `05e32e7` run `50120661070` 与 `fab61c2` run `50122989248` 均 **13/13 全部
-  成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动 CI 未判定；`c67e78d` first-boot preflight `FB015`/`FB016` 本地 meshctl 全量及 `check_repo`/`check_contracts` 通过，CI 未判定；`6adaac2` Windows pin-store 受限 DACL/write-through 代码/测试已落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。
+  成功**；`aaf19a2` run `50285940251` 为 **12/13**（唯一失败为 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功；根因为测试到达抖动阈值过紧）；`a55e2b3` run `50288633860` 为 **13/13 全部成功**；`2117c8e` 桌面 GUI E2E validator 容忍抖动无独立 run id 记录；`c67e78d` first-boot preflight `FB015`/`FB016` run `50291859652` 取消（本地 meshctl 全量及 `check_repo`/`check_contracts` 通过）；`6adaac2` run `50292067217` 取消，随后 Windows-latest CI `1cf9d67`/`b02005a` 已跑 store ACL/reparse/owner/workspace/final-path 测试（13/13 全部成功）。

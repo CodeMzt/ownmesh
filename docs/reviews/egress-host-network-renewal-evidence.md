@@ -50,7 +50,7 @@ test, DNS same VPS/no secondary NS/shared failure domain, external HY2 Linux
 hysteria 2.x only/no UDP probes beyond 443; split public ACME, split production
 host-network/systemd, split external HY2/SOCKS, ACME renewal, DNS
 redundancy/independent failure domain and signed release remain open; findings
-1–4 pending task H). The later
+1–4 subsequently fixed by task H `7a99b90` and hardened by `8ef0ad7`/`c2340fc`). The later
 [R6 split systemd/nftables 1.0.2 verifier evidence](split-systemd-nft102-evidence.md)
 records native systemd socket activation and the Ubuntu Jammy nftables 1.0.2
 firewall verifier in an isolated KVM guest, replacing this run's accept-loop and
@@ -156,7 +156,7 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   acceptance and [R13](r13-public-acme-evidence.md) records single-host public
   ACME DNS-01, public VPS reboot fail-closed/persistent and external HY2 over
   public TLS (single-host, R9 unsigned local images, one issuance/no renewal,
-  DNS same VPS/no secondary NS; findings 1–4 pending task H); R12 later records
+  DNS same VPS/no secondary NS; findings 1–4 subsequently fixed by task H `7a99b90` and hardened by `8ef0ad7`/`c2340fc`); R12 later records
   isolated KVM two-guest split active+firewall/reboot/outage bounded PASS; split
   public ACME, ACME renewal, DNS redundancy/independent failure domain, split
   production host-network/systemd, split external HY2/Caddy coexistence, overlay
@@ -170,7 +170,7 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   environment was exercised in this run (R12 later records isolated KVM
   two-guest split active+firewall/reboot/outage bounded PASS, not production
   host-network/systemd, not split external HY2/public proxy auth or split full
-  deny matrix; findings 1–6 recorded unfixed).
+  deny matrix; R12 §5 findings 1/2/4 fixed in `d23d947`/`8ef0ad7` and 6 documented, finding 3 open, finding 5 optional/unchanged).
 - Complete proxy destination deny matrix (loopback/private/control
   8002/8003/overlay/metadata/link-local/CGNAT/multicast), narrow ctl allowlist,
   `gost-auth.sock` peer-UID, cross-secret isolation and backup signing key not
@@ -181,14 +181,14 @@ is recorded in [m0.5-exit.md](m0.5-exit.md) #8.1 and
   `ss`/process UDP 443 ownership, Caddy HTTPS `h1 h2` + public HY2 coexistence,
   external HY2 auth, overlay-only SOCKS/traffic/metrics in single/split) were
   unclosed by this run; the later security-matrix run closed G2-02 and G2-09 for
-  isolated single-host scope, while G2-05/G3-04/G3-06 remain partial.
+  isolated single-host scope (and G2-05 subsequently closed for isolated single-host scope with the Tailscale 1.88.4 relay rerun; external internet DERP/STUN remain open), while G3-04/G3-06 remain partial.
 - The failure rollback drill was run manually as an extended live exercise, not
   as an automated smoke step.
 
 Follow-up live isolated single-host host-network security-matrix evidence on
 `bd83d34` (G2-02, G2-05, G2-09, G3-04, G3-06) is recorded in
 [host-network-security-evidence.md](host-network-security-evidence.md). It closes
-G2-02 and G2-09 for the isolated single-host scope, while G2-05, G3-04 and G3-06
+G2-02, G2-05 and G2-09 for the isolated single-host scope (G2-05 with the Tailscale 1.88.4 relay rerun; external internet DERP/STUN remain open), while G3-04 and G3-06
 remain PARTIAL/BLOCKED for split production host-network and remaining split
 public ACME/ACME renewal/DNS redundancy/overlay-SOCKS/split-reboot/signed-release
 boundaries; the later
@@ -221,7 +221,7 @@ client, wildcard admin/internal DNS records not removed and single-host only;
 KVM two-guest split active+firewall/reboot/outage PASS (bounded) on `ce79a32d`
 with audit unchanged and no re-registration, but not production
 host-network/systemd, not split external HY2/Caddy coexistence and with findings
-1–6 unfixed. R13 subsequently records single-host public ACME DNS-01 (Let's
+1–6 status: 1/2/4 fixed in `d23d947`/`8ef0ad7` and 6 documented, 3 open, 5 optional/unchanged. R13 subsequently records single-host public ACME DNS-01 (Let's
 Encrypt production wildcard for `*.om.maziteng.cn`, Knot 3.3.4 same VPS with
 TSIG signed-TXT-only `_acme-challenge` ACL, recursion REFUSED/AXFR failing,
 `admin`/`internal` not published), default-system-trust public TLS/vhosts,
@@ -232,7 +232,7 @@ profile public ACME untested; R9 unsigned local images via one-time loopback
 registry (not GHCR/signed release); one production issuance/no renewal test; DNS
 same VPS/no secondary NS/shared failure domain; external HY2 client Linux
 hysteria 2.x only/no UDP probes beyond 443; deployment remains running; findings
-1–4 pending task H (not fixed by R13 docs), re-confirmed R11 defects 1/2/3/5
+1–4 subsequently fixed by task H `7a99b90` and hardened by task I `8ef0ad7`/`c2340fc` (live re-verification pending), re-confirmed R11 defects 1/2/3/5
 handled by task F `c34ada3`. Split public ACME, ACME renewal, DNS
 redundancy/independent failure domain, split production host-network/systemd,
 split external HY2/Caddy coexistence, overlay SOCKS/UDP relay, split VPS

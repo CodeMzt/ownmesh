@@ -18,7 +18,11 @@ external HY2/SOCKS, split Caddy+HY2 coexistence, ACME renewal, DNS
 redundancy/independent failure domain or signed release (R13 is single-host
 only, R9 unsigned local images via one-time loopback registry, one production
 issuance/no renewal test, DNS same VPS/no secondary NS, external HY2 Linux
-hysteria 2.x only/no UDP probes beyond 443, findings 1–4 pending task H). Main
+hysteria 2.x only/no UDP probes beyond 443, findings 1–4 subsequently fixed
+by task H `7a99b90` and hardened by `8ef0ad7`/`c2340fc`). Note: R12 §5 findings
+1/2/4 below were subsequently fixed in `d23d947`/`8ef0ad7` and 6 (`BOOT013`)
+documented in `d23d947`/`7a99b90` (finding 3 open, finding 5 optional/unchanged;
+live re-verification pending). Main
 row statuses are unchanged.
 The evidence is repository-external and read-only; this document references it
 and does not modify it. No local paths, machine names, operator/agent
@@ -103,34 +107,34 @@ made or claimed by R12 or by this record.**
 ## 5. Findings for the repository (recorded only, not fixed here)
 
 The six items below are recorded from R12 as follow-up findings. They are
-**not fixed by R12**, no fix is claimed in this record, and any fix belongs to
-separate follow-up changes with their own verification:
+**not fixed by R12** itself; subsequent commits updated their status as follows
+(live split re-verification remains pending):
 
 1. **`meshctl egress join --join-token` does not restart a running egress-ctl.**
-   The new token is written, but the running container keeps retrying with the
-   expired token (403 `join_token_invalid`) until it is recreated. Fix options:
-   recreate/restart egress-ctl after writing a token, or have egress-ctl re-read
-   the token file per attempt.
-2. **Split DNS requirement is undocumented.** On the egress host,
-   `internal.<domain>` must resolve to the control overlay IP (`100.64.0.1`),
-   not the control underlay IP. Container `/etc/hosts` is snapshotted at create,
-   so a hosts change requires container recreation. Both points need to be
-   documented in the split runbook.
-3. **Split verifier drop-in is manual** (already documented in
-   `deploy/systemd/README.md:29-36`). Consider having `meshctl egress join`
-   emit or install it.
+   **Addressed in `d23d947` (E1, CI `50353762287` success):** force-recreates
+   only `egress-ctl` with `--no-deps` before compose wait/start (`egress-ctl`
+   already re-reads its token file per registration attempt).
+2. **Split DNS requirement is undocumented.**
+   **Addressed in `d23d947` (E3):** documented in `deploy/systemd/README.md` and
+   `docs/self-hosting/install-and-bootstrap.md` (with regression test
+   `tools/tests/test_split_guidance_docs.py`).
+3. **Split verifier drop-in is manual** (documented in
+   `deploy/systemd/README.md`). **Still open:** automated emit/install by
+   `meshctl egress join` is not implemented.
 4. **egress-ctl crash-loops ~4 times on every egress boot** with
    `metrics: listen 100.64.0.2:9100: bind: cannot assign requested address`
-   until the overlay address exists. The restart policy recovers within the
-   boot window, but egress-ctl should wait for the overlay address (retry bind
-   with bounded backoff, or a Compose healthcheck dependency on overlay-client)
-   instead of exiting.
+   until the overlay address exists.
+   **Addressed in `d23d947` (E2)** and hardened in **`8ef0ad7`/`c2340fc` (I5,
+   CI `50370337461` success):** retries only `EADDRNOTAVAIL` (including wrapped
+   OS/Windows WSA errors) with exponential backoff bounded to 120 s;
+   `context.Canceled` exits 0 as normal shutdown; other errors fail immediately.
 5. **Boot-time degraded flap on control:** one extra `subscription_rev` pair
-   per control boot (section 4). Low priority; optional grace period before the
-   first degraded transition after collector start. Not a defect.
+   per control boot (section 4). **Unchanged / optional low priority** (not a
+   defect; `services/traffic.py` semantics unchanged).
 6. **Setup notes (not code defects):** config files must not live in
-   `/etc/ownmesh` (BOOT013 backup-key directory); busybox `install -o` is
-   unsupported in the guest, so `cp`/`chown`/`chmod` were used for egress-ctl.
+   `/etc/ownmesh` (BOOT013 backup-key directory — **documented in `d23d947` E3
+   and `7a99b90` H4**); busybox `install -o` is unsupported in the guest, so
+   `cp`/`chown`/`chmod` were used for egress-ctl (environment setup note).
 
 ## 6. Boundaries (not covered or not closed)
 
@@ -280,18 +284,7 @@ All values are from the verified `SHA256SUMS` manifest:
   active↔degraded 转换（profile 嵌入 egress.phase）；control reboot 的 +4 为
   boot 时 collector degraded flap（两对）；符合设计、属轻微抖动，不是缺陷；仅记录
   finding 5，**未修改 `traffic.py` 语义**。
-- **findings 1–6（R12 原文记录，均未修复，不声称已修）：** ① `meshctl egress
-  join --join-token` 不重启运行中的 egress-ctl，容器继续用旧 token 重试直至
-  403 `join_token_invalid`/重建；② split DNS 要求未文档化（egress host 上
-  `internal.<domain>` 必须解析到 control overlay `100.64.0.1` 而非 underlay；
-  `/etc/hosts` 在容器创建时快照，修改需重建容器）；③ split verifier drop-in
-  手工配置（已在 `deploy/systemd/README.md:29-36`），可考虑 meshctl 自动生成/安装；
-  ④ egress-ctl 每次 egress boot 崩溃重启约 4 次
-  （`metrics: listen 100.64.0.2:9100: bind: cannot assign requested address`），
-  应等待 overlay 地址或有界退避而非退出；⑤ control boot 时额外一次
-  subscription_rev 对（低优先级、可选 grace period，非缺陷）；⑥ setup 注意：
-  config 不得放 `/etc/ownmesh`（BOOT013 backup-key 目录），guest busybox 不支持
-  `install -o`，egress-ctl 用 cp/chown/chmod。
+- **findings 1–6（R12 原文记录；后续状态见 §5，实机复验待做）：** ① `d23d947`（E1）已修复（`--join-token` 仅 force-recreate `egress-ctl --no-deps`）；② `d23d947`（E3）已补文档；③ split verifier drop-in 手工配置（仍 open，未自动化）；④ `d23d947`（E2）已改为仅对 `EADDRNOTAVAIL` 做 120 s 有界退避重试，`8ef0ad7`/`c2340fc`（I5）已补 `context.Canceled` 正常退出 0；⑤ control boot 额外一次 subscription_rev 对（低优先级可选，未改）；⑥ `/etc/ownmesh` BOOT013 限制已由 `d23d947`/`7a99b90` 文档化，guest busybox `install -o` 为环境备注。
 - **边界：** 隔离 KVM 非生产硬件；underlay 为私有 L2 链路，无 NAT/Internet 路径；
   仅 internal CA、无 ACME（单机公网 ACME DNS-01 后续由 R13 记录）；未在 eth1 上
   运行外部 HY2 客户端（公网 HY2 仅由 R11 单机覆盖；R13 后续记录单机公网 ACME

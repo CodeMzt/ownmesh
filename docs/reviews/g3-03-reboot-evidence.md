@@ -450,9 +450,8 @@ PARTIAL.
   `50119068907` 为 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**；`aaf19a2` run `50285940251` 12/13
   （唯一失败 Linux desktop GUI E2E `pacing_rate_exceeded`，其余 12 job 成功），
-  `a55e2b3` run `50288633860` 13/13 全部成功，`2117c8e`/`c67e78d` CI 未判定
-  （`c67e78d` 本地 meshctl 全量及 check_repo/check_contracts 通过），`6adaac2` 代码/测试
-  落地，随后 Windows-latest CI `1cf9d67`/`b02005a` 13/13 全部成功并运行 store
+  `a55e2b3` run `50288633860` 13/13 全部成功，`2117c8e` 无独立 run id 记录，`c67e78d` run `50291859652` 取消
+  （`c67e78d` 本地 meshctl 全量及 check_repo/check_contracts 通过），`6adaac2` run `50292067217` 取消，随后 Windows-latest CI `1cf9d67`/`b02005a` 13/13 全部成功并运行 store
   ACL/reparse/owner/workspace/final-path 测试。#8.3 聚焦重启保持
   CLOSED，完整 G3-03 与 #3 保持 PARTIAL。
 - **原策略层实证：** 隔离 Linux amd64 QEMU/KVM（真实 `/dev/kvm`、非 root、私有 0700 临时目录、

@@ -106,7 +106,7 @@ The clean `7574d3c` old-version migration upgraded two databases from
 - Historical `1080dc4` run `50115584042` and `7574d3c` run `50108850756` remain
   **13/13** and are preserved; `14a9d5c` run `50104012070` is **13/13**.
 - `6092a8e` run `50111738052` was cancelled and is not claimed; `de6b63c` run is
-  also cancelled and not claimed. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` desktop GUI E2E validator tolerance CI is not judged; `c67e78d` first-boot preflight `FB015`/`FB016` local meshctl full tests and `check_repo`/`check_contracts` passed, CI not judged; `6adaac2` Windows pin-store restricted DACL/write-through code/tests landed; later Windows-latest CI `1cf9d67`/`b02005a` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
+  also cancelled and not claimed. Current CI: `aaf19a2` run `50285940251` is **12/13** (sole failure: Linux desktop GUI E2E `pacing_rate_exceeded`; 12 other jobs successful; the flake root cause is an overly tight test arrival-jitter threshold); `a55e2b3` run `50288633860` completed **13/13 all jobs successful**; `2117c8e` has no separate run id recorded here and `c67e78d` run `50291859652` was cancelled (`c67e78d` local meshctl full tests and `check_repo`/`check_contracts` passed); `6adaac2` run `50292067217` was cancelled; later Windows-latest CI `1cf9d67` run `50294912224` and `b02005a` run `50297278757` ran store ACL/reparse/owner/workspace/final-path tests (13/13 all jobs successful).
 
 ## 简短中文索引
 

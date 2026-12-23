@@ -27,8 +27,11 @@ VPS/no secondary NS/shared failure domain; external HY2 client Linux hysteria
 2.x only/no UDP probes beyond 443; deployment remains running. Split public
 ACME, split production host-network/systemd, split external HY2/SOCKS, ACME
 renewal, DNS redundancy/independent failure domain and signed release remain
-open. Findings 1–4 are pending task H (not fixed by R13 docs); re-confirmed R11
-defects 1/2/3/5 were handled by task F `c34ada3`. Main row statuses stay
+open. Findings 1–4 were subsequently fixed by task H `7a99b90` (CI
+`50362963955` success) and hardened by task I `8ef0ad7`/`c2340fc` (CI
+`50370337461` success; live re-verification pending); re-confirmed R11
+defects 1/2/3/5 were handled by task F `c34ada3` (CI `50355956426` success).
+Main row statuses stay
 unchanged; the R11 run recorded below remains point-in-time with internal CA
 and container restarts only.
 
@@ -314,7 +317,8 @@ masquerade fact above).
   images via one-time loopback registry (not GHCR/signed release), one
   production issuance/no renewal test, DNS same VPS/no secondary NS/shared
   failure domain, external HY2 Linux hysteria 2.x only/no UDP probes beyond
-  443, deployment remains running; findings 1–4 pending task H.
+  443, deployment remains running; findings 1–4 fixed by task H `7a99b90` and
+  hardened by task I `8ef0ad7`/`c2340fc` (live re-verification pending).
 - **G3-06:** R11 is added as evidence with the explicit single-host boundary,
   overlay SOCKS not verified, and ACME not verified in R11 (R13 later records
   single-host public ACME DNS-01; split public ACME and split external HY2/Caddy
@@ -379,7 +383,7 @@ masquerade fact above).
   ACME 未测；R9 未签名本地镜像经一次性回环 registry（非 GHCR/signed release）；
   仅一次 production 签发、未测续期；DNS 同机无 secondary NS/共享故障域；外部
   HY2 客户端仅 Linux hysteria 2.x、未探 UDP 443 之外端口；部署仍运行；发现 1–4
-  待任务 H（本文不声称已修），R11 缺陷 1/2/3/5 已由任务 F `c34ada3` 处理。
+  后续已由任务 H `7a99b90` 修复并由任务 I `8ef0ad7`/`c2340fc` 加固（实机复验待做），R11 缺陷 1/2/3/5 已由任务 F `c34ada3` 处理。
 - **状态：** R11 完成 #6/#8.4/#8.6 与 G3-06 的外部公网 HY2/公网共存**子项**
   证据；但 #6/#8.4/#8.6 与 G3-06 **主状态保持 PARTIAL/BLOCKED**（split 生产
   host-network/systemd、overlay SOCKS/UDP relay、split 公网 ACME、ACME 续期、

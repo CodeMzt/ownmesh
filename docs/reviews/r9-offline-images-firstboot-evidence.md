@@ -20,12 +20,16 @@ later records single-host public ACME DNS-01 on these R9 unsigned local images
 public VPS reboot fail-closed/persistent and external HY2 over public TLS, with
 single-host only, one production issuance/no renewal test, DNS same VPS/no
 secondary NS/shared failure domain, external HY2 Linux hysteria 2.x only/no UDP
-probes beyond 443 and findings 1–4 pending task H; it does not close this
+probes beyond 443 and findings 1–4 subsequently fixed by task H `7a99b90`
+(CI `50362963955` success) and hardened by task I `8ef0ad7`/`c2340fc` (CI
+`50370337461` success; live re-verification pending); it does not close this
 record's split/renewal/DNS-redundancy/signed-release gaps.
 [R12](r12-split-reboot-evidence.md) later
 records isolated KVM two-guest split active+firewall/reboot/outage bounded PASS
 (not production host-network/systemd, no split external HY2/Caddy coexistence,
-no fresh registration under outage; findings 1–6 unfixed); statuses remain
+no fresh registration under outage; R12 §5 findings 1/2/4 fixed in
+`d23d947`/`8ef0ad7` and 6 documented in `d23d947`/`7a99b90`, finding 3 open,
+finding 5 optional/unchanged); statuses remain
 unchanged. #1a stays PARTIAL, #1b stays OPEN,
 #6/#8.4/#8.6/G2-06/G2-07 and G3-06 stay PARTIAL/BLOCKED, G3-04 stays
 PARTIAL/BLOCKED (R11 single-host firewall supplement), M0.5 stays OPEN, and M1
@@ -136,8 +140,14 @@ hashes are recorded in `built-hashes.txt`:
 CI context at the time of this record: `1cf9d67` run `50294912224` and
 `b02005a` run `50297278757` completed **13/13 all jobs successful**; `237fdcb`
 run `50299437562` is **12/13** (sole failure was the meshctl outdated COPY
-assertions, fixed in `ed1dd1a`). `ed1dd1a` and `db33b5a` are pushed; their CI
-results are not judged in this record.
+assertions, fixed in `ed1dd1a`). Subsequent runs: `db33b5a` run `50302083131`
+was cancelled; `854c37d` run `50305543620`, `2f4ca22` run `50307703396`,
+`d23d947` run `50353762287`, `c34ada3` run `50355956426`, `c4ccd4a` run
+`50360876457`, `7a99b90` run `50362963955`, `c2340fc` run `50370337461` and
+`de9e736` run `50380362030` (unsigned GHCR workflow, **not yet dispatched**)
+completed **success** (`ce79a32` run `50313103179` and `8ef0ad7` run
+`50369483259` cancelled; `7170d84` run `50351396162` failure, races fixed in
+`d23d947`).
 
 ## Boundaries (not covered)
 
@@ -168,10 +178,12 @@ results are not judged in this record.
   fail-closed/persistent and external HY2 over public TLS by
   [R13](r13-public-acme-evidence.md) (R9 unsigned local images via one-time
   loopback registry, one issuance/no renewal test, DNS same VPS/no secondary NS,
-  findings 1–4 pending task H); R12 adds isolated KVM two-guest split
+  findings 1–4 subsequently fixed by task H `7a99b90` and hardened by task I
+  `8ef0ad7`/`c2340fc`); R12 adds isolated KVM two-guest split
   active+firewall/reboot/outage bounded PASS only (isolated KVM/private L2, no
   production host-network/systemd, no split external HY2/Caddy coexistence or
-  fresh registration under outage, findings 1–6 unfixed).
+  fresh registration under outage, R12 §5 findings 1/2/4 fixed in
+  `d23d947`/`8ef0ad7` and 6 documented, finding 3 open, finding 5 optional/unchanged).
 - Therefore R9 is focused progress, not full production acceptance:
   #1b/G2-07 are not closed and remain OPEN/PARTIAL; #6/#8.4/G2-06/G2-07 remain
   PARTIAL/BLOCKED; #1a stays PARTIAL; M0.5 stays OPEN.
@@ -214,7 +226,7 @@ results are not judged in this record.
   R11 仅 internal CA、未签名变体、单机边界），R13 使用同批 R9 未签名本地镜像经
   一次性回环 registry 记录单机公网 ACME DNS-01 PASS (bounded)（[R13 证据](r13-public-acme-evidence.md)：
   默认信任公网 TLS、公网 VPS 重启 fail-closed/persistent、外部 HY2 public TLS；
-  仅 single-host、一次签发/未测续期、DNS 同机无 secondary NS、发现 1–4 待任务 H）；
+  仅 single-host、一次签发/未测续期、DNS 同机无 secondary NS、发现 1–4 后续已由任务 H `7a99b90` 修复并由 `8ef0ad7`/`c2340fc` 加固）；
   split 公网 ACME、ACME 续期、DNS 冗余/独立故障域、split 公网 HY2、overlay SOCKS、
   split VPS 重启/boot ordering 与签名 release 仍 open。**不关闭
   #1b/G2-07**：#1b 仍 OPEN，G2-06/G2-07 及 #6/#8.4/#8.6 与 G3-06 仍
@@ -222,8 +234,13 @@ results are not judged in this record.
   PARTIAL，M0.5 仍 OPEN，M1 E1–E11 待维护者复核。R12 后续记录隔离 KVM 双 guest
   split active+firewall/reboot/outage bounded PASS（审计日志不变、无重新注册；
   非生产 host-network/systemd、未测 split 外部 HY2/Caddy 共存、T2 未走
-  pending→retry→active/outage 下全新注册，findings 1–6 未修复），主状态不变。
+  pending→retry→active/outage 下全新注册，R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、6 已文档化，finding 3 仍 open、finding 5 可选/未改），主状态不变。
   CI 事实：`1cf9d67`
   run `50294912224` 与 `b02005a` run `50297278757` 均 13/13 全部成功；`237fdcb`
-  run `50299437562` 12/13（唯一失败 meshctl 旧 COPY 断言，已在 `ed1dd1a` 修复），
-  `ed1dd1a`/`db33b5a` 已推送、CI 未判定。
+  run `50299437562` 12/13（唯一失败 meshctl 旧 COPY 断言，已在 `ed1dd1a` 修复）；
+  `db33b5a` run `50302083131` 取消；`854c37d` run `50305543620`、`2f4ca22` run
+  `50307703396`、`d23d947` run `50353762287`、`c34ada3` run `50355956426`、
+  `c4ccd4a` run `50360876457`、`7a99b90` run `50362963955`、`c2340fc` run
+  `50370337461` 与 `de9e736` run `50380362030`（未签名 GHCR 工作流，尚未 dispatch）
+  均 **success**（`ce79a32` run `50313103179` 与 `8ef0ad7` run `50369483259` 取消，
+  `7170d84` run `50351396162` 失败且两处竞态已在 `d23d947` 修复）。

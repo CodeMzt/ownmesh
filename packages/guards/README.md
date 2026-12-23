@@ -18,11 +18,15 @@ Linux nftables rendering/apply runner, Windows WFP plan generation, CLI, and uni
 >   disconnected via `SOCK_DESTROY`, marked conntrack zero, baseline restored). The earlier
 >   `9bbb381` run with the new probe is the socket-close negative control (blocked at +0.25 s, held
 >   fd still open).
-> * **IPv6 guards probe:** the new worktree passed an isolated Ubuntu `6.8.0-155-generic` /
->   nftables `1.0.9` run with an automatic private-ULA IPv6 peer: +0.25 s kernel-timeout blocking
->   and +3.15 s supervisor teardown, preserving unrelated connections; loopback controls remain
->   IPv4. This is only the guards probe, **not** whole-tunnel/proxy IPv6 validation; CI IPv6 is
->   still pending.
+> * **IPv6 guards probe:** passed on isolated Ubuntu `6.8.0-155-generic` / nftables `1.0.9`
+>   with an automatic private-ULA IPv6 peer (+0.25 s kernel-timeout blocking and +3.15 s
+>   supervisor teardown, preserving unrelated connections), and passed in GitHub-hosted CI commit
+>   `4143495` on Linux `7.0.0-1020-azure` / nftables `1.0.6`
+>   ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49559704974/job/152596448013)):
+>   IPv4 and IPv6 both passed (+0.25 s bidirectional kernel-timeout blocking, +3.17 s supervisor
+>   target-TCP closure with unrelated/existing TCP preserved, zero marked-entry residue).
+>   Loopback controls remain IPv4. This is only the guards probe, **not** whole-tunnel/proxy IPv6
+>   validation or real-host IPv6 outside the fixture.
 > * Windows WFP native apply/removal/recovery, Linux reboot persistence, and crash/restart stale
 >   recovery cleanup remain unverified or BLOCKED as detailed below.
 
@@ -126,8 +130,9 @@ behavior, rescue default-deny, atomic rollback preserving an unrelated sentinel 
 recovery-window TCP/UDP, kernel-timeout data blocking, pre-supervisor held fd still open,
 supervisor exact TCP socket close (`SOCK_DESTROY`) with explicit client fd disconnect, strict
 marked-conntrack cleanup and baseline restoration; unrelated UID same-rescue TCP, same-UID
-loopback TCP and same-UID same-rescue pre-existing TCP remain usable/open. The new worktree IPv6
-guards-probe acceptance is described in the status block and §9; CI IPv6 remains pending.
+loopback TCP and same-UID same-rescue pre-existing TCP remain usable/open. The IPv6 guards-probe
+acceptance (local Ubuntu `6.8.0-155-generic` and GitHub-hosted CI `4143495` run `49559704974` job
+`152596448013`) is described in the status block and §9.
 
 ## 3. Security model and non-goals
 
@@ -148,8 +153,9 @@ guards-probe acceptance is described in the status block and §9; CI IPv6 remain
   * UDP has no connection state: removing an allow blocks new flows; residual state is bounded by OS
     timeouts and reported. No instantaneous UDP teardown is claimed.
   * IPv6 is rendered symmetrically where the platform supports it. On Linux, the isolated guard
-    probe accepted a private-ULA IPv6 peer (guards probe only, not whole-tunnel/proxy IPv6; loopback
-    controls remain IPv4; CI IPv6 pending). Windows IPv6 TCP TCB teardown has no verified public
+    probe accepted a private-ULA IPv6 peer locally and in CI (`4143495`, run `49559704974` job
+    `152596448013`; guards probe only, not whole-tunnel/proxy IPv6; loopback controls remain IPv4).
+    Windows IPv6 TCP TCB teardown has no verified public
     `SetTcpEntry` equivalent; the plan records a fail-closed packet-layer block fallback and marks
     kernel verification required.
   * The rescue endpoint is **never allowed by default**; only a valid signed, ≤300 s, single-use,
@@ -321,13 +327,16 @@ counter drop                           # guarded subjects: default drop (rescue 
   and the unrelated sentinel table. The earlier `9bbb381` baseline
   ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)) proved
   data-plane blocking/conntrack cleanup only and, with the new probe, is the negative control
-  (blocked at +0.25 s but held fd still open). The new worktree also accepted an isolated automatic
-  private-ULA IPv6 peer on Ubuntu `6.8.0-155-generic`/nftables `1.0.9` for the guards probe:
-  +0.25 s kernel-timeout blocking and +3.15 s supervisor teardown, preserving unrelated
-  connections; loopback controls remain IPv4. That IPv6 result is guards-probe-only, not whole
-  tunnel/proxy IPv6 validation, and CI IPv6 is pending. Real-host IPv6 (outside the fixture),
-  reboot persistence, crash/restart stale cleanup, and Windows WFP kernel tests remain
-  unverified/BLOCKED. Test networks/containers were released.
+  (blocked at +0.25 s but held fd still open). The IPv6 guards probe passed with an isolated
+  automatic private-ULA IPv6 peer on Ubuntu `6.8.0-155-generic`/nftables `1.0.9` (+0.25 s
+  kernel-timeout blocking and +3.15 s supervisor teardown, preserving unrelated connections) and in
+  GitHub-hosted CI commit `4143495` on Linux `7.0.0-1020-azure`/nftables `1.0.6`
+  ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49559704974/job/152596448013), IPv4
+  and IPv6 passed: +0.25 s bidirectional kernel-timeout blocking, +3.17 s supervisor target-TCP
+  closure, unrelated/existing TCP preserved, zero marked-entry residue); loopback controls remain
+  IPv4. That IPv6 result is guards-probe-only, not whole tunnel/proxy IPv6 validation. Real-host
+  IPv6 (outside the fixture), reboot persistence, crash/restart stale cleanup, and Windows WFP
+  kernel tests remain unverified/BLOCKED. Test networks/containers were released.
 
 ## 7. Windows WFP design (plan data; native backend not shipped unverified)
 
@@ -438,10 +447,10 @@ python -m ownmesh_guards cleanup policy.json --apply
 | Real `nft --check` / ruleset load | **PASS** in isolated Linux fixture | Real nftables `1.0.6` and `1.0.9` loaded baseline, rollback and recovery rulesets in the isolated probe; `ct direction reply`, timeout sets and `ct mark` expressions executed against a real kernel. |
 | Linux namespace kernel tests — basic enforcement and rollback | **PASS** on three isolated Linux environments | Ubuntu `6.8.0-149-generic`/nft `1.0.6`, Ubuntu `6.8.0-155-generic`/nft `1.0.9`, and CI commit `3d8fef1` on Linux `7.0.0-1018-aws`/nft `1.0.6` using `scripts/Dockerfile.nft`: blocked direct TCP/UDP, allowed loopback/configured interface, UID isolation, reply/inbound behavior, rescue default-deny, atomic rollback preserving unrelated sentinel table. |
 | Linux namespace kernel tests — IPv4 recovery expiry, strict final sweep and precise supervisor TCP close | **PASS** on all three isolated Linux environments | Isolated probe with `NET_ADMIN`: 1.50 s delayed recovery install; +0.25 s kernel-timeout data blocking of held/new TCP and UDP before the supervisor; held target fd still `open` immediately before `supervisor.tick`; supervisor teardown uses strict marked-conntrack family/mark validation, exact `SOCK_DESTROY` cookie close, zero marked conntrack and baseline restoration; teardown at +3.17 s (`6.8.0-149-generic`/nft `1.0.6`), +3.15 s (`6.8.0-155-generic`/nft `1.0.9`), and +3.12 s (CI `3d8fef1`, Linux `7.0.0-1018-aws`/nft `1.0.6`, [CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49556090998/job/152582926652)); unrelated UID same-rescue, same-UID loopback, same-UID same-rescue pre-existing TCP and unrelated sentinel table preserved; old `9bbb381` with new probe is socket-close negative control (+0.25 s blocked, held fd still open). |
-| Linux guards probe — IPv6 private-ULA peer | **PASS** on new worktree Ubuntu `6.8.0-155-generic`/nft `1.0.9`; CI IPv6 pending | Isolated automatic private-ULA IPv6 peer acceptance: +0.25 s kernel-timeout blocking and +3.15 s supervisor teardown, unrelated connections preserved; loopback controls remain IPv4. This is only the guards probe, **not** whole-tunnel/proxy IPv6 validation. |
+| Linux guards probe — IPv6 private-ULA peer | **PASS** on Ubuntu `6.8.0-155-generic`/nft `1.0.9` and GitHub-hosted CI `4143495` (Linux `7.0.0-1020-azure`/nft `1.0.6`) | Isolated automatic private-ULA IPv6 peer acceptance: +0.25 s kernel-timeout blocking and +3.15 s teardown on Ubuntu `6.8.0-155-generic`/nft `1.0.9`; CI commit `4143495` ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49559704974/job/152596448013)) passed IPv4+IPv6 (+0.25 s bidirectional blocking, +3.17 s supervisor target-TCP closure, zero marked-entry residue); unrelated connections preserved; loopback controls remain IPv4. This is only the guards probe, **not** whole-tunnel/proxy IPv6 validation. |
 | Linux supervisor early exit/crash cleanup | **NOT IMPLEMENTED / unverified** | Kernel timeout blocks data plane at expiry, but forced close of existing TCP sockets, marked conntrack deletion, baseline restoration, active-marker clearing and cross-restart cleanup are not guaranteed; systemd boot only re-applies baseline when enabled; current stale-recovery cleanup policy is unchanged. |
 | Linux CLI operation lock | **PASS** in offline unit tests; kernel runner not added | Same resolved state-directory `guard-operation.lock` serializes Linux actual `recover --apply` (through full supervisor run), `apply --apply`, and `cleanup --apply`; conflict returns explicit `nonce_lock_timeout` with no changes; dry-run read-only; POSIX lock paths reject symlinks/hardlinks/non-regular/foreign-owner files, new dirs `0700`, lock file `0600`, existing dirs untouched. Does not cover different state directories, external `nft` changes, or restart/crash cleanup. |
-| `scripts/Dockerfile.nft` build and fixture run | **PASS** in GitHub-hosted CI | Latest CI commit `3d8fef1` built the Dockerfile and passed the IPv4 isolated fixture on Linux `7.0.0-1018-aws`/nft `1.0.6` (1.50 s delayed install, +0.25 s blocking, +3.12 s teardown; [CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49556090998/job/152582926652)); prior `9bbb381` ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)) passed the baseline data-plane/conntrack fixture. |
+| `scripts/Dockerfile.nft` build and fixture run | **PASS** in GitHub-hosted CI | Recorded CI commit `4143495` passed IPv4 and IPv6 on Linux `7.0.0-1020-azure`/nft `1.0.6` (+0.25 s bidirectional blocking, +3.17 s supervisor target-TCP closure, zero marked-entry residue; [CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49559704974/job/152596448013)). Earlier CI commit `3d8fef1` built the Dockerfile and passed the IPv4 isolated fixture on Linux `7.0.0-1018-aws`/nft `1.0.6` (1.50 s delayed install, +0.25 s blocking, +3.12 s teardown; [CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49556090998/job/152582926652)); prior `9bbb381` ([CI job](https://github.com/CodeMzt/ownmesh/actions/runs/49546800600/job/152550094651)) passed the baseline data-plane/conntrack fixture. |
 | Windows WFP kernel tests (transactional persistent apply/rollback, survives installer exit/service stop/reboot, blocked without interface, rescue denied by default, dynamic recovery teardown on handle close/process exit, TCP kept past expiry closed, UDP residual, removal leaves other providers) | **BLOCKED** — not executed; native backend not shipped | Privileged self-hosted Windows runner; use plan JSON + `scripts/verify_wfp_persistence.ps1` (not executed here). |
 | Windows admin/privilege denial path | Unit-tested via injected admin flag | Real WFP API was never called; no host firewall was modified. |
 | systemd unit reload/boot persistence | **BLOCKED** — file provided, not executed | Validate on target Linux distribution. |
@@ -459,20 +468,21 @@ Commands to reproduce evidence / collect remaining evidence:
   The IPv6 mode needs a local Docker daemon able to create an internal IPv6 bridge with a private
   ULA (otherwise it exits 2 `BLOCKED`); loopback controls remain IPv4 and the probe covers only
   guards behavior, not the whole tunnel/proxy. Record `docker version`, `nft --version`, `uname -r`,
-  full outputs/timings and verify no labeled containers or network remain. CI runs the IPv4 recipe
-  on push to `main` or `workflow_dispatch` after unit tests; pull requests run unit tests only; CI
-  IPv6 remains pending.
+  full outputs/timings and verify no labeled containers or network remain. CI runs the IPv4 and IPv6
+  guards fixture on push to `main` or `workflow_dispatch` after unit tests (recorded passing on
+  `4143495`, run `49559704974` job `152596448013`); pull requests run unit tests only.
 * **Windows (admin, disposable VM with fixture executable and test tunnel):**
   `plan policy.json --out plan.json`; implement/run the native transactional backend against plan
   JSON; run `scripts/verify_wfp_persistence.ps1 -PlanJson plan.json` after installer exit,
   supervisor stop, and reboot; run the fixture connectivity matrix and recovery expiry test;
   record results in the M5 acceptance ledger.
 * **Remaining Linux evidence:** supervisor early-exit/crash behavior and stale recovery cleanup,
-  systemd boot persistence, CI IPv6, and real-host IPv6 beyond the isolated ULA guards probe.
+  systemd boot persistence, and real-host IPv6 beyond the isolated ULA guards probe.
 
-Linux kernel evidence is limited to the isolated guards probe (IPv4 on three environments,
-IPv6 on the new worktree Ubuntu 6.8 environment); it does not prove whole-tunnel/proxy IPv6,
-Windows WFP, reboot persistence, or crash/restart stale cleanup. Unit tests never use a fake
+Linux kernel evidence is limited to the isolated guards probe (IPv4 on three environments plus
+GitHub-hosted CI `4143495`; IPv6 on Ubuntu `6.8.0-155-generic`/nft `1.0.9` and CI `4143495`
+`7.0.0-1020-azure`/nft `1.0.6`); it does not prove whole-tunnel/proxy IPv6, Windows WFP, reboot
+persistence, or crash/restart stale cleanup. Unit tests never use a fake
 `nft`/`conntrack` binary or a fake WFP to claim success; command runners/adapters are injected
 only to test command order, strict parsing, lock behavior, failure handling, and expiry logic.
 

@@ -103,7 +103,8 @@ drop-counter cases behave as designed.
   single-host public ACME DNS-01, public VPS reboot fail-closed/persistent and
   external HY2 over public TLS (single-host only, R9 unsigned local images via
   one-time loopback registry, one issuance/no renewal test, DNS same VPS/no
-  secondary NS; findings 1–4 pending task H); split public ACME, ACME renewal,
+  secondary NS; findings 1–4 subsequently fixed by task H `7a99b90` and
+  hardened by `8ef0ad7`/`c2340fc`); split public ACME, ACME renewal,
   DNS redundancy/independent failure domain, external DERP, split production,
   overlay SOCKS/UDP relay, split VPS reboot/boot ordering and signed release
   remain open.
@@ -133,7 +134,8 @@ drop-counter cases behave as designed.
   bounded PASS (registration active, nft restored, audit unchanged, no
   re-registration; not production host-network/systemd, no split external
   HY2/Caddy coexistence, no fresh registration under outage, internal CA,
-  findings 1–6 unfixed); #1b stays OPEN and #6/#8.4/#8.6, G3-04/G3-06 stay
+  R12 §5 findings 1/2/4 fixed in `d23d947`/`8ef0ad7` and 6 documented, finding
+  3 open, finding 5 optional/unchanged); #1b stays OPEN and #6/#8.4/#8.6, G3-04/G3-06 stay
   PARTIAL/BLOCKED.
 
 The recorded code CI baseline remains `1080dc4` with public CI run
@@ -183,7 +185,8 @@ The recorded code CI baseline remains `1080dc4` with public CI run
   single-host、R9 未签名本地镜像、一次签发/未测续期、DNS 同机；R12 后续记录隔离
   KVM 双 guest split active+firewall/reboot/outage bounded PASS，但非生产
   host-network/systemd、未测 split 外部 HY2/Caddy 共存与 outage 下全新注册，
-  findings 1–6 未修复；split 公网 ACME/ACME 续期/DNS 冗余/overlay SOCKS/split VPS
+  R12 §5 findings 1/2/4 已由 `d23d947`/`8ef0ad7` 修复、6 已文档化，finding 3 仍
+  open、finding 5 可选/未改；split 公网 ACME/ACME 续期/DNS 冗余/overlay SOCKS/split VPS
   重启/签名 release 仍 open，主状态不变）。CI 基线保留 `1080dc4`/`50115584042` 13/13；`e8430d4`
   run `50119068907` 已完成 **13/13**，`05e32e7` run `50120661070` 与 `fab61c2` run
   `50122989248` 均已完成 **13/13 全部成功**。

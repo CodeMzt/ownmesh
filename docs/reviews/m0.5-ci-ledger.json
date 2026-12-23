@@ -19,10 +19,17 @@
     {"commit": "fab61c2", "run_id": "50122989248", "conclusion": "success"},
     {"commit": "aaf19a2", "run_id": "50285940251", "conclusion": "failure"},
     {"commit": "a55e2b3", "run_id": "50288633860", "conclusion": "success"},
+    {"commit": "c67e78d", "run_id": "50291859652", "conclusion": "cancelled"},
+    {"commit": "6adaac2", "run_id": "50292067217", "conclusion": "cancelled"},
+    {"commit": "e4e5675", "run_id": "50293399773", "conclusion": "cancelled"},
+    {"commit": "3199af7", "run_id": "50294325972", "conclusion": "cancelled"},
     {"commit": "1cf9d67", "run_id": "50294912224", "conclusion": "success"},
     {"commit": "b02005a", "run_id": "50297278757", "conclusion": "success"},
     {"commit": "237fdcb", "run_id": "50299437562", "conclusion": "failure"},
+    {"commit": "db33b5a", "run_id": "50302083131", "conclusion": "cancelled"},
     {"commit": "854c37d", "run_id": "50305543620", "conclusion": "success"},
+    {"commit": "2f4ca22", "run_id": "50307703396", "conclusion": "success"},
+    {"commit": "ce79a32", "run_id": "50313103179", "conclusion": "cancelled"},
     {"commit": "9bbb381", "run_id": "49546800600", "conclusion": "success"},
     {"commit": "4143495", "run_id": "49559704974", "conclusion": "success"},
     {"commit": "c1ccd0d", "run_id": "50326914900", "conclusion": "failure"},
@@ -34,6 +41,10 @@
     {"commit": "7170d84", "run_id": "50351396162", "conclusion": "failure"},
     {"commit": "d23d947", "run_id": "50353762287", "conclusion": "success"},
     {"commit": "c34ada3", "run_id": "50355956426", "conclusion": "success"},
-    {"commit": "c4ccd4a", "run_id": "50360876457", "conclusion": "success"}
+    {"commit": "c4ccd4a", "run_id": "50360876457", "conclusion": "success"},
+    {"commit": "7a99b90", "run_id": "50362963955", "conclusion": "success"},
+    {"commit": "8ef0ad7", "run_id": "50369483259", "conclusion": "cancelled"},
+    {"commit": "c2340fc", "run_id": "50370337461", "conclusion": "success"},
+    {"commit": "de9e736", "run_id": "50380362030", "conclusion": "success"}
   ]
 }
