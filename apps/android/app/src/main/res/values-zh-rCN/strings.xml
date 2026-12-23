@@ -430,7 +430,7 @@
     <string name="remote_error_leaseExpired">主机策略租约已过期，会话已关闭。重连可申请新的租约。</string>
     <string name="remote_error_noGrant">你没有该设备的远程桌面授权。</string>
     <string name="remote_error_notConnected">当前没有已连接的桌面会话。</string>
-    <string name="remote_error_notConfigured">此构建尚未接入真实目标 SSH，目前只验证 fixture 首帧。</string>
+    <string name="remote_error_notConfigured">此 Android 构建尚未接入真实目标 SSH（Keystore SSH 注入仍待接通，原生构建使用 ownmesh_no_ssh）。真实目标会返回 not_configured。</string>
     <string name="remote_error_passwordRequired">此桌面需要密码。</string>
     <string name="remote_error_policyDenied">主机代理依据当前策略拒绝了此操作。</string>
     <string name="remote_error_takeControlFirst">请先取得控制权。</string>
@@ -465,7 +465,7 @@
     <string name="remote_nativeAvailable">引擎已链接</string>
     <string name="remote_nativeMissing">引擎未链接</string>
     <string name="remote_nativeMissingBody">此快照未内置原生远程引擎（libmeshremote.so）及其 JNI 适配层。界面会保持未连接状态，不会显示假的桌面。</string>
-    <string name="remote_realSshNotWired">真实目标 SSH 尚未接入（SSH 密钥/凭据库注入尚未接通）。当前仅验证 fixture 首帧；真实目标会返回 not_configured。</string>
+    <string name="remote_realSshNotWired">Android 端真实目标 SSH 尚未接入（Android Keystore C ABI 注入仍待完成，且 libmeshremote.so 使用 ownmesh_no_ssh 以保持 65 MiB APK 上限）。fixture 路径仅用于测试构建；真实目标与传输会返回 not_configured。</string>
     <string name="remote_needVerifiedInventory">收到经校验的签名 inventory 后才能连接。</string>
     <string name="remote_noTargetsBody">远程桌面只能连接签名 inventory 中经校验、且授予你查看或控制权限的目标。请先登录并等待 inventory 校验，然后检查权限配置。</string>
     <string name="remote_noTargetsTitle">暂无经校验的目标</string>
@@ -524,13 +524,18 @@
     <string name="files_downloadAction">下载</string>
     <string name="files_emptyDir">此目录为空，或内容暂不可用。</string>
     <string name="files_error_conflict">目标已存在——请重命名、跳过或取消。</string>
+    <string name="files_error_digestMismatch">完整性校验失败（SHA-256 不匹配），目标文件未被提交。</string>
     <string name="files_error_fdUnavailable">无法将文件描述符交给引擎。</string>
     <string name="files_error_generic">传输无法继续。</string>
     <string name="files_error_invalidName">该名称不可用：不能包含路径分隔符、控制字符或 OwnMesh 临时文件名。</string>
     <string name="files_error_noGrant">你没有此设备的文件访问权限。</string>
     <string name="files_error_notRetryable">此传输无法重试，请从文件浏览中重新开始。</string>
+    <string name="files_error_prefixMismatch">本地文件与已上传前缀不再匹配，请从头重新开始。</string>
     <string name="files_error_queueFull">传输队列已满（32 项），请先移除已完成的项目。</string>
     <string name="files_error_readOnly">你的授权为只读，不能上传。</string>
+    <string name="files_error_sourceChanged">源文件在传输期间发生变化，请重新开始以免损坏目标文件。</string>
+    <string name="files_error_transferNotFound">主机上的传输记录不存在或已过期，请重新开始传输。</string>
+    <string name="files_error_unauthorizedBinding">目标拒绝了此传输绑定，请重新核对权限并重新开始。</string>
     <string name="files_kindFolder">文件夹</string>
     <string name="files_noTargetsBody">文件功能需要签名 inventory 中经校验、拥有读取或写入授权的目标，以及已链接的原生引擎。请先登录并完成 inventory 校验。</string>
     <string name="files_noTargetsTitle">暂无可用的文件目标</string>

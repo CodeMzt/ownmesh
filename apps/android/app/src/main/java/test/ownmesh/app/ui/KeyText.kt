@@ -145,6 +145,11 @@ fun stringResFor(key: String): Int = when (key) {
     "files.error.readOnly" -> R.string.files_error_readOnly
     "files.error.queueFull" -> R.string.files_error_queueFull
     "files.error.conflict" -> R.string.files_error_conflict
+    "files.error.unauthorizedBinding" -> R.string.files_error_unauthorizedBinding
+    "files.error.transferNotFound" -> R.string.files_error_transferNotFound
+    "files.error.prefixMismatch" -> R.string.files_error_prefixMismatch
+    "files.error.sourceChanged" -> R.string.files_error_sourceChanged
+    "files.error.digestMismatch" -> R.string.files_error_digestMismatch
     "files.error.notRetryable" -> R.string.files_error_notRetryable
     "files.error.invalidName" -> R.string.files_error_invalidName
     "files.error.generic" -> R.string.files_error_generic

@@ -543,13 +543,18 @@ private fun stateTone(state: TransferState): PillTone = when (state) {
 private fun transferErrorText(error: test.ownmesh.app.domain.TransferError, conflict: Boolean): String {
     if (conflict || error == test.ownmesh.app.domain.TransferError.CONFLICT_DESTINATION_EXISTS) return stringResource(R.string.files_conflictBody)
     val key = when (error) {
-        test.ownmesh.app.domain.TransferError.HOST_TRANSFER_EXPIRED -> "files.error.conflict"
+        test.ownmesh.app.domain.TransferError.HOST_TRANSFER_EXPIRED -> "files.error.transferNotFound"
+        test.ownmesh.app.domain.TransferError.BINDING_MISMATCH -> "files.error.unauthorizedBinding"
+        test.ownmesh.app.domain.TransferError.PREFIX_MISMATCH -> "files.error.prefixMismatch"
+        test.ownmesh.app.domain.TransferError.SOURCE_CHANGED -> "files.error.sourceChanged"
         test.ownmesh.app.domain.TransferError.LOCAL_GRANT_LOST -> "files.notice.reselectUnavailable"
+        test.ownmesh.app.domain.TransferError.NOT_CONFIGURED -> "remote.error.notConfigured"
         test.ownmesh.app.domain.TransferError.NATIVE_UNAVAILABLE -> "errors.remoteNativeUnavailable"
         test.ownmesh.app.domain.TransferError.RESUME_REJECTED -> "files.error.generic"
         test.ownmesh.app.domain.TransferError.CANCELLED -> "files.notice.hostAbortRequested"
         test.ownmesh.app.domain.TransferError.PERMISSION_DENIED -> "files.error.noGrant"
-        test.ownmesh.app.domain.TransferError.INTEGRITY, test.ownmesh.app.domain.TransferError.NETWORK -> "errors.networkUnreachable"
+        test.ownmesh.app.domain.TransferError.INTEGRITY -> "files.error.digestMismatch"
+        test.ownmesh.app.domain.TransferError.NETWORK -> "errors.networkUnreachable"
         else -> "files.error.generic"
     }
     return keyText(key)

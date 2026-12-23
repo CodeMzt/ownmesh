@@ -297,7 +297,7 @@ class RfbFirstFrameTest {
                 putString("stream", "$line\n")
             })
         } finally {
-            runCatching { session.call("""{"v":1,"op":"rfb.close"}""") }
+            runCatching { session.call(RemoteProtocol.request(RemoteProtocol.OP_RFB_CLOSE)) }
             runCatching { session.setEventListener(null) }
             runCatching { session.close() }
         }

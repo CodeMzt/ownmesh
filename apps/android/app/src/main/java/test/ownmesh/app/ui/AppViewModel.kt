@@ -3,6 +3,7 @@ package test.ownmesh.app.ui
 
 import android.app.Application
 import android.net.Uri
+import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
@@ -131,6 +132,7 @@ import test.ownmesh.app.nativebridge.RemoteSessionHandle
 import test.ownmesh.app.nativebridge.FrameSnapshot
 import test.ownmesh.app.vpn.VpnSnapshot
 import java.time.Instant
+import java.util.concurrent.ConcurrentHashMap
 import kotlin.math.abs
 
 /**
@@ -145,6 +147,7 @@ class OwnMeshViewModel internal constructor(
     private val startBackground: Boolean,
     private val frameSinkFactory: (RemoteSessionHandle) -> RemoteFrameSinkLike,
     private val fixtureTransport: Boolean,
+    private val transferFdProvider: ((TransferItem) -> ParcelFileDescriptor?)? = null,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application,
@@ -152,6 +155,7 @@ class OwnMeshViewModel internal constructor(
         true,
         { RemoteFrameSink(it) },
         false,
+        null,
     )
 
     internal constructor(
@@ -159,7 +163,8 @@ class OwnMeshViewModel internal constructor(
         remoteEngine: RemoteEngine,
         fixtureTransport: Boolean = false,
         frameSinkFactory: (RemoteSessionHandle) -> RemoteFrameSinkLike = { RemoteFrameSink(it) },
-    ) : this(application, RemoteOnlyContainer(remoteEngine), false, frameSinkFactory, fixtureTransport)
+        transferFdProvider: ((TransferItem) -> ParcelFileDescriptor?)? = null,
+    ) : this(application, RemoteOnlyContainer(remoteEngine), false, frameSinkFactory, fixtureTransport, transferFdProvider)
 
     private val _state = MutableStateFlow(AppUiState())
     val state: StateFlow<AppUiState> = _state.asStateFlow()
@@ -175,7 +180,10 @@ class OwnMeshViewModel internal constructor(
     private val _remoteFrame = MutableStateFlow<FrameSnapshot?>(null)
     val remoteFrame: StateFlow<FrameSnapshot?> = _remoteFrame.asStateFlow()
     private val remoteFence = RemoteSessionFence()
+    private val filesLock = Any()
     private var filesHandle: RemoteSessionHandle? = null
+    private var filesTargetId: String? = null
+    private val transferMeta = ConcurrentHashMap<String, ActiveTransferMeta>()
     private var inventoryLoadToken: Long = 0L
     private var vpnEventGuardMs: Long = 0L
     private var vpnApplyGuardMs: Long = 0L
@@ -1155,6 +1163,7 @@ class OwnMeshViewModel internal constructor(
         pollJob?.cancel()
         closeRemoteInternal()
         closeFilesInternal()
+        transferMeta.clear()
         container.api.clearSession()
         _state.update { s -> clearedProtectedState(s).copy(sessionNoticeKey = "errors.sessionInvalid", login = s.login.copy(busy = false)) }
     }
@@ -2012,6 +2021,7 @@ class OwnMeshViewModel internal constructor(
             pollJob?.cancel()
             closeRemoteInternal()
             closeFilesInternal()
+            transferMeta.clear()
             container.api.clearSession()
             _state.update { s -> clearedProtectedState(s).copy(confirm = null, sessionNoticeKey = null) }
         }
@@ -2024,6 +2034,7 @@ class OwnMeshViewModel internal constructor(
             pollJob?.cancel()
             closeRemoteInternal()
             closeFilesInternal()
+            transferMeta.clear()
             val record = container.record
             runCatching { container.api.logout() }
             if (container.record?.revision != record?.revision) return@launch
@@ -2515,6 +2526,25 @@ class OwnMeshViewModel internal constructor(
 
     // ------------------------------------------------------------------ files
 
+    private data class ActiveTransferMeta(
+        val targetId: String,
+        val remotePath: String,
+        val hostTransferId: String? = null,
+        val bytesTotal: Long = 0,
+        val bytesCommitted: Long = 0,
+        val prefixSha256: String? = null,
+        val sourceSha256: String? = null,
+        val sourceSize: Long? = null,
+        val sourceMtimeNs: Long? = null,
+        val bindingHash: String? = null,
+        val fdProvider: (() -> ParcelFileDescriptor?)? = null,
+    )
+
+    private sealed interface FilesSessionResult {
+        data class Ready(val handle: RemoteSessionHandle) : FilesSessionResult
+        data class Failed(val code: String, val errorKey: String) : FilesSessionResult
+    }
+
     fun selectFilesTarget(targetId: String) {
         val binding = _state.value.remoteTargets.firstOrNull { it.targetId == targetId }
         if (binding == null) {
@@ -2548,6 +2578,20 @@ class OwnMeshViewModel internal constructor(
             _state.update { it.copy(files = it.files.copy(entries = emptyList(), browseErrorKey = connectKey(check), browsing = false)) }
             return
         }
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            closeFilesInternal()
+            _state.update {
+                it.copy(
+                    files = it.files.copy(
+                        entries = emptyList(),
+                        browsing = false,
+                        engineAvailable = container.remoteEngine.isAvailable(),
+                        browseErrorKey = RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY,
+                    ),
+                )
+            }
+            return
+        }
         if (!container.remoteEngine.isAvailable()) {
             _state.update {
                 it.copy(
@@ -2563,43 +2607,116 @@ class OwnMeshViewModel internal constructor(
         }
         _state.update { it.copy(files = it.files.copy(browsing = true, browseErrorKey = null, engineAvailable = true)) }
         viewModelScope.launch(Dispatchers.IO) {
-            val handle = filesSession(binding)
-            if (handle == null) {
-                _state.update { s -> s.copy(files = s.files.copy(browsing = false, browseErrorKey = "errors.remoteNativeUnavailable")) }
+            val session = filesSession(binding)
+            if (session is FilesSessionResult.Failed) {
+                _state.update { s -> s.copy(files = s.files.copy(browsing = false, browseErrorKey = session.errorKey)) }
                 return@launch
             }
-            val result = handle.call(RemoteProtocol.request(RemoteProtocol.OP_FILES_LIST, buildJsonObject { put("target_id", binding.targetId); put("path", path) }))
+            val handle = (session as FilesSessionResult.Ready).handle
+            val normalizedPath = path.trim('/')
+            val result = try {
+                handle.call(
+                    RemoteProtocol.request(
+                        RemoteProtocol.OP_FILES_LIST,
+                        buildJsonObject {
+                            put("target_id", binding.targetId)
+                            put("host", if (fixtureTransport) "127.0.0.1" else (binding.addresses.firstOrNull() ?: ""))
+                            put("port", 22380)
+                            put("ssh_host_fingerprint", if (fixtureTransport) "SHA256:fixture" else binding.sshHostFingerprint)
+                            if (normalizedPath.isNotEmpty()) put("path", normalizedPath)
+                        },
+                    ),
+                )
+            } catch (_: Throwable) {
+                RemoteCallResult.Error("internal_error", RemoteProtocol.errorKey("internal_error"))
+            }
             when (result) {
                 is RemoteCallResult.Ok -> {
                     val entries = parseFileEntries(result.result)
                     _state.update { s -> s.copy(files = s.files.copy(browsing = false, entries = entries, remotePath = result.result.str("path") ?: path, browseErrorKey = null)) }
                 }
-                is RemoteCallResult.Error -> _state.update { s -> s.copy(files = s.files.copy(browsing = false, browseErrorKey = result.errorKey)) }
+                is RemoteCallResult.Error -> {
+                    if (result.code == "invalid_handle" || result.code == "handle_stale" || result.code == "engine_destroyed") {
+                        closeFilesInternal()
+                    }
+                    _state.update { s -> s.copy(files = s.files.copy(browsing = false, browseErrorKey = result.errorKey)) }
+                }
             }
         }
     }
 
-    private fun filesSession(binding: TargetBinding): RemoteSessionHandle? {
-        filesHandle?.let { return it }
-        val opened = container.remoteEngine.open(
-            RemoteProtocol.request(
-                RemoteProtocol.OP_OPEN,
-                buildJsonObject {
-                    put("kind", "sftp")
-                    put("target_id", binding.targetId)
-                    put("host", binding.addresses.firstOrNull() ?: "")
-                    put("port", 22380)
-                    put("transport", binding.transport)
-                    put("ssh_host_fingerprint", binding.sshHostFingerprint)
-                    put("certificate_revision", binding.certificateRevision)
-                    put("certificate_id", binding.certificateId)
-                    put("files_grant", binding.grant.files.wire)
-                },
-            ),
-        )
+    private fun filesSession(binding: TargetBinding): FilesSessionResult {
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            closeFilesInternal()
+            return FilesSessionResult.Failed(
+                RemoteCapabilities.NOT_CONFIGURED_CODE,
+                RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY,
+            )
+        }
+        if (!container.remoteEngine.isAvailable()) {
+            return FilesSessionResult.Failed("native_unavailable", "errors.remoteNativeUnavailable")
+        }
+        var staleToClose: RemoteSessionHandle? = null
+        synchronized(filesLock) {
+            val existing = filesHandle
+            if (existing != null) {
+                if (filesTargetId == binding.targetId) return FilesSessionResult.Ready(existing)
+                staleToClose = existing
+                filesHandle = null
+                filesTargetId = null
+            }
+        }
+        staleToClose?.let { runCatching { it.close() } }
+        val opened = try {
+            container.remoteEngine.open(
+                RemoteProtocol.request(
+                    RemoteProtocol.OP_OPEN,
+                    buildJsonObject {
+                        put("kind", "sftp")
+                        put("target_id", binding.targetId)
+                        if (fixtureTransport) {
+                            put("host", "127.0.0.1")
+                            put("port", 5901)
+                            put("transport", "tcp")
+                            put("ssh_host_fingerprint", "SHA256:fixture")
+                        } else {
+                            put("host", binding.addresses.firstOrNull() ?: "")
+                            put("port", 22380)
+                            put("transport", "ssh")
+                            put("ssh_host_fingerprint", binding.sshHostFingerprint)
+                        }
+                        put("certificate_revision", binding.certificateRevision)
+                        put("certificate_id", binding.certificateId)
+                        put("files_grant", binding.grant.files.wire)
+                    },
+                ),
+            )
+        } catch (_: Throwable) {
+            RemoteOpenResult.Failed("internal_error", RemoteProtocol.errorKey("internal_error"))
+        }
         return when (opened) {
-            is RemoteOpenResult.Opened -> opened.session.also { filesHandle = it }
-            is RemoteOpenResult.Failed -> null
+            is RemoteOpenResult.Opened -> {
+                var replaced: RemoteSessionHandle? = null
+                var rejectedNew = false
+                synchronized(filesLock) {
+                    val selected = _state.value.files.targetId
+                    if (selected != null && selected != binding.targetId) {
+                        rejectedNew = true
+                    } else {
+                        replaced = filesHandle
+                        filesHandle = opened.session
+                        filesTargetId = binding.targetId
+                    }
+                }
+                if (rejectedNew) {
+                    runCatching { opened.session.close() }
+                    FilesSessionResult.Failed("handle_stale", RemoteProtocol.errorKey("handle_stale"))
+                } else {
+                    replaced?.let { runCatching { it.close() } }
+                    FilesSessionResult.Ready(opened.session)
+                }
+            }
+            is RemoteOpenResult.Failed -> FilesSessionResult.Failed(opened.code, opened.errorKey)
         }
     }
 
@@ -2617,12 +2734,23 @@ class OwnMeshViewModel internal constructor(
         }.sortedWith(compareByDescending<RemoteEntry> { it.isDirectory }.thenBy { it.name.lowercase() })
     }
 
-    fun enqueueUpload(displayName: String) = enqueueTransfer(TransferDirection.UPLOAD, displayName)
-    fun enqueueDownload(displayName: String) = enqueueTransfer(TransferDirection.DOWNLOAD, displayName)
+    fun enqueueUpload(displayName: String) = enqueueTransfer(TransferDirection.UPLOAD, displayName, null)
+    fun enqueueDownload(displayName: String) = enqueueTransfer(TransferDirection.DOWNLOAD, displayName, null)
 
-    private fun enqueueTransfer(direction: TransferDirection, displayName: String) {
+    internal fun enqueueUpload(displayName: String, fdProvider: (() -> ParcelFileDescriptor?)?) =
+        enqueueTransfer(TransferDirection.UPLOAD, displayName, fdProvider)
+
+    internal fun enqueueDownload(displayName: String, fdProvider: (() -> ParcelFileDescriptor?)?) =
+        enqueueTransfer(TransferDirection.DOWNLOAD, displayName, fdProvider)
+
+    private fun enqueueTransfer(
+        direction: TransferDirection,
+        displayName: String,
+        fdProvider: (() -> ParcelFileDescriptor?)?,
+    ) {
         val st = _state.value
-        if (st.files.targetId == null) {
+        val targetId = st.files.targetId
+        if (targetId == null) {
             _state.update { it.copy(files = it.files.copy(noticeKey = "files.notice.selectTarget")) }
             return
         }
@@ -2645,6 +2773,11 @@ class OwnMeshViewModel internal constructor(
                     _state.update { it.copy(files = it.files.copy(noticeKey = "files.error.queueFull")) }
                     return
                 }
+                transferMeta[item.id] = ActiveTransferMeta(
+                    targetId = targetId,
+                    remotePath = st.files.remotePath,
+                    fdProvider = fdProvider,
+                )
                 _state.update { it.copy(files = it.files.copy(queue = mutation.queue, noticeKey = null)) }
                 startTransfer(item.id)
             }
@@ -2655,10 +2788,462 @@ class OwnMeshViewModel internal constructor(
         val st = _state.value
         val started = TransferQueue.start(st.files.queue, id)
         if (started.rejected != null) return
+        val item = started.item ?: return
         _state.update { it.copy(files = it.files.copy(queue = started.queue)) }
-        // The native transfer adapter (ownmesh-transfer over JNI) is not wired in this snapshot:
-        // the item fails honestly with native_unavailable instead of faking progress or paths.
-        _state.update { s -> s.copy(files = s.files.copy(queue = TransferQueue.onFailed(s.files.queue, id, TransferError.NATIVE_UNAVAILABLE).queue, noticeKey = "errors.remoteNativeUnavailable")) }
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            failTransfer(id, TransferError.NOT_CONFIGURED, RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY)
+            return
+        }
+        if (!container.remoteEngine.isAvailable()) {
+            failTransfer(id, TransferError.NATIVE_UNAVAILABLE, "errors.remoteNativeUnavailable")
+            return
+        }
+        val meta = transferMeta[id]
+        val binding = st.remoteTargets.firstOrNull { it.targetId == (meta?.targetId ?: st.files.targetId) }
+        if (meta == null || binding == null) {
+            failTransfer(id, TransferError.PERMISSION_DENIED, "files.error.noGrant")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val session = filesSession(binding)
+            if (session is FilesSessionResult.Failed) {
+                val mapped = TransferError.fromCode(session.code)
+                failTransfer(id, mapped, transferErrorNoticeKey(mapped, session.errorKey))
+                return@launch
+            }
+            val handle = (session as FilesSessionResult.Ready).handle
+            if (item.direction == TransferDirection.UPLOAD) {
+                runUploadTransfer(handle, binding, id, meta)
+            } else {
+                runDownloadTransfer(handle, binding, id, meta)
+            }
+        }
+    }
+
+    private fun runUploadTransfer(
+        handle: RemoteSessionHandle,
+        binding: TargetBinding,
+        id: String,
+        initialMeta: ActiveTransferMeta,
+    ) {
+        var meta = initialMeta
+        val currentItem = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+        if (currentItem.state != TransferState.RUNNING) return
+
+        val beginOrResume = if (meta.hostTransferId == null) {
+            safeCall(
+                handle,
+                RemoteProtocol.request(
+                    RemoteProtocol.OP_TRANSFER_UPLOAD_BEGIN,
+                    buildJsonObject {
+                        putSubsystemConn(binding)
+                        put("dest_rel_dir", meta.remotePath.trim('/'))
+                        put("dest_name", currentItem.displayName)
+                        put("size", meta.sourceSize ?: currentItem.bytesTotal)
+                        put("source_mtime_ns", meta.sourceMtimeNs ?: 0L)
+                        put("chunk_size", TransferQueue.MAX_CHUNK_BYTES)
+                    },
+                ),
+            )
+        } else {
+            safeCall(
+                handle,
+                RemoteProtocol.request(
+                    RemoteProtocol.OP_TRANSFER_UPLOAD_RESUME,
+                    buildJsonObject {
+                        putSubsystemConn(binding)
+                        put("transfer_id", meta.hostTransferId)
+                        put("source_size", meta.sourceSize ?: meta.bytesTotal)
+                        put("source_mtime_ns", meta.sourceMtimeNs ?: 0L)
+                    },
+                ),
+            )
+        }
+        when (beginOrResume) {
+            is RemoteCallResult.Error -> {
+                handleTransferCallError(id, beginOrResume)
+                return
+            }
+            is RemoteCallResult.Ok -> {
+                val res = beginOrResume.result
+                val hostId = res.str("transfer_id") ?: meta.hostTransferId
+                if (hostId.isNullOrBlank()) {
+                    failTransfer(id, TransferError.UNKNOWN, "files.error.generic")
+                    return
+                }
+                val total = res.long("total_bytes") ?: res.long("size") ?: meta.bytesTotal
+                val committed = res.long("bytes_committed") ?: res.long("offset") ?: meta.bytesCommitted
+                val resuming = meta.hostTransferId != null
+                meta = meta.copy(
+                    hostTransferId = hostId,
+                    bytesTotal = maxOf(meta.bytesTotal, total),
+                    bytesCommitted = maxOf(meta.bytesCommitted, committed),
+                    prefixSha256 = res.str("prefix_sha256") ?: meta.prefixSha256,
+                    sourceSha256 = res.str("sha256") ?: meta.sourceSha256,
+                    bindingHash = res.str("binding_hash") ?: meta.bindingHash,
+                )
+                transferMeta[id] = meta
+                updateTransferProgress(id, meta.bytesTotal, meta.bytesCommitted)
+                if (resuming) {
+                    val pct = if (meta.bytesTotal > 0) ((meta.bytesCommitted * 100) / meta.bytesTotal).toInt().coerceIn(0, 100) else 0
+                    _state.update { s -> s.copy(files = s.files.copy(queue = TransferQueue.markResumed(s.files.queue, id, pct).queue)) }
+                }
+            }
+        }
+
+        val hostTransferId = meta.hostTransferId ?: return
+        var expectedSha256 = meta.sourceSha256
+        while (true) {
+            val active = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+            if (active.state == TransferState.CANCELLED) {
+                abortUploadBestEffort(handle, binding, hostTransferId)
+                return
+            }
+            if (active.state != TransferState.RUNNING) return
+            val pfd = obtainTransferFd(active, meta)
+            if (pfd == null) {
+                abortUploadBestEffort(handle, binding, hostTransferId)
+                failTransfer(id, TransferError.NATIVE_UNAVAILABLE, "files.error.fdUnavailable")
+                return
+            }
+            val prevOffset = meta.bytesCommitted
+            val writeReq = RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_UPLOAD_WRITE,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                    put("offset", prevOffset)
+                },
+            )
+            // Ownership contract: handle.callWithFd detaches pfd and closes the detached fd in finally.
+            val writeRes = try {
+                handle.callWithFd(pfd, writeReq)
+            } catch (_: Throwable) {
+                RemoteCallResult.Error("internal_error", RemoteProtocol.errorKey("internal_error"))
+            }
+            when (writeRes) {
+                is RemoteCallResult.Error -> {
+                    handleTransferCallError(id, writeRes)
+                    return
+                }
+                is RemoteCallResult.Ok -> {
+                    val res = writeRes.result
+                    val total = res.long("total_bytes") ?: res.long("size") ?: meta.bytesTotal
+                    val nextOffset = res.long("bytes_committed") ?: res.long("offset") ?: prevOffset
+                    val streamedToEof = res.long("bytes_written") != null
+                    val eof = res.bool("eof") == true || res.bool("done") == true || streamedToEof
+                    val nextPrefix = res.str("prefix_sha256") ?: meta.prefixSha256
+                    val digest = res.str("sha256") ?: expectedSha256
+                    expectedSha256 = digest
+                    meta = meta.copy(
+                        bytesTotal = maxOf(meta.bytesTotal, total, nextOffset),
+                        bytesCommitted = maxOf(prevOffset, nextOffset),
+                        prefixSha256 = nextPrefix,
+                        sourceSha256 = digest,
+                    )
+                    transferMeta[id] = meta
+                    updateTransferProgress(id, meta.bytesTotal, meta.bytesCommitted)
+                    val after = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+                    if (after.state == TransferState.CANCELLED) {
+                        abortUploadBestEffort(handle, binding, hostTransferId)
+                        return
+                    }
+                    if (after.state != TransferState.RUNNING) return
+                    if (eof || (meta.bytesTotal > 0 && meta.bytesCommitted >= meta.bytesTotal)) break
+                    if (nextOffset <= prevOffset) {
+                        failTransfer(id, TransferError.NETWORK, "errors.networkUnreachable")
+                        return
+                    }
+                }
+            }
+        }
+
+        val verifying = TransferQueue.onVerifying(_state.value.files.queue, id)
+        if (verifying.rejected != null) {
+            abortUploadBestEffort(handle, binding, hostTransferId)
+            return
+        }
+        _state.update { it.copy(files = it.files.copy(queue = verifying.queue)) }
+
+        val committing = TransferQueue.onCommitting(_state.value.files.queue, id)
+        if (committing.rejected != null) {
+            abortUploadBestEffort(handle, binding, hostTransferId)
+            return
+        }
+        _state.update { it.copy(files = it.files.copy(queue = committing.queue)) }
+
+        val commitRes = safeCall(
+            handle,
+            RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_UPLOAD_COMMIT,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                },
+            ),
+        )
+        when (commitRes) {
+            is RemoteCallResult.Error -> handleTransferCallError(id, commitRes)
+            is RemoteCallResult.Ok -> {
+                val hostSha = commitRes.result.str("sha256")
+                if (expectedSha256 != null && hostSha != null && !hostSha.equals(expectedSha256, ignoreCase = true)) {
+                    failTransfer(id, TransferError.INTEGRITY, "files.error.digestMismatch")
+                    return
+                }
+                _state.update { s ->
+                    s.copy(files = s.files.copy(queue = TransferQueue.onCompleted(s.files.queue, id).queue))
+                }
+                transferMeta.remove(id)
+            }
+        }
+    }
+
+    private fun runDownloadTransfer(
+        handle: RemoteSessionHandle,
+        binding: TargetBinding,
+        id: String,
+        initialMeta: ActiveTransferMeta,
+    ) {
+        var meta = initialMeta
+        val currentItem = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+        if (currentItem.state != TransferState.RUNNING) return
+
+        val relPath = joinRemoteRelativePath(meta.remotePath, currentItem.displayName)
+        val beginRes = safeCall(
+            handle,
+            RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_DOWNLOAD_BEGIN,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("path", relPath)
+                    put("chunk_size", TransferQueue.MAX_CHUNK_BYTES)
+                    put("compute_sha256", true)
+                    meta.sourceSize?.let { put("expected_size", it) }
+                    meta.sourceMtimeNs?.let { put("expected_mtime_ns", it) }
+                    meta.sourceSha256?.let { put("expected_sha256", it) }
+                },
+            ),
+        )
+        when (beginRes) {
+            is RemoteCallResult.Error -> {
+                handleTransferCallError(id, beginRes)
+                return
+            }
+            is RemoteCallResult.Ok -> {
+                val res = beginRes.result
+                val hostId = res.str("transfer_id") ?: meta.hostTransferId
+                if (hostId.isNullOrBlank()) {
+                    failTransfer(id, TransferError.UNKNOWN, "files.error.generic")
+                    return
+                }
+                val total = res.long("total_bytes") ?: res.long("size") ?: meta.bytesTotal
+                meta = meta.copy(
+                    hostTransferId = hostId,
+                    bytesTotal = maxOf(meta.bytesTotal, total),
+                    sourceSha256 = res.str("sha256") ?: meta.sourceSha256,
+                )
+                transferMeta[id] = meta
+                updateTransferProgress(id, meta.bytesTotal, meta.bytesCommitted)
+            }
+        }
+
+        val hostTransferId = meta.hostTransferId ?: return
+        val expectedSha256 = meta.sourceSha256
+        var actualSha256: String? = null
+        while (true) {
+            val active = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+            if (active.state != TransferState.RUNNING) {
+                closeDownloadBestEffort(handle, binding, hostTransferId)
+                return
+            }
+            val pfd = obtainTransferFd(active, meta)
+            if (pfd == null) {
+                closeDownloadBestEffort(handle, binding, hostTransferId)
+                failTransfer(id, TransferError.NATIVE_UNAVAILABLE, "files.error.fdUnavailable")
+                return
+            }
+            val prevOffset = meta.bytesCommitted
+            val readReq = RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_DOWNLOAD_READ,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                    put("offset", prevOffset)
+                },
+            )
+            // Ownership contract: handle.callWithFd detaches pfd and closes the detached fd in finally.
+            val readRes = try {
+                handle.callWithFd(pfd, readReq)
+            } catch (_: Throwable) {
+                RemoteCallResult.Error("internal_error", RemoteProtocol.errorKey("internal_error"))
+            }
+            when (readRes) {
+                is RemoteCallResult.Error -> {
+                    closeDownloadBestEffort(handle, binding, hostTransferId)
+                    handleTransferCallError(id, readRes)
+                    return
+                }
+                is RemoteCallResult.Ok -> {
+                    val res = readRes.result
+                    val total = res.long("total_bytes") ?: res.long("size") ?: meta.bytesTotal
+                    val nextOffset = res.long("next_offset") ?: res.long("bytes_written") ?: res.long("offset") ?: res.long("bytes_read")?.let { prevOffset + it } ?: prevOffset
+                    val eof = res.bool("eof") == true || res.bool("done") == true
+                    res.str("sha256")?.let { actualSha256 = it }
+                    meta = meta.copy(
+                        bytesTotal = maxOf(meta.bytesTotal, total, nextOffset),
+                        bytesCommitted = maxOf(prevOffset, nextOffset),
+                        sourceSha256 = actualSha256 ?: expectedSha256,
+                    )
+                    transferMeta[id] = meta
+                    updateTransferProgress(id, meta.bytesTotal, meta.bytesCommitted)
+                    val after = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+                    if (after.state != TransferState.RUNNING) {
+                        closeDownloadBestEffort(handle, binding, hostTransferId)
+                        return
+                    }
+                    if (eof || (meta.bytesTotal > 0 && meta.bytesCommitted >= meta.bytesTotal)) break
+                    if (nextOffset <= prevOffset) {
+                        closeDownloadBestEffort(handle, binding, hostTransferId)
+                        failTransfer(id, TransferError.NETWORK, "errors.networkUnreachable")
+                        return
+                    }
+                }
+            }
+        }
+
+        val verifying = TransferQueue.onVerifying(_state.value.files.queue, id)
+        if (verifying.rejected != null) {
+            closeDownloadBestEffort(handle, binding, hostTransferId)
+            return
+        }
+        _state.update { it.copy(files = it.files.copy(queue = verifying.queue)) }
+
+        if (expectedSha256 != null && actualSha256 != null && !actualSha256.equals(expectedSha256, ignoreCase = true)) {
+            closeDownloadBestEffort(handle, binding, hostTransferId)
+            failTransfer(id, TransferError.INTEGRITY, "files.error.digestMismatch")
+            return
+        }
+
+        val committing = TransferQueue.onCommitting(_state.value.files.queue, id)
+        if (committing.rejected != null) {
+            closeDownloadBestEffort(handle, binding, hostTransferId)
+            return
+        }
+        _state.update { it.copy(files = it.files.copy(queue = committing.queue)) }
+
+        val closeRes = safeCall(
+            handle,
+            RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_DOWNLOAD_CLOSE,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                },
+            ),
+        )
+        when (closeRes) {
+            is RemoteCallResult.Error -> handleTransferCallError(id, closeRes)
+            is RemoteCallResult.Ok -> {
+                _state.update { s ->
+                    s.copy(files = s.files.copy(queue = TransferQueue.onCompleted(s.files.queue, id).queue))
+                }
+                transferMeta.remove(id)
+            }
+        }
+    }
+
+    private fun obtainTransferFd(item: TransferItem, meta: ActiveTransferMeta): ParcelFileDescriptor? =
+        meta.fdProvider?.invoke() ?: transferFdProvider?.invoke(item)
+
+    private fun safeCall(handle: RemoteSessionHandle, requestJson: String): RemoteCallResult =
+        try {
+            handle.call(requestJson)
+        } catch (_: Throwable) {
+            RemoteCallResult.Error("internal_error", RemoteProtocol.errorKey("internal_error"))
+        }
+
+    private fun kotlinx.serialization.json.JsonObjectBuilder.putSubsystemConn(binding: TargetBinding) {
+        put("target_id", binding.targetId)
+        put("host", if (fixtureTransport) "127.0.0.1" else (binding.addresses.firstOrNull() ?: ""))
+        put("port", 22380)
+        put("ssh_host_fingerprint", if (fixtureTransport) "SHA256:fixture" else binding.sshHostFingerprint)
+    }
+
+    private fun joinRemoteRelativePath(dir: String, name: String): String {
+        val d = dir.trim('/')
+        return if (d.isEmpty()) name.trimStart('/') else "$d/${name.trimStart('/')}"
+    }
+
+    private fun abortUploadBestEffort(handle: RemoteSessionHandle, binding: TargetBinding, hostTransferId: String) {
+        safeCall(
+            handle,
+            RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_UPLOAD_ABORT,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                },
+            ),
+        )
+    }
+
+    private fun closeDownloadBestEffort(handle: RemoteSessionHandle, binding: TargetBinding, hostTransferId: String) {
+        safeCall(
+            handle,
+            RemoteProtocol.request(
+                RemoteProtocol.OP_TRANSFER_DOWNLOAD_CLOSE,
+                buildJsonObject {
+                    putSubsystemConn(binding)
+                    put("transfer_id", hostTransferId)
+                },
+            ),
+        )
+    }
+
+    private fun updateTransferProgress(id: String, bytesTotal: Long, bytesCommitted: Long) {
+        _state.update { s ->
+            val adjusted = s.files.queue.map { q ->
+                if (q.id == id && bytesTotal > q.bytesTotal) q.copy(bytesTotal = bytesTotal) else q
+            }
+            val progressed = if (adjusted.firstOrNull { it.id == id }?.state == TransferState.RUNNING) {
+                TransferQueue.onProgress(adjusted, id, bytesCommitted).queue
+            } else {
+                adjusted
+            }
+            s.copy(files = s.files.copy(queue = progressed))
+        }
+    }
+
+    private fun handleTransferCallError(id: String, error: RemoteCallResult.Error) {
+        if (error.code == "invalid_handle" || error.code == "handle_stale" || error.code == "engine_destroyed") {
+            closeFilesInternal()
+        }
+        val mapped = TransferError.fromCode(error.code)
+        failTransfer(id, mapped, transferErrorNoticeKey(mapped, error.errorKey))
+    }
+
+    private fun failTransfer(id: String, error: TransferError, noticeKey: String) {
+        _state.update { s ->
+            s.copy(
+                files = s.files.copy(
+                    queue = TransferQueue.onFailed(s.files.queue, id, error).queue,
+                    noticeKey = noticeKey,
+                ),
+            )
+        }
+    }
+
+    private fun transferErrorNoticeKey(error: TransferError, fallback: String): String = when (error) {
+        TransferError.CONFLICT_DESTINATION_EXISTS -> "files.error.conflict"
+        TransferError.BINDING_MISMATCH -> "files.error.unauthorizedBinding"
+        TransferError.HOST_TRANSFER_EXPIRED -> "files.error.transferNotFound"
+        TransferError.PREFIX_MISMATCH -> "files.error.prefixMismatch"
+        TransferError.SOURCE_CHANGED -> "files.error.sourceChanged"
+        TransferError.INTEGRITY -> "files.error.digestMismatch"
+        TransferError.NOT_CONFIGURED -> RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY
+        TransferError.NATIVE_UNAVAILABLE -> "errors.remoteNativeUnavailable"
+        TransferError.PERMISSION_DENIED -> "files.error.noGrant"
+        else -> fallback
     }
 
     private fun advanceQueue() {
@@ -2670,7 +3255,46 @@ class OwnMeshViewModel internal constructor(
     }
 
     fun pauseTransfer(id: String) {
-        _state.update { s -> s.copy(files = s.files.copy(queue = TransferQueue.pause(s.files.queue, id).queue)) }
+        val paused = TransferQueue.pause(_state.value.files.queue, id)
+        if (paused.rejected != null) return
+        val item = paused.item ?: return
+        _state.update { s -> s.copy(files = s.files.copy(queue = paused.queue)) }
+        val meta = transferMeta[id] ?: return
+        val hostTransferId = meta.hostTransferId ?: return
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) return
+        if (!container.remoteEngine.isAvailable()) return
+        val binding = _state.value.remoteTargets.firstOrNull { it.targetId == meta.targetId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val session = filesSession(binding)
+            if (session !is FilesSessionResult.Ready) return@launch
+            if (item.direction == TransferDirection.UPLOAD) {
+                val status = safeCall(
+                    session.handle,
+                    RemoteProtocol.request(
+                        RemoteProtocol.OP_TRANSFER_UPLOAD_STATUS,
+                        buildJsonObject {
+                            putSubsystemConn(binding)
+                            put("transfer_id", hostTransferId)
+                        },
+                    ),
+                )
+                if (status is RemoteCallResult.Ok) {
+                    val res = status.result
+                    val committed = res.long("bytes_committed") ?: res.long("offset") ?: meta.bytesCommitted
+                    val total = res.long("total_bytes") ?: res.long("size") ?: meta.bytesTotal
+                    transferMeta.computeIfPresent(id) { _, existing ->
+                        existing.copy(
+                            bytesTotal = maxOf(existing.bytesTotal, total),
+                            bytesCommitted = maxOf(existing.bytesCommitted, committed),
+                            prefixSha256 = res.str("prefix_sha256") ?: existing.prefixSha256,
+                        )
+                    }
+                    updateTransferProgress(id, maxOf(meta.bytesTotal, total), maxOf(meta.bytesCommitted, committed))
+                }
+            } else {
+                closeDownloadBestEffort(session.handle, binding, hostTransferId)
+            }
+        }
     }
 
     fun resumeTransfer(id: String) {
@@ -2682,11 +3306,27 @@ class OwnMeshViewModel internal constructor(
 
     fun cancelTransfer(id: String) {
         val item = _state.value.files.queue.firstOrNull { it.id == id } ?: return
+        val meta = transferMeta.remove(id)
         val cancelled = TransferQueue.cancel(_state.value.files.queue, id)
         if (cancelled.rejected != null) return
-        val abort = TransferQueue.requiresHostAbort(cancelled.item ?: item)
+        val cancelledItem = cancelled.item ?: item
+        val abort = TransferQueue.requiresHostAbort(cancelledItem) ||
+            (cancelledItem.direction == TransferDirection.UPLOAD && meta?.hostTransferId != null)
         _state.update { s ->
             s.copy(files = s.files.copy(queue = cancelled.queue, noticeKey = if (abort) "files.notice.hostAbortRequested" else s.files.noticeKey))
+        }
+        val hostTransferId = meta?.hostTransferId ?: return
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) return
+        if (!container.remoteEngine.isAvailable()) return
+        val binding = _state.value.remoteTargets.firstOrNull { it.targetId == meta.targetId } ?: return
+        viewModelScope.launch(Dispatchers.IO) {
+            val session = filesSession(binding)
+            if (session !is FilesSessionResult.Ready) return@launch
+            if (cancelledItem.direction == TransferDirection.UPLOAD) {
+                abortUploadBestEffort(session.handle, binding, hostTransferId)
+            } else {
+                closeDownloadBestEffort(session.handle, binding, hostTransferId)
+            }
         }
     }
 
@@ -2696,12 +3336,17 @@ class OwnMeshViewModel internal constructor(
             _state.update { it.copy(files = it.files.copy(noticeKey = if (mutation.rejected == "conflict_requires_choice") "files.error.conflict" else "files.error.notRetryable")) }
             return
         }
+        transferMeta.computeIfPresent(id) { _, existing ->
+            existing.copy(hostTransferId = null, bytesCommitted = 0, prefixSha256 = null, sourceSha256 = null)
+        }
         _state.update { it.copy(files = it.files.copy(queue = mutation.queue)) }
         advanceQueue()
     }
 
     fun removeTransfer(id: String) {
-        _state.update { s -> s.copy(files = s.files.copy(queue = TransferQueue.remove(s.files.queue, id))) }
+        val next = TransferQueue.remove(_state.value.files.queue, id)
+        if (next.none { it.id == id }) transferMeta.remove(id)
+        _state.update { s -> s.copy(files = s.files.copy(queue = next)) }
     }
 
     fun resolveTransferConflict(id: String, choice: ConflictChoice, newName: String? = null) {
@@ -2710,20 +3355,190 @@ class OwnMeshViewModel internal constructor(
             _state.update { it.copy(files = it.files.copy(noticeKey = if (mutation.rejected == "invalid_name") "files.error.invalidName" else "files.error.generic")) }
             return
         }
+        if (choice == ConflictChoice.RENAME) {
+            transferMeta.computeIfPresent(id) { _, existing ->
+                existing.copy(hostTransferId = null, bytesCommitted = 0, prefixSha256 = null, sourceSha256 = null)
+            }
+        } else {
+            transferMeta.remove(id)
+        }
         _state.update { it.copy(files = it.files.copy(queue = mutation.queue, noticeKey = null)) }
         if (choice == ConflictChoice.RENAME) advanceQueue()
     }
 
     /** needs_reselect: after the user re-picks the folder/file, resume only when bindings match. */
-    fun reselectTransfer(id: String) {
+    fun reselectTransfer(id: String) = reselectTransfer(id, null)
+
+    internal fun reselectTransfer(id: String, fdProvider: (() -> ParcelFileDescriptor?)?) {
         val st = _state.value
+        val item = st.files.queue.firstOrNull { it.id == id } ?: return
+        if (item.state != TransferState.NEEDS_RESELECT) return
+        if (!fixtureTransport && RemoteCapabilities.productionConnectBlocked()) {
+            _state.update { it.copy(files = it.files.copy(noticeKey = RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY)) }
+            return
+        }
         if (!container.remoteEngine.isAvailable()) {
             _state.update { it.copy(files = it.files.copy(noticeKey = "errors.remoteNativeUnavailable")) }
             return
         }
-        // With the native engine the SAF selection would be re-verified (binding hash, source
-        // size/mtime, prefix digest) before this point; without it the item stays needs_reselect.
-        _state.update { it.copy(files = it.files.copy(noticeKey = "files.notice.reselectUnavailable")) }
+        val meta = transferMeta[id]
+        val hostTransferId = meta?.hostTransferId
+        val binding = st.remoteTargets.firstOrNull { it.targetId == (meta?.targetId ?: st.files.targetId) }
+        if (meta == null || hostTransferId == null || binding == null) {
+            _state.update { it.copy(files = it.files.copy(noticeKey = "files.notice.reselectUnavailable")) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val session = filesSession(binding)
+            if (session is FilesSessionResult.Failed) {
+                val mapped = TransferError.fromCode(session.code)
+                _state.update { s ->
+                    s.copy(files = s.files.copy(noticeKey = transferErrorNoticeKey(mapped, session.errorKey)))
+                }
+                return@launch
+            }
+            val handle = (session as FilesSessionResult.Ready).handle
+            val status = safeCall(
+                handle,
+                RemoteProtocol.request(
+                    RemoteProtocol.OP_TRANSFER_UPLOAD_STATUS,
+                    buildJsonObject {
+                        putSubsystemConn(binding)
+                        put("transfer_id", hostTransferId)
+                    },
+                ),
+            )
+            when (status) {
+                is RemoteCallResult.Error -> {
+                    when (val mapped = TransferError.fromCode(status.code)) {
+                        TransferError.HOST_TRANSFER_EXPIRED -> {
+                            transferMeta.remove(id)
+                            _state.update { s ->
+                                s.copy(
+                                    files = s.files.copy(
+                                        queue = TransferQueue.applyReselect(s.files.queue, id, test.ownmesh.app.domain.ReselectOutcome.HOST_EXPIRED_RESTART).queue,
+                                        noticeKey = "files.error.transferNotFound",
+                                    ),
+                                )
+                            }
+                        }
+                        TransferError.PREFIX_MISMATCH -> {
+                            transferMeta[id] = meta.copy(hostTransferId = null, bytesCommitted = 0, prefixSha256 = null, fdProvider = fdProvider ?: meta.fdProvider)
+                            _state.update { s ->
+                                s.copy(
+                                    files = s.files.copy(
+                                        queue = TransferQueue.applyReselect(s.files.queue, id, test.ownmesh.app.domain.ReselectOutcome.PREFIX_MISMATCH_RESTART).queue,
+                                        noticeKey = "files.error.prefixMismatch",
+                                    ),
+                                )
+                            }
+                        }
+                        TransferError.NOT_CONFIGURED, TransferError.NATIVE_UNAVAILABLE -> _state.update { s ->
+                            s.copy(files = s.files.copy(noticeKey = transferErrorNoticeKey(mapped, status.errorKey)))
+                        }
+                        else -> failTransfer(id, mapped, transferErrorNoticeKey(mapped, status.errorKey))
+                    }
+                }
+                is RemoteCallResult.Ok -> {
+                    val res = status.result
+                    val returnedId = res.str("transfer_id")
+                    val consistent = returnedId == null || returnedId == hostTransferId
+                    val stateStr = res.str("state")?.lowercase()
+                    val terminalHostState = stateStr == "aborted" || stateStr == "expired" || stateStr == "committed"
+                    val hostValid = !terminalHostState && (res.bool("valid") ?: res.bool("exists") ?: true)
+                    val hostBinding = res.str("binding_hash")
+                    val bindingMatches = meta.bindingHash == null || hostBinding == null || hostBinding == meta.bindingHash
+                    val hostSize = res.long("source_size") ?: res.long("size")
+                    val sizeMatches = meta.sourceSize == null || hostSize == null || hostSize == meta.sourceSize
+                    val hostMtime = res.long("source_mtime_ns")
+                    val mtimeMatches = meta.sourceMtimeNs == null || hostMtime == null || hostMtime == meta.sourceMtimeNs
+                    val hostPrefix = res.str("prefix_sha256")
+                    val prefixMatches = meta.prefixSha256 == null || hostPrefix == null || hostPrefix == meta.prefixSha256
+                    val outcome = TransferQueue.reselectOutcome(
+                        bindingHashMatches = bindingMatches,
+                        sourceSizeAndMtimeMatch = sizeMatches && mtimeMatches,
+                        prefixDigestMatches = prefixMatches,
+                        hostRecordValid = hostValid,
+                        hostResponseConsistent = consistent,
+                    )
+                    if (outcome == test.ownmesh.app.domain.ReselectOutcome.RESUME_FROM_PREFIX) {
+                        transferMeta[id] = meta.copy(fdProvider = fdProvider ?: meta.fdProvider)
+                    } else if (outcome == test.ownmesh.app.domain.ReselectOutcome.PREFIX_MISMATCH_RESTART ||
+                        outcome == test.ownmesh.app.domain.ReselectOutcome.WRONG_SELECTION_RESTART
+                    ) {
+                        transferMeta[id] = meta.copy(
+                            hostTransferId = null,
+                            bytesCommitted = 0,
+                            prefixSha256 = null,
+                            fdProvider = fdProvider ?: meta.fdProvider,
+                        )
+                    } else {
+                        transferMeta.remove(id)
+                    }
+                    _state.update { s ->
+                        val nextNotice = when (outcome) {
+                            test.ownmesh.app.domain.ReselectOutcome.RESUME_FROM_PREFIX -> null
+                            test.ownmesh.app.domain.ReselectOutcome.HOST_EXPIRED_RESTART -> "files.error.transferNotFound"
+                            test.ownmesh.app.domain.ReselectOutcome.PREFIX_MISMATCH_RESTART -> "files.error.prefixMismatch"
+                            test.ownmesh.app.domain.ReselectOutcome.WRONG_SELECTION_RESTART -> "files.error.unauthorizedBinding"
+                            test.ownmesh.app.domain.ReselectOutcome.FAIL_CLOSED -> "files.error.generic"
+                        }
+                        s.copy(files = s.files.copy(queue = TransferQueue.applyReselect(s.files.queue, id, outcome).queue, noticeKey = nextNotice))
+                    }
+                    if (outcome == test.ownmesh.app.domain.ReselectOutcome.RESUME_FROM_PREFIX ||
+                        outcome == test.ownmesh.app.domain.ReselectOutcome.PREFIX_MISMATCH_RESTART ||
+                        outcome == test.ownmesh.app.domain.ReselectOutcome.WRONG_SELECTION_RESTART
+                    ) {
+                        advanceQueue()
+                    }
+                }
+            }
+        }
+    }
+
+    internal fun seedTransferMetaForTest(
+        id: String,
+        targetId: String,
+        hostTransferId: String,
+        bytesTotal: Long,
+        bytesCommitted: Long,
+        prefixSha256: String? = null,
+        sourceSize: Long? = null,
+        sourceMtimeNs: Long? = null,
+        bindingHash: String? = null,
+        remotePath: String = "",
+        fdProvider: (() -> ParcelFileDescriptor?)? = null,
+    ) {
+        transferMeta[id] = ActiveTransferMeta(
+            targetId = targetId,
+            remotePath = remotePath,
+            hostTransferId = hostTransferId,
+            bytesTotal = bytesTotal,
+            bytesCommitted = bytesCommitted,
+            prefixSha256 = prefixSha256,
+            sourceSize = sourceSize,
+            sourceMtimeNs = sourceMtimeNs,
+            bindingHash = bindingHash,
+            fdProvider = fdProvider,
+        )
+    }
+
+    internal fun seedFilesTargetForTest(binding: TargetBinding) {
+        _state.update { s ->
+            s.copy(
+                remoteTargets = listOf(binding),
+                inventoryVerifiedAt = Instant.now(),
+                files = s.files.copy(
+                    targetId = binding.targetId,
+                    readOnly = !binding.grant.canWriteFiles,
+                    engineAvailable = container.remoteEngine.isAvailable(),
+                ),
+            )
+        }
+    }
+
+    internal fun seedTransferItemForTest(item: TransferItem) {
+        _state.update { s -> s.copy(files = s.files.copy(queue = s.files.queue + item)) }
     }
 
     fun markTransferNeedsReselectForTest(id: String) {
@@ -2742,8 +3557,13 @@ class OwnMeshViewModel internal constructor(
     }
 
     private fun closeFilesInternal() {
-        runCatching { filesHandle?.close() }
-        filesHandle = null
+        val handle: RemoteSessionHandle?
+        synchronized(filesLock) {
+            handle = filesHandle
+            filesHandle = null
+            filesTargetId = null
+        }
+        handle?.let { runCatching { it.close() } }
     }
 
     fun dismissFilesNotice() { _state.update { it.copy(files = it.files.copy(noticeKey = null)) } }
@@ -2779,6 +3599,7 @@ class OwnMeshViewModel internal constructor(
         pollJob?.cancel()
         closeRemoteInternal()
         closeFilesInternal()
+        transferMeta.clear()
         container.vpnController.close()
         super.onCleared()
     }

@@ -23,9 +23,11 @@ import java.nio.ByteBuffer
  * C ABI v1 (include/ownmesh.h) -> Go engine. Native builds load libmeshremote.so lazily.
  * The platform adapter for SSH, RFB and files is still pending.
  *
- * Implemented Go ops today: ping, version, fd.hash, notify. Remote desktop/files/clipboard ops
- * listed in [RemoteProtocol] are the Android-side envelopes agreed with the C ABI shape; they
- * must be matched by the platform adapter in packages/remote-go before the UI can enable them.
+ * Implemented Go ops in packages/remote-go/internal/transport today: ping, version, fd.hash,
+ * notify. packages/remote-go/internal/remoteops registers rfb.open and rfb.close (with real
+ * target SSH blocked on Android until Keystore C ABI injection lands and ownmesh_no_ssh is
+ * lifted). The remaining remote desktop/files/transfer ops listed in [RemoteProtocol] are the
+ * canonical Wave 3 Android-side envelopes.
  */
 sealed interface RemoteCallResult {
     data class Ok(val result: JsonObject, val raw: String) : RemoteCallResult
@@ -190,11 +192,12 @@ object RemoteProtocol {
     const val OP_FD_HASH = "fd.hash"
     const val OP_NOTIFY = "notify"
 
-    // Android-side op envelopes expected from the platform adapter (NOT yet registered in
-    // packages/remote-go). The UI must keep them disabled while the engine reports
-    // native_unavailable / op_not_registered.
+    // Canonical Wave 3 remote/files/transfer op names shared with packages/remote-go.
+    // On Android, real targets remain gated behind RemoteCapabilities.REAL_SSH_WIRED == false
+    // until Keystore C ABI SSH injection is wired and ownmesh_no_ssh is lifted.
     const val OP_OPEN = "open"
     const val OP_RFB_OPEN = "rfb.open"
+    const val OP_RFB_CLOSE = "rfb.close"
     const val OP_RFB_POINTER = "rfb.pointer"
     const val OP_RFB_KEY = "rfb.key"
     const val OP_RFB_CLIPBOARD_SEND = "rfb.clipboard.send"
@@ -202,15 +205,15 @@ object RemoteProtocol {
     const val OP_RFB_QUALITY = "rfb.quality"
     const val OP_RFB_DISPLAY = "rfb.display"
     const val OP_FILES_LIST = "files.list"
-    const val OP_FILES_UPLOAD_BEGIN = "files.upload.begin"
-    const val OP_FILES_UPLOAD_WRITE = "files.upload.write"
-    const val OP_FILES_UPLOAD_COMMIT = "files.upload.commit"
-    const val OP_FILES_DOWNLOAD_BEGIN = "files.download.begin"
-    const val OP_FILES_PAUSE = "files.pause"
-    const val OP_FILES_RESUME = "files.resume"
-    const val OP_FILES_CANCEL = "files.cancel"
-    const val OP_FILES_STATUS = "files.status"
-    const val OP_FILES_RESELECT = "files.reselect"
+    const val OP_TRANSFER_UPLOAD_BEGIN = "transfer.upload.begin"
+    const val OP_TRANSFER_UPLOAD_RESUME = "transfer.upload.resume"
+    const val OP_TRANSFER_UPLOAD_WRITE = "transfer.upload.write"
+    const val OP_TRANSFER_UPLOAD_COMMIT = "transfer.upload.commit"
+    const val OP_TRANSFER_UPLOAD_ABORT = "transfer.upload.abort"
+    const val OP_TRANSFER_UPLOAD_STATUS = "transfer.upload.status"
+    const val OP_TRANSFER_DOWNLOAD_BEGIN = "transfer.download.begin"
+    const val OP_TRANSFER_DOWNLOAD_READ = "transfer.download.read"
+    const val OP_TRANSFER_DOWNLOAD_CLOSE = "transfer.download.close"
 
     fun request(op: String, params: JsonObject = buildJsonObject { }): String = buildJsonObject {
         put("v", ABI_VERSION)
@@ -243,6 +246,7 @@ object RemoteProtocol {
     /** Stable codes -> i18n logical keys (never engine prose). */
     fun errorKey(code: String): String = when (code) {
         "native_unavailable" -> "errors.remoteNativeUnavailable"
+        "not_configured" -> "remote.error.notConfigured"
         "password_required" -> "remote.error.passwordRequired"
         "vnc_auth_failed", "auth_failed" -> "remote.error.vncAuthFailed"
         "policy_denied", "permission_denied" -> "remote.error.policyDenied"
@@ -253,6 +257,12 @@ object RemoteProtocol {
         "invalid_handle", "handle_stale", "engine_destroyed" -> "remote.error.sessionEnded"
         "request_too_large", "invalid_request" -> "errors.generic"
         "fd_unavailable" -> "files.error.fdUnavailable"
+        "destination_exists" -> "files.error.conflict"
+        "unauthorized_binding" -> "files.error.unauthorizedBinding"
+        "transfer_not_found" -> "files.error.transferNotFound"
+        "prefix_mismatch" -> "files.error.prefixMismatch"
+        "source_changed" -> "files.error.sourceChanged"
+        "digest_mismatch" -> "files.error.digestMismatch"
         else -> "errors.generic"
     }
 }

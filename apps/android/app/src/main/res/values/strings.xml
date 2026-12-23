@@ -434,7 +434,7 @@
     <string name="remote_error_leaseExpired">The host policy lease expired, so the session was closed. Reconnect to request a fresh lease.</string>
     <string name="remote_error_noGrant">You don’t have a remote desktop grant for this device.</string>
     <string name="remote_error_notConnected">No desktop session is connected.</string>
-    <string name="remote_error_notConfigured">Real target SSH is not wired in this build. Only the fixture first-frame path is verified.</string>
+    <string name="remote_error_notConfigured">Real target SSH is not wired in this Android build (Keystore SSH injection is pending and native builds use ownmesh_no_ssh). Real targets return not_configured.</string>
     <string name="remote_error_passwordRequired">This desktop needs a password.</string>
     <string name="remote_error_policyDenied">The host agent denied this action under its current policy.</string>
     <string name="remote_error_takeControlFirst">Take control first.</string>
@@ -469,7 +469,7 @@
     <string name="remote_nativeAvailable">Engine linked</string>
     <string name="remote_nativeMissing">Engine not linked</string>
     <string name="remote_nativeMissingBody">The native remote engine (libmeshremote.so) and its JNI adapter aren’t built into this snapshot. The screen stays disconnected instead of showing a fake desktop.</string>
-    <string name="remote_realSshNotWired">Real target SSH is not connected yet (SSH key/vault injection is not wired). This build only verifies the fixture first frame; real targets return not_configured.</string>
+    <string name="remote_realSshNotWired">Real target SSH is not wired on Android yet (Android Keystore C ABI injection is pending and libmeshremote.so uses ownmesh_no_ssh to stay within the 65 MiB APK cap). Fixture paths work in test builds only; real targets and transfers return not_configured.</string>
     <string name="remote_needVerifiedInventory">Connect is available after a verified signed inventory arrives.</string>
     <string name="remote_noTargetsBody">Remote desktop works with verified targets from the signed inventory that grant you view or control. Sign in, wait for inventory verification, then check permissions.</string>
     <string name="remote_noTargetsTitle">No verified targets yet</string>
@@ -528,13 +528,18 @@
     <string name="files_downloadAction">Download</string>
     <string name="files_emptyDir">This folder is empty, or its contents aren’t available.</string>
     <string name="files_error_conflict">Destination exists — rename, skip, or cancel.</string>
+    <string name="files_error_digestMismatch">The integrity check failed (SHA-256 mismatch). The destination was not committed.</string>
     <string name="files_error_fdUnavailable">The file descriptor couldn’t be handed to the engine.</string>
     <string name="files_error_generic">The transfer couldn’t continue.</string>
     <string name="files_error_invalidName">That name isn’t allowed. Avoid path separators, control characters and OwnMesh temp names.</string>
     <string name="files_error_noGrant">You don’t have file access to this device.</string>
     <string name="files_error_notRetryable">This transfer can’t be retried. Restart it from the browser.</string>
+    <string name="files_error_prefixMismatch">The local file no longer matches the uploaded prefix. Restart from the beginning.</string>
     <string name="files_error_queueFull">The transfer queue is full (32 items). Remove a finished item first.</string>
     <string name="files_error_readOnly">Your grant is read-only, so uploads aren’t allowed.</string>
+    <string name="files_error_sourceChanged">The source file changed during transfer. Restart to avoid corrupting the destination.</string>
+    <string name="files_error_transferNotFound">The host transfer record was not found or expired. Restart the transfer.</string>
+    <string name="files_error_unauthorizedBinding">The target rejected this transfer binding. Re-verify permissions and restart.</string>
     <string name="files_kindFolder">Folder</string>
     <string name="files_noTargetsBody">Files need verified targets from the signed inventory with a read or write grant, plus the linked native engine. Sign in and verify inventory first.</string>
     <string name="files_noTargetsTitle">No verified file targets yet</string>

@@ -21,13 +21,34 @@ enum class TransferError(val retryable: Boolean) {
     RESUME_REJECTED(false),
     BINDING_MISMATCH(false),
     PREFIX_MISMATCH(false),
+    SOURCE_CHANGED(false),
     PERMISSION_DENIED(false),
     LOCAL_GRANT_LOST(false),
+    NOT_CONFIGURED(false),
     NATIVE_UNAVAILABLE(false),
     INTEGRITY(true),
     NETWORK(true),
     CANCELLED(false),
     UNKNOWN(true),
+    ;
+
+    companion object {
+        /** Maps canonical host/remote-go transfer error codes to [TransferError]. */
+        fun fromCode(code: String?): TransferError = when (code?.lowercase()) {
+            "destination_exists" -> CONFLICT_DESTINATION_EXISTS
+            "unauthorized_binding" -> BINDING_MISMATCH
+            "transfer_not_found" -> HOST_TRANSFER_EXPIRED
+            "prefix_mismatch" -> PREFIX_MISMATCH
+            "source_changed" -> SOURCE_CHANGED
+            "digest_mismatch" -> INTEGRITY
+            "not_configured" -> NOT_CONFIGURED
+            "native_unavailable", "op_not_registered", "unsupported" -> NATIVE_UNAVAILABLE
+            "permission_denied", "policy_denied", "forbidden" -> PERMISSION_DENIED
+            "cancelled", "canceled" -> CANCELLED
+            "network", "timeout", "transport_failed", "connection_lost", "io_error" -> NETWORK
+            else -> UNKNOWN
+        }
+    }
 }
 
 data class TransferItem(

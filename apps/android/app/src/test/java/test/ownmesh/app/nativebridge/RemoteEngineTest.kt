@@ -106,4 +106,29 @@ class RemoteEngineTest {
         assertArrayEquals(expected, frame.rgba)
         assertEquals(2, polls)
     }
+
+    @Test
+    fun canonicalWave3OpNamesAndTransferErrorKeysMatchContract() {
+        assertEquals("rfb.close", RemoteProtocol.OP_RFB_CLOSE)
+        assertEquals("rfb.clipboard.fetch", RemoteProtocol.OP_RFB_CLIPBOARD_FETCH)
+        assertEquals("files.list", RemoteProtocol.OP_FILES_LIST)
+        assertEquals("transfer.upload.begin", RemoteProtocol.OP_TRANSFER_UPLOAD_BEGIN)
+        assertEquals("transfer.upload.resume", RemoteProtocol.OP_TRANSFER_UPLOAD_RESUME)
+        assertEquals("transfer.upload.write", RemoteProtocol.OP_TRANSFER_UPLOAD_WRITE)
+        assertEquals("transfer.upload.commit", RemoteProtocol.OP_TRANSFER_UPLOAD_COMMIT)
+        assertEquals("transfer.upload.abort", RemoteProtocol.OP_TRANSFER_UPLOAD_ABORT)
+        assertEquals("transfer.upload.status", RemoteProtocol.OP_TRANSFER_UPLOAD_STATUS)
+        assertEquals("transfer.download.begin", RemoteProtocol.OP_TRANSFER_DOWNLOAD_BEGIN)
+        assertEquals("transfer.download.read", RemoteProtocol.OP_TRANSFER_DOWNLOAD_READ)
+        assertEquals("transfer.download.close", RemoteProtocol.OP_TRANSFER_DOWNLOAD_CLOSE)
+
+        assertEquals("files.error.conflict", RemoteProtocol.errorKey("destination_exists"))
+        assertEquals("files.error.unauthorizedBinding", RemoteProtocol.errorKey("unauthorized_binding"))
+        assertEquals("files.error.transferNotFound", RemoteProtocol.errorKey("transfer_not_found"))
+        assertEquals("files.error.prefixMismatch", RemoteProtocol.errorKey("prefix_mismatch"))
+        assertEquals("files.error.sourceChanged", RemoteProtocol.errorKey("source_changed"))
+        assertEquals("files.error.digestMismatch", RemoteProtocol.errorKey("digest_mismatch"))
+        assertEquals("remote.error.notConfigured", RemoteProtocol.errorKey("not_configured"))
+        assertEquals("errors.remoteNativeUnavailable", RemoteProtocol.errorKey("native_unavailable"))
+    }
 }

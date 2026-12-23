@@ -177,4 +177,23 @@ class TransferQueueTest {
         val limited = TransferQueue.setRateLimit(listOf(item("a")), "a", 1_048_576).queue
         assertEquals(1_048_576L, limited.single().rateLimitBytesPerSecond)
     }
+
+    @Test
+    fun transferErrorFromCodeMapsCanonicalHostErrors() {
+        assertEquals(TransferError.CONFLICT_DESTINATION_EXISTS, TransferError.fromCode("destination_exists"))
+        assertEquals(TransferError.BINDING_MISMATCH, TransferError.fromCode("unauthorized_binding"))
+        assertEquals(TransferError.HOST_TRANSFER_EXPIRED, TransferError.fromCode("transfer_not_found"))
+        assertEquals(TransferError.PREFIX_MISMATCH, TransferError.fromCode("prefix_mismatch"))
+        assertEquals(TransferError.SOURCE_CHANGED, TransferError.fromCode("source_changed"))
+        assertEquals(TransferError.INTEGRITY, TransferError.fromCode("digest_mismatch"))
+        assertEquals(TransferError.NOT_CONFIGURED, TransferError.fromCode("not_configured"))
+        assertEquals(TransferError.NATIVE_UNAVAILABLE, TransferError.fromCode("native_unavailable"))
+        assertFalse(TransferError.NOT_CONFIGURED.retryable)
+        assertFalse(TransferError.SOURCE_CHANGED.retryable)
+        assertFalse(TransferError.BINDING_MISMATCH.retryable)
+        assertFalse(TransferError.PREFIX_MISMATCH.retryable)
+        assertFalse(TransferError.HOST_TRANSFER_EXPIRED.retryable)
+        assertFalse(TransferError.CONFLICT_DESTINATION_EXISTS.retryable)
+        assertTrue(TransferError.INTEGRITY.retryable)
+    }
 }

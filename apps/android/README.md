@@ -14,12 +14,16 @@ SSH channels; the control plane never proxies pixels or file bytes.
 > **Native integration status.** The opt-in Android build links the shared remote-go
 > JNI engine and a pinned sing-box libbox AAR. The VPN service validates a bound profile
 > and runs the native configuration check before opening a TUN. A missing kernel blocks
-> startup. **Real target SSH is not wired yet:** the C ABI currently registers the
-> remote ops with zero platform deps, so production SSH key/vault injection is absent
-> and a real target returns `not_configured` in the UI. The 8.5b mobile acceptance only
-> verifies the scripted RFB fixture first frame over the `rfbfixture`-tagged `tcp`
-> transport (Raw and Tight). Routed VPN acceptance, real-target SSH/RFB, and file
-> operations are still pending.
+> startup. `remote-go` registers `rfb.open`/`rfb.close` and Android aligns its op
+> constants (`rfb.close`, `rfb.clipboard.fetch`, `files.list`, `transfer.upload.*`,
+> `transfer.download.*`) and ViewModel wiring (`filesSession`, `callWithFd`) with the
+> canonical Wave 3 names. **Real target SSH is not wired yet:** Android builds keep
+> `ownmesh_no_ssh` (arm64 `libbox.so` is ~60.15 MiB against the 65 MiB APK cap, and
+> Android Keystore C ABI SSH injection is pending), so `RemoteCapabilities.REAL_SSH_WIRED`
+> stays `false` and real targets and transfers return `not_configured`. The 8.5b mobile
+> acceptance only verifies the scripted RFB fixture first frame over the
+> `rfbfixture`-tagged `tcp` transport (Raw and Tight). Routed VPN acceptance, real-target
+> SSH/RFB, file transfer acceptance, and device acceptance remain pending.
 
 ## Build & test
 
@@ -217,19 +221,24 @@ Real join and routing still need separate tests.
 
 ### Test results (this snapshot)
 
-Linux, JDK 21, SDK 36, NDK r28, Go 1.24.5, Gradle 8.14.3.
+Windows, JDK 21, SDK 36, Gradle 8.14.3, `OWNMESH_CONTROL_PYTHON` enabled (`GRADLE_USER_HOME` on an ASCII path).
 
-- `./gradlew --no-daemon testDebugUnitTest` passed **157 JVM tests with 0 skipped**, and
-  `assembleDebug` passed. Coverage includes the live Python control-plane renderer
+- `./gradlew --no-daemon testDebugUnitTest` passed **168 JVM tests with 0 skipped**
+  (0 failures, 0 errors), including the live Python control-plane renderer
   (`MobileProfileContractTest`), bundle/locator vectors, profile validation, bundle lifecycle,
   Fresh/step-up and device actions, permissions, signed inventory/history vectors, remote RFB
-  policy, transfer queue and formatters. `ProfileHandoffTest` covers fixed Binder fields and
-  UID checks, AES-GCM staging, lease expiry, process restart, 404, failed storage and rollback;
-  the control-plane fixture also stages both address families through the production handoff
-  logic. `TrustEnvelopeVectorsTest` adds client-role host-policy 8 and desktop-password ticket
-  5 exact-vector/tamper/cross-domain checks; it does not claim a mobile host policy/pin state
-  machine. The updated instrumentation APK was compiled; the Binder path, cross-process
-  Keystore behavior and forced process death await device execution.
+  policy, Wave 3 canonical `rfb.*`/`files.list`/`transfer.*` op constants and error-code
+  mapping (`RemoteEngineTest`, `TransferQueueTest`), `files.list` transport/target-change
+  reopen and `transfer.*` `callWithFd` flows with `FakeRemoteEngine`/recording engines
+  (`AppViewModelRemoteTest`), and formatters. `ProfileHandoffTest` covers fixed Binder fields
+  and UID checks, AES-GCM staging, lease expiry, process restart, 404, failed storage and
+  rollback; the control-plane fixture also stages both address families through the production
+  handoff logic. `TrustEnvelopeVectorsTest` adds client-role host-policy 8 and
+  desktop-password ticket 5 exact-vector/tamper/cross-domain checks; it does not claim a mobile
+  host policy/pin state machine.
+- `./gradlew --no-daemon lintDebug` completed with **1 Error** (`LocalContextConfigurationRead`
+  at `OwnMeshApp.kt:107:56`) and **32 Warnings**, so `lint.abortOnError` remains `false`.
+- `python -m unittest discover -s apps/android/tools -p "test_*.py"` passed **10 tests**.
 - Earlier disposable x86_64 API 35 emulator runs covered real JNI/Go native handle and input
   bounds, callback reentry/replacement, shutdown and file-descriptor ownership, full libbox
   1.14.3 gVisor configuration checks, and TUN establishment/revocation/removal; those are
@@ -263,7 +272,7 @@ split is represented by packages to keep the build lean; see "Deviations"):
 | `.vpn` | `OwnMeshVpnService` (separate `:vpn` process, AIDL), `VpnController`/`ServiceVpnController`, `VpnEngine` boundary + `LibboxVpnEngine` (full builds), `FakeVpnEngine` (tests only), `VpnSnapshot` |
 | `.nativebridge` + `dev.ownmesh.remote` | JNI facade matching `packages/remote-go/jni/ownmesh_jni.c` and `include/ownmesh.h` (`OwnMeshNative.kt`, lazy load, fd detach + finally close, callbacks), `RemoteEngine` interface, `JniRemoteEngine`, `UnavailableRemoteEngine`, `FakeRemoteEngine`, `RemoteProtocol` op envelopes |
 | `.ui` | `AppViewModel` (StateFlow coordinator), `OwnMeshApp` (adaptive shell: bottom bar <600 dp, rail ≥600 dp), `ui/theme` (`OwnMeshTokens` mapped from `contracts/design/tokens.json`, `OwnMeshTheme`), `ui/components` (cards, glass nav bar with solid fallback, status pills, notices, segmented controls, step-up/confirm dialogs, own vector icons, orbit brand mark), `ui/screens` (onboarding, login, overview, devices, permissions, remote desktop, files, security & settings) |
-| `res/` | `values/strings.xml` (en) + `values-zh-rCN/strings.xml` (zh-CN), 600 keys + 4 plurals with verified key/placeholder parity; adaptive icon; network security config (cleartext off except loopback dev exception); data extraction rules (no backup/transfer) |
+| `res/` | `values/strings.xml` (en) + `values-zh-rCN/strings.xml` (zh-CN), 607 keys + 4 plurals with verified key/placeholder parity; adaptive icon; network security config (cleartext off except loopback dev exception); data extraction rules (no backup/transfer) |
 
 ### Design mapping
 
@@ -297,11 +306,17 @@ These are deliberately called out and are **not** claimed to work:
    the VPN service to protect every socket even while the tunnel is down or rebuilding.
    The new numeric Binder protocol still needs end-to-end routed verification.
 2. **Native remote operations.** The JNI layer exposes session management, `ping`,
-   `version`, `fd.hash`, `notify`, and frame poll/copy, and the Go engine registers
-   `rfb.open`/`rfb.close` for the fixture first frame. Production SSH key/vault
-   injection is not wired; the UI capability declaration blocks real targets with
-   `not_configured` (the connect entry remains but does not open SSH). Input/clipboard,
-   `files.*`, and a real remote-desktop surface remain pending.
+   `version`, `fd.hash`, `notify`, and frame poll/copy, and `remote-go` registers
+   `rfb.open`/`rfb.close`. Android now defines the canonical Wave 3 op constants
+   (`rfb.close`, `rfb.clipboard.fetch`, `files.list`, `transfer.upload.{begin,resume,write,commit,abort,status}`,
+   `transfer.download.{begin,read,close}`) and wires `filesSession` (`"ssh"` / fixture `"tcp"`,
+   closing and reopening `filesHandle` on target change) and `transfer.*` calls via
+   `handle.callWithFd`. Production Android builds still keep `ownmesh_no_ssh` because arm64
+   `libbox.so` (~60.15 MiB) leaves minimal headroom against the 65 MiB APK cap and Android
+   Keystore C ABI SSH injection is not wired yet; `RemoteCapabilities.REAL_SSH_WIRED` stays
+   `false` and real targets and transfers fail honestly with `not_configured`. Live input,
+   clipboard, real-target SSH/RFB/transfer acceptance, and hardware device acceptance remain
+   pending.
 3. **Device acceptance.** Validate VPN consent and revocation, notifications, SAF,
    Compose navigation and real remote sessions on Android hardware.
 4. **Camera QR scanning.** Not implemented (no ML Kit/CameraX dependency). The manifest
@@ -335,12 +350,19 @@ These are deliberately called out and are **not** claimed to work:
 9. **Release.** Re-run the 65 MiB gate after signing. The current full build exceeds
    the 50 MiB target. The arm64 libbox library alone occupies 63,071,456 bytes.
    No release key is present.
-10. **Transfer UX details.** `needs_reselect` is modeled and unit-tested, but on a real device
-    without the native engine every queued transfer fails with `native_unavailable` before a
-    grant can be lost; Reselect currently reports that honestly. Host `ownmesh-transfer` RPCs,
-    SAF persistable tree grants, encrypted journals/root registry, share-intent intake and rate
-    limiting of payload streaming are not wired beyond the queue model and SAF open picker.
-    Encrypted journal storage/root registry is not implemented.
+10. **Transfer UX details.** `AppViewModel` wires `startTransfer`, `pauseTransfer`,
+    `resumeTransfer`, `cancelTransfer`, and `reselectTransfer` to the canonical
+    `transfer.upload.{begin,resume,write,commit,abort,status}` and
+    `transfer.download.{begin,read,close}` ops via `handle.callWithFd` (preserving
+    `detachFd()` + `finally` close ownership) and maps host error codes
+    (`destination_exists`, `unauthorized_binding`, `transfer_not_found`, `prefix_mismatch`,
+    `source_changed`, `digest_mismatch`, `not_configured`, `native_unavailable`) to
+    `TransferError`. While `RemoteCapabilities.REAL_SSH_WIRED == false`, real transfers fail
+    honestly with `not_configured` (or `native_unavailable` when unlinked) with zero fake
+    progress. End-to-end host `ownmesh-transfer` RPC acceptance, SAF persistable tree grants,
+    encrypted journals/root registry, share-intent intake, and payload rate-limiting
+    enforcement remain pending beyond the queue model, `callWithFd` wiring, and SAF open
+    picker.
 11. **Signed calendar/activity text.** Activity rows show action codes, actor/device names and
     relative time; server prose is never rendered. Traffic history chart/range history and SSE
     streaming are not implemented; Overview shows the cached traffic snapshot from
@@ -368,7 +390,7 @@ These are deliberately called out and are **not** claimed to work:
 - **Step-up password** lives only in the dialog composable and is cleared after use/cancel; the
   ViewModel never stores passwords. `StepUpDialogState` carries only logical action keys.
 - **Chinese strings** are authored in-repo (not generated from `contracts/i18n`, whose web
-  catalog covers Web console keys only); 600 keys and 4 plurals were validated for parity.
+  catalog covers Web console keys only); 607 keys and 4 plurals were validated for parity.
 
 ## Permissions & manifest
 
