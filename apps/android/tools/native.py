@@ -100,9 +100,9 @@ def build_remote():
             build = ["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false"]
             # Keep the release APK under the 65 MiB gate without relaxing it:
             # no_ssh removes the unused SSH client stack (Android has no JNI
-            # keystore injection yet), and -gcflags=std=-l trims standard
-            # library inlining while leaving OwnMesh code optimized.
-            build += ["-gcflags=std=-l"]
+            # keystore injection yet), and -gcflags=all=-l trims inlining
+            # across Go packages (std + remote-go + x/*) to stay under the cap.
+            build += ["-gcflags=all=-l"]
             all_tags = [tag for tag in (tags, *ANDROID_BUILD_TAGS) if tag]
             if all_tags:
                 build += ["-tags", ",".join(all_tags)]
