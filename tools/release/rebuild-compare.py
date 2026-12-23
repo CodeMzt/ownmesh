@@ -20,10 +20,11 @@ from release_manifest import MAIN_IMAGES, RELEASE_REFS
 from release_utils import normalize_metadata, oci_layout_digests, validate_digest
 
 
-def _run(args: list[str], *, cwd: Path | None = None) -> str:
+def _run(args: list[str], *, cwd: Path | None = None, env: dict[str, str] | None = None) -> str:
     proc = subprocess.run(
         args,
         cwd=str(cwd) if cwd else None,
+        env=env,
         stdin=subprocess.DEVNULL,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -83,6 +84,7 @@ def _build_image(
     ]
     meta = work / "meta" / f"{image}.json"
     meta.parent.mkdir(parents=True, exist_ok=True)
+    env = {**os.environ, "SOURCE_DATE_EPOCH": str(epoch)}
     if image == "egress-core":
         oci_tar = work / "oci" / "egress-core.tar"
         layout = work / "oci" / "egress-core"
@@ -95,7 +97,7 @@ def _build_image(
             f"type=oci,dest={oci_tar},rewrite-timestamp=true,oci-mediatypes=true",
             ".",
         ]
-        _run(cmd, cwd=source)
+        _run(cmd, cwd=source, env=env)
         _extract_oci(oci_tar, layout)
         digests = oci_layout_digests(layout)
         meta.write_text(json.dumps(digests, sort_keys=True) + "\n", encoding="utf-8")
@@ -123,7 +125,7 @@ def _build_image(
         str(meta),
         ".",
     ]
-    _run(cmd, cwd=source)
+    _run(cmd, cwd=source, env=env)
     digests = normalize_metadata(meta)
     meta.write_text(json.dumps(digests, sort_keys=True) + "\n", encoding="utf-8")
     return digests, None
@@ -179,7 +181,7 @@ def main(argv: list[str] | None = None) -> int:
         if len(commit) != 40:
             raise ValueError("manifest commit is malformed")
         epoch = manifest["source_date_epoch"]
-        if not isinstance(epoch, int):
+        if not isinstance(epoch, int) or isinstance(epoch, bool):
             raise TypeError("manifest source_date_epoch is not an integer")
         if epoch < 0:
             raise ValueError("manifest source_date_epoch is malformed")
@@ -212,7 +214,19 @@ def main(argv: list[str] | None = None) -> int:
     created_worktree = False
     created_builder = False
     try:
-        _run(["docker", "buildx", "version"])
+        buildx_lines = _run(["docker", "buildx", "version"]).splitlines()
+        local_buildx = buildx_lines[0].strip() if buildx_lines else ""
+        expected_buildx = manifest.get("buildx_version")
+        if (
+            isinstance(expected_buildx, str)
+            and expected_buildx.strip()
+            and local_buildx != expected_buildx.strip()
+        ):
+            print(
+                f"warning: local buildx version ({local_buildx!r}) differs from "
+                f"manifest buildx_version ({expected_buildx.strip()!r})",
+                file=sys.stderr,
+            )
         _run(["git", "-C", str(repo), "rev-parse", "--verify", f"{commit}^{{commit}}"])
         _run(["git", "-C", str(repo), "worktree", "add", "--detach", str(worktree), commit])
         created_worktree = True
@@ -246,6 +260,11 @@ def main(argv: list[str] | None = None) -> int:
                     core_actual["manifest_digest"],
                     str(core_expected.get("manifest_digest")),
                 )
+            )
+            print(
+                f"egress-core: {'MATCH' if ok else 'MISMATCH'}\n"
+                f"  manifest actual={core_actual['manifest_digest']} expected={core_expected.get('manifest_digest')}\n"
+                f"  config   actual={core_actual['config_digest']} expected={core_expected.get('config_digest')}"
             )
         for name in MAIN_IMAGES:
             actual, _layout = _build_image(

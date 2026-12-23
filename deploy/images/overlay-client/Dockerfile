@@ -9,6 +9,7 @@ ARG OVERLAY_CLIENT_IMAGE=tailscale/tailscale@sha256:360e10ad95ad03950f66df03e0da
 ARG SOURCE_DATE_EPOCH=0
 
 FROM ${GO_BUILD_IMAGE} AS launcher-builder
+ARG SOURCE_DATE_EPOCH=0
 WORKDIR /build
 COPY --chown=0:0 --chmod=0644 deploy/images/overlay-client/ownmesh-overlay-launcher.go /build/main.go
 RUN CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false -ldflags="-s -w" -o /out/ownmesh-overlay-launcher main.go \

@@ -31,6 +31,11 @@ RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
  && adduser -S -u 20001 -G ownmesh-caddy -H -h /nonexistent -s /sbin/nologin ownmesh-caddy \
  && addgroup -S -g 20002 ownmesh-http \
  && addgroup ownmesh-caddy ownmesh-http \
+ && day="$((SOURCE_DATE_EPOCH / 86400))" \
+ && awk -F: -v OFS=: -v d="$day" '($1=="ownmesh-caddy" && $3 ~ /^[0-9]+$/){ $3=d } { print }' /etc/shadow > /tmp/shadow.new \
+ && test -s /tmp/shadow.new \
+ && cat /tmp/shadow.new > /etc/shadow \
+ && rm -f /tmp/shadow.new \
  && mkdir -p /data /config /etc/caddy \
  && chown -R 20001:20001 /data /config /etc/caddy
 

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import subprocess
 import sys
@@ -15,9 +16,20 @@ import pytest
 ROOT = Path(__file__).resolve().parents[2]
 TOOLS = ROOT / "tools" / "release"
 sys.path.insert(0, str(TOOLS))
+sys.path.insert(0, str(ROOT / "tools"))
 
+import check_repo  # noqa: E402
+import importlib.util  # noqa: E402
 import release_manifest  # noqa: E402
 import release_utils  # noqa: E402
+
+
+def _load_rebuild_compare():
+    spec = importlib.util.spec_from_file_location("rebuild_compare", TOOLS / "rebuild-compare.py")
+    assert spec is not None and spec.loader is not None
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _digest(label: str) -> str:
@@ -234,5 +246,201 @@ def test_release_dockerfiles_disable_vcs_and_accept_source_date_epoch():
         assert "ARG SOURCE_DATE_EPOCH" in text, rel
     caddy = (ROOT / "deploy/images/caddy/Dockerfile").read_text(encoding="utf-8")
     assert "go build -trimpath -buildvcs=false" in caddy
+    assert "/etc/shadow" in caddy
+    control = (ROOT / "deploy/images/control-plane/Dockerfile").read_text(encoding="utf-8")
+    assert "--no-compile" in control
+    assert "--only-binary=:all:" in control
+    assert "--no-log-init" in control
+    assert "/etc/shadow" in control
     egress = (ROOT / "deploy/images/egress/Dockerfile").read_text(encoding="utf-8")
     assert egress.count("-buildvcs=false") == 2
+    assert egress.count("--no-log-init") == 2
+    assert "/etc/shadow" in egress
+    dataplane = (ROOT / "deploy/images/egress/Dockerfile.dataplane").read_text(encoding="utf-8")
+    assert "AS upstream\nARG SOURCE_DATE_EPOCH=0" in dataplane
+    overlay = (ROOT / "deploy/images/overlay-client/Dockerfile").read_text(encoding="utf-8")
+    assert "AS launcher-builder\nARG SOURCE_DATE_EPOCH=0" in overlay
+
+
+def _make_tar(path: Path, entries: list[tuple[str, bytes, int]]) -> None:
+    with tarfile.open(path, "w") as tf:
+        for name, data, kind in entries:
+            info = tarfile.TarInfo(name=name)
+            info.type = bytes([kind])
+            if kind == tarfile.REGTYPE[0]:
+                info.size = len(data)
+                tf.addfile(info, io.BytesIO(data))
+            else:
+                info.linkname = "index.json"
+                tf.addfile(info)
+
+
+@pytest.mark.parametrize("bad_name", ["../blobs/x", "./../x", "/etc/passwd"])
+def test_oci_tar_rejects_path_traversal(tmp_path, bad_name):
+    tar_path = tmp_path / "bad.tar"
+    _make_tar(tar_path, [(bad_name, b"{}", tarfile.REGTYPE[0])])
+    with pytest.raises(ValueError, match="unsafe OCI tar entry"):
+        release_utils.oci_layout_digests(tar_path)
+
+
+def test_oci_tar_rejects_symlink_and_allows_dot_slash_prefixes(tmp_path):
+    bad_tar = tmp_path / "sym.tar"
+    _make_tar(bad_tar, [("index.json", b"", tarfile.SYMTYPE[0])])
+    with pytest.raises(ValueError, match="unsafe OCI tar entry"):
+        release_utils.oci_layout_digests(bad_tar)
+
+    layout = tmp_path / "layout"
+    _write_oci_layout(layout)
+    good_tar = tmp_path / "good.tar"
+    with tarfile.open(good_tar, "w") as tf:
+        for path in sorted(layout.rglob("*")):
+            if path.is_file():
+                tf.add(path, arcname="././" + path.relative_to(layout).as_posix())
+    assert release_utils.oci_layout_digests(good_tar) == release_utils.oci_layout_digests(layout)
+
+
+def test_pick_manifest_validates_single_entry_platform():
+    digest = _digest("m")
+    assert release_utils._pick_manifest([{"digest": digest}])["digest"] == digest
+    assert (
+        release_utils._pick_manifest(
+            [{"digest": digest, "platform": {"os": "linux", "architecture": "amd64"}}]
+        )["digest"]
+        == digest
+    )
+    with pytest.raises(ValueError, match="platform mismatch"):
+        release_utils._pick_manifest(
+            [{"digest": digest, "platform": {"os": "linux", "architecture": "arm64"}}]
+        )
+    with pytest.raises(ValueError, match="platform mismatch"):
+        release_utils._pick_manifest(
+            [{"digest": digest, "platform": {"os": "unknown", "architecture": "unknown"}}]
+        )
+
+
+def test_bool_rejected_as_source_date_epoch(tmp_path):
+    results = tmp_path / "results"
+    _write_results(results)
+    expected = release_manifest.compare_results(results)
+    commit = "c" * 40
+    with pytest.raises(ValueError, match="non-negative integer"):
+        release_manifest.build_release_manifest(
+            expected,
+            commit=commit,
+            short=commit[:12],
+            epoch=True,
+            buildkit_version="v0.35.2",
+            buildkit_image="moby/buildkit:v0.35.2@" + _digest("bk"),
+            buildx_version="buildx v0.39.1",
+        )
+    rebuild_compare = _load_rebuild_compare()
+    manifest = release_manifest.build_release_manifest(
+        expected,
+        commit=commit,
+        short=commit[:12],
+        epoch=1234567890,
+        buildkit_version="v0.35.2",
+        buildkit_image="moby/buildkit:v0.35.2@" + _digest("bk"),
+        buildx_version="buildx v0.39.1",
+    )
+    manifest["source_date_epoch"] = False
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+    assert rebuild_compare.main(["--manifest", str(manifest_path)]) == 2
+
+
+def test_rebuild_compare_reports_egress_core_sets_env_and_warns_buildx(tmp_path, monkeypatch, capsys):
+    rebuild_compare = _load_rebuild_compare()
+    results = tmp_path / "results"
+    _write_results(results)
+    expected = release_manifest.compare_results(results)
+    commit = "d" * 40
+    manifest = release_manifest.build_release_manifest(
+        expected,
+        commit=commit,
+        short=commit[:12],
+        epoch=1700000000,
+        buildkit_version="v0.35.2",
+        buildkit_image="moby/buildkit:v0.35.2@" + _digest("bk"),
+        buildx_version="github.com/docker/buildx v0.39.1",
+    )
+    manifest_path = tmp_path / "release-manifest.json"
+    manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
+
+    seen_envs: list[dict[str, str] | None] = []
+
+    def fake_run(args, *, cwd=None, env=None):
+        seen_envs.append(env)
+        if args[:3] == ["docker", "buildx", "version"]:
+            return "github.com/docker/buildx v0.38.0\n"
+        return ""
+
+    def fake_build(builder, source, image, build_commit, epoch, work, *, core_layout=None):
+        assert build_commit == commit
+        assert epoch == 1700000000
+        seen_envs.append({"SOURCE_DATE_EPOCH": str(epoch)})
+        return (
+            {
+                "manifest_digest": _digest(f"{image}:manifest"),
+                "config_digest": _digest(f"{image}:config"),
+            },
+            (work / "oci" / "egress-core") if image == "egress-core" else None,
+        )
+
+    orig_build_image = rebuild_compare._build_image
+    monkeypatch.setattr(rebuild_compare, "_run", fake_run)
+    monkeypatch.setattr(rebuild_compare, "_build_image", fake_build)
+    monkeypatch.setattr(rebuild_compare.subprocess, "run", lambda *a, **kw: None)
+
+    rc = rebuild_compare.main(["--manifest", str(manifest_path), "--repo", str(tmp_path)])
+    captured = capsys.readouterr()
+    assert rc == 0
+    assert "warning: local buildx version" in captured.err
+    assert "v0.38.0" in captured.err and "v0.39.1" in captured.err
+    assert "egress-core: MATCH" in captured.out
+    assert f"manifest actual={_digest('egress-core:manifest')} expected={_digest('egress-core:manifest')}" in captured.out
+    assert f"config   actual={_digest('egress-core:config')} expected={_digest('egress-core:config')}" in captured.out
+
+    # Verify _build_image itself passes SOURCE_DATE_EPOCH in env to _run
+    build_envs: list[dict[str, str] | None] = []
+
+    def capture_run(args, *, cwd=None, env=None):
+        build_envs.append(env)
+        return ""
+
+    monkeypatch.setattr(rebuild_compare, "_run", capture_run)
+    monkeypatch.setattr(rebuild_compare, "_extract_oci", lambda *_a, **_kw: None)
+    monkeypatch.setattr(
+        rebuild_compare,
+        "oci_layout_digests",
+        lambda _layout: {"manifest_digest": _digest("c:m"), "config_digest": _digest("c:c")},
+    )
+    orig_build_image("b", tmp_path, "egress-core", commit, 1700000000, tmp_path / "work")
+    assert build_envs and build_envs[0] is not None and build_envs[0]["SOURCE_DATE_EPOCH"] == "1700000000"
+
+
+def test_release_workflow_policy_checks_and_yaml_parse():
+    wf_path = ROOT / ".github" / "workflows" / "release-images.yml"
+    text = wf_path.read_text(encoding="utf-8")
+    assert check_repo.release_workflow_errors(text) == []
+
+    no_prefer = text.replace("--prefer-index=false", "")
+    assert any("--prefer-index=false" in e for e in check_repo.release_workflow_errors(no_prefer))
+
+    unpinned_bk = text.replace(
+        "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c",
+        "moby/buildkit:v0.35.2",
+        1,
+    )
+    assert any("moby/buildkit image must be pinned" in e for e in check_repo.release_workflow_errors(unpinned_bk))
+
+    no_rev = text.replace("org.opencontainers.image.revision", "")
+    assert any("org.opencontainers.image.revision" in e for e in check_repo.release_workflow_errors(no_rev))
+
+    no_src = text.replace("org.opencontainers.image.source", "")
+    assert any("org.opencontainers.image.source" in e for e in check_repo.release_workflow_errors(no_src))
+
+    yaml = pytest.importorskip("yaml")
+    parsed = yaml.safe_load(text)
+    assert isinstance(parsed, dict)
+    assert "release" in parsed["jobs"]

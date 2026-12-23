@@ -129,7 +129,7 @@ def build_release_manifest(
         raise ValueError("commit must be a full 40-char lowercase Git SHA")
     if short != commit[:12] or not re.fullmatch(r"[0-9a-f]{12}", short):
         raise ValueError("short SHA must be the first 12 hex chars of commit")
-    if not isinstance(epoch, int) or epoch < 0:
+    if not isinstance(epoch, int) or isinstance(epoch, bool) or epoch < 0:
         raise ValueError("SOURCE_DATE_EPOCH must be a non-negative integer")
     if not buildkit_image or "@sha256:" not in buildkit_image:
         raise ValueError("buildkit image must be pinned by digest")

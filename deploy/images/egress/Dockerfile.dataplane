@@ -7,6 +7,7 @@ ARG SOURCE_DATE_EPOCH=0
 FROM scratch AS sources
 
 FROM ${GOST_BUILD_IMAGE} AS upstream
+ARG SOURCE_DATE_EPOCH=0
 ARG OWNMESH_SOURCES=
 ARG GOPROXY=https://proxy.golang.org,direct
 ARG GOSUMDB=sum.golang.org

@@ -619,6 +619,49 @@ def scan_files(files: list[str]) -> None:
 # --------------------------------------------------------------------------- YAML / workflows
 
 
+def release_workflow_errors(release_text: str) -> list[str]:
+    errors: list[str] = []
+    if "persist-credentials: false" not in release_text:
+        errors.append("checkout must not persist credentials")
+    if not (
+        "GITHUB_TOKEN" in release_text
+        and re.search(r"secrets\.(?!GITHUB_TOKEN\b)", release_text) is None
+    ):
+        errors.append("only GITHUB_TOKEN may be used as a secret")
+    if re.search(r"\blatest\b", release_text) is not None:
+        errors.append('must not publish "latest" tags')
+    if "tools/check_contracts.py" not in release_text:
+        errors.append("must verify contracts consistency")
+    buildkit_refs = re.findall(r"moby/buildkit:[^\s'\"]*", release_text)
+    if not buildkit_refs:
+        errors.append("missing digest-pinned moby/buildkit image reference")
+    for ref in buildkit_refs:
+        if not re.fullmatch(r"moby/buildkit:[^\s'\"]+@sha256:[0-9a-f]{64}", ref):
+            errors.append(f"moby/buildkit image must be pinned by sha256 digest: {ref}")
+    for needle in (
+        "provenance=false",
+        "sbom=false",
+        "rewrite-timestamp=true",
+        "oci-mediatypes=true",
+        "SOURCE_DATE_EPOCH",
+        "--no-cache",
+        "push-by-digest=true",
+        "--prefer-index=false",
+        "org.opencontainers.image.revision",
+        "org.opencontainers.image.source",
+        "docker buildx imagetools inspect",
+        "release-manifest.json",
+        "images.lock.toml",
+        "ghcr.io/codemzt/ownmesh-control-plane",
+        "ghcr.io/codemzt/ownmesh-caddy",
+        "ghcr.io/codemzt/ownmesh-egress",
+        "ghcr.io/codemzt/ownmesh-overlay",
+    ):
+        if needle not in release_text:
+            errors.append(f"missing required release setting {needle}")
+    return errors
+
+
 def walk_uses(value: Any) -> Iterator[str]:
     if isinstance(value, dict):
         for key, item in value.items():
@@ -778,30 +821,8 @@ def check_yaml() -> None:
                     job.get("permissions") == {"contents": "read", "packages": "write"},
                     f"{release_rel}: release job may only add packages: write",
                 )
-            R.check("persist-credentials: false" in release_text, f"{release_rel}: checkout must not persist credentials")
-            R.check(
-                "GITHUB_TOKEN" in release_text and re.search(r"secrets\.(?!GITHUB_TOKEN\b)", release_text) is None,
-                f"{release_rel}: only GITHUB_TOKEN may be used as a secret",
-            )
-            R.check(re.search(r"\blatest\b", release_text) is None, f"{release_rel}: must not publish \"latest\" tags")
-            R.check("tools/check_contracts.py" in release_text, f"{release_rel}: must verify contracts consistency")
-            for needle in (
-                "provenance=false",
-                "sbom=false",
-                "rewrite-timestamp=true",
-                "oci-mediatypes=true",
-                "SOURCE_DATE_EPOCH",
-                "--no-cache",
-                "push-by-digest=true",
-                "docker buildx imagetools inspect",
-                "release-manifest.json",
-                "images.lock.toml",
-                "ghcr.io/codemzt/ownmesh-control-plane",
-                "ghcr.io/codemzt/ownmesh-caddy",
-                "ghcr.io/codemzt/ownmesh-egress",
-                "ghcr.io/codemzt/ownmesh-overlay",
-            ):
-                R.check(needle in release_text, f"{release_rel}: missing required release setting {needle}")
+            for error in release_workflow_errors(release_text):
+                R.check(False, f"{release_rel}: {error}")
 
     bug = github / "ISSUE_TEMPLATE" / "bug_report.yml"
     feature = github / "ISSUE_TEMPLATE" / "feature_request.yml"

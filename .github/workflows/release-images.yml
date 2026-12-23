@@ -33,10 +33,10 @@ jobs:
         with:
           python-version: "3.12"
 
-      - name: Set up Go 1.24.5 for VCS metadata checks
+      - name: Set up Go 1.26.12 for VCS metadata checks
         uses: actions/setup-go@0aaccfd150d50ccaeb58ebd88d36e91967a5f35b # v5.4.0
         with:
-          go-version: "1.24.5"
+          go-version: "1.26.12"
           cache: false
 
       - name: Install contract-check and meshctl requirements
@@ -55,6 +55,7 @@ jobs:
           commit="$(git rev-parse HEAD)"
           epoch="$(git log -1 --format=%ct)"
           short="${commit:0:12}"
+          release_out="${RUNNER_TEMP}/ownmesh-release-out"
           {
             echo "commit=$commit"
             echo "epoch=$epoch"
@@ -62,6 +63,7 @@ jobs:
             echo "SOURCE_DATE_EPOCH=$epoch"
             echo "COMMIT=$commit"
             echo "SHORT=$short"
+            echo "RELEASE_OUT=$release_out"
           } >> "$GITHUB_ENV"
           echo "commit=$commit" >> "$GITHUB_OUTPUT"
           echo "epoch=$epoch" >> "$GITHUB_OUTPUT"
@@ -80,8 +82,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          rm -rf release-out
-          mkdir -p release-out/meta release-out/oci
+          rm -rf "$RELEASE_OUT"
+          mkdir -p "$RELEASE_OUT/meta" "$RELEASE_OUT/oci"
           common=(
             --platform linux/amd64
             --provenance=false
@@ -92,12 +94,12 @@ jobs:
           )
           docker buildx build --builder release-a "${common[@]}" \
             --file deploy/images/egress/Dockerfile \
-            --output "type=oci,dest=release-out/oci/egress-core-1.tar,rewrite-timestamp=true,oci-mediatypes=true" \
+            --output "type=oci,dest=$RELEASE_OUT/oci/egress-core-1.tar,rewrite-timestamp=true,oci-mediatypes=true" \
             .
-          mkdir -p release-out/oci/egress-core-1
-          tar -xf release-out/oci/egress-core-1.tar -C release-out/oci/egress-core-1
-          python3 tools/release/release_utils.py oci-digest release-out/oci/egress-core-1 \
-            > release-out/meta/egress-core-1.json
+          mkdir -p "$RELEASE_OUT/oci/egress-core-1"
+          tar -xf "$RELEASE_OUT/oci/egress-core-1.tar" -C "$RELEASE_OUT/oci/egress-core-1"
+          python3 tools/release/release_utils.py oci-digest "$RELEASE_OUT/oci/egress-core-1" \
+            > "$RELEASE_OUT/meta/egress-core-1.json"
           for spec in \
             "control deploy/images/control-plane/Dockerfile ghcr.io/codemzt/ownmesh-control-plane" \
             "caddy deploy/images/caddy/Dockerfile ghcr.io/codemzt/ownmesh-caddy" \
@@ -106,20 +108,20 @@ jobs:
             docker buildx build --builder release-a "${common[@]}" \
               --file "$file" \
               --output "type=image,name=$ref,push=false,rewrite-timestamp=true,oci-mediatypes=true" \
-              --metadata-file "release-out/meta/raw-$name-1.json" \
+              --metadata-file "$RELEASE_OUT/meta/raw-$name-1.json" \
               .
-            python3 tools/release/release_utils.py metadata-digest "release-out/meta/raw-$name-1.json" \
-              > "release-out/meta/$name-1.json"
+            python3 tools/release/release_utils.py metadata-digest "$RELEASE_OUT/meta/raw-$name-1.json" \
+              > "$RELEASE_OUT/meta/$name-1.json"
           done
           docker buildx build --builder release-a "${common[@]}" \
             --file deploy/images/egress/Dockerfile.dataplane \
-            --build-context "core=oci-layout://$PWD/release-out/oci/egress-core-1" \
+            --build-context "core=oci-layout://$RELEASE_OUT/oci/egress-core-1" \
             --build-arg EGRESS_CORE_IMAGE=core \
             --output "type=image,name=ghcr.io/codemzt/ownmesh-egress,push=false,rewrite-timestamp=true,oci-mediatypes=true" \
-            --metadata-file release-out/meta/raw-egress-1.json \
+            --metadata-file "$RELEASE_OUT/meta/raw-egress-1.json" \
             .
-          python3 tools/release/release_utils.py metadata-digest release-out/meta/raw-egress-1.json \
-            > release-out/meta/egress-1.json
+          python3 tools/release/release_utils.py metadata-digest "$RELEASE_OUT/meta/raw-egress-1.json" \
+            > "$RELEASE_OUT/meta/egress-1.json"
 
       - name: Set up fresh BuildKit builder B
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
@@ -145,12 +147,12 @@ jobs:
           )
           docker buildx build --builder release-b "${common[@]}" \
             --file deploy/images/egress/Dockerfile \
-            --output "type=oci,dest=release-out/oci/egress-core-2.tar,rewrite-timestamp=true,oci-mediatypes=true" \
+            --output "type=oci,dest=$RELEASE_OUT/oci/egress-core-2.tar,rewrite-timestamp=true,oci-mediatypes=true" \
             .
-          mkdir -p release-out/oci/egress-core-2
-          tar -xf release-out/oci/egress-core-2.tar -C release-out/oci/egress-core-2
-          python3 tools/release/release_utils.py oci-digest release-out/oci/egress-core-2 \
-            > release-out/meta/egress-core-2.json
+          mkdir -p "$RELEASE_OUT/oci/egress-core-2"
+          tar -xf "$RELEASE_OUT/oci/egress-core-2.tar" -C "$RELEASE_OUT/oci/egress-core-2"
+          python3 tools/release/release_utils.py oci-digest "$RELEASE_OUT/oci/egress-core-2" \
+            > "$RELEASE_OUT/meta/egress-core-2.json"
           for spec in \
             "control deploy/images/control-plane/Dockerfile ghcr.io/codemzt/ownmesh-control-plane" \
             "caddy deploy/images/caddy/Dockerfile ghcr.io/codemzt/ownmesh-caddy" \
@@ -159,29 +161,31 @@ jobs:
             docker buildx build --builder release-b "${common[@]}" \
               --file "$file" \
               --output "type=image,name=$ref,push=false,rewrite-timestamp=true,oci-mediatypes=true" \
-              --metadata-file "release-out/meta/raw-$name-2.json" \
+              --metadata-file "$RELEASE_OUT/meta/raw-$name-2.json" \
               .
-            python3 tools/release/release_utils.py metadata-digest "release-out/meta/raw-$name-2.json" \
-              > "release-out/meta/$name-2.json"
+            python3 tools/release/release_utils.py metadata-digest "$RELEASE_OUT/meta/raw-$name-2.json" \
+              > "$RELEASE_OUT/meta/$name-2.json"
           done
           docker buildx build --builder release-b "${common[@]}" \
             --file deploy/images/egress/Dockerfile.dataplane \
-            --build-context "core=oci-layout://$PWD/release-out/oci/egress-core-2" \
+            --build-context "core=oci-layout://$RELEASE_OUT/oci/egress-core-2" \
             --build-arg EGRESS_CORE_IMAGE=core \
             --output "type=image,name=ghcr.io/codemzt/ownmesh-egress,push=false,rewrite-timestamp=true,oci-mediatypes=true" \
-            --metadata-file release-out/meta/raw-egress-2.json \
+            --metadata-file "$RELEASE_OUT/meta/raw-egress-2.json" \
             .
-          python3 tools/release/release_utils.py metadata-digest release-out/meta/raw-egress-2.json \
-            > release-out/meta/egress-2.json
+          python3 tools/release/release_utils.py metadata-digest "$RELEASE_OUT/meta/raw-egress-2.json" \
+            > "$RELEASE_OUT/meta/egress-2.json"
 
       - name: Compare two builds and fail on digest drift
-        run: python3 tools/release/release_manifest.py compare --results-dir release-out/meta --out release-out/expected.json
+        shell: bash
+        run: python3 tools/release/release_manifest.py compare --results-dir "$RELEASE_OUT/meta" --out "$RELEASE_OUT/expected.json"
 
       - name: Log in to GHCR with GITHUB_TOKEN
         shell: bash
         env:
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "${{ github.actor }}" --password-stdin
+          GHCR_USER: ${{ github.actor }}
+        run: printf '%s' "$GHCR_TOKEN" | docker login ghcr.io -u "$GHCR_USER" --password-stdin
 
       - name: Push images by digest
         shell: bash
@@ -189,57 +193,43 @@ jobs:
           set -euo pipefail
           push_one() {
             local name="$1" file="$2" ref="$3"
-            local expected pushed
-            expected="$(python3 tools/release/release_manifest.py digest --expected release-out/expected.json --image "$name")"
+            shift 3
+            local pushed_json
             docker buildx build --builder release-b \
               --platform linux/amd64 --provenance=false --sbom=false \
               --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
               --label "org.opencontainers.image.revision=$COMMIT" \
               --label "org.opencontainers.image.source=https://github.com/codemzt/ownmesh" \
               --file "$file" \
+              "$@" \
               --output "type=image,name=$ref,push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true" \
-              --metadata-file "release-out/meta/push-$name.json" \
+              --metadata-file "$RELEASE_OUT/meta/push-$name.json" \
               .
-            pushed="$(python3 tools/release/release_utils.py metadata-digest "release-out/meta/push-$name.json" | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest_digest"])')"
-            if [ "$pushed" != "$expected" ]; then
-              echo "error: pushed digest $pushed != built digest $expected for $name" >&2
-              exit 1
-            fi
+            pushed_json="$(python3 tools/release/release_utils.py metadata-digest "$RELEASE_OUT/meta/push-$name.json")"
+            python3 -c 'import json,sys; exp=json.load(open(sys.argv[1], encoding="utf-8"))["images"][sys.argv[2]]; got=json.loads(sys.argv[3]); errs=[f"error: pushed {k} {got[k]} != built {exp[k]} for {sys.argv[2]}" for k in ("manifest_digest","config_digest") if got[k]!=exp[k]]; sys.exit("\n".join(errs)) if errs else None' \
+              "$RELEASE_OUT/expected.json" "$name" "$pushed_json"
           }
           push_one control deploy/images/control-plane/Dockerfile ghcr.io/codemzt/ownmesh-control-plane
           push_one caddy deploy/images/caddy/Dockerfile ghcr.io/codemzt/ownmesh-caddy
           push_one overlay deploy/images/overlay-client/Dockerfile ghcr.io/codemzt/ownmesh-overlay
-          expected="$(python3 tools/release/release_manifest.py digest --expected release-out/expected.json --image egress)"
-          docker buildx build --builder release-b \
-            --platform linux/amd64 --provenance=false --sbom=false \
-            --build-arg "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" \
-            --label "org.opencontainers.image.revision=$COMMIT" \
-            --label "org.opencontainers.image.source=https://github.com/codemzt/ownmesh" \
-            --file deploy/images/egress/Dockerfile.dataplane \
-            --build-context "core=oci-layout://$PWD/release-out/oci/egress-core-2" \
-            --build-arg EGRESS_CORE_IMAGE=core \
-            --output "type=image,name=ghcr.io/codemzt/ownmesh-egress,push-by-digest=true,name-canonical=true,push=true,rewrite-timestamp=true,oci-mediatypes=true" \
-            --metadata-file release-out/meta/push-egress.json \
-            .
-          pushed="$(python3 tools/release/release_utils.py metadata-digest release-out/meta/push-egress.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["manifest_digest"])')"
-          if [ "$pushed" != "$expected" ]; then
-            echo "error: pushed digest $pushed != built digest $expected for egress" >&2
-            exit 1
-          fi
+          push_one egress deploy/images/egress/Dockerfile.dataplane ghcr.io/codemzt/ownmesh-egress \
+            --build-context "core=oci-layout://$RELEASE_OUT/oci/egress-core-2" \
+            --build-arg EGRESS_CORE_IMAGE=core
 
       - name: Inspect pushed digests and verify no embedded Go VCS metadata
         shell: bash
         run: |
           set -euo pipefail
+          cid=""
+          trap 'if [ -n "$cid" ]; then docker rm -f "$cid" >/dev/null 2>&1 || true; fi' EXIT
           for name in control caddy overlay egress; do
             ref="$(python3 tools/release/release_manifest.py ref --image "$name")"
-            digest="$(python3 tools/release/release_manifest.py digest --expected release-out/expected.json --image "$name")"
+            digest="$(python3 tools/release/release_manifest.py digest --expected "$RELEASE_OUT/expected.json" --image "$name")"
             inspected="$(docker buildx imagetools inspect "$ref@$digest" --format '{{.Manifest.Digest}}')"
             if [ "$inspected" != "$digest" ]; then
               echo "error: registry digest $inspected != built digest $digest for $name" >&2
               exit 1
             fi
-            docker buildx imagetools inspect "$ref@$digest" >/dev/null
             binaries=""
             case "$name" in
               caddy) binaries="/usr/bin/caddy" ;;
@@ -248,18 +238,23 @@ jobs:
             esac
             if [ -n "$binaries" ]; then
               docker pull "$ref@$digest" >/dev/null
-              mkdir -p "release-out/vcs/$name"
+              mkdir -p "$RELEASE_OUT/vcs/$name"
               cid="$(docker create "$ref@$digest")"
               for binary in $binaries; do
-                out="release-out/vcs/$name/$(basename "$binary")"
+                out="$RELEASE_OUT/vcs/$name/$(basename "$binary")"
                 docker cp "$cid:$binary" "$out"
-                if go version -m "$out" | grep -Eq '(^|[[:space:]])vcs(\.|=)'; then
+                info="$(go version -m "$out")"
+                if ! grep -Eq $'^\t(path|mod)\t' <<< "$info"; then
+                  echo "error: go version -m produced no module info for $name:$binary" >&2
+                  exit 1
+                fi
+                if grep -Eq '(^|[[:space:]])vcs(\.|=)' <<< "$info"; then
                   echo "error: embedded Go VCS metadata in $name:$binary" >&2
-                  docker rm -f "$cid" >/dev/null
                   exit 1
                 fi
               done
               docker rm -f "$cid" >/dev/null
+              cid=""
             fi
           done
 
@@ -269,8 +264,8 @@ jobs:
           set -euo pipefail
           for name in control caddy overlay egress; do
             ref="$(python3 tools/release/release_manifest.py ref --image "$name")"
-            digest="$(python3 tools/release/release_manifest.py digest --expected release-out/expected.json --image "$name")"
-            docker buildx imagetools create --tag "$ref:sha-$SHORT" "$ref@$digest"
+            digest="$(python3 tools/release/release_manifest.py digest --expected "$RELEASE_OUT/expected.json" --image "$name")"
+            docker buildx imagetools create --prefer-index=false --tag "$ref:sha-$SHORT" "$ref@$digest"
             inspected="$(docker buildx imagetools inspect "$ref:sha-$SHORT" --format '{{.Manifest.Digest}}')"
             if [ "$inspected" != "$digest" ]; then
               echo "error: tagged digest $inspected != built digest $digest for $name" >&2
@@ -283,14 +278,15 @@ jobs:
         run: |
           set -euo pipefail
           buildx_version="$(docker buildx version | head -n 1)"
-          buildkit_version="$(docker buildx inspect release-b --bootstrap | sed -n 's/^BuildKit version:[[:space:]]*//p' | head -n 1)"
+          buildkit_version="$(docker buildx inspect release-b --bootstrap | sed -n 's/^[[:space:]]*BuildKit version:[[:space:]]*//p' | head -n 1)"
           if [ -z "$buildkit_version" ]; then
-            buildkit_version="v0.35.2"
+            echo "error: could not parse BuildKit version from docker buildx inspect release-b" >&2
+            exit 1
           fi
           python3 tools/release/release_manifest.py finalize \
-            --expected release-out/expected.json \
-            --manifest release-manifest.json \
-            --lock images.lock.toml \
+            --expected "$RELEASE_OUT/expected.json" \
+            --manifest "$RELEASE_OUT/release-manifest.json" \
+            --lock "$RELEASE_OUT/images.lock.toml" \
             --commit "$COMMIT" \
             --short "$SHORT" \
             --epoch "$SOURCE_DATE_EPOCH" \
@@ -298,16 +294,16 @@ jobs:
             --buildkit-image "moby/buildkit:v0.35.2@sha256:806a47f64ca083ba5729962932a9a5221cce2caf09948e20e671161835091f0c" \
             --buildx-version "$buildx_version"
           PYTHONPATH=tools/meshctl python3 -m meshctl.cli config validate --strict --no-compose \
-            --config deploy/deployment.example.toml --image-lock images.lock.toml --json \
-            > release-out/lock-validate.json
-          python3 -c 'import json,sys; p=json.load(open("release-out/lock-validate.json")); assert p["ok"] is True; assert "CFG092" in {w["code"] for w in p["warnings"]}' 
+            --config deploy/deployment.example.toml --image-lock "$RELEASE_OUT/images.lock.toml" --json \
+            > "$RELEASE_OUT/lock-validate.json"
+          python3 -c 'import json,os; p=json.load(open(os.path.join(os.environ["RELEASE_OUT"], "lock-validate.json"), encoding="utf-8")); assert p["ok"] is True; cfg=[w for w in p["warnings"] if w["code"]=="CFG092"]; assert cfg and any("unsigned release lock" in w.get("message","") for w in cfg), cfg'
 
       - name: Upload unsigned release artifacts
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: ownmesh-unsigned-m0.5-${{ steps.meta.outputs.short }}
           path: |
-            release-manifest.json
-            images.lock.toml
+            ${{ env.RELEASE_OUT }}/release-manifest.json
+            ${{ env.RELEASE_OUT }}/images.lock.toml
           if-no-files-found: error
           retention-days: 30

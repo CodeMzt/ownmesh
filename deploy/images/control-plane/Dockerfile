@@ -19,7 +19,12 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 
 RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
  && groupadd --system --gid 10001 ownmesh \
- && useradd --system --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ownmesh \
+ && useradd --system --no-log-init --uid 10001 --gid 10001 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin ownmesh \
+ && day="$((SOURCE_DATE_EPOCH / 86400))" \
+ && awk -F: -v OFS=: -v d="$day" '($1=="ownmesh" && $3 ~ /^[0-9]+$/){ $3=d } { print }' /etc/shadow > /tmp/shadow.new \
+ && test -s /tmp/shadow.new \
+ && cat /tmp/shadow.new > /etc/shadow \
+ && rm -f /tmp/shadow.new \
  && mkdir -p /app /var/lib/ownmesh/backups /var/lib/ownmesh/secrets /run/ownmesh/control /run/secrets /etc/ownmesh \
  && chown -R 10001:10001 /app /var/lib/ownmesh /run/ownmesh/control
 
@@ -30,7 +35,7 @@ ARG PIP_INDEX_URL
 ARG PIP_TRUSTED_HOST
 RUN extra=""; \
     if [ -n "${PIP_TRUSTED_HOST}" ]; then extra="--trusted-host ${PIP_TRUSTED_HOST}"; fi; \
-    pip install --no-cache-dir --require-hashes --no-deps \
+    pip install --no-cache-dir --no-compile --only-binary=:all: --require-hashes --no-deps \
         --index-url "${PIP_INDEX_URL}" ${extra} -r /app/requirements.lock
 COPY --chown=0:0 --chmod=u=rwX,go=rX services/control-plane/app /app/app
 

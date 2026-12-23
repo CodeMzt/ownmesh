@@ -34,12 +34,21 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # because the deployment's supplemental GID is chosen at runtime.
 RUN export SOURCE_DATE_EPOCH="${SOURCE_DATE_EPOCH}" \
  && groupadd --system --gid 10002 egress-proxy \
- && useradd --system --uid 10002 --gid 10002 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-proxy \
+ && useradd --system --no-log-init --uid 10002 --gid 10002 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-proxy \
  && groupadd --system --gid 10003 egress-ctl \
- && useradd --system --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-ctl \
+ && useradd --system --no-log-init --uid 10003 --gid 10003 --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin egress-ctl \
  && groupadd --system --gid 10004 ownmesh-egress \
  && usermod -aG ownmesh-egress egress-proxy \
  && usermod -aG ownmesh-egress egress-ctl \
+ && day="$((SOURCE_DATE_EPOCH / 86400))" \
+ && for sf in /etc/shadow /etc/shadow-; do \
+      if [ -f "$sf" ]; then \
+        awk -F: -v OFS=: -v d="$day" '(($1=="egress-proxy" || $1=="egress-ctl") && $3 ~ /^[0-9]+$/){ $3=d } { print }' "$sf" > /tmp/shadow.new \
+        && test -s /tmp/shadow.new \
+        && cat /tmp/shadow.new > "$sf" \
+        && rm -f /tmp/shadow.new; \
+      fi; \
+    done \
  && mkdir -p /etc/ownmesh/egress /run/ownmesh/egress /run/ownmesh/egress/proxy \
              /var/lib/ownmesh/egress-tls/hy2 /var/lib/ownmesh/egress-tls/metrics /var/lib/ownmesh/egress-state \
              /run/secrets /usr/local/libexec/ownmesh \

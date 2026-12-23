@@ -44,12 +44,16 @@ def _read_oci_files(path: Path) -> dict[str, bytes]:
         try:
             with tarfile.open(path, "r:*") as tf:
                 for member in tf.getmembers():
+                    if member.issym() or member.islnk() or member.isdev():
+                        raise ValueError(f"unsafe OCI tar entry {member.name!r}")
                     if not member.isfile():
                         continue
-                    name = member.name.lstrip("./")
+                    name = member.name
+                    while name.startswith("./"):
+                        name = name[2:]
+                    if ".." in Path(name).parts or name.startswith("/"):
+                        raise ValueError(f"unsafe OCI tar entry {member.name!r}")
                     if name in {"index.json", "oci-layout"} or name.startswith("blobs/"):
-                        if ".." in Path(name).parts or name.startswith("/"):
-                            raise ValueError(f"unsafe OCI tar entry {member.name!r}")
                         extracted = tf.extractfile(member)
                         if extracted is not None:
                             files[name] = extracted.read()
@@ -74,6 +78,20 @@ def _pick_manifest(manifests: Any) -> dict[str, Any]:
         raise ValueError("OCI index has no manifests")
     if len(manifests) == 1:
         entry = manifests[0]
+        if not isinstance(entry, dict):
+            raise TypeError("OCI manifest entry is not an object")
+        platform = entry.get("platform")
+        if platform is not None:
+            if not isinstance(platform, dict):
+                raise ValueError("OCI manifest entry platform is malformed")
+            os_name = platform.get("os")
+            arch = platform.get("architecture")
+            if (os_name is not None and os_name != "linux") or (
+                arch is not None and arch != "amd64"
+            ):
+                raise ValueError(
+                    f"OCI manifest platform mismatch: got {os_name!r}/{arch!r}, expected linux/amd64"
+                )
     else:
         entry = next(
             (
