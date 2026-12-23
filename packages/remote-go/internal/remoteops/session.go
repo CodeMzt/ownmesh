@@ -13,25 +13,41 @@ import (
 )
 
 // rfbSession owns one authenticated RFB stream and its reader goroutine.
+// stateMu protects pacer and cached session metadata and is NEVER held across
+// blocking ReadMessage or network Write calls.
 type rfbSession struct {
-	handle   uint64
-	engine   *transport.Engine
-	publish  PublishFunc
-	clock    Clock
-	conn     io.ReadWriteCloser
-	client   *rfb.Client
-	pacer    *rfb.Pacing
-	clientMu sync.Mutex // protects rfb.Client writes and awaitingFullFrame
+	handle  uint64
+	engine  *transport.Engine
+	publish PublishFunc
+	clock   Clock
+	conn    io.ReadWriteCloser
+	client  *rfb.Client
+	policy  rfb.Policy
+
+	stateMu            sync.Mutex
+	pacer              *rfb.Pacing
+	fbW                int
+	fbH                int
+	lastX              int
+	lastY              int
+	lastButtons        uint8
+	screens            []rfb.Screen
+	selectedDisplay    int
+	clipboardText      string
+	clipboardAvailable bool
+	clipboardSeq       uint64
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 	doneCh   chan struct{}
 	closed   atomic.Bool
 }
 
-func newRFBSession(handle uint64, engine *transport.Engine, announce PublishFunc, clock Clock, conn io.ReadWriteCloser, client *rfb.Client, pacer *rfb.Pacing) *rfbSession {
+func newRFBSession(handle uint64, engine *transport.Engine, announce PublishFunc, clock Clock, conn io.ReadWriteCloser, client *rfb.Client, pacer *rfb.Pacing, policy rfb.Policy, w, h int) *rfbSession {
 	return &rfbSession{
 		handle: handle, engine: engine, publish: announce, clock: clock,
-		conn: conn, client: client, pacer: pacer,
+		conn: conn, client: client, policy: policy, pacer: pacer,
+		fbW: w, fbH: h,
 		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
 	}
 }
@@ -51,10 +67,16 @@ func (st *rfbSession) close() {
 
 func (st *rfbSession) waitPacing() bool {
 	for {
-		if st.pacer.Due() {
+		st.stateMu.Lock()
+		due := st.pacer.Due()
+		var wait time.Duration
+		if !due {
+			wait = st.pacer.NextDue().Sub(st.clock.Now())
+		}
+		st.stateMu.Unlock()
+		if due {
 			return true
 		}
-		wait := st.pacer.NextDue().Sub(st.clock.Now())
 		if wait <= 0 {
 			continue
 		}

@@ -21,6 +21,12 @@ type noSSHDialer struct{}
 
 func newDefaultDialer(keystore.SSHKey, time.Duration) Dialer { return noSSHDialer{} }
 
+func newDefaultSubsystemDialer(keystore.SSHKey, time.Duration) func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+	return func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+		return nil, &transport.Error{Code: rfb.ErrNotConfigured, Message: "real target SSH is not configured in this build"}
+	}
+}
+
 func sshErrorCode(error) string { return "" }
 
 func (noSSHDialer) Dial(context.Context, DialParams) (io.ReadWriteCloser, error) {

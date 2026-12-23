@@ -8,6 +8,7 @@ import (
 	"strings"
 	"sync"
 
+	"ownmesh/remote-go/internal/files"
 	"ownmesh/remote-go/internal/trust"
 )
 
@@ -70,6 +71,46 @@ type StatusResult struct {
 	State          string
 	BytesCommitted uint64
 	Size           uint64
+}
+
+// DownloadBeginParams are the client inputs to ownmesh-transfer.download_begin.
+type DownloadBeginParams struct {
+	Path            string
+	ChunkSize       int
+	RootHash        *string
+	ExpectedSize    *uint64
+	ExpectedMtimeNS *int64
+	ComputeSHA256   bool
+	ExpectedSHA256  *string
+}
+
+// DownloadBeginResult is the validated download_begin response.
+type DownloadBeginResult struct {
+	TransferID      string
+	Size            uint64
+	ChunkSize       int
+	MtimeNS         int64
+	RootHash        string
+	OffsetSupported bool
+	SHA256          string
+}
+
+// DownloadReadResult is the validated download_read response plus its paired
+// data frame payload (empty on 0-byte EOF).
+type DownloadReadResult struct {
+	TransferID string
+	Offset     uint64
+	NextOffset uint64
+	Length     uint64
+	EOF        bool
+	SHA256     string
+	Data       []byte
+}
+
+// DownloadCloseResult is the validated download_close response.
+type DownloadCloseResult struct {
+	TransferID string
+	State      string
 }
 
 // Client is a synchronous ownmesh-transfer v1 RPC client over one
@@ -171,13 +212,25 @@ func requireFields(m map[string]any, code string, required ...string) error {
 	return nil
 }
 
-// call performs one framed request/response exchange. data must be non-nil only
-// for write (which is followed by exactly one data frame).
-func (c *Client) call(op string, params map[string]any, data []byte) (map[string]any, error) {
+// call performs one framed request/response exchange. reqData must be non-nil
+// only for write (which is followed by exactly one data frame).
+func (c *Client) call(op string, params map[string]any, reqData []byte) (map[string]any, error) {
+	res, _, err := c.roundTrip(op, params, reqData, false)
+	return res, err
+}
+
+// callWithDataResponse sends one request frame, reads FrameTypeResponse first,
+// returns immediately on error without reading a data frame, and on success
+// reads exactly one FrameTypeData frame (including for 0-byte EOF).
+func (c *Client) callWithDataResponse(op string, params map[string]any) (map[string]any, []byte, error) {
+	return c.roundTrip(op, params, nil, true)
+}
+
+func (c *Client) roundTrip(op string, params map[string]any, reqData []byte, expectRespData bool) (map[string]any, []byte, error) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	if c.closed {
-		return nil, fail(CodeTransferClosed, "client is closed")
+		return nil, nil, fail(CodeTransferClosed, "client is closed")
 	}
 	if c.nextID == 0 {
 		c.nextID = 1
@@ -187,85 +240,95 @@ func (c *Client) call(op string, params map[string]any, data []byte) (map[string
 	req := map[string]any{"id": id, "op": op, "params": params}
 	payload, err := trust.EncodeCanonicalInt64(req)
 	if err != nil {
-		return nil, fail(CodeInvalidParams, "request is not encodable: "+err.Error())
+		return nil, nil, fail(CodeInvalidParams, "request is not encodable: "+err.Error())
 	}
 	frame, err := EncodeFrame(FrameTypeRequest, payload)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := writeAll(c.rw, frame); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
-	if data != nil {
-		df, derr := EncodeFrame(FrameTypeData, data)
+	if reqData != nil {
+		df, derr := EncodeFrame(FrameTypeData, reqData)
 		if derr != nil {
-			return nil, derr
+			return nil, nil, derr
 		}
 		if err := writeAll(c.rw, df); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 	}
 	resp, rerr := ReadFrame(c.br)
 	if rerr != nil {
-		return nil, rerr
+		return nil, nil, rerr
 	}
 	if resp.Type != FrameTypeResponse {
-		return nil, fail(CodeUnexpectedFrame, "expected a response control frame")
+		return nil, nil, fail(CodeUnexpectedFrame, "expected a response control frame")
 	}
 	val, perr := trust.ParseJSONInt64(resp.Payload)
 	if perr != nil {
-		return nil, fail(CodeInvalidResponse, "response is not valid canonical JSON")
+		return nil, nil, fail(CodeInvalidResponse, "response is not valid canonical JSON")
 	}
 	obj, merr := mapVal(val, CodeInvalidResponse)
 	if merr != nil {
-		return nil, merr
+		return nil, nil, merr
 	}
 	if err := requireOnly(obj, CodeInvalidResponse, "id", "ok", "result", "error"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	if err := requireFields(obj, CodeInvalidResponse, "id", "ok"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	respID, ierr := intVal(obj["id"], CodeInvalidResponse)
 	if ierr != nil {
-		return nil, ierr
+		return nil, nil, ierr
 	}
 	if respID != int64(id) {
-		return nil, fail(CodeFrameSequence, "response id does not match request id")
+		return nil, nil, fail(CodeFrameSequence, "response id does not match request id")
 	}
 	ok, berr := boolVal(obj["ok"], CodeInvalidResponse)
 	if berr != nil {
-		return nil, berr
+		return nil, nil, berr
 	}
 	if !ok {
 		if err := requireOnly(obj, CodeInvalidResponse, "id", "ok", "error"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		eo, eerr := mapVal(obj["error"], CodeInvalidResponse)
 		if eerr != nil {
-			return nil, eerr
+			return nil, nil, eerr
 		}
 		if err := requireOnly(eo, CodeInvalidResponse, "code", "message"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		if err := requireFields(eo, CodeInvalidResponse, "code", "message"); err != nil {
-			return nil, err
+			return nil, nil, err
 		}
 		code, cerr := strVal(eo["code"], CodeInvalidResponse)
 		if cerr != nil || code == "" {
-			return nil, fail(CodeInvalidResponse, "invalid error code")
+			return nil, nil, fail(CodeInvalidResponse, "invalid error code")
 		}
 		msg, _ := strVal(eo["message"], CodeInvalidResponse)
-		return nil, remoteErr(code, msg)
+		return nil, nil, remoteErr(code, msg)
 	}
 	if err := requireOnly(obj, CodeInvalidResponse, "id", "ok", "result"); err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	res, rerr2 := mapVal(obj["result"], CodeInvalidResponse)
 	if rerr2 != nil {
-		return nil, rerr2
+		return nil, nil, rerr2
 	}
-	return res, nil
+	if !expectRespData {
+		return res, nil, nil
+	}
+	df, derr := ReadFrame(c.br)
+	if derr != nil {
+		return nil, nil, derr
+	}
+	if df.Type != FrameTypeData {
+		return nil, nil, fail(CodeUnexpectedFrame, "expected a data frame after successful response")
+	}
+	return res, df.Payload, nil
 }
 
 func validateDestPath(dir, name string) error {
@@ -562,4 +625,197 @@ func (c *Client) Status(transferID string) (*StatusResult, error) {
 		return nil, err
 	}
 	return &StatusResult{TransferID: tid, State: state, BytesCommitted: committed, Size: size}, nil
+}
+
+// DownloadBegin opens a confined read-only download session on the host.
+func (c *Client) DownloadBegin(p DownloadBeginParams) (*DownloadBeginResult, error) {
+	if err := files.ValidateRelativePath(p.Path); err != nil {
+		return nil, fail(CodePathInvalid, err.Error())
+	}
+	if p.ChunkSize == 0 {
+		p.ChunkSize = ChunkSize
+	}
+	if p.ChunkSize != ChunkSize {
+		return nil, fail(CodeChunkSizeUnsupported, "chunk_size must be 65536")
+	}
+	params := map[string]any{
+		"path":       p.Path,
+		"chunk_size": int64(p.ChunkSize),
+	}
+	if p.RootHash != nil {
+		if *p.RootHash == "" {
+			return nil, fail(CodeInvalidParams, "root_hash must be non-empty when provided")
+		}
+		params["root_hash"] = *p.RootHash
+	}
+	if p.ExpectedSize != nil {
+		if *p.ExpectedSize > uint64(trust.MaxSafeInteger) {
+			return nil, fail(CodeInvalidParams, "expected_size exceeds 2^53-1")
+		}
+		params["expected_size"] = *p.ExpectedSize
+	}
+	if p.ExpectedMtimeNS != nil {
+		if *p.ExpectedMtimeNS < 0 {
+			return nil, fail(CodeInvalidParams, "expected_mtime_ns must be non-negative")
+		}
+		params["expected_mtime_ns"] = *p.ExpectedMtimeNS
+	}
+	if p.ComputeSHA256 {
+		params["compute_sha256"] = true
+	}
+	if p.ExpectedSHA256 != nil {
+		if !validSHA256Hex(*p.ExpectedSHA256) {
+			return nil, fail(CodeInvalidParams, "expected_sha256 must be 64 lowercase hex characters")
+		}
+		params["expected_sha256"] = *p.ExpectedSHA256
+	}
+	res, err := c.call("download_begin", params, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOnly(res, CodeInvalidResponse, "transfer_id", "size", "chunk_size", "mtime_ns", "root_hash", "offset_supported", "sha256"); err != nil {
+		return nil, err
+	}
+	if err := requireFields(res, CodeInvalidResponse, "transfer_id", "size", "chunk_size", "mtime_ns", "root_hash", "offset_supported"); err != nil {
+		return nil, err
+	}
+	tid, err := strVal(res["transfer_id"], CodeInvalidResponse)
+	if err != nil || !validTransferID(tid) {
+		return nil, fail(CodeInvalidResponse, "host returned an invalid transfer_id")
+	}
+	size, err := uintVal(res["size"], CodeInvalidResponse)
+	if err != nil {
+		return nil, err
+	}
+	cs, err := intVal(res["chunk_size"], CodeInvalidResponse)
+	if err != nil || cs != ChunkSize {
+		return nil, fail(CodeChunkSizeUnsupported, "host chunk_size is not 65536")
+	}
+	mtimeNS, err := intVal(res["mtime_ns"], CodeInvalidResponse)
+	if err != nil {
+		return nil, err
+	}
+	rootHash, err := strVal(res["root_hash"], CodeInvalidResponse)
+	if err != nil || rootHash == "" {
+		return nil, fail(CodeInvalidResponse, "invalid root_hash")
+	}
+	offsetSupported, err := boolVal(res["offset_supported"], CodeInvalidResponse)
+	if err != nil {
+		return nil, err
+	}
+	var sum string
+	if rawSum, ok := res["sha256"]; ok {
+		s, serr := strVal(rawSum, CodeInvalidResponse)
+		if serr != nil || !validSHA256Hex(s) {
+			return nil, fail(CodeInvalidResponse, "invalid sha256")
+		}
+		sum = s
+	}
+	if p.ExpectedSHA256 != nil && sum != *p.ExpectedSHA256 {
+		return nil, fail(CodeDigestMismatch, "host sha256 does not match expected_sha256")
+	}
+	return &DownloadBeginResult{
+		TransferID:      tid,
+		Size:            size,
+		ChunkSize:       int(cs),
+		MtimeNS:         mtimeNS,
+		RootHash:        rootHash,
+		OffsetSupported: offsetSupported,
+		SHA256:          sum,
+	}, nil
+}
+
+// DownloadRead reads one bounded chunk at offset and receives the paired
+// FrameTypeData payload (including a 0-byte frame on EOF).
+func (c *Client) DownloadRead(transferID string, offset uint64, length int) (*DownloadReadResult, error) {
+	if !validTransferID(transferID) {
+		return nil, fail(CodeInvalidParams, "invalid transfer_id")
+	}
+	if offset > uint64(trust.MaxSafeInteger) {
+		return nil, fail(CodeInvalidParams, "offset out of range")
+	}
+	if length < 1 || length > MaxDataBytes {
+		return nil, fail(CodeInvalidParams, "download length must be 1..65536")
+	}
+	params := map[string]any{
+		"transfer_id": transferID,
+		"offset":      offset,
+		"length":      int64(length),
+	}
+	res, data, err := c.callWithDataResponse("download_read", params)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOnly(res, CodeInvalidResponse, "transfer_id", "offset", "next_offset", "length", "eof", "sha256"); err != nil {
+		return nil, err
+	}
+	if err := requireFields(res, CodeInvalidResponse, "transfer_id", "offset", "next_offset", "length", "eof"); err != nil {
+		return nil, err
+	}
+	tid, err := strVal(res["transfer_id"], CodeInvalidResponse)
+	if err != nil || tid != transferID {
+		return nil, fail(CodeInvalidResponse, "download_read transfer_id mismatch")
+	}
+	respOffset, err := uintVal(res["offset"], CodeInvalidResponse)
+	if err != nil || respOffset != offset {
+		return nil, fail(CodeOffsetMismatch, "download_read offset mismatch")
+	}
+	respLen, err := uintVal(res["length"], CodeInvalidResponse)
+	if err != nil {
+		return nil, err
+	}
+	if respLen != uint64(len(data)) || respLen > uint64(length) {
+		return nil, fail(CodeInvalidResponse, "download_read length does not match data frame")
+	}
+	nextOffset, err := uintVal(res["next_offset"], CodeInvalidResponse)
+	if err != nil || nextOffset != offset+respLen {
+		return nil, fail(CodeOffsetMismatch, "download_read next_offset mismatch")
+	}
+	eof, err := boolVal(res["eof"], CodeInvalidResponse)
+	if err != nil {
+		return nil, err
+	}
+	var sum string
+	if rawSum, ok := res["sha256"]; ok {
+		s, serr := strVal(rawSum, CodeInvalidResponse)
+		if serr != nil || !validSHA256Hex(s) {
+			return nil, fail(CodeInvalidResponse, "invalid download_read sha256")
+		}
+		sum = s
+	}
+	return &DownloadReadResult{
+		TransferID: tid,
+		Offset:     respOffset,
+		NextOffset: nextOffset,
+		Length:     respLen,
+		EOF:        eof,
+		SHA256:     sum,
+		Data:       data,
+	}, nil
+}
+
+// DownloadClose closes an active download session on the host (idempotent).
+func (c *Client) DownloadClose(transferID string) (*DownloadCloseResult, error) {
+	if !validTransferID(transferID) {
+		return nil, fail(CodeInvalidParams, "invalid transfer_id")
+	}
+	res, err := c.call("download_close", map[string]any{"transfer_id": transferID}, nil)
+	if err != nil {
+		return nil, err
+	}
+	if err := requireOnly(res, CodeInvalidResponse, "transfer_id", "state"); err != nil {
+		return nil, err
+	}
+	if err := requireFields(res, CodeInvalidResponse, "transfer_id", "state"); err != nil {
+		return nil, err
+	}
+	tid, err := strVal(res["transfer_id"], CodeInvalidResponse)
+	if err != nil || tid != transferID {
+		return nil, fail(CodeInvalidResponse, "download_close transfer_id mismatch")
+	}
+	state, err := strVal(res["state"], CodeInvalidResponse)
+	if err != nil || state != "closed" {
+		return nil, fail(CodeInvalidResponse, "invalid download_close state")
+	}
+	return &DownloadCloseResult{TransferID: tid, State: state}, nil
 }

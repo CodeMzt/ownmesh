@@ -47,9 +47,21 @@ func newDefaultDialer(key keystore.SSHKey, timeout time.Duration) Dialer {
 	return &sshDialer{key: key, timeout: timeout}
 }
 
+func newDefaultSubsystemDialer(key keystore.SSHKey, timeout time.Duration) func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+	d := &sshDialer{key: key, timeout: timeout}
+	return d.dialSubsystem
+}
+
 func sshErrorCode(err error) string { return sshclient.CodeOf(err) }
 
 func (d *sshDialer) Dial(ctx context.Context, p DialParams) (io.ReadWriteCloser, error) {
+	return d.dialSubsystem(ctx, p, sshclient.SubsystemRFB)
+}
+
+func (d *sshDialer) dialSubsystem(ctx context.Context, p DialParams, subsystem string) (io.ReadWriteCloser, error) {
+	if !sshclient.IsAllowedSubsystem(subsystem) {
+		return nil, &sshclient.Error{Code: sshclient.CodeSubsystemNotAllowed, Message: "subsystem is not in the host-agent allowlist"}
+	}
 	signer, err := sshclient.NewKeySigner(ctx, d.key)
 	if err != nil {
 		return nil, err
@@ -74,7 +86,7 @@ func (d *sshDialer) Dial(ctx context.Context, p DialParams) (io.ReadWriteCloser,
 	if derr != nil {
 		return nil, derr
 	}
-	sess, oerr := client.OpenSubsystem(sshclient.SubsystemRFB)
+	sess, oerr := client.OpenSubsystem(subsystem)
 	if oerr != nil {
 		_ = client.Close()
 		return nil, oerr

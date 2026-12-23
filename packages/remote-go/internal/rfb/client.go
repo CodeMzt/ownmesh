@@ -6,6 +6,7 @@ import (
 	"bufio"
 	"encoding/binary"
 	"io"
+	"sync"
 
 	"ownmesh/remote-go/internal/vnc"
 )
@@ -89,9 +90,11 @@ type updateBudget struct {
 // stream (the ownmesh-rfb SSH subsystem channel). It is synchronous and owns
 // no rendering code: decoded frames are read from FrameBuffer().
 type Client struct {
-	rw   io.ReadWriter
-	br   *bufio.Reader
-	opts Options
+	rw      io.ReadWriter
+	br      *bufio.Reader
+	opts    Options
+	writeMu sync.Mutex // guards rw.Write only; never held across ReadMessage
+	stateMu sync.Mutex // guards session state below; never held across blocking I/O
 
 	configured         bool
 	textExt            bool
@@ -169,6 +172,8 @@ func (c *Client) readU32B(bg *updateBudget) (uint32, error) {
 }
 
 func (c *Client) writeAll(b []byte) error {
+	c.writeMu.Lock()
+	defer c.writeMu.Unlock()
 	for len(b) > 0 {
 		n, err := c.rw.Write(b)
 		if err != nil {
@@ -186,7 +191,10 @@ func (c *Client) writeAll(b []byte) error {
 // type None is rejected), ClientInit(shared=0), ServerInit validation, then
 // emits the canonical SetPixelFormat and guard-allowlisted SetEncodings.
 func (c *Client) Handshake() (*ServerInit, error) {
-	if c.init != nil {
+	c.stateMu.Lock()
+	alreadyInit := c.init != nil
+	c.stateMu.Unlock()
+	if alreadyInit {
 		return nil, fail(ErrProtocolError, "handshake already completed")
 	}
 	// 1. Protocol version: require exactly RFB 003.008; no 3.3/3.7 downgrade.
@@ -292,10 +300,12 @@ func (c *Client) Handshake() (*ServerInit, error) {
 	if ferr != nil {
 		return nil, ferr
 	}
+	c.stateMu.Lock()
 	c.init = init
 	c.fb = fb
 	c.pf = CanonicalPixelFormat()
 	c.awaitingFullFrame = true
+	c.stateMu.Unlock()
 	// 7. Canonical SetPixelFormat + allowlisted SetEncodings (+ caps).
 	if err := c.sendConfiguration(); err != nil {
 		return nil, err
@@ -378,13 +388,16 @@ func (c *Client) sendConfiguration() error {
 	if err := ValidateClientEncodings(encs, c.opts.Policy.CanClipboard()); err != nil {
 		return err
 	}
-	c.encodings = encs
-	c.textExt = false
+	textExt := false
 	for _, e := range encs {
 		if e == EncodingExtendedClipboard {
-			c.textExt = true
+			textExt = true
 		}
 	}
+	c.stateMu.Lock()
+	c.encodings = encs
+	c.textExt = textExt
+	c.stateMu.Unlock()
 	se := make([]byte, 4+4*len(encs))
 	se[0] = ClientMsgSetEncodings
 	binary.BigEndian.PutUint16(se[2:4], uint16(len(encs)))
@@ -394,39 +407,74 @@ func (c *Client) sendConfiguration() error {
 	if err := c.writeAll(se); err != nil {
 		return err
 	}
+	c.stateMu.Lock()
 	c.configured = true
-	if c.textExt {
+	c.stateMu.Unlock()
+	if textExt {
 		if err := c.writeAll(EncodeClientExtendedClipboardCaps()); err != nil {
 			return err
 		}
+		c.stateMu.Lock()
 		c.capsSent = true
+		c.stateMu.Unlock()
 	}
 	return nil
 }
 
 // Encodings returns the exact encoding list offered in SetEncodings.
 func (c *Client) Encodings() []int32 {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
 	return append([]int32(nil), c.encodings...)
 }
 
 // TextExtensionNegotiated reports whether the extended text pseudo-encoding
 // was offered (only when clipboard was granted and the extension enabled).
-func (c *Client) TextExtensionNegotiated() bool { return c.textExt }
+func (c *Client) TextExtensionNegotiated() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.textExt
+}
 
 // FrameBuffer returns the decoded RGBA framebuffer (nil before handshake).
-func (c *Client) FrameBuffer() *FrameBuffer { return c.fb }
+func (c *Client) FrameBuffer() *FrameBuffer {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.fb
+}
+
+// Dimensions returns the current framebuffer width and height (0, 0 before handshake).
+func (c *Client) Dimensions() (int, int) {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	if c.fb == nil {
+		return 0, 0
+	}
+	return c.fb.Width, c.fb.Height
+}
 
 // ResizePending reports whether input is paused awaiting a full frame after a
 // desktop resize.
-func (c *Client) ResizePending() bool { return c.awaitingFullFrame }
+func (c *Client) ResizePending() bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+	return c.awaitingFullFrame
+}
 
 // RequestUpdate sends FramebufferUpdateRequest for the whole framebuffer.
 // Incremental requests follow the pacing presets; non-incremental requests
 // request a full frame (required after ServerInit and desktop resize).
 func (c *Client) RequestUpdate(incremental bool) error {
+	c.stateMu.Lock()
 	if !c.configured || c.fb == nil {
+		c.stateMu.Unlock()
 		return fail(ErrNotConfigured, "handshake has not completed")
 	}
+	w, h := c.fb.Width, c.fb.Height
+	if !incremental {
+		c.fullRequestPending = true
+	}
+	c.stateMu.Unlock()
 	var b [10]byte
 	b[0] = ClientMsgFramebufferUpdateRequest
 	if incremental {
@@ -434,17 +482,17 @@ func (c *Client) RequestUpdate(incremental bool) error {
 	}
 	binary.BigEndian.PutUint16(b[2:4], 0)
 	binary.BigEndian.PutUint16(b[4:6], 0)
-	binary.BigEndian.PutUint16(b[6:8], uint16(c.fb.Width))
-	binary.BigEndian.PutUint16(b[8:10], uint16(c.fb.Height))
-	if !incremental {
-		c.fullRequestPending = true
-	}
+	binary.BigEndian.PutUint16(b[6:8], uint16(w))
+	binary.BigEndian.PutUint16(b[8:10], uint16(h))
 	return c.writeAll(b[:])
 }
 
 // ReadMessage reads and processes exactly one server message.
 func (c *Client) ReadMessage() (*Event, error) {
-	if !c.configured || c.fb == nil {
+	c.stateMu.Lock()
+	ready := c.configured && c.fb != nil
+	c.stateMu.Unlock()
+	if !ready {
 		return nil, fail(ErrNotConfigured, "handshake has not completed")
 	}
 	typ, err := c.readByte()
@@ -604,11 +652,13 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 			return nil, fail(ErrUnsupportedEncoding, "server selected an encoding that was not offered")
 		}
 	}
+	c.stateMu.Lock()
 	if c.fullRequestPending {
 		c.fullRequestPending = false
 		c.awaitingFullFrame = false
 	}
 	ev.Width, ev.Height = c.fb.Width, c.fb.Height
+	c.stateMu.Unlock()
 	return ev, nil
 }
 
@@ -623,16 +673,20 @@ func (c *Client) applyDesktopResize(w, h int, screens []Screen) (bool, error) {
 	if w == c.fb.Width && h == c.fb.Height {
 		return false, nil
 	}
-	if err := c.fb.Resize(w, h); err != nil {
+	c.stateMu.Lock()
+	err := c.fb.Resize(w, h)
+	if err != nil {
+		c.stateMu.Unlock()
 		return false, err
 	}
 	c.awaitingFullFrame = true
 	c.fullRequestPending = false
-	if c.tight != nil {
-		c.tight.resetAll()
-	}
 	if c.init != nil {
 		c.init.Width, c.init.Height = w, h
+	}
+	c.stateMu.Unlock()
+	if c.tight != nil {
+		c.tight.resetAll()
 	}
 	return true, nil
 }
@@ -666,7 +720,7 @@ func (c *Client) readServerCutText() (*Event, error) {
 		return ev, nil
 	}
 	// Extended clipboard (ServerCutText with negative length).
-	if !c.textExt {
+	if !c.TextExtensionNegotiated() {
 		return nil, fail(ErrUnsupportedMessage, "extended clipboard was not negotiated")
 	}
 	extLen := int64(-int64(length))
@@ -734,7 +788,10 @@ func (c *Client) readServerFence() (*Event, error) {
 // SendFence writes a ClientFence message. Unknown flag bits and payloads over
 // 64 bytes are rejected before allocation.
 func (c *Client) SendFence(flags uint32, data []byte) error {
-	if !c.configured {
+	c.stateMu.Lock()
+	configured := c.configured
+	c.stateMu.Unlock()
+	if !configured {
 		return fail(ErrNotConfigured, "handshake has not completed")
 	}
 	if flags&^FenceFlagsSupported != 0 {
@@ -756,13 +813,17 @@ func (c *Client) SendFence(flags uint32, data []byte) error {
 // SendKeyEvent sends a KeyEvent. Input requires remote=control and is paused
 // while a resize transition awaits a full frame.
 func (c *Client) SendKeyEvent(down bool, keysym uint32) error {
-	if !c.configured {
+	c.stateMu.Lock()
+	configured := c.configured
+	awaiting := c.awaitingFullFrame
+	c.stateMu.Unlock()
+	if !configured {
 		return fail(ErrNotConfigured, "handshake has not completed")
 	}
 	if !c.opts.Policy.CanControl() {
 		return fail(ErrPolicyDenied, "input requires remote=control")
 	}
-	if c.awaitingFullFrame {
+	if awaiting {
 		return fail(ErrInputPaused, "input is paused until a full frame arrives after resize")
 	}
 	var b [8]byte
@@ -777,16 +838,24 @@ func (c *Client) SendKeyEvent(down bool, keysym uint32) error {
 // SendPointerEvent sends a PointerEvent. Coordinates must be inside the
 // current framebuffer.
 func (c *Client) SendPointerEvent(buttonMask uint8, x, y uint16) error {
-	if !c.configured || c.fb == nil {
+	c.stateMu.Lock()
+	configured := c.configured && c.fb != nil
+	awaiting := c.awaitingFullFrame
+	var w, h int
+	if c.fb != nil {
+		w, h = c.fb.Width, c.fb.Height
+	}
+	c.stateMu.Unlock()
+	if !configured {
 		return fail(ErrNotConfigured, "handshake has not completed")
 	}
 	if !c.opts.Policy.CanControl() {
 		return fail(ErrPolicyDenied, "input requires remote=control")
 	}
-	if c.awaitingFullFrame {
+	if awaiting {
 		return fail(ErrInputPaused, "input is paused until a full frame arrives after resize")
 	}
-	if int(x) >= c.fb.Width || int(y) >= c.fb.Height {
+	if int(x) >= w || int(y) >= h {
 		return fail(ErrInvalidRectangle, "pointer coordinates outside framebuffer")
 	}
 	b := [6]byte{ClientMsgPointerEvent, buttonMask, 0, 0, 0, 0}
@@ -799,13 +868,17 @@ func (c *Client) SendPointerEvent(buttonMask uint8, x, y uint16) error {
 // negotiated). Clipboard requires remote=control && clipboard=true; text is
 // validated by the engine (UTF-8, non-empty, no NUL, <= 64 KiB).
 func (c *Client) SendClientCutText(text string) error {
-	if !c.configured {
+	c.stateMu.Lock()
+	configured := c.configured
+	textExt := c.textExt
+	c.stateMu.Unlock()
+	if !configured {
 		return fail(ErrNotConfigured, "handshake has not completed")
 	}
 	if !c.opts.Policy.CanClipboard() {
 		return fail(ErrPolicyDenied, "clipboard requires remote=control and clipboard=true")
 	}
-	if c.textExt {
+	if textExt {
 		msg, err := EncodeClientExtendedClipboardProvide(text)
 		if err != nil {
 			return err

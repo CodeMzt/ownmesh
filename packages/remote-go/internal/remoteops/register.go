@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 
-// Package remoteops registers the 8.5b RFB operations (rfb.open and rfb.close)
-// on the transport engine and drives the RFB reader loop behind the pull model.
+// Package remoteops registers the RFB, read-only SFTP listing, and
+// ownmesh-transfer operations on the transport engine and drives the RFB
+// reader loop behind the pull model.
 package remoteops
 
 import (
@@ -10,8 +11,10 @@ import (
 	"sync"
 	"time"
 
+	"ownmesh/remote-go/internal/files"
 	"ownmesh/remote-go/internal/keystore"
 	"ownmesh/remote-go/internal/rfb"
+	"ownmesh/remote-go/internal/transfer"
 	"ownmesh/remote-go/internal/transport"
 	"ownmesh/remote-go/internal/vnc"
 )
@@ -50,27 +53,29 @@ type Dialer interface {
 	Dial(ctx context.Context, params DialParams) (io.ReadWriteCloser, error)
 }
 
-// Deps are the platform dependencies for RFB operations. Zero values get
-// safe defaults: real clock, engine.PublishFrame, default SSH dialer (requires
-// SSHKey), and 8 s handshake timeout.
+// Deps are the platform dependencies for remote operations. Zero values get
+// safe defaults: real clock, engine.PublishFrame, default SSH dialers
+// (requiring SSHKey under !ownmesh_no_ssh, reporting not_configured under
+// ownmesh_no_ssh), and 8 s handshake timeout.
 type Deps struct {
 	SSHKey           keystore.SSHKey
 	CredentialVault  keystore.CredentialVault
 	Dialer           Dialer
+	DialSubsystem    func(ctx context.Context, params DialParams, subsystem string) (io.ReadWriteCloser, error)
 	Clock            Clock
 	Publish          PublishFunc
 	HandshakeTimeout time.Duration
 }
 
 type ops struct {
-	engine   *transport.Engine
-	deps     Deps
-	mu       sync.Mutex
-	sessions map[*transport.Session]*rfbSession
+	engine    *transport.Engine
+	deps      Deps
+	mu        sync.Mutex
+	sessions  map[*transport.Session]*rfbSession
+	transfers map[*transport.Session]*transferState
 }
 
-// Register installs rfb.open and rfb.close on e. Only those two ops are
-// registered; input/clipboard/quality ops remain unknown.
+// Register installs the RFB, files.list, and transfer.* operations on e.
 func Register(e *transport.Engine, d Deps) error {
 	return registerWith(newOps(e, d))
 }
@@ -91,18 +96,48 @@ func newOps(e *transport.Engine, d Deps) *ops {
 	if d.Dialer == nil {
 		d.Dialer = newDefaultDialer(d.SSHKey, d.HandshakeTimeout)
 	}
-	return &ops{engine: e, deps: d, sessions: make(map[*transport.Session]*rfbSession)}
+	if d.DialSubsystem == nil {
+		d.DialSubsystem = newDefaultSubsystemDialer(d.SSHKey, d.HandshakeTimeout)
+	}
+	return &ops{
+		engine:    e,
+		deps:      d,
+		sessions:  make(map[*transport.Session]*rfbSession),
+		transfers: make(map[*transport.Session]*transferState),
+	}
 }
 
 func registerWith(o *ops) error {
 	if o == nil || o.engine == nil {
 		return &transport.Error{Code: transport.CodeInvalidParams, Message: "engine is required"}
 	}
-	if err := o.engine.RegisterOp("rfb.open", o.open); err != nil {
-		return err
+	handlers := []struct {
+		name string
+		fn   transport.OpHandler
+	}{
+		{"rfb.open", o.open},
+		{"rfb.close", o.close},
+		{"rfb.pointer", o.pointer},
+		{"rfb.key", o.key},
+		{"rfb.clipboard.send", o.clipboardSend},
+		{"rfb.clipboard.fetch", o.clipboardFetch},
+		{"rfb.quality", o.quality},
+		{"rfb.display", o.display},
+		{"files.list", o.filesList},
+		{"transfer.upload.begin", o.transferUploadBegin},
+		{"transfer.upload.resume", o.transferUploadResume},
+		{"transfer.upload.write", o.transferUploadWrite},
+		{"transfer.upload.commit", o.transferUploadCommit},
+		{"transfer.upload.abort", o.transferUploadAbort},
+		{"transfer.upload.status", o.transferUploadStatus},
+		{"transfer.download.begin", o.transferDownloadBegin},
+		{"transfer.download.read", o.transferDownloadRead},
+		{"transfer.download.close", o.transferDownloadClose},
 	}
-	if err := o.engine.RegisterOp("rfb.close", o.close); err != nil {
-		return err
+	for _, h := range handlers {
+		if err := o.engine.RegisterOp(h.name, h.fn); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -116,6 +151,12 @@ func toTransportError(err error) *transport.Error {
 	}
 	if c := rfb.CodeOf(err); c != "" {
 		return &transport.Error{Code: c, Message: "RFB operation failed"}
+	}
+	if c := transfer.CodeOf(err); c != "" {
+		return &transport.Error{Code: c, Message: "transfer operation failed"}
+	}
+	if c := files.CodeOf(err); c != "" {
+		return &transport.Error{Code: c, Message: "file operation failed"}
 	}
 	if c := sshErrorCode(err); c != "" {
 		return &transport.Error{Code: c, Message: "SSH operation failed"}
@@ -373,11 +414,12 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		_ = conn.Close()
 		return nil, handshakeTimeoutError()
 	}
+	policy := rfb.Policy{Remote: p.RemoteGrant, Clipboard: p.Clipboard}
 	opts := rfb.Options{
 		Credential: func() ([]byte, error) {
 			return append([]byte(nil), credCopy...), nil
 		},
-		Policy:              rfb.Policy{Remote: p.RemoteGrant, Clipboard: p.Clipboard},
+		Policy:              policy,
 		EnableTextExtension: p.Clipboard,
 	}
 	client := rfb.NewClient(conn, opts)
@@ -400,31 +442,26 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		_ = client.Close()
 		return nil, toTransportError(err)
 	}
-	st := newRFBSession(call.Session.Handle(), o.engine, o.deps.Publish, o.deps.Clock, conn, client, pacer)
+	st := newRFBSession(call.Session.Handle(), o.engine, o.deps.Publish, o.deps.Clock, conn, client, pacer, policy, init.Width, init.Height)
 	o.mu.Lock()
 	o.sessions[call.Session] = st
 	o.mu.Unlock()
-	call.Session.SetOnClose(func() {
-		o.removeSession(call.Session)
-		st.close()
-	})
+	o.installSessionCloseHook(call.Session)
 	// Send the first non-incremental FramebufferUpdateRequest before returning.
-	st.clientMu.Lock()
 	rerr := st.client.RequestUpdate(false)
 	if rerr == nil {
+		st.stateMu.Lock()
 		st.pacer.MarkRequest()
+		st.stateMu.Unlock()
 	}
-	st.clientMu.Unlock()
 	if rerr != nil {
 		o.removeSession(call.Session)
-		call.Session.SetOnClose(nil)
 		st.close()
 		_ = client.Close()
 		return nil, toTransportError(rerr)
 	}
 	if sessClosed(call.Session) {
 		o.removeSession(call.Session)
-		call.Session.SetOnClose(nil)
 		st.close()
 		_ = client.Close()
 		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during open"}
@@ -439,6 +476,30 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 	return resp, nil
 }
 
+func (o *ops) installSessionCloseHook(sess *transport.Session) {
+	sess.SetOnClose(func() {
+		o.mu.Lock()
+		st := o.sessions[sess]
+		delete(o.sessions, sess)
+		ts := o.transfers[sess]
+		delete(o.transfers, sess)
+		o.mu.Unlock()
+		if st != nil {
+			st.close()
+		}
+		if ts != nil {
+			ts.close()
+		}
+	})
+}
+
+func (o *ops) session(sess *transport.Session) *rfbSession {
+	o.mu.Lock()
+	st := o.sessions[sess]
+	o.mu.Unlock()
+	return st
+}
+
 func (o *ops) removeSession(sess *transport.Session) {
 	o.mu.Lock()
 	delete(o.sessions, sess)
@@ -446,10 +507,7 @@ func (o *ops) removeSession(sess *transport.Session) {
 }
 
 func (o *ops) close(_ context.Context, call *transport.CallContext) (map[string]any, error) {
-	o.mu.Lock()
-	st := o.sessions[call.Session]
-	o.mu.Unlock()
-	if st != nil {
+	if st := o.session(call.Session); st != nil {
 		st.close()
 	}
 	return map[string]any{"closed": true}, nil
