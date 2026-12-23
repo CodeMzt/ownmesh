@@ -156,6 +156,80 @@ class RenderResult:
 # Deliberately invalid nft input. Empty files and comment-only placeholders
 # pass nft -c, which could be mistaken for a successfully checked policy.
 BLOCKED_NFT = "# No firewall policy generated. Do not start egress.\nOWNMESH_EGRESS_FIREWALL_NOT_READY\n"
+SPLIT_FIREWALL_DROPIN_DIR = "egress/ownmesh-firewall@.service.d"
+SPLIT_FIREWALL_DROPIN_REL = f"{SPLIT_FIREWALL_DROPIN_DIR}/split.conf"
+_SYSTEMD_UNQUOTED_RE = re.compile(r"^[A-Za-z0-9_./:@=+,[\]~-]+$")
+_OPTIONAL_RENDER_DIRS = frozenset({SPLIT_FIREWALL_DROPIN_DIR})
+
+
+def _format_systemd_arg(value: str | os.PathLike[str], label: str) -> str:
+    """Validate and safely format one argument for a systemd ExecStart line."""
+    text = os.fspath(value)
+    if not isinstance(text, str) or not text:
+        raise ValueError(f"{label} must be a non-empty string")
+    for ch in text:
+        code = ord(ch)
+        if code < 0x20 or 0x7F <= code <= 0x9F or ch.isspace():
+            raise ValueError(f"{label} must not contain whitespace or control characters")
+    if _SYSTEMD_UNQUOTED_RE.fullmatch(text):
+        return text
+    escaped = text.replace("\\", "\\\\").replace('"', '\\"').replace("%", "%%").replace("$", "$$")
+    return f'"{escaped}"'
+
+
+def _is_target_abs_path(text: str) -> bool:
+    return text.startswith("/") or (IS_WINDOWS and Path(text).is_absolute())
+
+
+def render_split_firewall_dropin(
+    *,
+    egress_ctl_bin: str | os.PathLike[str],
+    ctl_config: str | os.PathLike[str],
+    proxy_config: str | os.PathLike[str],
+    dns_resolvers: tuple[str, ...] | list[str],
+    control_ips: tuple[str, ...] | list[str],
+) -> str:
+    """Render the non-secret systemd drop-in for split egress firewall attestation."""
+    import ipaddress
+
+    bin_text = os.fspath(egress_ctl_bin)
+    ctl_text = os.fspath(ctl_config)
+    proxy_text = os.fspath(proxy_config)
+    for raw, label in (
+        (bin_text, "egress_ctl_bin"),
+        (ctl_text, "ctl_config"),
+        (proxy_text, "proxy_config"),
+    ):
+        _format_systemd_arg(raw, label)
+        if not _is_target_abs_path(raw):
+            raise ValueError(f"{label} must be an absolute path")
+    resolvers = tuple(dns_resolvers)
+    ips = tuple(control_ips)
+    if not resolvers:
+        raise ValueError("split firewall drop-in requires at least one dns_resolver")
+    if not ips:
+        raise ValueError("split firewall drop-in requires at least one control_overlay_ip")
+    args = [
+        _format_systemd_arg(bin_text, "egress_ctl_bin"),
+        "--config",
+        _format_systemd_arg(ctl_text, "ctl_config"),
+        "--attest-firewall",
+        _format_systemd_arg(proxy_text, "proxy_config"),
+    ]
+    for resolver in resolvers:
+        args.extend(["--dns-resolver", _format_systemd_arg(resolver, "dns_resolver")])
+    for address in ips:
+        formatted = _format_systemd_arg(address, "control_overlay_ip")
+        if "%" in address:
+            raise ValueError("control_overlay_ip must not contain a zone identifier")
+        try:
+            parsed = ipaddress.ip_address(address)
+        except ValueError as exc:
+            raise ValueError(f"invalid control_overlay_ip: {address!r}") from exc
+        if str(parsed) != address:
+            raise ValueError(f"control_overlay_ip must be canonical: {address!r}")
+        args.extend(["--control-overlay-ip", formatted])
+    return "[Service]\nExecStart=\nExecStart=" + " ".join(args) + "\n"
 
 
 def _egress_firewall(
@@ -380,6 +454,26 @@ def render_all(
         "overlay/join.template.json": json_dumps_pretty(render_overlay_join_template(dep)),
         ".env": env_text,
     }
+    if (
+        profile == "egress"
+        and bool(dep.get("features", {}).get("egress"))
+        and result.firewall.get("plan") == "rendered"
+        and egress_ctl_bin is not None
+    ):
+        state_root_base = str(state_root).rstrip("/") or "/"
+        try:
+            files[SPLIT_FIREWALL_DROPIN_REL] = render_split_firewall_dropin(
+                egress_ctl_bin=egress_ctl_bin,
+                ctl_config=f"{state_root_base}/config/egress/egress-ctl.toml",
+                proxy_config=f"{state_root_base}/config/egress/egress-proxy.toml",
+                dns_resolvers=dns_resolvers,
+                control_ips=control_ips,
+            )
+        except ValueError as exc:
+            result.issues.append(error(
+                "EGR115", SPLIT_FIREWALL_DROPIN_REL, f"cannot render split firewall drop-in: {exc}",
+                "remove whitespace or control characters and supply valid absolute paths and network arguments",
+            ))
     for name, text in compose_files().items():
         # Validate the generated Compose YAML and invariant checks before writing.
         parsed = yaml.safe_load(text)
@@ -558,6 +652,8 @@ def _render_permission_specs(http_gid: int, egress_gid: int) -> dict[str, tuple[
         "egress/egress-ctl.toml": (0o640, ctl_gid, False),
         "egress/firewall-matrix.json": (0o640, 0, False),
         "egress/firewall.nft": (0o640, 0, False),
+        SPLIT_FIREWALL_DROPIN_DIR: (0o755, 0, True),
+        SPLIT_FIREWALL_DROPIN_REL: (0o644, 0, False),
         "overlay/join.template.json": (0o640, 0, False),
         ".env": (0o640, 0, False),
         "deployment.toml": (0o640, 0, False),
@@ -987,8 +1083,16 @@ def write_render(result: RenderResult, out_dir: Path) -> list[Path]:
     root_created = _prepare_render_root(out_dir)
     managed_tree = _is_managed_render_tree(out_dir)
     _preflight_render_tree(out_dir, specs)
+    needed_dirs = {
+        "/".join(parts[:idx])
+        for rel in result.files
+        for parts in (rel.split("/"),)
+        for idx in range(1, len(parts))
+    }
     for rel, (mode, gid, is_dir) in sorted(specs.items(), key=lambda item: (item[0].count("/"), item[0])):
         if is_dir:
+            if rel in _OPTIONAL_RENDER_DIRS and rel not in needed_dirs:
+                continue
             if not rel:
                 _ensure_render_dir(
                     out_dir,

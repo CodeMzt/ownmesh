@@ -8,6 +8,7 @@ import os
 import shutil
 import subprocess
 import tomllib
+from pathlib import Path
 
 import pytest
 from typer.testing import CliRunner
@@ -136,8 +137,172 @@ def test_firewall_plan_uses_agent_output(tmp_path, repo):
         if profile == "egress":
             assert "8002" not in json.dumps(matrix)
             assert "100.64.0.3" in json.dumps(matrix)
+            assert (out / "egress/ownmesh-firewall@.service.d/split.conf").is_file()
+        else:
+            assert not (out / "egress/ownmesh-firewall@.service.d").exists()
         # No silent reuse of a previous plan if the current render has no generator.
         result = runner.invoke(app, cmd)
         assert result.exit_code == 0
         assert json.loads(result.stdout)["egress_firewall"]["plan"] == "blocked"
         assert b"OWNMESH_EGRESS_FIREWALL_NOT_READY" in (out / "egress/firewall.nft").read_bytes()
+
+
+def test_render_split_firewall_dropin_format_and_escaping():
+    from meshctl.render import render_split_firewall_dropin
+
+    rendered = render_split_firewall_dropin(
+        egress_ctl_bin="/usr/local/libexec/ownmesh/egress-ctl",
+        ctl_config="/srv/ownmesh/config/egress/egress-ctl.toml",
+        proxy_config="/srv/ownmesh/config/egress/egress-proxy.toml",
+        dns_resolvers=("1.1.1.1:53", "9.9.9.9:53"),
+        control_ips=("100.64.0.2", "fd7a:115c:a1e0::2"),
+    )
+    assert rendered == (
+        "[Service]\n"
+        "ExecStart=\n"
+        "ExecStart=/usr/local/libexec/ownmesh/egress-ctl"
+        " --config /srv/ownmesh/config/egress/egress-ctl.toml"
+        " --attest-firewall /srv/ownmesh/config/egress/egress-proxy.toml"
+        " --dns-resolver 1.1.1.1:53"
+        " --dns-resolver 9.9.9.9:53"
+        " --control-overlay-ip 100.64.0.2"
+        " --control-overlay-ip fd7a:115c:a1e0::2\n"
+    )
+    escaped = render_split_firewall_dropin(
+        egress_ctl_bin=r'/opt/a\b"c%i$VAR/egress-ctl',
+        ctl_config="/srv/ownmesh's/config/egress/egress-ctl.toml",
+        proxy_config="/srv/ownmesh;test/config/egress/egress-proxy.toml",
+        dns_resolvers=("[fd7a:115c:a1e0::53]:53",),
+        control_ips=("100.64.0.2",),
+    )
+    assert r'"/opt/a\\b\"c%%i$$VAR/egress-ctl"' in escaped
+    assert '"/srv/ownmesh\'s/config/egress/egress-ctl.toml"' in escaped
+    assert '"/srv/ownmesh;test/config/egress/egress-proxy.toml"' in escaped
+    assert "--dns-resolver [fd7a:115c:a1e0::53]:53" in escaped
+
+
+@pytest.mark.parametrize("kwargs", [
+    {"egress_ctl_bin": "/opt/has space/egress-ctl"},
+    {"egress_ctl_bin": "/opt/bad\nline/egress-ctl"},
+    {"egress_ctl_bin": "/opt/bad\rline/egress-ctl"},
+    {"egress_ctl_bin": "/opt/bad\ttab/egress-ctl"},
+    {"egress_ctl_bin": "/opt/bad\x00nul/egress-ctl"},
+    {"egress_ctl_bin": "/opt/bad\x1besc/egress-ctl"},
+    {"egress_ctl_bin": "relative/egress-ctl"},
+    {"egress_ctl_bin": ""},
+    {"ctl_config": "/srv/ownmesh /egress-ctl.toml"},
+    {"proxy_config": "/srv/ownmesh\neg/egress-proxy.toml"},
+    {"dns_resolvers": ()},
+    {"dns_resolvers": ("1.1.1.1:53\nExecStart=/bin/sh",)},
+    {"dns_resolvers": ("1.1.1.1:53 --evil",)},
+    {"control_ips": ()},
+    {"control_ips": ("100.64.0.2;id",)},
+    {"control_ips": ("fd7a:115c:a1e0::0002",)},
+    {"control_ips": ("fe80::1%eth0",)},
+])
+def test_render_split_firewall_dropin_rejects_unsafe_inputs(kwargs):
+    from meshctl.render import render_split_firewall_dropin
+
+    base = {
+        "egress_ctl_bin": "/usr/local/libexec/ownmesh/egress-ctl",
+        "ctl_config": "/srv/ownmesh/config/egress/egress-ctl.toml",
+        "proxy_config": "/srv/ownmesh/config/egress/egress-proxy.toml",
+        "dns_resolvers": ("1.1.1.1:53",),
+        "control_ips": ("100.64.0.2",),
+    }
+    base.update(kwargs)
+    with pytest.raises(ValueError):
+        render_split_firewall_dropin(**base)
+
+
+def test_split_firewall_dropin_emitted_only_for_adopted_split_egress(tmp_path, dep_copy, monkeypatch):
+    import stat
+    import tempfile
+    from pathlib import Path
+
+    from meshctl import render as render_mod
+
+    dep_copy["control"].pop("egress_auth_url")
+    fake_nft = b"#!/usr/sbin/nft -f\n# OwnMesh egress per-UID OUTPUT policy,\ntable inet ownmesh_egress {\n}\n"
+    identity = {"egress_node_id": "17", "adopted_overlay_ipv4": "100.64.0.5"}
+    resolvers = ("1.1.1.1:53", "8.8.8.8:53")
+    control_ips = ("100.64.0.2", "fd7a:115c:a1e0::2")
+
+    monkeypatch.setattr(
+        subprocess, "run", lambda *a, **kw: subprocess.CompletedProcess([], 0, fake_nft)
+    )
+
+    with tempfile.TemporaryDirectory(prefix="ownmesh-dropin-bin-") as bin_dir:
+        binary = Path(bin_dir) / "egress-ctl"
+        binary.write_bytes(b"fake")
+
+        # Split egress adopted + rendered -> emitted and written strictly under out_dir.
+        split = render_all(
+            dep_copy, profile="egress", egress_ctl_bin=binary,
+            dns_resolvers=resolvers, control_ips=control_ips, **identity,
+        )
+        assert not [i for i in split.issues if i.severity == "error"]
+        assert render_mod.SPLIT_FIREWALL_DROPIN_REL in split.files
+        split_out = tmp_path / "split"
+        written = write_render(split, split_out)
+        dropin_path = split_out / render_mod.SPLIT_FIREWALL_DROPIN_REL
+        assert dropin_path in written
+        assert dropin_path.is_file()
+        dropin_text = dropin_path.read_text(encoding="utf-8")
+        assert dropin_text == render_mod.render_split_firewall_dropin(
+            egress_ctl_bin=binary,
+            ctl_config="/srv/ownmesh/config/egress/egress-ctl.toml",
+            proxy_config="/srv/ownmesh/config/egress/egress-proxy.toml",
+            dns_resolvers=resolvers,
+            control_ips=control_ips,
+        )
+        lock_doc = json.loads((split_out / "deployment.lock.json").read_text(encoding="utf-8"))
+        assert lock_doc["files"][render_mod.SPLIT_FIREWALL_DROPIN_REL] == hashlib.sha256(
+            dropin_text.encode("utf-8")
+        ).hexdigest()
+        assert not any("/etc/systemd/system" in str(p).replace("\\", "/") for p in written)
+        if os.name != "nt":
+            assert stat.S_IMODE(dropin_path.lstat().st_mode) == 0o644
+            assert stat.S_IMODE(dropin_path.parent.lstat().st_mode) == 0o755
+
+        # Unsafe state_root containing whitespace fails closed with EGR115.
+        bad_dep = json.loads(json.dumps(dep_copy))
+        bad_dep["paths"]["state_root"] = "/srv/own mesh"
+        bad_split = render_all(
+            bad_dep, profile="egress", egress_ctl_bin=binary,
+            dns_resolvers=resolvers, control_ips=control_ips, **identity,
+        )
+        assert "EGR115" in {i.code for i in bad_split.issues}
+        assert render_mod.SPLIT_FIREWALL_DROPIN_REL not in bad_split.files
+
+        # Pre-adopt split egress -> NOT emitted and no empty drop-in dir created.
+        preadopt = render_all(
+            dep_copy, profile="egress", egress_ctl_bin=binary,
+            dns_resolvers=resolvers, control_ips=control_ips,
+        )
+        assert render_mod.SPLIT_FIREWALL_DROPIN_REL not in preadopt.files
+        preadopt_out = tmp_path / "preadopt"
+        write_render(preadopt, preadopt_out)
+        assert not (preadopt_out / render_mod.SPLIT_FIREWALL_DROPIN_DIR).exists()
+
+        # Control-only -> NOT emitted.
+        control_only = render_all(
+            dep_copy, profile="control", egress_ctl_bin=binary,
+            dns_resolvers=resolvers, control_ips=control_ips, **identity,
+        )
+        assert render_mod.SPLIT_FIREWALL_DROPIN_REL not in control_only.files
+
+        # Single-host adopted + rendered -> NOT emitted.
+        single_dep = json.loads(json.dumps(dep_copy))
+        single_dep["control"]["egress_auth_url"] = "http://127.0.0.1:8002/internal/v1/egress/auth"
+        single = render_all(single_dep, profile="single-host", egress_ctl_bin=binary, **identity)
+        assert single.firewall["plan"] == "rendered"
+        assert render_mod.SPLIT_FIREWALL_DROPIN_REL not in single.files
+        single_out = tmp_path / "single"
+        write_render(single, single_out)
+        assert not (single_out / render_mod.SPLIT_FIREWALL_DROPIN_DIR).exists()
+
+    # No source reference to writing /etc/systemd/system in render.py or egress_join.py.
+    for mod_name in ("render.py", "egress_join.py"):
+        src = (Path(__file__).resolve().parents[1] / "meshctl" / mod_name).read_text(encoding="utf-8")
+        assert "/etc/systemd/system" not in src

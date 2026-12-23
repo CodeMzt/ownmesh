@@ -63,7 +63,11 @@ def test_write_render_umask_077_sets_service_matrix_and_local_usability(tmp_path
     for rel, (mode, gid, is_dir) in specs.items():
         path = out if not rel else out / rel
         if not path.exists():
-            assert rel == "deployment.toml"
+            assert rel in {
+                "deployment.toml",
+                render_mod.SPLIT_FIREWALL_DROPIN_DIR,
+                render_mod.SPLIT_FIREWALL_DROPIN_REL,
+            }
             continue
         st = path.lstat()
         assert stat.S_ISLNK(st.st_mode) is False

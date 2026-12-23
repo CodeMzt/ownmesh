@@ -38,7 +38,13 @@ from .egress_handoff import (
     install_bundle,
     read_identity_file,
 )
-from .render import IMAGE_ENV_KEYS, render_all, repair_render_permissions, write_render
+from .render import (
+    IMAGE_ENV_KEYS,
+    SPLIT_FIREWALL_DROPIN_REL,
+    render_all,
+    repair_render_permissions,
+    write_render,
+)
 from .services import NODE_ID_PLACEHOLDER
 from .util import IS_WINDOWS, MeshctlError, atomic_write_bytes, ensure_dir, redact
 
@@ -642,7 +648,10 @@ def _render_actual_config(
         raise
     except Exception as exc:
         raise _error("EGJ018", "rendered configuration could not be written") from exc
-    return {"changed": True, "firewall": dict(firewall)}
+    report: dict[str, Any] = {"changed": True, "firewall": dict(firewall)}
+    if state["profile"] == "egress" and SPLIT_FIREWALL_DROPIN_REL in getattr(rendered, "files", {}):
+        report["firewall_dropin"] = str(state["config_dir"] / SPLIT_FIREWALL_DROPIN_REL)
+    return report
 
 
 def _wait_registered(
@@ -838,13 +847,17 @@ def egress_join(
         writer=active_writer,
     )
     # Strict firewall proof preflight: never install or edit host policy here.
+    dropin_hint = ""
+    if profile == "egress":
+        dropin_path = render_report.get("firewall_dropin") or str(state["config_dir"] / SPLIT_FIREWALL_DROPIN_REL)
+        dropin_hint = f" and emitted drop-in {dropin_path}"
     try:
         verdict = active_firewall_verifier(state["root"], Path(runtime_root), profile)
     except Exception as exc:
-        raise _error("EGJ021", "egress firewall proof verification failed to run", hint="install the reviewed nft plan/systemd verifier and retry; meshctl will not modify the host") from exc
+        raise _error("EGJ021", "egress firewall proof verification failed to run", hint=f"install the reviewed nft plan/systemd verifier{dropin_hint} and retry; meshctl will not modify the host") from exc
     if not isinstance(verdict, tuple) or len(verdict) != 2 or verdict[0] != "ok":
         detail = verdict[1] if isinstance(verdict, tuple) and len(verdict) == 2 else "invalid verifier response"
-        raise _error("EGJ021", f"egress firewall proof is not ok: {detail}", hint="install/review the rendered nft plan and enable ownmesh-firewall.socket, then rerun; meshctl does not modify host firewall state")
+        raise _error("EGJ021", f"egress firewall proof is not ok: {detail}", hint=f"install/review the rendered nft plan{dropin_hint} and enable ownmesh-firewall.socket, then rerun; meshctl does not modify host firewall state")
     metrics_port = _metrics_port_from_rendered(state)
     wait_n = max(1, min(120, int(timeout_s - 1)))
     if recreate_egress_ctl:

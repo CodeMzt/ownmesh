@@ -581,3 +581,86 @@ def test_split_join_token_replacement_recreates_egress_ctl(tmp_path, repo, monke
     assert "--no-deps" in recreate[0]
     assert "egress-proxy" not in recreate[0]
     assert any("up" in a and "--wait" in a and "egress-proxy" in a for a in runner.calls)
+
+
+def test_split_join_emits_dropin_before_egj021_and_references_it(tmp_path, repo, monkeypatch):
+    import subprocess as _subprocess
+    import tempfile
+
+    from meshctl import render as render_mod
+
+    root = _make_state(tmp_path, repo, "egress")
+    identity_path = tmp_path / "egress-identity.json"
+    _identity_for("egress", identity_path)
+    runtime = _runtime_dirs(tmp_path, root)
+    pin = _make_metrics_cert(root)
+    runner = FakeRunner(root, EGRESS_NODE, pin=pin)
+    fake_nft = b"#!/usr/sbin/nft -f\n# OwnMesh egress per-UID OUTPUT policy,\ntable inet ownmesh_egress {\n}\n"
+    monkeypatch.setattr(
+        render_mod.subprocess, "run", lambda *a, **kw: _subprocess.CompletedProcess([], 0, fake_nft)
+    )
+    expected_dropin = root / "config" / render_mod.SPLIT_FIREWALL_DROPIN_REL
+    seen_before_verify: list[bool] = []
+
+    def failing_verifier(state_root, run_root, profile):
+        seen_before_verify.append(expected_dropin.is_file())
+        return "fail", "verifier socket missing"
+
+    def raising_verifier(state_root, run_root, profile):
+        raise RuntimeError("boom")
+
+    with tempfile.TemporaryDirectory(prefix="ownmesh-join-bin-") as bin_dir:
+        binary = Path(bin_dir) / "egress-ctl"
+        _write(binary, "fake", mode=0o755)
+
+        with pytest.raises(MeshctlError) as exc:
+            join.egress_join(
+                state_root=root,
+                identity_file=identity_path,
+                egress_ctl_bin=binary,
+                dns_resolvers=["1.1.1.1:53", "9.9.9.9:53"],
+                runtime_root=runtime,
+                timeout_s=5,
+                runner=runner,
+                firewall_verifier=failing_verifier,
+            )
+        assert exc.value.code == "EGJ021"
+        assert seen_before_verify == [True]
+        assert expected_dropin.is_file()
+        assert str(expected_dropin) in exc.value.hint
+        dropin_text = expected_dropin.read_text(encoding="utf-8")
+        assert dropin_text == render_mod.render_split_firewall_dropin(
+            egress_ctl_bin=binary,
+            ctl_config="/srv/ownmesh/config/egress/egress-ctl.toml",
+            proxy_config="/srv/ownmesh/config/egress/egress-proxy.toml",
+            dns_resolvers=("1.1.1.1:53", "9.9.9.9:53"),
+            control_ips=(CONTROL_NODE["ipv4"], CONTROL_NODE["ipv6"]),
+        )
+        assert not any("up" in argv and "egress-ctl" in argv for argv in runner.calls)
+
+        with pytest.raises(MeshctlError) as exc2:
+            join.egress_join(
+                state_root=root,
+                identity_file=identity_path,
+                egress_ctl_bin=binary,
+                dns_resolvers=["1.1.1.1:53", "9.9.9.9:53"],
+                runtime_root=runtime,
+                timeout_s=5,
+                runner=runner,
+                firewall_verifier=raising_verifier,
+            )
+        assert exc2.value.code == "EGJ021"
+        assert str(expected_dropin) in exc2.value.hint
+
+        ok_result = join.egress_join(
+            state_root=root,
+            identity_file=identity_path,
+            egress_ctl_bin=binary,
+            dns_resolvers=["1.1.1.1:53", "9.9.9.9:53"],
+            runtime_root=runtime,
+            timeout_s=5,
+            runner=runner,
+            firewall_verifier=lambda *a: ("ok", "synthetic proof"),
+        )
+        assert ok_result["status"] == "active"
+        assert ok_result["render"]["firewall_dropin"] == str(expected_dropin)

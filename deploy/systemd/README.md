@@ -59,6 +59,12 @@ outbound connections.
    ExecStart=/usr/local/libexec/ownmesh/egress-ctl --config /srv/ownmesh/config/egress/egress-ctl.toml --attest-firewall /srv/ownmesh/config/egress/egress-proxy.toml --dns-resolver 1.1.1.1:53 --control-overlay-ip 100.64.0.2 --control-overlay-ip fd7a:115c:a1e0::2
    ```
 
+   For adopted split egress renders, `meshctl config render` and
+   `meshctl egress join` emit this rendered drop-in at
+   `<state_root>/config/egress/ownmesh-firewall@.service.d/split.conf`
+   for the operator to inspect and install manually; `meshctl` never
+   modifies `/etc/systemd/system/`.
+
 5. Reload systemd and enable `ownmesh-firewall.socket`. The unit uses
    `CollectMode=inactive-or-failed` so rejected verifier instances are
    collected instead of accumulating as failed units and marking the system
