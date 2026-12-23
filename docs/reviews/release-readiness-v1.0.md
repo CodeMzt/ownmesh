@@ -77,17 +77,26 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
   `kid`, SPKI SHA-256 fingerprint, validity window, and single-maintainer custody note
   (single-channel published fingerprint per ADR-0012; never claim two-person custody while
   only one maintainer exists). Record the ceremony note under `security/ceremonies/`.
-- [ ] **One-shot `G2-14` soak run:** execute `tools/release/run_soak.py` once before
-  tagging `v1.0.0` — either 4–6 h on GitHub-hosted Linux OR 12–24 h on the local Ubuntu
-  host — and archive `RESULT.md`, `samples.jsonl`, and `SHA256SUMS`.
-- [ ] **Pre-1.0 restore drill:** confirm one restore drill completes cleanly under the
-  quarantine contract (no quarterly calendar mandate per ADR-0012).
+- [ ] **One-shot `G2-14` soak run:** 12-hour local Ubuntu run launched against `d825166`
+  GHCR digests (43/43 iterations passing at 1 h, `errors_total=0`); archive final
+  `RESULT.md`, `samples.jsonl`, and `SHA256SUMS` on completion.
+- [x] **Pre-1.0 restore drill:** completed on `d825166` GHCR digests with matched
+  `egress-ctl` verifier (`OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_RESTORE=1`, **36/36
+  `PASS`** lines covering TUN joins, nftables deny matrix, `meshctl doctor`, GOST/HY2
+  TCP+UDP relay, Caddy admin SSE, live freeze, encrypted backup/restore, quarantine
+  enforcement, and resumed key-epoch recovery; `restore.log` SHA-256
+  `ffb5af2650c705222d0b2d8c5c406c96cf2033ada5d24e8f03c497dc093877cf`).
+  **Upgrade lockstep note:** `egress.hy2_host` (added in `50e7c22`) is strictly rejected
+  by pre-`50e7c22` `egress-ctl` binaries as an unknown key, so `meshctl` and `egress`
+  must upgrade together for `v1.0.0`.
 - [ ] **Win11 desktop↔host run:** run 1 manual Windows 11 desktop ↔ host-agent pair (record
   LCP as a non-blocking measurement).
-- [ ] **DevEco Studio HAP tag build:** run
-  [`apps/harmony/tools/build-hap.ps1`](../../apps/harmony/tools/build-hap.ps1) on the
-  Windows 11 workstation for the release commit; record commit SHA, DevEco Studio version,
-  file size, and SHA-256; keep the artifact labeled `unsigned`.
+- [x] **DevEco Studio HAP unsigned RC build (`d825166`):** built cleanly via
+  [`apps/harmony/tools/build-hap.ps1`](../../apps/harmony/tools/build-hap.ps1)
+  (`git_dirty: false`, `2,541,167` B, SHA-256
+  `7f6dede93bcac0294a5bf1f01db20858d87ef3da771d3a6947a6ff213da06316`, DevEco Studio
+  `26.0.1.450` / `261.23567.138.36.2601450`, zero `PATCH` warning; labeled `unsigned`).
+  Re-run on the final `v1.0.0` tag commit at publish time.
 - [ ] **`v1.0.0` tag publish:** collect all artifacts into an isolated staging directory,
   run `check_notices.py`, `build_meshctl_pyz.py`, `build_source_bundle.py`, offline
   `sign_manifest.py sign`, and clean-host `verify_release.py` (verifying zero hash drift
@@ -99,11 +108,16 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
 
 | Gate | Status | Notes |
 |---|---|---|
-| `sign_manifest.py` + `verify_release.py` | READY (unit/tamper tested) | Offline key not yet generated |
-| `build_meshctl_pyz.py` | READY (reproducible + `--help` tested) | Dependency install documented (`tools/meshctl/requirements.txt`) |
-| `build_source_bundle.py` | READY (reproducible + contents tested) | Verifies GPL/MPL notices, noVNC archive/patch, egress patch/license |
-| `check_notices.py` | READY | Flags existing `tools/meshctl` pin drift between `pyproject.toml` and `requirements.txt` as warning |
-| `run_soak.py` (`G2-14`) | READY (harness + dry-run tested) | Live 4–6 h / 12–24 h run still `OPEN` |
+| Full CI (`7ac2b22`, run `51341254247`) | **PASS (13/13)** | Android arm64 release APK `68,142,241` B (limit `68,157,440` B / 65 MiB, headroom `15,199` B; `libmeshremote.so` `3,201,968` B with `-gcflags=all=-l` + `!ownmesh_no_ssh` gate + excluded duplicate license/metadata entries) |
+| Unsigned GHCR server images (`d825166`, run `51330826885`) | **PASS (unsigned)** | Reproducible double-build, tagged `sha-d8251663ded5`: `control` `sha256:5198224f…91592`, `egress` `sha256:53023c4b…08cde`, `caddy` `sha256:d70d3f55…cbfa`, `overlay` `sha256:b8bfb541…2517`, `headscale` `sha256:7df60091…c2ce` (includes Wave 1 `egress.hy2_host` DNS-SAN fix) |
+| Unsigned desktop installers (`d825166`, run `51329236977`) | **PASS (unsigned)** | Win11 NSIS `OwnMesh_1.0.0_x64-setup.exe` (`4,538,888` B, `d915e35e…`) & MSI `OwnMesh_1.0.0_x64_en-US.msi` (`6,746,112` B, `ac41825b…`); Linux `OwnMesh_1.0.0_amd64.deb` (`6,462,916` B, `6ad81475…`) & `OwnMesh_1.0.0_amd64.AppImage` (`84,724,216` B, `0a333f8c…`) |
+| HarmonyOS unsigned HAP + dual-ABI native (`d825166`) | **PASS (unsigned)** | HAP `2,541,167` B (`7f6dede9…`, `git_dirty: false`, DevEco `26.0.1.450`); `build-native.ps1 -Abi both` clean (`x86_64` `e1f9d85b…`/`89a4edb9…`, `arm64-v8a` `8862bc81…`/`edf15618…`, `rfbfixture=0 marker=0`) |
+| `sign_manifest.py` + `verify_release.py` | **READY (round-trip tested)** | Round-trip on `d825166` `meshctl.pyz` + source bundle `VERIFY_RC=0` with throwaway temp key (deleted); offline release key not yet generated |
+| `build_meshctl_pyz.py` | **PASS (`d825166`)** | `meshctl.pyz` (`0171f7a1…`, 23 entries); dependency install documented (`tools/meshctl/requirements.txt`) |
+| `build_source_bundle.py` | **PASS (`d825166`)** | `ownmesh-1.0.0-source.tar.gz` (`2c289da2…`, 11 notices/patches); GPL/MPL notices, noVNC archive/patch, egress patch/license |
+| `check_notices.py` | **PASS (`0 errors`)** | 7 notice/license files, 9 manifests, 2 unpinned-line warnings (`services/control-plane`, `packages/guards`) |
+| Pre-1.0 restore drill (`d825166`) | **PASS (36/36)** | Dataplane + encrypted restore + quarantine + resumed key-epoch recovery; `restore.log` SHA-256 `ffb5af26…` |
+| `run_soak.py` (`G2-14`) | **IN PROGRESS (12 h)** | Running detached on local Ubuntu host against `d825166` GHCR digests (1 h elapsed, 43/43 OK, `errors_total=0`) |
 | Offline key ceremony & `release-keys.json` anchor | `OPEN` | Manual solo-maintainer step |
-| Win11 desktop↔host run & `v1.0.0` HAP tag build | `OPEN` | Manual solo-maintainer step |
-| `v1.0.0` signed GitHub Release | `OPEN` | Awaits all items above |
+| Win11 desktop↔host run & final `v1.0.0` HAP tag build | `OPEN` | Manual solo-maintainer step |
+| `v1.0.0` signed GitHub Release | `OPEN` | Awaits soak completion and manual steps above |
