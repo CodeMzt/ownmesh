@@ -2,6 +2,8 @@
 
 状态：待评审草案 · 负责人：维护者 · 依赖：`00-product-scope.md`、`01-system-architecture.md`、`10-deployment-and-operations.md`、`12-quality-testing-release.md`、`14-delivery-roadmap.md`、`15-guards.md`
 
+> 个人维护者按 [ADR-0012](../adr/0012-solo-maintainer-gates.md) 执行。以下多人审批、常驻运行器和供应链扩展仅供以后参考。
+
 本文档定义公开 OwnMesh 项目的许可、仓库规则、决策制定、文档与双语工作流、CI/CD 门禁、发布签名、安全披露和兼容性策略。MUST、MUST NOT、SHOULD、SHOULD NOT 和 MAY 遵循 RFC 2119。示例使用 `example.test`；以 `example.test` 结尾的电子邮件地址是占位符，发布前必须替换。治理文件中不得出现任何个人域名、IP、路径或姓名。
 
 ## 目录
@@ -209,10 +211,10 @@ source_rev: <commit-sha>
 | `desktop-windows` | windows-latest | PR、main | clippy、`cargo test --locked`、Tauri 构建检查；打包 noVNC 路径/固定检查；不上传安装包 | 45 分钟 | 是 |
 | `remote-go` | ubuntu-24.04 | PR、main | go vet、staticcheck、测试、共享库构建冒烟；G3-02 追赶向量和规范像素格式/允许编码移动端解码器测试 | 15 分钟 | 是 |
 | `host-agent` | ubuntu-24.04 + windows-latest | PR、main | 共享 `services/host-agent` go vet、`go test -race ./...`、SSH/RFB 防护原始客户端语料库（合法 SetPixelFormat/允许编码 + 恶意格式/编码）、主机主导传输子系统 begin/resume/write/commit/abort、单调租约（`GetTickCount64`/恢复即关闭；无 `QueryUnbiasedInterruptTime`）和双签测试、G3-02 追赶和 G3-03 既有固定主机策略/票据验证、持久主机固定路径/原子写入测试（Windows/Linux）、Windows 路径语料库和 Linux 单元 | 15 分钟 | 是 |
-| `guards` | ubuntu、windows | PR、每夜 | PR 上必需单元测试（`packages/guards/**`、WS9/M5 交付物）；nftables 命名空间和 WFP 内核测试每夜在特权自托管运行器上（缺少运行器 = BLOCKED 证据） | 20 分钟 | 单元是；内核每夜 |
+| `guards` | Linux / Windows | PR | 单元测试与 Linux 命名空间。默认启用 WFP 前手测 | CI | 是 |
 | `android` | ubuntu-24.04 + SDK | PR、main、标签 | PR：Gradle 测试、lint、调试构建。标签：必需的未签名发布 APK 构建供离线签名（CI 中无签名材料）；缺少 SDK/构建机器 = BLOCKED | 30 分钟 | 是；标签构建门禁 |
 | `harmony-static` | ubuntu-24.04 | PR、main | Node 工具测试、JSON5 schema 检查、HAP 清单和许可证检查、G3-02 追赶/解码器格式测试；PR 仅运行静态检查（无 DevEco 构建）；可选每夜冒烟构建不同且绝不作发布豁免 | 10 分钟 | 是 |
-| `harmony-build` | 自托管 Windows（或指定构建机器） | 标签强制；每夜可为冒烟预构建 | 未签名发布 HAP 的 DevEco 构建、ABI 和许可证校验；强制发布标签门禁；PR 仅运行 `harmony-static`；可选每夜冒烟构建是单独的非门禁便利项，绝不作发布豁免；仅在离线签名环境签名；缺少构建机器 = BLOCKED，绝不对标签可选 | 60 分钟 | 标签门禁 |
+| 鸿蒙 HAP | 本地 Windows DevEco | 发布标签 | 构建、检查 ABI 与许可证，记录 SHA-256 | 手动 | 是 |
 | `novnc-patch` | ubuntu-24.04 | PR、main | 验证 `contracts/version.json` 中固定的 noVNC 上游版本；获取/检出固定上游标签；确定性应用/比较 `apps/desktop/third_party/novnc/` 补丁和构建脚本；验证 MPL-2.0 声明、补丁/补丁源码/源码包清单；运行补丁版 noVNC 格式/编码/节奏单元测试（真实 TightVNC/TigerVNC 跟踪每夜/M0.5） | 15 分钟 | 是 |
 | `license-secret-scan` | ubuntu-24.04 | PR、每夜 | gitleaks（PR 差异，每夜全历史）、`reuse lint`、许可证允许列表、`tools/check_personal_data`、品牌/名称/隶属扫描、SBOM 试运行；验证补丁版 noVNC MPL-2.0 声明、补丁/源码文件和发布源码包包含 | 10 分钟 | 是 |
 | `docs` | ubuntu-24.04 | PR、main、每周 | markdownlint、lychee、Mermaid 渲染、EN/zh 文件和标题一致性、翻译陈旧 | 10 分钟 | 是 |
@@ -220,9 +222,9 @@ source_rev: <commit-sha>
 | `dependencies` | GitHub | 每周、安全公告 | Dependabot 或 Renovate 分组；安全补丁立即处理；仅 CI 工具和锁文件维护自动合并 | — | 建议性 |
 | `nightly` | ubuntu-24.04 + 特权自托管 Linux/Windows（guards 内核） | 每夜 | Compose 验收（单机和拆分、真实固定 Headscale 和 egress-proxy/egress-ctl）、干净拆分待定出口启动、Caddy admin off/公共 hs 允许列表负向测试、使用生产 UID 的出口拆分/防火墙（注册/TLS 预置/公共 HY2 认证；拒绝私有/回环/控制/覆盖网络/元数据/链路本地/CGNAT/组播；ctl 狭窄允许列表；UDS 对端 UID；TLS 旧对回退/重载）、Caddy+HY2 共存（`ss`/进程 UDP 443 归属、Caddy h1/h2、外部 HY2 认证、仅覆盖网络的 SOCKS/流量/指标）、引导定位符/公共查找允许列表/统一 404/no-store/日志脱敏/非消费验收加密封引导包定位符持久性/轮换/擦除/备份恢复、G3-02 追赶、G3-03 带持久固定/新租约/无陈旧权限的主机轮换重启、备份 helper/冻结/Headscale 静默、按服务 UID/TLS 续期、生命周期 reset-enrollment、Fresh/引导包/双签测试、维护 helper 路径/唯一错误码、通过 Rust 桥/主机防护对真实 TightVNC/TigerVNC 运行实际打包补丁版 noVNC 的真实线路跟踪（精确提议/颜色/节奏/剪贴板/发布 WebView）及补丁可复现性/MPL 声明/源码包、GetTickCount64/恢复即关闭、本地 ACME CA、升级/回滚、迁移夹具、合成性能 + **`soak-short` ≤180 分钟**、自托管运行器上的 guards 内核测试、镜像扫描 | 180 分钟 | 每夜门禁 |
 | `soak-short` | ubuntu-24.04（GitHub 托管） | 每夜 | 单机和拆分上的短时浸泡 + Compose 验收 + 合成性能；包括设置在内 180 分钟内完成；超时/无界增长失败 | 180 分钟 | 每夜门禁 |
-| `soak-24h` | **标有 `soak` 的自托管 Linux 运行器/VM**（`runs-on: [self-hosted, linux, soak]`）或外部监督的 VM；24 小时工作负载绝不使用 GitHub 托管 | 每周、1.0 RC、手动触发 | 在一个栈上连续 ≥24 小时浸泡（单机和拆分），带合成性能探针；上传持久证据（指标、日志、SHA-256 校验和、开始/结束时间戳）；清理（销毁/回收栈/卷，轮换临时凭据，验证无残留容器/卷）；托管工作流只可派发/收集；缺少运行器/证据 = **BLOCKED**，绝不用多次全新的 6 小时运行替代；**24 小时浸泡 + 基准账本为 1.0 RC 门禁** | 1620 分钟 | 每周证据；1.0 RC 门禁 |
-| `build` | ubuntu-24.04、windows-latest、自托管 Windows（矩阵） | 标签 | 在干净环境中从标签构建或收集所有发布产物（包括平台构建作业产生的未签名 Windows 包和未签名 APK/HAP）、web 包、`meshctl.pyz`、服务器镜像；生成 `SHA256SUMS`、每个产物的 CycloneDX SBOM 和来源证明；按摘要构建并推送容器镜像，带无密钥 Sigstore/OIDC 签名加来源证明（`id-token: write`）；组装发布源码包，包括固定上游 noVNC + `apps/desktop/third_party/novnc/` 补丁/构建脚本/补丁文件/MPL 声明；为离线签名暂存输出，绝不发布 Release | 120 分钟 | 发布门禁 |
-| `release` | 受保护的 `release` 环境 | 标签，在 `build` 和离线签名之后 | 验证标签/版本；对照已发布锚点验证 Ed25519 发布清单和平台包签名（按 §5 的 SHOULD 规则验证 Windows Authenticode、APK v2+/v3、HAP）、镜像无密钥签名/来源证明、哈希和 SBOM；验证补丁版 noVNC 源码/声明包含、强制 HAP 标签构建证据和 G3 收口证据；发布 GitHub Release 并按摘要镜像/提升镜像；发布后冒烟。绝不构建或签名发布产物 | 30 分钟 | 发布门禁 |
+| G2-14 | 托管 Linux 或本地 Ubuntu | 1.0 前一次 | 设计 12 第 5.2 节，业务负载和服务指标 | 托管 4–6 小时或本地 12–24 小时 | 是 |
+| `build` | 托管 CI 与本地 DevEco | 标签提交 | 构建、核对源码与许可、记录摘要，交给离线签名 | 按平台 | 必需 |
+| `release` | 受保护发布环境 | 离线签名后 | 验证清单、签名及产物后发布 | 按平台 | 必需 |
 
 - **缓存与并发。** 缓存以锁文件哈希为键，由 PR 恢复，仅由受信任的 `main` 或标签运行写入；缓存不含密钥。推荐缓存为 cargo 注册表和 target 目录（可用时使用 sccache）、npm、uv/pip、Go 模块和构建缓存、Gradle 以及 Harmony 工具 npm 缓存。并发组仅取消被取代的 PR 运行；`main` 和标签上的运行绝不取消。产物 14 天后过期，发布资产除外。
 
@@ -268,20 +270,20 @@ flowchart LR
 
 1. 发布 PR 提升 `VERSION` 并将 `CHANGELOG.md` 从 `Unreleased` 移出；按 §3，发布启动阶段由维护者批准，达到 ≥3 名维护者后需两名批准者。
 2. 发布经理用已签名的 `v<version>` 标签标记已合并的 `main` 提交。
-3. CI `build` 作业在临时运行器上从标签运行，在干净环境中构建每个产物，产出**未签名**的 Windows 包、APK、HAP、web 包、`meshctl` 和服务器镜像（控制面加提供 `egress-proxy` 和 `egress-ctl` 的出口镜像）；`harmony-build` 标签作业在其自托管 Windows/指定构建机器上构建未签名 HAP（强制；缺失 = BLOCKED；PR 静态检查和可选每夜冒烟构建与之不同，绝不作为发布豁免），Android 作业构建未签名发布 APK；它们组装发布源码包（GPL 对应源码加固定上游 noVNC 源码、`apps/desktop/third_party/novnc/` 补丁/构建脚本/补丁文件及 MPL-2.0 声明），并记录工具链和基础镜像摘要、`SHA256SUMS`、每个产物的 CycloneDX SBOM 以及构建来源证明。输出进入受保护的工作流产物/暂存区，绝不进入公开 Release。
-4. 来自同一标签的容器镜像按摘要推送到暂存注册表，并使用 Sigstore/OIDC 无密钥签名并附来源证明；其摘要记录为发布清单的输入。
-5. 在离线签名环境（气隙工作站或组织 HSM/硬件令牌）中，**发布启动阶段的唯一维护者**对照 CI 哈希清单和来源证明验证每个下载的哈希，然后签署 Ed25519 发布清单（包括镜像摘要、SBOM 摘要、提交和构建输入）和平台包：Windows Authenticode（官方构建应当（SHOULD）签名；仅按下方标注规则才允许未签名）、Android APK 和 HarmonyOS HAP。一旦任命**第二位维护者**，双人保管即成为强制要求，两人共同验证并签署/见证仪式；这是 ADR-0010 离线保管的 G1-21 启动引导。私钥绝不进入一般 CI、构建运行器、工作流文件或 CI 变量。
-6. 已签名清单、已签名包和签名通过受保护的 `release` 环境返回。CI `release` 作业**只验证**：对照 `security/release-keys.json` 和已发布锚点验证签名，验证镜像无密钥签名/来源证明、哈希和 SBOM，验证发布源码包中包含补丁版 noVNC 源码/补丁/MPL 声明并执行固定上游版本/补丁检查，确认自托管 `soak-24h` 证据/清理以及 G2/G3 验收/收口记录（包括六个 G3 收口用例）已被链接，然后创建并发布 GitHub Release，附二进制、安装器、移动端包、SBOM、来源证明、校验和、分离签名、源码包以及由 CHANGELOG 生成的说明；它按摘要同步/提升容器镜像。它绝不构建或签名发布产物。
+3. 使用相同提交构建未签名文件，按 ADR-0012 在本地构建 HAP，核对源码、许可和摘要。
+4. 暂存容器镜像，将镜像摘要锁文件纳入签名范围。
+5. 维护者在离线环境核对构建与校验和，按分级完成平台签名后再对最终文件生成并签署 Ed25519 清单。密钥不进入 CI。
+6. 按产品验收表和发布清单核验最终产物。发布环节核对已公布的公钥、签名、摘要、G2/G3 记录和 noVNC 对应源码与许可，只发布验证过的相同文件。不得在发布时重新构建或签名。
 7. 发布后检查在干净机器上下载并验证资产，比较容器摘要，并运行 `10-deployment-and-operations.md` 中的干净主机快速开始（Python 3.12、curl、OpenSSL、Docker Engine 27+、Compose v2.29+；`meshctl.pyz`、`SHA256SUMS`、分离签名以及独立发布密钥指纹验证）。
 
 - **Windows Authenticode 与未签名构建。** 官方构建的 Windows 包应当（SHOULD）携带 Authenticode 签名，在离线签名环境（§6）中签名。仅当在发布说明、产物名称/元数据和更新器元数据/UI 中明确标注 `unsigned` 时才允许未签名构建；发布作业会拒绝该标注中的任何不一致。工具和 `meshctl` 默认不得拒绝未签名产物；`--require-platform-signatures`（及等价的发布验证标志）使缺少平台签名成为致命错误，官方签名发布必须使用它。发布说明记录 Authenticode 决定及任何残留风险。
 - **M0.5 垂直切片门禁。** `14-delivery-roadmap.md` 中定义的 M0.5 门禁（固定 Headscale + 单机与拆分干净启动 Compose、密封已签发引导包存储/查找/擦除、带 MUST 双签的经认证权威追赶、两个客户端、按主体双签清单/304、带持久主机密钥固定项和主机主导传输的主机代理 SSH/RFB 防护/租约、两种配置档案的引导包、主机侧备份 helper/冻结/Headscale 静默（包括密封 blob 和恢复隔离）、带生产 UID 防火墙和出口 TLS 续期的 egress-proxy/egress-ctl 拆分、补丁版 noVNC 线路跟踪、Caddy h1/h2 + 公共 HY2 UDP 443 共存、按服务 UID/TLS 续期、出口待定/注册、Caddy admin off、Fresh step-up、GetTickCount64/恢复即关闭、只读 ops.token/唯一 maintenance_in_progress、G2 重点示例以及六个 G3 收口用例）必须通过并在分配并行客户端实现之前记录。其证据是 1.0 记录的一部分。
-- **1.0 评审门禁。** `1.0.0` 标签要求记录自我评审、GPT-6-Astra xhigh 设计评审轮次、威胁模型验证和自动化安全测试结果且所有阻塞性发现已关闭；M0.5 门禁已通过；记录一次完整的 1.0 前**在自托管 `soak` 运行器/VM 上的连续 24 小时浸泡 + 基准账本**（持久指标/日志/校验和/时间戳及清理证据）（不推迟到 1.0 之后；缺少运行器/证据即 BLOCKED，绝不用多次全新的 6 小时托管运行替代）；记录 G2-01..G2-15 和 G3-01..G3-09 重点验收/收口证据（包括六个 G3 收口用例、GetTickCount64/恢复即关闭、维护 helper 路径/唯一错误码、补丁版 noVNC 线路/许可证/源码证据）；并且所有必需平台/主机证据齐备（HarmonyOS HAP 强制发布标签构建——PR 静态检查和可选每夜冒烟构建不同，绝不作为发布豁免；Android 构建、Windows/Linux 主机集成、真实固定 Headscale + Compose 单机/拆分、guards 内核测试；发布源码包中的补丁版 noVNC MPL-2.0 声明/源码）。发布启动阶段的维护者/保管人员配置如实写明（发布启动阶段一名创始人维护者；角色可以重叠；第二位维护者后双人保管）。缺少运行器/设备/构建机器/浸泡环境证据即 **BLOCKED**，不视为通过；任何范围缩减由负责人在发布评审中记录。在将实例暴露给不受信任网络之前建议进行独立第三方渗透测试；它不是 1.0 发布阻塞项，并作为残留风险记录在发布记录中。1.0 之后不适用任何推迟的外部评审门禁。
-- **发布清单与保管。** `12-quality-testing-release.md` 中的发布清单在构建、离线签名和发布阶段记录产物哈希、可复现重建比较、M0.5 证据（G2 重点示例加六个 G3 收口用例）、带清理证据的自托管 24 小时浸泡 + 账本、精确字节信任文档向量和平台证据；它还记录补丁版 noVNC 固定版本/补丁应用检查、MPL-2.0 声明和发布源码包包含，并保持 HarmonyOS HAP 发布标签构建为强制，同时区分 PR 静态检查和可选每夜冒烟构建（绝不作为发布豁免；G3-09）。任何哈希不匹配、缺失 SBOM、无法验证的签名、不一致的 `unsigned` 标注、缺失补丁版 noVNC 源码/声明证据或缺失必需证据都会阻塞发布。每个产物和阶段只有一条分级/保管规则：构建作业产出未签名产物，离线/HSM 环境签名，受保护的 `release` 作业验证/发布；移动端签名沿用同一规则——发布启动阶段单一维护者配离线硬件令牌，第二位维护者后双人保管（ADR-0010）——不单设移动端保管规则（G2-15）。验证对官方签名发布使用 `--require-platform-signatures`，并以干净主机快速开始检查结束。
+- **1.0 评审。** 逐项审阅[产品验收表](../../reviews/release-readiness-v1.0.md)与设计 14 的退出证据。打包、CI 与前序里程碑只能证明对应范围。未完成的路径阻塞候选版，变更范围须由负责人明确决策。
+- **发布清单与保管。** 设计 12 第 6 节指向同一份清单。构建、离线签名、发布期间保持摘要一致。首发一名维护者离线保管，第二位维护者加入后执行双人保管。缺必要签名、摘要不符、未签名标识不一致或缺少必需证据均阻塞发布。
 
 - **每夜验收（≤180 分钟，托管）。** 每夜作业运行单机和拆分配置的 Compose 验收套件，使用真实固定 Headscale 和 `egress-proxy`/`egress-ctl`、干净拆分待定出口启动、Caddy admin-off/公共 hs 允许列表负向测试、带生产 UID 和 UDS 对端 UID 检查及 TLS 旧对回退/重载的出口拆分/防火墙、Caddy+HY2 共存（`ss`/进程 UDP 443 归属、Caddy h1/h2、真实外部 HY2 认证、仅覆盖网络的 SOCKS/流量/指标）、主机侧备份 helper/冻结/静默（包括密封引导包 blob）和恢复隔离、带真实 Caddy 路由的密封已签发引导包定位符持久性/轮换/擦除/AAD 篡改/备份恢复测试、G3-02 追赶和 G3-03 带持久固定项/新租约/无陈旧权限的主机轮换重启、Fresh step-up 403/429 局部性和引导包/reset-enrollment 生命周期、按主体清单/content_digest 和双签/状态测试、按服务 UID/TLS 续期、维护 helper 实际 `ops.token` 路径/唯一 `maintenance_in_progress` 错误码、通过 Rust 桥/主机防护/真实 TightVNC/TigerVNC 运行实际打包补丁版 noVNC（精确线路提议、颜色、60/30/15 节奏、剪贴板、发布 WebView）以及补丁可复现性/MPL/源码检查、GetTickCount64/恢复即关闭、升级和回滚、密钥轮换、迁移夹具、针对本地 ACME CA 的证书续期、合成性能加 **`soak-short` ≤180 分钟**，以及在特权自托管运行器上的 `guards` WFP/nftables 内核测试（PR 上仍要求单元测试）。缺少自托管运行器会使内核证据为 BLOCKED。
 - **性能门禁。** 基准测试对照 `11-performance-engineering.md` 中的预算；超过 10% 的回退在报告中标注，超过 20% 的回退阻塞下一个发布，除非维护者在发布 issue 中记录注明负责人和日期的豁免。
-- **浸泡与演练（G2-14）。** `soak-short` 在 ≤180 分钟每夜作业内于 GitHub 托管运行器上运行。`soak-24h` 在标有 `soak` 的专用自托管 Linux 运行器/VM（`runs-on: [self-hosted, linux, soak]`）或外部监督的 VM 上运行，绝不在 GitHub 托管运行器上运行（无论请求的超时如何，GitHub 托管作业上限为 6 小时）；托管工作流只能派发该作业并收集/验证产物。工作负载在一个栈（单机和拆分）上连续运行 ≥24 小时，跟踪内存/磁盘/WAL/延迟漂移和租约/通道清理，并上传持久证据（指标、日志、SHA-256 校验和、开始/结束时间戳）。清理是强制且经过验证的：销毁/回收栈和卷、轮换临时凭据/令牌，并确认无残留容器或卷。缺少 `soak` 运行器或缺少证据/清理即 **BLOCKED**，绝不豁免或用多次全新的 6 小时栈替代。浸泡环境上的一次完整 **24 小时浸泡 + 基准账本**是 1.0 RC 门禁，而不是 1.0 之后汇报（G1-22）。**每季度**的离线解密/恢复演练由循环 issue 跟踪，其结果从发布说明链接（B-09）。
+- **持续运行与演练。** 按设计 12 第 5.2 节和 ADR-0012 执行，1.0 前完成一次恢复演练。
 
 ## 6. 安全披露与发布签名
 
@@ -333,7 +335,7 @@ flowchart LR
 - 公钥、指纹和验证命令公开发布，并通过至少两个渠道交叉核对。
 - 使用已发布的验证脚本对测试产物进行签名和验证；仪式记录存放在 `security/ceremonies/YYYY-MM-DD.md`。
 
-- **发布密钥连续性。** `security/release-keys.json` 列出活动密钥和退役公钥及其有效期窗口和轮换声明。`meshctl` 和客户端固定至少两个密钥，因此轮换绝不会使受支持版本被搁置。新密钥至少在首次使用前 90 天公布，在其下的首个发布在旧密钥可用时由旧密钥和新密钥双重签名，重叠期结束后旧密钥标记为退役。公钥和指纹发布在仓库、发布说明和文档中。验证命令是 `10-deployment-and-operations.md` 中干净主机快速开始的一部分：运维者必须通过文档化的独立渠道验证发布密钥 SHA-256 指纹，然后才信任 `security/release-key.pub`，随后在运行 `meshctl.pyz` 之前使用 OpenSSL/minisign 验证 `SHA256SUMS` 及其分离签名。
+- **发布密钥连续性。** `security/release-keys.json` 列出活动密钥和退役公钥及其有效期窗口和轮换声明。`meshctl` 和客户端固定至少两个密钥，因此轮换绝不会使受支持版本被搁置。首发后轮换的新密钥至少在首次使用前 90 天公布，在其下的首个发布在旧密钥可用时由旧密钥和新密钥双重签名，重叠期结束后旧密钥标记为退役。公钥和指纹发布在仓库、发布说明和文档中。验证命令是 `10-deployment-and-operations.md` 中干净主机快速开始的一部分：运维者必须通过文档化的独立渠道验证发布密钥 SHA-256 指纹，然后才信任 `security/release-key.pub`，随后在运行 `meshctl.pyz` 之前按设计 10 第 2.4 节验证发布清单签名和文件摘要。
 
 **泄露或失陷响应。** 如果怀疑签名密钥、令牌或密钥材料已暴露：
 
@@ -465,13 +467,13 @@ contracts/
 | `.github/ISSUE_TEMPLATE/*.yml`、标签、good-first-issue 待办列表 | 结构化报告和新手入口 | P1 |
 | `.github/dependabot.yml` 或 Renovate 配置 | 分组的依赖更新和安全补丁 | P1 |
 | `packages/guards/**`、`docs/design/15-guards.md` | 可选 WFP/nftables 安全护栏（1.x 范围）、WS9/M5 交付物和测试；PR 上必需 `guards` 单元作业，内核测试每夜/自托管 | P1 |
-| `.github/workflows/release.yml`、`nightly.yml`、`soak.yml`、`codeql.yml` | 未签名 `build` 作业（带哈希/SBOM/来源证明）、强制 `harmony-build` 标签门禁、离线签名交接、验证并发布的 `release` 作业、无密钥镜像签名/来源证明、每夜托管 `soak-short` ≤180 分钟验收（包括 guards 内核测试）、在自托管 `soak` 运行器/VM（`runs-on: [self-hosted, linux, soak]`）上带连续 24 小时工作负载、持久证据、清理和凭据轮换的独立 `soak-24h`（1.0 RC 门禁；缺少运行器/证据 = BLOCKED）、CodeQL | P1 |
+| 发布与测试自动化 | 构建、离线交接、验证、发布及第 5 节测试。允许本地执行 ADR-0012 所列工作 | P1 |
 | `security/release-key` 保管和轮换运行手册 | 离线签名环境（气隙/HSM）仪式、发布启动阶段单一维护者硬件令牌之后第二位维护者双人保管、构建→签名→发布交接、备份、交叉签名、平台包签名（Authenticode/APK/HAP）、验证说明 | P1 |
 | `docs/zh-CN/**` 翻译执行（C-04 / G1-24） | 创建设计 `00`–`15`、ADR `0001`–`0011` 和用户文档的镜像树及已评审 EN/zh-CN 对；由 issue/标签跟踪；**在完成前仍为 1.0 发布门禁**，陈旧性在 CI 中阻塞 | P1 |
 | `TRANSLATORS.md`、翻译状态仪表板、文档站点 | 社区认可和渲染文档 | P2 |
 | 年度评审（治理、平台、SBOM、密钥轮换） | 本文件及其控制的定期维护 | P2 |
 
 - **阶段 0（任何公开推送之前，约两周）。** 落地 P0 集：许可证和 SPDX 覆盖、声明基线、双语 README、带 DCO 的 CONTRIBUTING、带 §6 SLA 的 SECURITY、行为准则、GOVERNANCE、MAINTAINERS、CODEOWNERS（包括 `packages/guards/**` 和 `docs/design/15-guards.md`）、`VERSION`（`1.0.0`）和同步脚本、记录 ADR-0001、由创始人维护者使用硬件令牌离线生成发布密钥（任命第二位维护者后双人保管成为强制）并公布公钥/指纹、最小 CI（`contracts`、`license-secret-scan`、`docs`），阻塞密钥、个人数据和品牌/隶属违规、许可证缺口以及失败的测试。启用分支保护、私有漏洞报告和 2FA。验证干净克隆使用文档化工具链可构建。
-- **阶段 1（1.0.0 标签之前，约六周）。** 完成 P1 集：完整作业矩阵和必需检查，包括带 WFP/nftables 内核测试每夜/自托管的必需 `guards` 单元作业以及强制 `harmony-build` 标签门禁；发布工作流拆分为 `build`（未签名产物、`SHA256SUMS`、SBOM、来源证明；无密钥 Sigstore/OIDC 镜像签名）→ 离线签名环境（发布启动阶段单一维护者硬件令牌；第二位维护者后双人保管）处理发布清单、Windows Authenticode、APK、HAP → 只验证并发布的 `release` 作业；每夜验收包括主机侧备份/冻结/Headscale 静默和恢复隔离、按服务 UID/TLS 续期、干净拆分待定出口启动、Caddy admin off/公共 hs 允许列表、升级/回滚、拆分配置档案和密钥轮换；**在并行客户端实现之前 M0.5 垂直切片通过并记录**（包括 G2 重点示例加六个 G3 收口用例——定位符持久性、错过轮换、主机轮换重启、出口防火墙、真实桌面协商、UDP 共存——GetTickCount64/恢复即关闭、只读 ops.token/唯一 maintenance_in_progress、干净拆分启动、备份 helper/冻结（包括密封 blob）、按服务 UID/TLS 续期）；**在自托管 `soak` 运行器/VM 上完成一次连续 24 小时浸泡 + 基准账本**，带持久证据和清理，并在 1.0 标签之前记录（不是 1.0 之后；缺少运行器/证据即 BLOCKED，绝不用多次全新的 6 小时运行替代）；精确字节信任文档向量（包括 G3-02 追赶/G3-03 固定向量）在全部六个语言运行器中通过；补丁版 noVNC 固定版本/确定性补丁检查、MPL-2.0 声明/源码可获取性和发布源码包经验证（`novnc-patch`/`license-secret-scan`）；文档和翻译基线在 1.0.0 前为设计 `00`–`15`、ADR `0001`–`0011`、用户文档和 UI 目录提供完整 EN/zh-CN 对（`docs/zh-CN/` 树是明确的执行项，在完成前仍为发布门禁）；`15-guards.md` 设计带 WS9/M5 交付物和测试；issue 和 PR 模板、分诊标签、精选 good-first-issue 集；记录 ADR-0002–0011；`10-deployment-and-operations.md` 中的干净主机快速开始试运行，带 Python 3.12、curl、OpenSSL、Docker Engine 27+、Compose v2.29+、`meshctl.pyz`、`SHA256SUMS`、分离签名以及独立发布密钥指纹验证；1.0 评审门禁记录：自我评审、GPT-6-Astra xhigh 设计评审轮次、威胁模型验证和自动化安全测试（所有阻塞性发现已关闭），外加推荐但非阻塞的独立第三方渗透测试的残留风险条目；所有必需平台/主机证据齐备，缺失运行器/设备/构建机器/浸泡环境的证据记录为 BLOCKED（绝不视为通过）。
-- **阶段 2（1.0.0 之后）。** 添加 P2 项：渲染文档站点、翻译认可、区域扩展，以及治理、支持平台和密钥保管的年度评审。自托管 `soak` 运行器/VM 上的连续 24 小时浸泡和基准账本已经是 1.0 前门禁（G1-22/G2-14），不是阶段 2。在将实例暴露给不受信任网络之前建议进行独立第三方渗透测试，可在 1.0 之后委托进行；它不是 1.0 发布阻塞项，其结果会更新残留风险登记册。
-- **“开源就绪”的退出条件。** 干净克隆仅使用文档化工具链即可构建和测试；`reuse lint` 对每个受跟踪文件通过；gitleaks 在完整历史上干净；`tools/check_personal_data` 和品牌/隶属扫描只报告 `example.test`、`100.64.0.x` 和允许的指名引用；每个交付产物都有声明、SBOM、校验和以及来自构建 → 离线签名 → 发布流程的可验证签名（未签名 Windows 产物仅在一致的 `unsigned` 标注下允许；官方签名发布用 `--require-platform-signatures` 验证）；容器镜像带来源证明无密钥签名；所有必需检查在 `main` 上通过，包括 `guards` 单元测试；干净主机快速开始试运行通过，发布密钥指纹通过文档化的独立渠道验证；M0.5 垂直切片已通过；记录 1.0 前在自托管 `soak` 运行器/VM 上的连续 24 小时浸泡 + 基准账本（持久指标/日志/校验和/时间戳及清理证据）以及所有必需平台/主机证据（缺少运行器/设备/构建机器/浸泡环境或缺少证据即 BLOCKED，因此项目不算“开源就绪”）；精确字节信任文档向量在全部六个运行器中通过，且 G2 重点加六个 G3 收口证据已记录（包括 GetTickCount64/恢复即关闭、helper 路径/唯一 maintenance_in_progress、补丁版 noVNC 线路/MPL/源码/补丁检查、HarmonyOS HAP 标签门禁措辞）；1.0 评审门禁（自我评审、GPT-6-Astra xhigh 设计评审轮次、威胁模型验证和自动化安全测试且所有阻塞性发现已关闭）已记录，推荐第三方渗透测试明确作为残留风险跟踪而非 1.0 阻塞项；设计 `00`–`15`、ADR `0001`–`0011`、用户文档和 UI 目录的完整 EN/zh-CN 对已存在；私有报告渠道已端到端测试；且本文件、GOVERNANCE、SECURITY 和 CODE_OF_CONDUCT 在发布启动治理模型下如实批准（发布启动阶段一名创始人维护者；发布经理/安全官角色可同时担任；任命第二位维护者后强制双人发布保管；达到至少三名维护者后两个批准）。
+- **阶段 1。** 按设计 14 第 3 节完成安装版验收，再完成发布复核、干净安装、离线签名和验证。
+- **阶段 2。** 根据团队规模逐步扩充自动化与治理。
+- **开源就绪。** 从干净检出构建，核验 REUSE、许可证、个人数据与密钥扫描、首次安装和私密报告通道，完成第 5 节评审。遵循 ADR-0012 和公开治理声明。

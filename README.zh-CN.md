@@ -6,33 +6,14 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 
 [English](README.md) · 简体中文
 
-> **v1.0 发布候选就绪 · 2026-12-23 UTC**
-> v1.0 设计基线包括 16 份设计文档和 12 份 ADR（含
-> [ADR-0012 · 个人维护者门禁](docs/zh-CN/adr/0012-solo-maintainer-gates.md)），均有简体中文镜像。
-> M0.5 已**关闭（CLOSED）**，M1 `E1–E11` 已签署；Wave 1–4 功能、打包与发布工具批次在公网 CI
-> 全绿（run `51341254247`，13/13 success）。尚无签名 `v1.0.0` 正式版标签——仍待离线 Ed25519
-> 密钥仪式与 12 小时 soak 完成。
->
-> [v1.0 发布就绪清单](docs/reviews/release-readiness-v1.0.md) ·
-> [M0.5 退出表](docs/reviews/m0.5-exit.md) ·
-> [证据索引](docs/reviews/m0.5-evidence-index.md) ·
-> [ADR-0012](docs/zh-CN/adr/0012-solo-maintainer-gates.md)
+> **开发中 · 2026-12-23**
+> 服务端和协议已完成阶段验证。全新安装仍无法完成组网及远程访问，请保留现有网络。
+> [当前缺口与试用顺序](docs/zh-CN/development/milestones-and-evidence.md) ·
+> [产品验收表](docs/reviews/release-readiness-v1.0.md) · [M0.5 记录](docs/reviews/m0.5-exit.md)
 
 ![OwnMesh 品牌预览](design/brand/shots/social-preview.png)
 
-### 已验证的范围
-
-| 组件 | 参考实现实测 | 仍待验收 |
-|---|---|---|
-| [控制面](services/control-plane/README.md)和 [Web](apps/web/README.md) | 真实 Headscale 加入、签名库存、指标证书绑定、流量采集、SSE、48 个操作契约测试，M1 `E1–E11` 已签署 | 超出 12 小时 soak 的生产负载 |
-| [Linux 部署](deploy/README.md)和[出口](services/egress-agent/README.md) | 公网 VPS ACME DNS-01（RFC 2136）与重启（R13）、可复现未签名 GHCR 镜像（R14）、三机 KVM split 验收（R15）、`egress.hy2_host` DNS SAN 与 16 条告警规则 | 自动 ACME 续期、12 小时 `G2-14` soak 完成 |
-| [meshctl](tools/meshctl/README.md)与发布工具 | `meshctl.pyz`、GPL/MPL 源码包、`check_notices.py`、离线 Ed25519 签名/验签往返、36/36 `PASS` 发布前数据面与隔离恢复演练 | 离线发布密钥仪式与 `release-keys.json` 公钥锚定 |
-| [桌面](apps/desktop/README.md)和[主机代理](services/host-agent/README.md) | 全部 11 个 IPC 命令上线、`ownmesh-transfer` 流式下载（`files=read`）、Linux 桌面+真实主机代理+Tauri GUI E2E、未签名 Win（NSIS/MSI）与 Linux（deb/AppImage）安装包 | 1 次手动 Win11 桌面↔主机联调、原生 Secret Service/CNG 凭据库 |
-| [Android](apps/android/README.md) 和[共享 Go 引擎](packages/remote-go/README.md) | 统一 `rfb.*`/`files.list`/`transfer.*` 操作（SFTP/传输由 `!ownmesh_no_ssh` 门控）、168 项单测、607 条英/中双语对齐、lint 0 错误（`abortOnError = true`）、arm64 APK `68,142,241` B（≤65 MiB） | Keystore C ABI SSH 注入、物理 arm64 真机 |
-| [HarmonyOS](apps/harmony/README.md) | 72 项 Node 测试、`clipboard_permission_required` 双语文案、干净未签名 HAP（`2,541,167` B，DevEco `26.0.1.450`）、双 ABI 原生库（`rfbfixture=0 marker=0`） | 真机 NAPI/HUKS/VPN/联网、`v1.0.0` 标签 HAP 构建 |
-| [终端防护](packages/guards/README.md)和分发 | CI Linux nftables 命名空间测试、带 `SHA256SUMS` 的未签名桌面/服务端/HAP 产物、个人维护者托管规则（`ADR-0012`） | 提权 Win11 WFP 验证（默认启用前）、已签名 `v1.0.0` GitHub Release |
-
-## 核心能力
+## 设计目标
 
 - **自己的连接** — 基于 Headscale 的个人覆盖网络；地址由 Headscale 统一分配，OwnMesh
   在节点注册后校验并采纳，客户端只信任签名的清单与目标证书。
@@ -47,7 +28,7 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
   可信设备与权限管理。
 - **从第一天起双语** — 英文与简体中文文档、界面与品牌文案。
 
-## 支持平台
+## 计划支持的平台
 
 | 平台 | 用途 |
 |---|---|

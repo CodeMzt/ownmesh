@@ -189,6 +189,18 @@ startup succeed. Configuration parsing alone cannot verify TUN startup.
 
 ## 3. HarmonyOS target architecture
 
+**First working build.** Reuse profile validation, the two-phase lifecycle and the Go
+engine. Deliver an installable tablet build that verifies trust, requests OS VPN consent,
+opens the TUN, survives backgrounding and routes traffic. Then register a separate SSH key
+via HUKS, take address, port and fingerprint from verified inventory and obtain a frame
+and one real file. Reuse valid file picker grants and reselect on loss. Share the phone
+implementation.
+
+Scope the current no-native-libraries assertion to a diagnostic variant. Product packages
+must load the runtime and exclude test identities, simulated tunnels and fixture frames.
+Apply the same rule to Android. Measure the functional APK first, then optimize size or
+explicitly revise the budget. Disabling SSH cannot earn acceptance.
+
 ### 3.1 Modules and migration from the single HAP
 
 The HarmonyOS app keeps one installable entry HAP whose `module.json5` declares `EntryAbility`, the network status form extension, and the non-exported VPN extension ability (the system spawns the extension process). Code moves into local HAR modules compiled into that HAP; extension abilities stay declared in the entry HAP because HAR/HSP modules cannot declare abilities.

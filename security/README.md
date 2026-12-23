@@ -23,11 +23,11 @@ the vulnerability disclosure metadata, and (once generated offline) public ancho
   hardware token. Two-person custody becomes mandatory once a second maintainer is
   appointed. No private key, token, or seed enters this repository, CI, workflow variables,
   build runners, container layers, or developer machines.
-- **Two-stage handoff:** CI `build` jobs produce unsigned artifacts plus hashes, SBOM, and
-  provenance from the tag. The offline environment verifies and signs. The protected CI
-  `release` job only verifies signatures, checksums, and provenance and publishes.
+- **Handoff.** Build unsigned artifacts, sign offline and verify before publication.
+  [ADR-0012](../docs/adr/0012-solo-maintainer-gates.md) sets the solo launch requirements.
+
 - **Continuity:** `release-keys.json` lists active and retired **public** keys with validity
-  windows and rotation statements. New keys are announced at least 90 days before first use;
+  windows and rotation statements. Subsequent rotation keys are announced at least 90 days before first use;
   the first release under a new key is dual-signed by the old and new keys when the old key
   is available; the old key is marked retired after the overlap. `meshctl` and clients pin
   at least two keys so rotation never strands a supported version.
@@ -44,27 +44,25 @@ the vulnerability disclosure metadata, and (once generated offline) public ancho
 
 ## Verification flow for a release
 
-1. Download `meshctl.pyz`, `SHA256SUMS`, `SHA256SUMS.sig`, and `release-key.pub` from the
-   release page. Compare `release-key.pub`'s SHA-256 fingerprint with the fingerprint
-   announced through an independent channel before trusting it.
-2. Verify `SHA256SUMS` with the release key (OpenSSL:
+Use a trusted checkout with Python 3.12 and `cryptography`. Obtain the expected SPKI
+SHA-256 fingerprint independently of the downloaded files. Place `release-key.pub` outside
+the artifacts directory. Include only the listed artifacts and `SHA256SUMS`,
+`release-manifest.v1.json` and `release-manifest.v1.json.sig` inside it.
 
-   ```sh
-   openssl pkeyutl -verify -pubin -inkey release-key.pem -rawin \
-     -in SHA256SUMS -sigfile SHA256SUMS.sig
-   ```
+```sh
+python3 tools/release/verify_release.py --artifacts-dir dist/release --pub release-key.pub \
+  --expected-fingerprint "<trusted-spki-sha256>"
+```
 
-   or minisign).
-3. Verify artifact hashes and the signed release manifest; check SBOM/provenance and image
-   digests before running `meshctl.pyz`.
-4. For platform packages, verify platform signatures where present; unsigned build labels
-   must be truthful, and `--require-platform-signatures` enforces official signed releases.
+The detached signature covers the domain-separated manifest. The verifier checks the
+manifest, checksum list and actual files together. Confirm the intended version, commit,
+image digests and platform signing status before installation. Stop on any mismatch.
 
 ## Placeholders and launch checklist
 
 - `keys` in `release-keys.json` is empty at M0. `published_anchors` is `false/false`.
 - Before launch: complete the offline key ceremony, publish `release-key.pub` and its
-  fingerprint through two independent channels, populate `keys` and `published_anchors`,
+  trusted SPKI fingerprint under ADR-0012, populate `keys` and `published_anchors`,
   publish the security PGP key and fingerprint, replace `security@example.test` and PGP
   placeholders in `SECURITY.md` and `disclosure.md`, and record the ceremony under
   `security/ceremonies/`.

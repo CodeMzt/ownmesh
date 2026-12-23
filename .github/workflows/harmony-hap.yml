@@ -1,17 +1,8 @@
-name: HarmonyOS HAP (release tag gate)
+name: HarmonyOS HAP (optional build machine)
 
-# Mandatory unsigned HAP build for release tags (design 12 §5.1/§5.2, G3-09).
-# Runs ONLY on the self-hosted Windows build machine labelled `harmony` that has
-# DevEco Studio 26.0.1 and the HarmonyOS SDK installed (DEVECO_STUDIO_HOME set).
-# A missing or misconfigured runner leaves the job queued or failed (BLOCKED);
-# it is never replaced by a hosted-runner simulation. Pull requests never run
-# this workflow; PR static checks live in ci.yml (`harmony-static`). Signing is
-# done offline in the release-signing environment (ADR-0010), never here.
-
+# Manual reference for a trusted runner. ADR-0012 uses the local DevEco build
+# at release time. Do not queue a job on every tag without a provisioned runner.
 on:
-  push:
-    tags:
-      - "v*"
   workflow_dispatch: {}
 
 permissions:
@@ -23,7 +14,8 @@ concurrency:
 
 jobs:
   harmony-build:
-    name: Unsigned HAP build (release tag gate)
+    name: Unsigned HAP build
+    if: github.ref_type == 'tag'
     runs-on: [self-hosted, windows, harmony]
     timeout-minutes: 90
     steps:
@@ -35,7 +27,7 @@ jobs:
         shell: pwsh
         run: |
           $version = (Get-Content VERSION -Raw).Trim()
-          $tag = "${{ github.ref_name }}"
+          $tag = $env:GITHUB_REF_NAME
           if ($tag -ne "v$version") { throw "Tag $tag does not match VERSION v$version" }
       - name: Verify DevEco Studio toolchain on the runner
         shell: pwsh

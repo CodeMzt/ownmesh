@@ -6,20 +6,13 @@ This page walks from an empty Linux host to a prepared state tree using the comm
 exist today, and then describes the start-up flow from
 [design 10 §2.4](../design/10-deployment-and-operations.md).
 
-> **Current status (2026-12).** `meshctl bootstrap --apply` prepares the local state tree and
-> rendered config; it does not by itself start Caddy, Headscale, the control plane, or the
-> overlay client. Production images are reproducibly built offline (R9), a single-host public
-> deployment has bounded acceptance evidence (R11), and an isolated-KVM split reboot/outage
-> run has bounded evidence (R12) — see [docs/reviews](../reviews/m0.5-evidence-index.md).
-> `meshctl` implements configuration validation/rendering, bootstrap, first-boot, `egress
-> join-token`, `egress adopt`, the split `egress join` bundle/identity flow, backup/restore,
-> and `doctor`. `meshctl egress register|status`, `device`, and `target` CLI commands remain
-> explicit placeholders (exit 4). This is not a signed production installer; the full clean-host
-> **M0.5 gate has not passed** ([m0.5-exit](../reviews/m0.5-exit.md)).
+> **Development only.** `meshctl bootstrap --apply` prepares local state and configuration.
+> Local first-client issuance is available. Installed-client onboarding still needs
+> [verification](../development/milestones-and-evidence.md).
 
 ## 0. Get `meshctl`
 
-No release artifacts exist yet (see [Install and verify](../user-guide/install-and-verify.md)).
+No signed stable release exists yet (see [Install and verify](../user-guide/install-and-verify.md)).
 For now run `meshctl` from the repository with Python 3.12:
 
 ```sh
@@ -29,13 +22,9 @@ PYTHONPATH=tools/meshctl .venv/bin/python -m meshctl --help
 # or install the console script: .venv/bin/pip install -e tools/meshctl
 ```
 
-The README also documents the Windows equivalents
-([tools/meshctl/README.md](../../tools/meshctl/README.md)). When releases exist, the intended
-procedure is: download `meshctl.pyz`, `SHA256SUMS`, `SHA256SUMS.sig`, `release-key.pub`;
-verify the release-key fingerprint through an independent channel; verify the checksum
-signature with `minisign` or OpenSSL; check hashes; then run ([security/README.md](../../security/README.md),
-[design 10 §2.4](../design/10-deployment-and-operations.md)). Release verification tooling is
-not shipped yet.
+See [meshctl](../../tools/meshctl/README.md) for Windows. For a signed release follow
+the [release checklist](../reviews/release-readiness-v1.0.md) to verify the trusted
+fingerprint, signed manifest and artifact hashes.
 
 ## 1. Host preparation
 
@@ -127,37 +116,49 @@ Existing secrets are never overwritten (idempotent; an existing verifier is kept
 No password is printed or defaulted. Exit codes: 0 success, 1 runtime failure, 2 usage/config
 error.
 
-**What it does not do yet:** it does not start services, join the overlay, adopt Headscale
-addresses, register egress, or issue the first device bundle. In the target design those are
-steps 2–8 of `bootstrap` (Caddy + Headscale, overlay join, actual-address render, control plane,
-first bundle, egress join/registration, doctor); in this skeleton, issuing device bundles and
-egress orchestration require the admin API / `meshctl device` / `meshctl egress join`, which are
-not implemented. On Windows or non-root, POSIX modes/chown are best-effort and reported in
-`limitations`.
+**Scope.** Starting services, joining the overlay, adopting addresses, registering
+egress and issuing the first bundle are separate steps. See [meshctl](../../tools/meshctl/README.md)
+for `first-boot` and `egress join`. First enrollment from a clean install is still open.
 
 ## 5. Start the stack
 
-The generated Compose projects live under `<state_root>/config/compose/`. After the target
-bootstrap has started local prep and the secrets exist, the intended commands are:
+Once keys, DNS and images are ready on the control host, inspect the plan before applying
+it. Add `--profile control` to both commands for a split deployment. The older Caddy image
+lacks Web assets. Update the image and the rendered config together.
 
 ```sh
-# Validate the rendered project
-docker compose --env-file /srv/ownmesh/config/.env \
-  -f /srv/ownmesh/config/compose/compose.single-host.yml config --quiet
-
-# Single-host (egress is the opt-in `egress` profile)
-docker compose --env-file /srv/ownmesh/config/.env --profile egress \
-  -f /srv/ownmesh/config/compose/compose.single-host.yml up -d
+meshctl first-boot --config /srv/ownmesh/deployment.toml
+meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
 ```
 
 Split: `compose.split-control.yml` on the control node; `compose.split-egress.yml` on the
 egress node after it is joined. Pinned-digest deployments have bounded evidence in isolated
 KVM split and public single-host acceptance records ([R9](../reviews/r9-offline-images-firstboot-evidence.md),
 [R11](../reviews/r11-public-hy2-evidence.md), [R12](../reviews/r12-split-reboot-evidence.md));
-production clean-host acceptance and the M0.5 gate remain OPEN. The production images,
+installed client acceptance remains open. The production images,
 including the egress image, are real built images (not the earlier placeholder stub). Plain
 `docker compose up` is supported only after bootstrap and image preparation. Never add
 `ports:` mappings, bridge networks, a Docker socket mount, or `:latest` tags.
+
+### Deliver the first enrollment
+
+Use matching CLI and control builds on the control host after `dev_control` has its adopted
+address. Wait until the recipient is ready. Add `--profile control` for a split stack.
+
+```sh
+meshctl device add --config /srv/ownmesh/deployment.toml \
+  --name work-pc --platform windows --bundle-out /root/first.json
+```
+
+Transfer this credential privately, verify the fingerprint independently and delete the
+file after import. Keep it out of chat, email and logs. Use a new file each time. The same
+name and platform can recover an unused bundle during its 15-minute lifetime. Check the
+join status before retrying a consumed enrollment.
+
+After consumption the control service checks node ownership, preauthorization ID and
+addresses with Headscale. Once the client receives `final`, open the admin URL on the
+overlay. Sign in with the admin password and verification code if configured. Enroll later
+devices in the console. Installed desktop import and routing remain unverified.
 
 ## 6. Egress (target flow)
 
@@ -232,5 +233,4 @@ join and address adoption before the control plane starts; per-service ownership
 public bootstrap lookup allowlist and redaction; first device join → final; host-side backup
 and quarantine restore drill; `meshctl doctor --security`. Bounded evidence for several rows is
 recorded under [docs/reviews](../reviews/m0.5-evidence-index.md) (including R9, R11, and R12),
-but the M0.5 gate remains OPEN; its evidence gate is listed in
-[design 14 §2](../design/14-delivery-roadmap.md).
+with installed client progress in the [product acceptance table](../reviews/release-readiness-v1.0.md).

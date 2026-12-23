@@ -1,19 +1,63 @@
 # OwnMesh v1.0 Release Readiness Checklist (`G2-15`)
 
-Status: **READY FOR MANUAL RELEASE STEPS** (tooling implemented under
-[ADR-0012](../adr/0012-solo-maintainer-gates.md) right-sizing; no v1.0.0 tag or signed
-release exists yet).
+Product status: **DEVELOPMENT**
 
-This checklist defines the single classification and custody rule per artifact/stage
-([ADR-0010](../adr/0010-release-signing-custody.md),
-[ADR-0012](../adr/0012-solo-maintainer-gates.md)), the automated release commands, and
-the remaining manual solo-maintainer steps required before publishing `v1.0.0`.
+The server and protocol milestones have bounded evidence. The installed clients still
+need implementation. Keep existing networks in service. [Execution order](../design/14-delivery-roadmap.md)
+and [中文执行计划](../zh-CN/development/milestones-and-evidence.md) describe the next work.
+[ADR-0012](../adr/0012-solo-maintainer-gates.md) changes staffing and test environments.
+It moves real client work out of M0.5 into M3–M5. It does not waive those clients.
+
+## Product acceptance before a release candidate
+
+Use the normal installer, clean app state, real credentials and an isolated network.
+A developer may run the entire exercise. Keep accounts, endpoints, raw logs and secrets
+out of Git. One Windows/Linux pair can swap roles. Use the same Linux target for mobile.
+
+| Path | State | Evidence | Required observation and current gap |
+|---|---|---|---|
+| ADMIN | OPEN | - | Fresh deployment → first operator bundle without an existing admin session → actual overlay login → create and enroll a second device. Admin root and deep link load with assets. Local issuance and simulated Headscale registration passed. Real Caddy served the built assets over loopback TLS. Verify the rebuilt images with an installed client. |
+| HOST | OPEN | - | For both OS targets, feed generated config directly to the real agent, check identity and signed policy after restart. Windows `-check-config` accepted generated IPv4 and IPv6 configurations. Linux runtime, signed lease and restart still need observation. |
+| DESKTOP | OPEN | - | Win11 and Linux installations join, register keys, remember credentials, reconnect after restart and pass the shared session test in both directions. Setup only retries, trust import skips network setup, native key and password provisioning are missing, Linux vault is unavailable. Include password rotation and record LCP. |
+| HARMONY | OPEN | - | Device-installable build with verifier, VPN and remote engine → enroll → switch networks → resume from background → shared session test. Default HAP lacks native libraries, the VPN extension does nothing, target identity is empty and file calls return unsupported. |
+| ANDROID | OPEN | - | Physical arm64 install → consent → routed join/final → egress recovery → shared session test with Keystore. Real SSH is disabled in the measured build. Recheck size with SSH included. |
+| RECOVERY | OPEN | - | Exercise direct and egress routes, DNS, loss and recovery of the tunnel, disable/re-enroll and rollback to the previous network. Preserve a separate management path. Server-only drills cover part of this. |
+
+**Shared session test.** From a clean install, resolve a target through verified inventory.
+View blocks input. Control allows typing. Clipboard works only when granted. Read allows
+download and rejects upload. Write allows interrupted upload, resume and matching readback.
+On a healthy policy path, revoke during use and observe disconnect and cleared display within
+30 s, then denied reconnect. Separately exercise lease expiry offline. No seeded vault, test
+signer, preview engine, hand-edited output or direct database writes count.
+
+For a completed row replace `-` with a link to a sanitized Markdown report in this
+directory. Use the tested commit as link text. Include the path ID and commit in the report,
+along with build identity, environment, steps, observed outcome and limitations. Reuse one
+report across paths if appropriate. Reopen affected rows when behavior or packaging changes.
+Use OPEN for missing work, BLOCKED for an unavailable environment and PASS for a reviewed run.
+
+Run `python tools/check_repo.py --require-rc` before declaring a candidate. Normal CI
+checks consistency while development continues. The stricter check requires every row
+to pass and the status to be **RC**. It checks references, not the truth of an observation.
+Review the results against the proposed build and rerun affected paths before changing status.
+CI runs this check on `v1.0.0-rc.*` and `v1.0.0` tags. It cannot prevent tag creation.
+Passing this table alone does not authorize signing or publication.
+
+## Release review after product acceptance
+
+- [ ] Green CI for the proposed revision, no open S0/S1, security and threat review,
+  relevant G2/G3 checks, bilingual user paths, performance results and documented exceptions.
+  Confirm clean install and rollback on the artifacts actually staged.
+- [ ] Reconcile server, Web assets, host agent, installers, mobile builds, tool, image digest lock and
+  source bundle with the final commit. Include installation instructions for unsigned artifacts.
+  Verify licenses, rebuild comparison and release hashes. Complete the steps below.
 
 ## Single artifact classification and custody rule (v1.0)
 
 | Artifact | Build stage | Classification / signing rule | Custody | v1.0 scope |
 |---|---|---|---|---|
 | Server OCI images (`amd64`: control, caddy, egress, overlay) | GitHub Actions `release-images.yml` | Reproducible digest-pinned manifest + `images.lock.toml`; covered by offline Ed25519 `release-manifest.v1.json` | Single maintainer offline Ed25519 key (no CI signing secret) | Required (`arm64` deferred post-1.0) |
+| Web console and managed host agent | Ship Web assets with the control deployment and the agent for Windows/Linux | Hash in containing artifact or list separately in signed manifest | Required |
 | `meshctl.pyz` + `.sha256` | `tools/release/build_meshctl_pyz.py` | `unsigned` zipapp binary covered by `SHA256SUMS` + offline Ed25519 manifest | Same offline key | Required |
 | Desktop installers (Win / Linux) | Hosted build / manual Win11 run | Authenticode optional; if unsigned, MUST be labeled `unsigned` in manifest, filename, and release notes | Same offline key (no Authenticode cert required) | Required (1 Win + 1 Linux pair) |
 | Android APK | Hosted / local Gradle build | Unsigned build -> offline signed (`apksigner`) OR labeled `unsigned` if community build | Offline signing environment / hardware token | Required (no emulator PR CI) |
@@ -46,7 +90,7 @@ python tools/release/sign_manifest.py keygen `
   --out-pub /secure-offline/ownmesh-release-2026.pub `
   --kid release-2026-01
 
-# 5. Assemble SHA256SUMS + canonical release-manifest.v1.json + detached .sig
+# 5. Finish any platform signing first. Assemble SHA256SUMS + canonical release-manifest.v1.json + detached .sig
 python tools/release/sign_manifest.py sign `
   --artifacts-dir dist/release `
   --key /secure-offline/ownmesh-release-2026.key `
@@ -67,8 +111,14 @@ python tools/release/rebuild-compare.py --manifest <image-manifest.json> --lock 
 python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 0.5 --dry-run --out-dir dist/soak-dry-run
 ```
 
-## Manual solo-maintainer steps before tagging `v1.0.0`
+## Build, operator and publication steps for `v1.0.0`
 
+- [ ] **Prepare the public registry transition before key generation.** The M0
+  `check_security` assertions in `tools/check_contracts.py` require an empty key set and
+  unpublished anchors. Keep those for pre-release. Add and test the launch-state check
+  against the public PEM, SPKI fingerprint, key ID and validity interval before changing
+  registry state. Reject mismatches. The initial key and a subsequent rotation have
+  different requirements under ADR-0012.
 - [ ] **Offline Ed25519 key ceremony:** run `sign_manifest.py keygen` on an offline /
   non-repo location (encrypted offline media or hardware token); store encrypted offline
   backups separately. Verify no private key enters Git, CI, or build runners.
@@ -77,9 +127,11 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
   `kid`, SPKI SHA-256 fingerprint, validity window, and single-maintainer custody note
   (single-channel published fingerprint per ADR-0012; never claim two-person custody while
   only one maintainer exists). Record the ceremony note under `security/ceremonies/`.
-- [ ] **One-shot `G2-14` soak run:** 12-hour local Ubuntu run launched against `d825166`
-  GHCR digests (43/43 iterations passing at 1 h, `errors_total=0`); archive final
-  `RESULT.md`, `samples.jsonl`, and `SHA256SUMS` on completion.
+- [ ] **G2-14 endurance.** Retain the smoke-loop report as repeated startup evidence.
+  Record one sustained deployment with workload, elapsed time, service metrics, failures,
+  logs, checksums and cleanup under ADR-0012. Confirm service identities and restarts.
+  The sampling process RSS cannot demonstrate service memory stability.
+
 - [x] **Pre-1.0 restore drill:** completed on `d825166` GHCR digests with matched
   `egress-ctl` verifier (`OWNMESH_SMOKE_DATAPLANE=1 OWNMESH_SMOKE_RESTORE=1`, **36/36
   `PASS`** lines covering TUN joins, nftables deny matrix, `meshctl doctor`, GOST/HY2
@@ -89,8 +141,8 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
   **Upgrade lockstep note:** `egress.hy2_host` (added in `50e7c22`) is strictly rejected
   by pre-`50e7c22` `egress-ctl` binaries as an unknown key, so `meshctl` and `egress`
   must upgrade together for `v1.0.0`.
-- [ ] **Win11 desktop↔host run:** run 1 manual Windows 11 desktop ↔ host-agent pair (record
-  LCP as a non-blocking measurement).
+- [ ] **Installed desktop run.** Reuse the DESKTOP record if applicable to the final build.
+
 - [x] **DevEco Studio HAP unsigned RC build (`d825166`):** built cleanly via
   [`apps/harmony/tools/build-hap.ps1`](../../apps/harmony/tools/build-hap.ps1)
   (`git_dirty: false`, `2,541,167` B, SHA-256
@@ -104,7 +156,11 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
   linking [`SECURITY.md`](../../SECURITY.md) and
   [`THIRD_PARTY_NOTICES.md`](../../THIRD_PARTY_NOTICES.md).
 
-## Evidence status at preparation time
+## Historical component evidence
+
+These results cover different commits. At the handover on 2026-12-23, `9f76103` run
+`51346815399` was cancelled during Linux desktop testing. The older CI result below
+belongs to its own revision.
 
 | Gate | Status | Notes |
 |---|---|---|
@@ -117,7 +173,7 @@ python tools/release/run_soak.py --duration-seconds 2 --sample-interval-seconds 
 | `build_source_bundle.py` | **PASS (`d825166`)** | `ownmesh-1.0.0-source.tar.gz` (`2c289da2…`, 11 notices/patches); GPL/MPL notices, noVNC archive/patch, egress patch/license |
 | `check_notices.py` | **PASS (`0 errors`)** | 7 notice/license files, 9 manifests, 2 unpinned-line warnings (`services/control-plane`, `packages/guards`) |
 | Pre-1.0 restore drill (`d825166`) | **PASS (36/36)** | Dataplane + encrypted restore + quarantine + resumed key-epoch recovery; `restore.log` SHA-256 `ffb5af26…` |
-| `run_soak.py` (`G2-14`) | **IN PROGRESS (12 h)** | Running detached on local Ubuntu host against `d825166` GHCR digests (1 h elapsed, 43/43 OK, `errors_total=0`) |
+| `run_soak.py` (`G2-14`) | **PARTIAL** | Smoke loop on `d825166` at handover. First 80 samples had no container metrics. |
 | Offline key ceremony & `release-keys.json` anchor | `OPEN` | Manual solo-maintainer step |
 | Win11 desktop↔host run & final `v1.0.0` HAP tag build | `OPEN` | Manual solo-maintainer step |
-| `v1.0.0` signed GitHub Release | `OPEN` | Awaits soak completion and manual steps above |
+| `v1.0.0` signed GitHub Release | `OPEN` | Requires product acceptance and release review above |

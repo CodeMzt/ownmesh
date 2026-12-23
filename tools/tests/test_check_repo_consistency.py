@@ -1,4 +1,4 @@
-"""Negative and positive tests for the M0.5 repository consistency checks."""
+"""Negative and positive tests for the repository consistency checks."""
 
 from __future__ import annotations
 
@@ -228,3 +228,31 @@ def test_extended_clipboard_encoding_cross_language_check():
         -1063131698, "", remote, rust, js
     )
     assert any("host-agent" in error and "not found" in error for error in missing)
+
+
+def test_product_acceptance_distinguishes_development_from_rc(tmp_path: Path) -> None:
+    path = tmp_path / "release-readiness-v1.0.md"
+    header = "Product status: **DEVELOPMENT**\n\n| Path | State | Evidence | Test |\n|---|---|---|---|\n"
+    rows = "".join(f"| {key} | OPEN | - | step |\n" for key in sorted(check_repo.PRODUCT_PATHS))
+    check = check_repo.product_acceptance_errors
+    path.write_text(header + rows, encoding="utf-8")
+    assert not check(tmp_path)
+    assert check(tmp_path, require_rc=True)
+    rc = header.replace("DEVELOPMENT", "RC")
+    path.write_text(rc + rows.replace("OPEN", "BLOCKED"), encoding="utf-8")
+    assert check(tmp_path)
+    path.write_text(header + rows.replace("HOST", "ADMIN"), encoding="utf-8")
+    assert check(tmp_path)
+    path.write_text(header + rows.replace("OPEN", "PASS"), encoding="utf-8")
+    assert check(tmp_path)
+
+    path.write_text(rc + rows.replace("OPEN | -", "PASS | [abcdef1](run.md)"), encoding="utf-8")
+    assert check(tmp_path)
+    report = tmp_path / "run.md"
+    body = "abcdef1 " + " ".join(sorted(check_repo.PRODUCT_PATHS))
+    report.write_text(body.replace("ANDROID", "HARMONY"), encoding="utf-8")
+    assert check(tmp_path)
+    report.write_text(body.replace("abcdef1", "1234567"), encoding="utf-8")
+    assert check(tmp_path)
+    report.write_text(body, encoding="utf-8")
+    assert not check(tmp_path, require_rc=True)

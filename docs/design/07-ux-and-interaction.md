@@ -486,6 +486,12 @@ segmented sub-nav or stacked sections on compact:
    Save returns fresh matrix; if `policy_revision` conflicts (409), show conflict banner,
    reload matrix, keep draft, ask user to review and save again. Clipboard switch is not a
    fourth independent grant when remote is disabled/view.
+   - **Personal device shortcut.** After choosing a source and target, offer “Let me use
+     this computer” to fill control, text clipboard and read/write in the existing draft.
+     Show direction, target and all three settings before saving. Allow view, read-only
+     and off independently subject to the clipboard rule. Use one save and the existing
+     Fresh window. No new role, per-file approval or host confirmation on each connection.
+     Reverse access uses its own rule. OS consent, lock and root restrictions still apply.
    - Keyboard: pickers are full comboboxes with typeahead; radio groups use arrow keys;
      switch toggles with Space; Save/Discard reachable in order; focus moves to saved
      confirmation only after server success.

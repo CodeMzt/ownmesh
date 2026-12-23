@@ -7,34 +7,15 @@ route selected traffic through your own egress node.
 
 English · [简体中文](README.zh-CN.md)
 
-> **v1.0 release-candidate readiness · 2026-12-23 UTC**
-> The v1.0 design baseline includes 16 design documents and 12 ADRs (including
-> [ADR-0012 · Solo-maintainer gates](docs/adr/0012-solo-maintainer-gates.md)) with
-> Simplified Chinese mirrors. M0.5 is **CLOSED** and M1 `E1–E11` is signed off; Wave 1–4
-> feature, packaging, and release-tooling batches are green on public CI (run `51341254247`,
-> 13/13 success). No signed `v1.0.0` release tag exists yet — offline Ed25519 key ceremony
-> and final soak completion remain ahead.
->
-> [v1.0 release readiness](docs/reviews/release-readiness-v1.0.md) ·
-> [M0.5 exit](docs/reviews/m0.5-exit.md) ·
-> [Evidence index](docs/reviews/m0.5-evidence-index.md) ·
-> [ADR-0012](docs/adr/0012-solo-maintainer-gates.md)
+> **In development · 2026-12-23**
+> Server and protocol milestones have evidence. Fresh installs cannot yet complete
+> enrollment and remote access. Keep your existing network available.
+> [Current gaps and trial order](docs/development/milestones-and-evidence.md) ·
+> [Product acceptance](docs/reviews/release-readiness-v1.0.md) · [M0.5 record](docs/reviews/m0.5-exit.md)
 
 ![OwnMesh brand preview](design/brand/shots/social-preview.png)
 
-### What has been tested
-
-| Area | Verified in the reference implementation | Remaining checks |
-|---|---|---|
-| [Control plane](services/control-plane/README.md) and [Web](apps/web/README.md) | Real Headscale enrollment, signed inventory, TLS-pinned traffic collection, SSE, 48-op HTTP contract tests, M1 `E1–E11` signed off | Production load beyond 12 h soak |
-| [Linux deployment](deploy/README.md) and [egress](services/egress-agent/README.md) | Public VPS ACME DNS-01 (RFC 2136) + reboot (R13), reproducible unsigned GHCR images (R14), 3-guest KVM split acceptance (R15), `egress.hy2_host` DNS SANs, 16 alert rules | Automatic ACME renewal, 12 h `G2-14` soak completion |
-| [meshctl](tools/meshctl/README.md) and release tools | `meshctl.pyz`, GPL/MPL source bundle, `check_notices.py`, offline Ed25519 sign/verify round-trip, 36/36 `PASS` pre-1.0 dataplane + quarantine restore drill | Offline release key ceremony & `release-keys.json` anchor |
-| [Desktop](apps/desktop/README.md) and [host agent](services/host-agent/README.md) | All 11 IPC commands live, `ownmesh-transfer` streaming downloads (`files=read`), Linux desktop + real host-agent + Tauri GUI E2E, unsigned Win (NSIS/MSI) + Linux (deb/AppImage) installers | 1 manual Win11 desktop↔host run, native Secret Service/CNG vault |
-| [Android](apps/android/README.md) and [shared Go engine](packages/remote-go/README.md) | Canonical `rfb.*`/`files.list`/`transfer.*` ops (SFTP/transfer gated behind `!ownmesh_no_ssh`), 168 unit tests, 607 EN/zh-CN strings, lint 0 errors (`abortOnError = true`), arm64 APK `68,142,241` B (≤65 MiB) | Keystore C ABI SSH injection, physical arm64 device |
-| [HarmonyOS](apps/harmony/README.md) | 72 Node tests, `clipboard_permission_required` i18n, clean unsigned HAP (`2,541,167` B, DevEco `26.0.1.450`), dual-ABI native libs (`rfbfixture=0 marker=0`) | Physical device NAPI/HUKS/VPN/networking, `v1.0.0` HAP tag build |
-| [Guards](packages/guards/README.md) and distribution | Linux nftables namespace tests in CI, unsigned desktop/server/HAP artifacts with `SHA256SUMS`, solo-maintainer custody rules (`ADR-0012`) | Elevated Win11 WFP check (before enabling by default), signed `v1.0.0` GitHub Release |
-
-## What it does
+## Design goals
 
 - **Owned connectivity** — a Headscale-backed overlay network for your own devices, with
   Headscale-authoritative addressing and signed, verified inventories.
@@ -50,7 +31,7 @@ English · [简体中文](README.zh-CN.md)
   live traffic, device health, sessions, trusted devices, and permissions.
 - **Bilingual from the start** — English and Simplified Chinese documentation and UI.
 
-## Platforms
+## Intended platform roles
 
 | Platform | Role |
 |---|---|

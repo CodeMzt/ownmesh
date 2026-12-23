@@ -14,12 +14,10 @@ and delivery milestones by `14-delivery-roadmap.md`.
 **Single ledger (G1-22).** No other design document defines competing numeric performance
 budgets or gate/track classifications. `02` §9, `03` §10, `09` §8.4, `10` §6, `12` §7 and
 `13` §5 cite this document; a number or classification changes here first. Deterministic
-budgets gate CI and release acceptance (including the lab LCP budget in §4.1); hardware-
+budgets gate CI and release acceptance (LCP is tracked under ADR-0012). Hardware-
 sensitive budgets are tracked on named reference devices/hosts and reported per release,
 and a regression above 10% requires an owner note (ADR-0007), while a CI gate failure blocks
-merge/release. The 1.0 release requires a complete benchmark ledger and a continuous 24 h
-soak result produced on the self-hosted/external soak environment required by §6.1 before
-1.0 (G1-22, G2-14).
+merge/release. Record the benchmark ledger and §6.1 endurance result before 1.0.
 
 ## 1. Principles
 
@@ -63,7 +61,7 @@ soak result produced on the self-hosted/external soak environment required by §
 | W11 Subscription and inventory issuance | 50 subjects polling inventory every 15 s for 60 min, cached/304/miss `/sub` mixes, one unrelated content change in another subject, expiry-only refresh at unchanged revision, egress pending→active transition | Per-subject sequences/issuance counts, `content_digest` stability on expiry refresh, 304 ratio, p95 latency, bytes, cache hit ratio, cross-subject invalidation count (must be 0), session churn (must be 0), egress render/ETag churn |
 | W12 Host-agent RFB and transfer | Windows 11 and Ubuntu 24.04 managed hosts, 1080p view and control RFB flows at 30 fps including canonical SetPixelFormat, 15 s policy poll with monotonic lease, dual-signed envelopes, 10 concurrent channels, host-owned upload/resume | Guard-added input-to-wire latency, relay throughput vs loopback VNC baseline, SetPixelFormat validation cost, lease-refresh CPU/RSS and monotonic deadline handling, upload/readback cost, channel close time after revocation/lease expiry |
 | W13 Join/final profile switch | Clean host: public join profile → Headscale registration → poll final profile → atomic switch; 20 runs at LAN and 80 ms RTT | Join→final elapsed p95, local validate/switch time, request count, failed switches |
-| W14 Soak | Nightly ≤180 min short soak on a hosted runner; weekly continuous 24 h soak on the dedicated self-hosted Linux runner/VM labeled `soak` (or externally supervised VM), single-host and split Compose, 20 devices, 2 sources, synthetic perf probes every 5 min | RSS/WAL/disk growth, queue/fd/goroutine leaks, latency drift, durable metrics/logs/checksums/timestamps, final comparison with the ledger |
+| W14 Endurance | One deployment, 20 devices, 2 sources, probes every 5 min | Service RSS, WAL, disk, queue, fd, goroutine and latency trends |
 | W15 Traffic coverage | 20 devices, 2 sources, injected gaps inside minutes/hours, restart, retention pruning, 24 h/30 d queries | `covered_ms` correctness, null gap vertices, query p95 including coverage aggregation |
 | W16 Egress split and shared public :443 | Single-host and split nodes with `egress-proxy` (10002) and `egress-ctl` (10003), Caddy `protocols h1 h2` (no HTTP/3, no UDP 443), public HY2 `0.0.0.0:443/udp`, SOCKS auth through the UDS peer-UID path, TLS renewal/reload, concurrent HTTPS h1/h2 | Per-auth UDS p95, proxy throughput vs the single-process baseline, per-process CPU/RSS/fd, socket ownership, TLS reload continuity, absence of HTTP/3 |
 | W17 Issued bundle store | Issue → seal (AES-256-GCM) → durable commit → close console → public lookup → restart → lookup → consume/expire/master rotation erase, with cached/304 `/sub` traffic mixed | Sealing+commit p95, lookup decrypt+verify p95, WAL growth, ordinary `/sub` p95/304 unchanged, erased rows retaining audit metadata only |
@@ -106,7 +104,7 @@ for gate context.
 | Web first-load JS (gzip) | ≤ 110 KiB (excludes lazy noVNC/desktop chunks) | Gate (`size-limit`) |
 | Web first-load CSS (gzip) | ≤ 16 KiB | Gate |
 | Web entry must not contain `@tauri-apps` or remote/files routes or code | 0 occurrences and 0 remote/files chunks in the entry graph | Gate (build assertion + E2E) |
-| LCP, mobile emulation 4× CPU | ≤ 2.0 s | Gate in Lighthouse CI lab (budget ±10%) |
+| LCP, mobile emulation 4× CPU | ≤ 2.0 s | Track under ADR-0012 |
 | CLS | ≤ 0.05 | Gate |
 | INP during island interaction | ≤ 100 ms p75 lab | Track |
 | Live traffic tick (2 s) | No React commit of route shell; only rate components update; ≥ 55 fps during drag/focus animation on reference laptop | Gate via Playwright trace/profiler assertions |
@@ -173,9 +171,8 @@ for gate context.
 | Rust desktop CI per OS | ≤ 15 min with cargo cache |
 | Go remote + host-agent CI | ≤ 5 min per OS with module cache |
 | Nightly job (short soak + Compose + synthetic perf) | completes within 180 min on a GitHub-hosted runner |
-| Continuous 24 h soak job (`soak-24h`) | runs ≥ 24 h continuously on the self-hosted Linux runner/VM labeled `soak` (or externally supervised VM); completes within a 27 h (1620 min) timeout, independent of nightly; GitHub-hosted workflows may only dispatch/collect, never host the 24 h workload (hosted job limit 6 h) |
+| G2-14 | One 4–6 h hosted Linux or 12–24 h local Ubuntu run per ADR-0012 |
 | Soak evidence and cleanup | durable evidence uploaded (metrics, logs, SHA-256 checksums, start/end timestamps) and cleanup verified (stack destroyed/recycled, temporary credentials rotated, no residual containers/volumes); missing runner or evidence is BLOCKED, never replaced by multiple fresh 6 h stacks |
-| 1.0 RC soak evidence | one complete continuous 24 h soak on the soak environment + benchmark ledger recorded before the 1.0 stable tag, not post-1.0 |
 | Release artifact reproducibility | Same commit + toolchain + lockfiles produce identical hashes, or non-reproducible inputs are documented and the rebuild comparison is recorded in the release evidence |
 
 ### 4.5 Host-agent, trust-document, and lifecycle scenarios
@@ -476,36 +473,17 @@ Rules:
   owner-recorded decision per `14-delivery-roadmap.md`. A non-reference machine may produce
   a tracking note but cannot substitute for a gate.
 
-### 6.1 Soak schedule and release evidence
+### 6.1 Endurance and release evidence
 
-- **Nightly hosted job (≤ 180 min):** `soak-short`, a short soak + Compose acceptance
-  (single-host and split) + synthetic performance probes on a GitHub-hosted runner. The job
-  must finish within 180 min including setup; a timeout or unbounded growth fails the
-  nightly gate.
-- **Continuous 24 h job (`soak-24h`, G2-14):** runs on a dedicated self-hosted Linux
-  runner/VM labeled `soak` (or an externally supervised VM), never on GitHub-hosted
-  runners: GitHub-hosted jobs are capped at 6 h regardless of a requested timeout. A
-  hosted workflow may only dispatch the soak and collect/verify uploaded artifacts. The
-  workload runs continuously for ≥ 24 h on one stack (single-host and split) with synthetic
-  perf probes and tracks RSS/WAL/disk growth, fd/goroutine/queue leaks, latency drift,
-  per-subject inventory 304 ratio, digest/session stability on expiry-only refresh, and
-  channel cleanup after monotonic lease expiry. Durable evidence — metrics, logs, SHA-256
-  checksums, and start/end timestamps — is uploaded and retained with the release
-  evidence; the job timeout is 1620 min (27 h). The runner or external VM is a trusted,
-  dedicated environment and never runs untrusted fork PRs. A weekly failure is investigated
-  before the next tag.
-- **Cleanup (required after every 24 h run):** destroy or recycle the Compose stack and
-  volumes, rotate temporary credentials/tokens, and verify no residual containers or
-  volumes remain; the cleanup check is part of the uploaded evidence. A run whose evidence
-  or cleanup is missing is failed, not passed.
-- **Missing environment:** a missing `soak` runner/VM or missing durable evidence is
-  **BLOCKED**, never waived and never replaced by several fresh 6 h runs on GitHub-hosted
-  infrastructure (G2-14). Scope reduction is owner-recorded per `14-delivery-roadmap.md`.
-- **1.0 RC gate:** one complete continuous 24 h soak on the soak environment plus the
-  benchmark ledger compared with §4 is required before the 1.0 stable tag. This evidence is
-  produced pre-1.0, not deferred to post-1.0 reporting (G1-22). A missing or failed 24 h
-  soak blocks the RC; an approved scope reduction must be recorded by the owner in the
-  release review.
+Use one isolated deployment for the §4 G2-14 run under [ADR-0012](../adr/0012-solo-maintainer-gates.md).
+First run a short probe. Confirm traffic and nonempty samples from the expected services.
+Record service identities and restarts. Check W14 growth and latency trends, inventory
+refresh and channel cleanup on lease expiry. Sampler RSS cannot establish service
+stability. Repeated fresh-stack runs measure startup reliability separately.
+
+Compare with §4 and retain timestamps, metrics, logs and SHA-256 checksums. Recycle the
+test containers and volumes, rotate temporary credentials and verify cleanup. Record
+missing evidence or environment as BLOCKED.
 
 ## 7. Reference hardware and environments
 
@@ -519,7 +497,7 @@ Rules:
 | HarmonyOS phone | API 24–26 device used for VPN background acceptance; record model/version per run |
 | Android phone | Mid-range arm64 device, Android 12+ (emulator only for functional tests) |
 | Network fixture | Local loopback + Linux `tc netem` 80 ms RTT for remote/file tests |
-| Soak environment | Dedicated Linux x86_64/arm64 VM labeled `soak` (self-hosted runner or externally supervised), ≥ 4 vCPU, 8 GiB RAM, SSD, Docker Engine 27+/Compose v2.29+, trusted and reachable continuously for ≥ 27 h; GitHub-hosted runners are not valid for `soak-24h` |
+| Endurance | Hosted Linux or local Ubuntu. Record CPU, RAM, disk and container runtime versions |
 
 When the exact hardware is unavailable, record what was used and mark the result "tracking",
 never "passed". If the hardware, runner, or build machine is required for a release-gate
@@ -544,8 +522,7 @@ provided or the owner records a scope reduction (G1-21, `14`).
 8. SFTP pipelining/token bucket/resume cleanup.
 9. HarmonyOS Canvas/layer and state-update optimization; subscription/network polling merge.
 10. Android baseline once MVP runs; apply the same engine wins before UI micro-optimizations.
-11. Nightly short-soak, self-hosted 24 h soak runner harness (continuous workload, durable
-    evidence, cleanup), and 24 h soak plus ledger before 1.0.
+11. Record §6.1 endurance evidence and benchmark comparison before 1.0.
 12. Continuous budget enforcement in CI and quarterly re-baselining.
 
 ## 9. Instrumentation and observability
@@ -562,5 +539,5 @@ provided or the owner records a scope reduction (G1-21, `14`).
   "copy diagnostics" that excludes tokens and clipboard contents. No telemetry is sent
   anywhere by default; host-agent counters stay local unless the operator copies them.
 - Release notes include a performance summary table from the benchmark ledger, including
-  the pre-1.0 continuous 24 h soak result from the self-hosted soak runner; regressions are
+  the §6.1 endurance result. Regressions are
   explained with linked issues.

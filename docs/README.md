@@ -4,38 +4,10 @@ Navigation entry point for OwnMesh documentation, in English and Simplified Chin
 English is canonical for design documents; user-facing guides have matching zh-CN mirrors under
 `docs/zh-CN/`.
 
-> **Status (English, 2026-12-14; gate right-sizing updated 2026-12-23):** the v1.0 design baseline is complete — 16 design documents,
-> 12 ADRs (including [ADR-0012](adr/0012-solo-maintainer-gates.md) right-sizing v1.0 release, CI, and governance gates for a solo maintainer), and the brand system, with Simplified Chinese mirrors under `docs/zh-CN/`. The
-> independent GPT-6-Astra xhigh review completed four rounds; Round 4 returned **APPROVE WITH
-> REQUIRED CHANGES** with a single remaining Major finding, G4-01, which has since been fixed
-> in the design, ADR-0004, the config contracts and the review/decision records, so the design
-> can be frozen conditionally. M0 contracts are implemented and validated under `contracts/`;
-> M0 foundation and M0.5 vertical-slice components (control plane, host agent, egress agent,
-> shared Go engine, `meshctl`, guards, Rust desktop core + Tauri 2 shell, web console,
-> Android/HarmonyOS app logic, deployment skeleton) have landed with component tests, but the
-> **M0.5 integration gate has not passed** and there are **no built/running real images,
-> runtime acceptance results, or release artifacts**. The dated local test matrix and
-> environment-blocked items are recorded in
-> [release-readiness-m0.5.md](reviews/release-readiness-m0.5.md) and
-> [linux-integration-report.md](reviews/linux-integration-report.md); component READMEs remain
-> authoritative for each component's behaviour and limits. See also
-> [development milestones and evidence](development/milestones-and-evidence.md) and
-> [design 14 · Delivery roadmap](design/14-delivery-roadmap.md). The design set describes the
-> full target architecture; where implementation, commands, or status differ, the component
-> README and the current repository state are authoritative.
->
-> **状态（简体中文，2026-12-14；2026-12-23 更新门禁裁剪）：** v1.0 设计基线已完成——16 份设计文档、12 份 ADR（含面向个人维护者裁剪 v1.0 发布、CI 与治理门禁的 [ADR-0012](zh-CN/adr/0012-solo-maintainer-gates.md)）与品牌体系，
-> 简体中文镜像位于 `docs/zh-CN/`。GPT-6-Astra xhigh 独立评审共 4 轮；第 4 轮结论为
-> **APPROVE WITH REQUIRED CHANGES**，唯一剩余 Major 为 G4-01，随后已在设计、ADR-0004、配置契约
-> 与评审/决议记录中修复，设计可按条件冻结。M0 contracts 已在 `contracts/` 中实现并通过校验；M0
-> 基础与 M0.5 纵向切片组件（控制面、主机代理、出口代理、共享 Go 引擎、`meshctl`、guards、Rust
-> 桌面核心 + Tauri 2 外壳、Web 控制台、Android/HarmonyOS 应用逻辑、部署骨架）已落地并有组件测试，
-> 但 **M0.5 集成门禁尚未通过**，目前**没有真实构建/运行的镜像、运行时验收结果或发布产物**。带日期
-> 的本机测试矩阵与环境阻塞项见 [M0.5 发布就绪报告](reviews/release-readiness-m0.5.md) 与
-> [Linux 集成报告](reviews/linux-integration-report.md)；各组件 README 仍是其行为与限制的权威来源。
-> 另见 [开发里程碑与证据](zh-CN/development/milestones-and-evidence.md) 与
-> [设计 14 · 交付路线图](zh-CN/design/14-delivery-roadmap.md)。设计文档描述完整目标架构；实现、命令
-> 或状态有出入时，以组件 README 与当前仓库实际状态为准。
+> **In development.** M0.5 and M1 closed within their stated scope.
+> [Current work](development/milestones-and-evidence.md) ·
+> [当前工作与试用顺序](zh-CN/development/milestones-and-evidence.md) ·
+> [Product acceptance / 产品验收表](reviews/release-readiness-v1.0.md)
 
 ## English
 
@@ -114,33 +86,30 @@ closure records to read first:
   test matrix and environment-blocked items; [linux-integration-report.md](reviews/linux-integration-report.md)
   — real Linux/Docker/Headscale findings and fixes still required.
 
-Review files are historical records; they may reference the legacy product name or historical
+Except for the live product acceptance table, review files are historical records. they may reference the legacy product name or historical
 paths, which are not part of the product or current documentation.
 
 ### Component and foundation documentation
 
-Each component README is the source of truth for that component's implemented behaviour and test
-results. The status column reflects the current tree; no component claims a passing M0.5 gate.
-
-| Area | README | Current state (summary) |
-|---|---|---|
-| Contracts | [contracts/README.md](../contracts/README.md) | Version ledger, bootstrap/protocol/config/tokens/i18n contracts, frozen vectors; validated by `tools/check_contracts.py` (5922 checks OK on 2026-12-14). OpenAPI export is still a placeholder ([contracts/api/README.md](../contracts/api/README.md)) |
-| Bootstrap | [contracts/bootstrap/README.md](../contracts/bootstrap/README.md), [locator.md](../contracts/bootstrap/locator.md) | Bundle schema, locator grammar, synthetic examples; strict parser vectors |
-| Protocol | [contracts/protocol/README.md](../contracts/protocol/README.md) | Constants, errors, state machines, transfer framing/journal, Ed25519 vectors |
-| Config | [contracts/config/README.md](../contracts/config/README.md) | `deployment.toml` → `control.toml` schemas, examples, validation rules |
-| Design tokens / i18n / API | [contracts/design/README.md](../contracts/design/README.md), [contracts/i18n/README.md](../contracts/i18n/README.md), [contracts/api/README.md](../contracts/api/README.md) | Tokens and bilingual catalogs validated; API contract reserved |
-| Tooling | [tools/README.md](../tools/README.md), [tools/meshctl/README.md](../tools/meshctl/README.md) | Vector generator and contract/repo checks; `meshctl` M0.5 skeleton (config, bootstrap, keys, backup/restore, host-agent pins, doctor; some commands are placeholders): 126 passed, 2 skipped on Windows (2026-12-14) |
-| Control plane | [services/control-plane/README.md](../services/control-plane/README.md) | M0.5 vertical slice implemented; 113 pytest passed (2026-12-14); fake Headscale only, no egress collector/SSE/reaper yet |
-| Host agent | [services/host-agent/README.md](../services/host-agent/README.md) | Go agent with in-process SSH, SFTP, transfer, RFB guard, policy lease; Windows Go tests pass (52 test functions / 8 packages, `go vet` clean); the Linux rename-path bug found by the Linux run is fixed in the source but needs Linux re-verification; no service packaging |
-| Egress agent | [services/egress-agent/README.md](../services/egress-agent/README.md) | `egress-ctl` + `egress-proxy` Go processes with UDS/fake-child tests (105 test functions / 16 packages pass on Windows, `go vet` clean); real HY2/GOST/firewall/UID runtime unverified; image has no vendored HY2/GOST binaries |
-| Shared Go engine | [packages/remote-go/README.md](../packages/remote-go/README.md) | Trust/VncAuth/RFB/transfer client/files journal/SSH client/C ABI; 98 test functions / 8 packages pass on Windows, `go vet` clean; race, c-shared/JNI not compiled; no mobile VPN integration |
-| Desktop | [apps/desktop/README.md](../apps/desktop/README.md) | Rust core crates + Tauri 2 shell + patched noVNC: `cargo test --workspace --locked -j 1` 111 passed (core 78 + shell 33), noVNC `build.mjs --check` OK and 17 Node tests; no verified packaged installer, GUI launch or real VNC E2E; OS vault live backends fail closed |
-| Web console | [apps/web/README.md](../apps/web/README.md) | React/Vite admin UI with 123 passing Vitest tests (2026-12-14), 36-screenshot visual self-check against a mock backend, first-load JS 107.54 KiB gzip; hand-written API types (no OpenAPI yet); no real-backend E2E or release bundle |
-| Mobile apps | [apps/android/README.md](../apps/android/README.md), [apps/harmony/README.md](../apps/harmony/README.md) | Android: 98 JVM tests; unsigned debug APK builds on Windows/Linux and unsigned R8 release APK (2,091,182 bytes, arm64-v8a, no native libs) per README/owner artifacts; HarmonyOS: 14 Node tests, 13 project checks, unsigned HAP built locally per README; native engines (libbox, libmeshremote, NAPI/VPN) remain unbuilt/unlinked and fail closed; no release-signed APK/HAP or device acceptance verified |
-| Guards | [packages/guards/README.md](../packages/guards/README.md) | Optional guard planners, signed recovery grants, nftables/WFP plan generation; 189 unit tests pass per README; kernel enforcement tests not run (BLOCKED) |
-| Deployment | [deploy/README.md](../deploy/README.md), [deploy/images/egress/README.md](../deploy/images/egress/README.md) | Compose render + invariant tests; Dockerfiles build app/agent sources (egress without vendored HY2/GOST); images not built or run end to end here, synthetic image lock, real Linux/Docker findings in the Linux report |
-| Security metadata | [security/README.md](../security/README.md), [security/disclosure.md](../security/disclosure.md) | Release key registry (`keys: []`), disclosure metadata; release anchors not yet published |
-| Brand | [design/brand/README.md](../design/brand/README.md) | Orbit mark, wordmark, app icons, social card, brand sheet (the only design asset tree) |
+| Area | README |
+| --- | --- |
+| Contracts | [contracts/README.md](../contracts/README.md) |
+| Bootstrap | [contracts/bootstrap/README.md](../contracts/bootstrap/README.md), [locator.md](../contracts/bootstrap/locator.md) |
+| Protocol | [contracts/protocol/README.md](../contracts/protocol/README.md) |
+| Config | [contracts/config/README.md](../contracts/config/README.md) |
+| Design tokens / i18n / API | [contracts/design/README.md](../contracts/design/README.md), [contracts/i18n/README.md](../contracts/i18n/README.md), [contracts/api/README.md](../contracts/api/README.md) |
+| Tooling | [tools/README.md](../tools/README.md), [tools/meshctl/README.md](../tools/meshctl/README.md) |
+| Control plane | [services/control-plane/README.md](../services/control-plane/README.md) |
+| Host agent | [services/host-agent/README.md](../services/host-agent/README.md) |
+| Egress agent | [services/egress-agent/README.md](../services/egress-agent/README.md) |
+| Shared Go engine | [packages/remote-go/README.md](../packages/remote-go/README.md) |
+| Desktop | [apps/desktop/README.md](../apps/desktop/README.md) |
+| Web console | [apps/web/README.md](../apps/web/README.md) |
+| Mobile apps | [apps/android/README.md](../apps/android/README.md), [apps/harmony/README.md](../apps/harmony/README.md) |
+| Guards | [packages/guards/README.md](../packages/guards/README.md) |
+| Deployment | [deploy/README.md](../deploy/README.md), [deploy/images/egress/README.md](../deploy/images/egress/README.md) |
+| Security metadata | [security/README.md](../security/README.md), [security/disclosure.md](../security/disclosure.md) |
+| Brand | [design/brand/README.md](../design/brand/README.md) |
 
 ### Contracts, security, and project policies
 

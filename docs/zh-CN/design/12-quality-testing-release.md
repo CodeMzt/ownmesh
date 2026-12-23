@@ -2,6 +2,8 @@
 
 状态：待评审草案 · 依赖：`10-deployment-and-operations.md`、`11-performance-engineering.md`、`13-open-source-governance.md`、`15-guards.md`
 
+> [ADR-0012](../adr/0012-solo-maintainer-gates.md) 确定个人维护者适用的环境和发布要求。
+
 ## 1. 质量目标
 
 - **在信任所系之处保证正确性。** 认证、授权、密钥处理、主机策略签名、路径校验、令牌哈希和凭据派生都需要显式的正向与负向测试，包括跨语言黄金向量。
@@ -9,9 +11,9 @@
 - **快速反馈、分层验证。** 拉取请求在数分钟内运行确定性的单元/契约/组件测试套件。集成、打包、模拟器和真机检查在定时、发布或经人工批准的任务中运行。
 - **并行客户端之前先完成垂直切片（G1-21/G3）。** `14-delivery-roadmap.md` 中的 M0.5 门禁（固定版本 Headscale + 单机与拆分干净启动 Compose、两个客户端及按主体双签清单、密封已签发引导包的存储/查找/擦除、带强制双签的认证式权威追赶、带持久化主机密钥固定与主机主导传输的主机代理 SSH/RFB 防护/租约、两套配置引导、包含密封引导包 blob 与恢复隔离的主机侧备份 helper/冻结/静默、带生产 UID 防火墙与 TLS 续期的 egress-proxy/egress-ctl 拆分、打了补丁的 noVNC 真实线路跟踪、Caddy h1/h2 与公共 HY2 UDP 443 共存、GetTickCount64/恢复即关闭租约测试、只读 ops.token 路径与唯一 maintenance_in_progress 错误码、关闭 Caddy 管理接口、Fresh 提权、G2 重点示例以及六个 G3 收口用例）必须在分配并行客户端实现之前运行并通过。
 - **需求可追溯。** 每项可能失败的设计需求都有测试 ID；发布验收记录执行了哪些人工检查、由谁执行、在哪个构建/设备上执行。
-- **证据只有两态（G1-21）。** 所需的 CI 运行器、设备、构建机器或浸泡环境不可用时，产生 **BLOCKED 证据**；绝不得报告为通过、跳过或豁免。范围缩减是负责人按 `14-delivery-roadmap.md` 记录的决定。缺少 `soak` 运行器或持久的 24 小时证据即为 BLOCKED，绝不能用多次全新的 6 小时 GitHub 托管运行替代（G2-14）。
-- **在信任所系之处强化安全深度。** 安全与协议关键模块要求 ≥90% 分支覆盖率；其他关键包要求 ≥80% 行/分支覆盖率；UI 包不设虚荣覆盖率门禁。
-- **可复现发布。** CI 构建作业从带标签的提交产生未签名产物及哈希、SBOM 和构建来源证明。离线发布签名环境（气隙工作站或组织 HSM/硬件令牌）对 Ed25519 发布清单和平台安装包签名：发布启动阶段由单一维护者使用离线硬件令牌；任命第二位维护者后必须实行双人保管（G1-21、ADR-0010、`13` §6）。发布作业只验证签名并发布。容器镜像使用无密钥 Sigstore/OIDC 签名加来源证明。发布分级与保管遵循 `13` §5/§6 和 ADR-0010 中每个产物/阶段的同一规则；移动端签名沿用同一套发布启动阶段/第二位维护者保管规则，不另立规则（G2-15）。
+- **证据。** 未完成记 OPEN，缺环境记 BLOCKED，只有实测通过才记 PASS。
+- **高风险代码。** 用正例、反例和跨语言向量覆盖实际边界。
+- **发布。** 保留校验和、离线签名、可复现比较、许可证与对应源码。
 
 ## 2. 测试金字塔与分层
 
@@ -23,7 +25,7 @@
 | L3 组件 | 使用模拟 API 的 React 组件、Compose 截图/状态、ArkUI 逻辑抽取 | 每个 PR | Testing Library + Vitest、Compose test、Node 逻辑测试 |
 | L4 集成 | 带临时 SQLite + 模拟 Headscale/egress 适配器的 FastAPI；包含恶意原始客户端的 SSH/SFTP/RFB 回环夹具；Compose 配置/渲染测试；主机代理回环 | 每个 PR | pytest + httpx、Go 回环夹具、Playwright 离线夹具 |
 | L5 端到端 | 真实浏览器 ↔ 控制面（开发 Compose）；固定版本 Headscale + 单机/拆分 Compose 垂直切片（M0.5）；移动端 VPN/远程流程 | M0.5 门禁、每夜、发布 | Playwright、Compose 测试装置、模拟器实验室、人工真机清单 |
-| L6 性能与安全 | 预算、基准测试、托管短时浸泡、自托管连续 24 小时浸泡、模糊测试目标、依赖与容器扫描 | 每夜/每周浸泡/发布 | size-limit、Lighthouse、Criterion、模糊测试器、CodeQL、Trivy/Grype、浸泡测试装置 |
+| L6 性能与安全 | 预算、基准测试、托管短时浸泡、ADR-0012 持续运行测试、模糊测试目标、依赖与容器扫描 | 每夜/每周浸泡/发布 | size-limit、Lighthouse、Criterion、模糊测试器、CodeQL、Trivy/Grype、浸泡测试装置 |
 
 测试代码归属遵循源码树。契约向量位于 `contracts/`，由每种语言绑定执行；添加向量而不更新所有消费方会导致 CI 失败。
 
@@ -85,7 +87,7 @@
 - 监听器与暴露测试覆盖真实容器间认证、健康检查、源 IP 限制、出口流量/指标 TLS 身份/信任（`/traffic`、`/metrics`、`/healthz` 使用 `egress.metrics_token` 常量时间校验、`no-store`），以及无公共路由可达 `/internal/*`、原始 VNC、Headscale 指标/管理/调试或控制面回环端口。**Caddy 管理边界（G2-02）：** 从真实 Headscale 与 egress-proxy/egress-ctl 容器（主机网络）尝试读/写/加载/停止 Caddy 配置均失败（无管理监听器/admin off）；健康检查使用公共/覆盖网络 HTTPS vhost 和 `meshctl status`，绝不使用管理 API。公共 `hs` 负向/正向测试断言管理 gRPC/API/指标/调试/swagger/未知路径返回 404，真实固定客户端加入/DERP 成功（G2-05）。
 - **出口拆分、防火墙、TLS 与 Caddy+HY2 共存（G3-04/G3-06）：** 在单机和拆分中，使用生产 UID 和防火墙/cgroup 规则：注册/TLS 预置和公共 HY2 认证成功；`egress-proxy`（UID 10002）直接 IP 出口到公共互联网成功，而对回环、私有/LAN、控制 `8002`/`8003`、覆盖网络内部/管理、元数据、链路本地、CGNAT 和组播目的地的请求被拒绝/按失败关闭；`egress-ctl`（UID 10003）仅到达其狭窄允许列表（回环 `8002`、回环统计 `21090`/`21091`、覆盖网络内部 `443`/DNS `53`），不到达其他目的地；测试 UDS 对端 UID 限制（`egress-ctl` 在 `auth.sock`（`/auth/hy2`）、`gost-auth.sock`（GOST gRPC 插件）和可选 `proxy-stats.sock`（仅辅助/诊断，非唯一统计来源）上只接受 UID 10002；`egress-proxy` 在干净启动/重启时于由提供方创建的可写 `/run/ownmesh/egress/proxy`（`0750` `10002:ownmesh-egress`）内创建并重新绑定其 `control.sock`，在 `control.sock` 上只接受对端 UID 10003，`egress-ctl` 通过组穿越连接；代理从不向客户端暴露这些套接字）；测试回环统计 API secret 不可作为客户端目的地或被代理暴露；TLS 续期测试旧对回退/重载及固定预置/退役、订阅传播和重载信号；通过 `ss`/进程/`ps` 断言套接字归属（`egress-proxy` 拥有公共 `0.0.0.0:443/udp` HY2、覆盖网络地址 `:21080/tcp`/`:21100-21199/udp` 以及回环 `127.0.0.1:21090`/`:21091`；`egress-ctl` 拥有 覆盖网络地址 `:9100/tcp`，提供 `/traffic`、`/metrics`、`/healthz`）。Caddy+HY2 共存：同时启动两者；`ss`/进程显示无 Caddy UDP 443/HTTP3 套接字；Caddy HTTPS 通过 h1 和 h2 工作；真实外部 HY2 连接通过 UDS/ctl/control 认证；SOCKS/流量/指标在单机和拆分中保持仅覆盖网络。
 - `meshctl bootstrap` 在隔离临时目录中按已发布的按服务 UID/GID 矩阵创建配置/密钥，目录 `0700`、文件 `0400`（app.sock 目录 `0750` `10001:ownmesh-http`，套接字 `0660`；共享 `/run/ownmesh/egress` 目录 `0750` `10003:ownmesh-egress` 及其由提供方创建的 `/run/ownmesh/egress/proxy` 子目录 `0750` `10002:ownmesh-egress`，套接字 `0660`）；Caddy 只读取自己的 DNS 密钥，`egress-ctl` 拥有可写 `egress-tls`/`egress-state`，`hy2/` 证书+密钥可被代理组读取（密钥 `0440` root/10003 组可读），`metrics/` 仅 ctl 可读（密钥 `0400`），control-plane 拥有认证密钥，`ops.token` 仅存在于只读不可变密钥根（`secrets.dir/ops.token`、`0400`、`10001:10001`），从不在可写验证器/认证密钥存储中；没有服务能读取其他服务的密钥；无组/全局位；`meshctl` 以 root 创建/改属；重复运行幂等；密钥绝不打印。备份签名密钥在主机侧 `/etc/ownmesh/backup-signing-<kid>.key`（root/备份 UID，`0400`），绝不在 API 中；control-plane 的只读审计归档密钥为 `signing/audit-archive-<kid>.key`（用途 `audit_archive`）。恢复后也断言密钥权限。
-- 干净主机快速开始（C-01）：下载 `meshctl.pyz`、`SHA256SUMS`、分离签名和发布密钥；从独立渠道验证发布密钥的 SHA-256 指纹，并用 OpenSSL 或 minisign 验证校验和签名；然后在全新主机上执行 `10-deployment-and-operations.md` §2.4 并通过其干净主机清单。
+- 干净主机快速开始（C-01）按设计 10 第 2.4 节核对可信 SPKI 指纹、发布清单签名与文件摘要，再执行安装和首次入网。
 - 迁移 `meshctl migrate-legacy --from <legacy-dir> --config <control.toml> [--dry-run|--apply]` 夹具：保留订阅令牌哈希（旧 URL 可用）、可信设备 P-256 密钥、SSH 公钥、管理员验证器（`salt_hex:hash_hex` scrypt 解析并重新哈希；无法解析则失败且不重置），以及全部三种流量宽度（2 s/60 s/3600 s）保留间隙；旧 `desktop.sign` 仅作为 `host-policy-legacy-1` 导入；生成不同的密码票据密钥；在新 HKDF 代上重新签发出口凭据且无宽限期。
 - 备份验证与 helper（G2-08）：主机 `meshctl backup verify` 使用离线固定的备份签名公钥检查独立清单签名，并检查加密产物的 SHA-256/大小而无需解密；主机绝不持有 age 私有身份；离线季度演练使用 age 身份解密/恢复并保留归属/模式。主机侧 `meshctl backup` helper（而非控制 API）携带来自只读不可变密钥根（`0400`、`10001:10001`；helper 以 root/运维身份运行并读取主机密钥路径/卷；其实际 ops.token 路径会被测试）的 bearer `secrets.dir/ops.token` 调用回环 `127.0.0.1:8003` 上的 `POST /ops/v1/maintenance/freeze` / `thaw`，冻结变更/SSE/写入者，排空事务，记录 `inventory_rev` 和按主体高水位映射，检查点/备份 `control.db`，静默 Headscale（停止/复制或 SQLite 备份），快照密钥/密钥/outbox、出口 TLS 状态，以及密封已签发引导包 blob + 主密钥，然后解冻/重启。冻结在 `expires_at` 或控制面重启时自动过期；重试/中止幂等；测试超时/进程死亡以及冻结期间的并行加入/密钥轮换。冻结/解冻错误响应仅使用 `maintenance_in_progress`（503），无 `maintenance_freeze` API 错误码；契约快照断言该唯一错误码。独立清单携带 `backup_id`、`created_at`、`format_version`、`schema_version`、`inventory_rev`、按主体高水位映射、Headscale 快照元数据，以及每个产物的名称/字节大小/密文 SHA-256；拆分配置产生共享 `backup_id` 的组合备份。恢复进入隔离，在新主密钥代下恢复密封已签发引导包 blob 并在 `meshctl restore --quarantine` 期间全部擦除（强制使用新注册引导包），且 §3.1 中的协调检查通过。出口 TLS 续期测试覆盖 `POST /internal/v1/egress/tls` 固定预置/退役、监听器重载前渲染配置、预置失败保留旧对，以及两种配置下的只读根文件系统/真实 UID。审计归档签名使用 control-plane 只读 `signing/audit-archive-<kid>.key`（用途 `audit_archive`）。
 - 通过 Compose 栈、真实固定 Headscale 和固定 Hysteria 2/GOST 二进制在拆分 `egress-proxy`/`egress-ctl` 服务中进行订阅和出口认证端到端测试（伪适配器仅用于单元测试），包括 UDS 对端 UID 认证、通过 ctl/control 的公共 HY2 认证、Caddy `protocols h1 h2` + 公共 HY2 UDP 443 共存，以及出口 TLS 续期重载。
@@ -121,32 +123,24 @@
 | `desktop-windows` | windows-latest | clippy、`cargo test --locked`、Tauri 构建检查；打包 noVNC 路径/固定检查；不上传安装包 |
 | `remote-go` | ubuntu-24.04 | `gofmt -l`、`go vet`、`go test -race ./...`、共享库构建冒烟、主机传输客户端流程、规范 SetPixelFormat/允许编码向量、G3-02 追赶向量、移动端解码器格式/编码跨语言测试 |
 | `host-agent` | ubuntu-24.04 + windows-latest | 共享 `services/host-agent` Go 测试带 `-race`：SSH/通道允许列表和 `ownmesh-transfer` begin/resume/write/commit/abort、RFB 防护原始客户端语料库（包括合法 SetPixelFormat/允许编码和恶意像素格式/编码）、G3-02 追赶、单调策略租约（`GetTickCount64`/恢复即关闭回退；无 `QueryUnbiasedInterruptTime`）、G3-03 既有固定主机策略/票据验证、持久固定状态路径/原子写入（Windows/Linux）、双签验证、Windows 路径语料库和 Linux 策略/单元；无签名材料 |
-| `guards` | ubuntu + windows（单元） | 每个 PR 运行按 `15-guards.md` 的 Python 单元测试；nftables 命名空间和 Windows WFP 内核测试每夜在特权自托管运行器上运行，不在 PR 上运行 |
+| `guards` | Linux / Windows | 单元与 Linux 命名空间测试。默认启用 WFP 前需手动提权测试 |
 | `android` | ubuntu-24.04 + SDK | PR：Gradle `lintDebug testDebugUnitTest assembleDebug`，使用缓存 SDK；`libbox` 用固定 Go/NDK/gomobile 和校验和从固定 sing-box 源码标签构建。标签：必需的未签名发布 APK 构建供离线签名；不上传已签名发布包 |
 | `harmony-static` | ubuntu-24.04 | 仅 PR：Node 逻辑测试、ArkTS/清单和 HAP 内容检查、G3-02 追赶与解码器格式/编码测试；无 DevEco 构建且无签名 |
-| `harmony-build` | 自托管 Windows 或指定构建机器 | 标签（强制发布标签门禁）构建未签名发布 HAP：DevEco 未签名发布 HAP 构建、ABI/许可证/内容校验；仅在离线环境签名；PR 只运行 `harmony-static`；可选的每夜冒烟构建是单独的非门禁便利项，绝不作发布豁免。构建机器缺失/配置错误即 BLOCKED，绝不对标签可选 |
 | `novnc-patch` | ubuntu-24.04 | 验证 `contracts/version.json` 中精确 noVNC 上游版本固定；获取/检出固定上游标签；确定性应用/比较 `apps/desktop/third_party/novnc/` 补丁和构建脚本（相对固定上游差异可复现）；验证 MPL-2.0 声明、补丁文件、补丁源码/源码包清单；运行补丁版 noVNC 格式/编码/节奏单元测试（真实 TightVNC/TigerVNC 跟踪在每夜/M0.5 运行） |
 | `license-secret-scan` | ubuntu-24.04 | gitleaks、REUSE/许可证允许列表、`tools/check_personal_data`、品牌/名称/隶属扫描、SBOM 试运行；验证补丁版 noVNC MPL-2.0 声明、补丁/源码文件和发布源码包包含 |
 | `docs` | ubuntu-24.04 | Markdown lint、链接检查、Mermaid 渲染、双语结构/标题一致性、`docs/zh-CN` 镜像陈旧检查 |
 | `codeql` | ubuntu-24.04 | 对 Python、JS/TS、Go、Kotlin、Rust 在受支持处运行 CodeQL |
 
-分支保护要求所有强制作业、按 `13-open-source-governance.md` §3 发布规则的批准（维护者少于 3 人时由维护者批准；达到 ≥3 人后需两人批准）以及线性历史。不稳定测试会在一周内被隔离并指定负责人和 issue；它们不能一直被静默跳过。必需的 PR 作业集合与 `13` §5 一致：`contracts`、`python`、`web`、`desktop-linux`、`desktop-windows`、`remote-go`、`host-agent`、`guards`（单元）、`android`、`harmony-static`、`novnc-patch`、`license-secret-scan`、`docs` 和 `codeql`。`harmony-build` 是强制发布标签门禁，而非 PR 作业；PR 静态检查和可选的每夜冒烟构建彼此不同，绝不作发布豁免（G3-09）。
+发布标签的 HAP 在本地 DevEco 构建。PR 的静态测试不能证明设备可用。
 
-### 5.2 定时与发布作业
+### 5.2 联调、持续运行与发布
 
-| 作业 | 运行器 | 触发条件 | 关键步骤 | 超时 | 证据 / 阻塞 |
-|---|---|---|---|---|---|
-| `nightly`（包含 `soak-short`） | ubuntu-24.04 + 特权自托管 Linux/Windows（guards 内核） | 每夜 | 使用真实固定 Headscale 和 egress-proxy/egress-ctl 进行 Compose 单机/拆分验收、干净拆分待定出口启动、G2 验收（Caddy admin off、公共 hs 允许列表、干净拆分、按服务 UID/TLS 续期、生命周期 reset-enrollment、step-up 403/429、备份 helper/冻结/静默）、G3 收口用例（密封引导包引导定位符持久性/重启/权威轮换/主密钥轮换/最终擦除/备份恢复 + 真实 Caddy 路由；错过轮换的仅 K0 追赶；带持久固定/新租约/无新引导包/无陈旧权限的主机轮换重启；出口生产 UID 防火墙 + 注册/TLS 预置 + 公共 HY2 认证 + 拒绝私有/回环/控制/覆盖网络/元数据/链路本地/CGNAT/组播 + UDS 对端 UID + TLS 旧对回退；通过 Rust 桥/主机防护/真实 TightVNC/TigerVNC 运行实际打包的补丁版 noVNC，验证精确线路提议/颜色/节奏/剪贴板/发布 WebView + 补丁可复现性/MPL 声明；Caddy+HY2 共存及 `ss`/进程 UDP 443 归属、Caddy h1/h2、公共外部 HY2 认证、仅 覆盖网络的 SOCKS/流量/指标）、GetTickCount64/恢复即关闭、维护 helper 路径/唯一 `maintenance_in_progress`、引导定位符/公共查找验收（仅 mesh 允许列表、统一 404、no-store/无 ETag/无 CORS、日志脱敏、非消费、8 KiB 上限、QR Q/H 容量）、本地 ACME CA、模拟器作业、模糊测试种子、基准测试、Lighthouse、扫描、SBOM 漂移、guards 内核测试、`soak-short` ≤180 分钟（托管）、合成性能 | 180 分钟 | 每夜门禁 |
-| `soak-short` | ubuntu-24.04（GitHub 托管） | 每夜 | 单机和拆分上的短时浸泡 + Compose 验收 + 合成性能；包括设置在内 180 分钟内完成；无界增长/超时失败 | 180 分钟 | 每夜门禁 |
-| `soak-24h` | **`runs-on: [self-hosted, linux, soak]`**（专用的标有 `soak` 的自托管 Linux 运行器/VM）或外部监督的 VM；24 小时工作负载绝不使用 GitHub 托管 | 每周、1.0 RC、手动触发 | 在一个栈上连续 ≥24 小时浸泡（单机和拆分），带合成性能探针；上传持久证据（指标、日志、SHA-256 校验和、开始/结束时间戳）；清理检查（销毁/回收栈/卷，轮换临时凭据，验证无残留容器/卷）；托管工作流只可派发/收集产物；缺少运行器/证据 = BLOCKED，绝不用多次全新的 6 小时托管运行替代 | 1620 分钟（27 小时） | 每周证据；1.0 RC 门禁 |
-| `release` | 受保护的 `release` 环境 | 标签，在 `build` 和离线签名之后 | 验证标签/版本、Ed25519 发布清单和平台签名、哈希、SBOM、镜像无密钥签名/来源证明、发布源码包中补丁版 noVNC 补丁/源码/MPL 声明包含、HAP 强制标签构建证据措辞（PR 静态/可选每夜冒烟不同）、G3 收口证据；仅发布 | 30 分钟 | 发布门禁 |
+普通 CI 检查契约、组件和[产品验收表](../../reviews/release-readiness-v1.0.md)的完整性。夹具验证协议或画面，安装包证明可构建，实际用户操作才证明对应路径可用。按以下顺序复现跨模块问题。
 
-- **每夜（作业 ≤180 分钟，托管）：** 使用真实固定 Headscale 和 `egress-proxy`/`egress-ctl` 的单机与拆分 Compose 验收、`soak-short` + 合成性能（按 `11` §6.1）、模拟器作业、模糊测试种子（Go/Rust）、Criterion/pytest 基准、Lighthouse、依赖/容器扫描、SBOM 漂移、guards nftables 命名空间和 Windows WFP 内核测试（在特权自托管运行器上）、libbox 固定源码构建验证、按主体清单/304 与摘要/会话稳定性测试、主机侧备份/冻结/静默与清单测试（包括密封已签发引导包 blob 备份/恢复隔离擦除）、真实固定 noVNC 补丁可复现性检查，以及通过 Rust 桥/主机防护对真实 TightVNC/TigerVNC 运行实际打包补丁版 noVNC 的真实线路跟踪、六个 G3 收口用例（引导定位符持久性、错过轮换、主机轮换重启、出口防火墙、真实桌面协商、UDP 共存）、GetTickCount64/恢复即关闭和维护 helper 路径/错误码测试，以及一次本地 ACME CA 证书/生命周期运行。托管运行器绝不运行 24 小时浸泡。
-- **连续 24 小时浸泡（`soak-24h`，G2-14，独立作业）：** 在标有 `soak` 的自托管 Linux 运行器/VM（`runs-on: [self-hosted, linux, soak]`）或外部监督的 VM 上运行，在一个栈上连续 ≥24 小时工作负载，并按 `11` §6.1 上传持久证据。GitHub 托管作业限制为 6 小时；托管工作流只能派发和收集。清理（销毁或回收栈/卷、轮换临时凭据、无残留容器/卷）经过验证并上传。缺少 `soak` 运行器或证据即 **BLOCKED**，绝不豁免或用多次全新的 6 小时运行替代。其结果是发布证据，而非 1.0 之后的汇报；每周失败会在下一个标签前调查，1.0 之前的 24 小时浸泡是下文所述发布门禁。
-- **发布标签（`v*`），拆分构建 → 离线/HSM 签名 → 发布验证：**
-  1. **构建：** CI 构建作业产生未签名产物及 SHA-256 哈希、CycloneDX SBOM 和构建来源证明。工作流变量、运行器或一般 CI 中不存在任何发布签名私钥。
-  2. **离线/HSM 签名：** 离线发布签名环境（气隙工作站或组织 HSM/硬件令牌）用绝不进入一般 CI 的密钥对 Ed25519 发布清单和平台包（Windows Authenticode、APK、HAP）签名：发布启动阶段由单一维护者操作离线硬件令牌，任命第二位维护者后强制实行双人保管（G1-21、ADR-0010、`13` §6）。Android 和 HarmonyOS 包签名在此处进行，不在普通 CI 中。HarmonyOS HAP 由其自托管 Windows/指定构建机器上的强制 `harmony-build` 标签作业构建，并仅在此处签名；Android 发布 APK 构建同样要求来自标签作业。Windows Authenticode 应（SHOULD）出现在官方构建中；未签名构建仅当在发布说明、产物名称/元数据和更新器 UI 中明确标注 `unsigned` 时才允许，且 `--require-platform-signatures` 对官方签名发布强制要求签名。双签主机策略/清单重叠向量和轮换/退役权威密钥（包括全部六个运行器中的精确字节 JSON 对象信封、票据、引导包、`content_digest`、G3-02 追赶和状态转移向量）在发布前验证；发布源码包包含固定上游 noVNC 源码/补丁和带 MPL-2.0 声明的补丁文件。G3 收口证据（六个用例）和维护/时钟/HAP 措辞检查被链接。
-  3. **发布验证：** CI 发布作业只验证签名并用产物、SBOM、来源证明、哈希、分离签名和验证说明发布 GitHub Release。容器镜像在发布工作流中用 Sigstore/OIDC 无密钥签名并附来源证明。`meshctl` 和客户端用固定发布密钥验证发布清单和产物哈希。可复现性通过从同一提交/工具链/锁文件重建比较，或通过记录不可复现的输入来验证。缺少平台证据（HarmonyOS HAP 强制发布标签构建、Android 构建、Windows/Linux 主机集成、真实 Headscale/Compose、自托管 `soak-24h` 证据/清理、补丁版 noVNC 源码/声明证据）即 **BLOCKED**，绝不视为通过；发布记录会写明负责人及任何已批准的范围缩减。
+1. 使用部署生成物访问管理首页、深链接、静态资源和会话 API，核对组网外访问被拒。将生成的主机配置原样传给真实代理，检查启动与重启。
+2. 先运行包内容检查，再以空白应用状态执行首次入网与真实会话。不能预置签名器、内存凭据、注册记录或测试帧源。保留夹具作为快速回归。
+3. G2-14 按 [ADR-0012](../adr/0012-solo-maintainer-gates.md) 在托管 Linux 持续 4–6 小时或本地 Ubuntu 持续 12–24 小时。开始前核实同一部署的服务指标和业务负载能被采集，记录重启、错误、清理结果，保留日志、时间戳及校验和。反复销毁重建的冒烟循环单列，不能据此推断长期内存占用。
+4. 没有可用硬件时只阻塞相关真机结论。记录取消的 CI，修复或重跑失败项，始终标明被测提交。
 
 ### 5.3 缓存与可靠性
 
@@ -160,17 +154,9 @@
 - **版本码公式**（移动端共享，规范定义在 `13-open-source-governance.md` §2）：`major*1_000_000 + minor*10_000 + patch*100 + suffix`，其中 suffix 对 `-alpha.N` 为 1–29，对 `-beta.N` 为 31–59，对 `-rc.N` 为 61–89，稳定版为 90（因此 `1.0.0-rc.1` = 1,000,061，`1.0.0` = 1,000,090）。编码记录在同步脚本和测试中。
 - **阶段：** alpha（内部、未签名/调试）、beta（平台包在离线/HSM 签名环境签名、迁移稳定）、stable。预发布发布到单独标签前缀（`v1.0.0-rc.1`）。
 - **变更日志：** Keep a Changelog 章节；生成的 PR 链接；手动发布说明突出安全修复、破坏性变更、迁移和性能差值。
-- **每次发布的产物：**
-  - Web 包（`web-<version>.tar.gz`、SHA-256、SBOM、来源证明；未签名构建产物）。
-  - Windows 桌面：NSIS 安装器 + 便携 ZIP + 更新清单；官方构建在离线/HSM 签名环境应用 Authenticode。未签名构建仅当在发布说明、产物名称/元数据和更新器 UI 中明确标注 `unsigned` 时才允许；`--require-platform-signatures` 强制官方发布签名。
-  - Linux 桌面：amd64（x86_64）的 `.deb` + 用户安装 tarball。
-  - HarmonyOS：未签名发布 HAP（arm64）由自托管 Windows/指定构建机器上的强制 `harmony-build` 标签作业构建，然后在离线/硬件签名环境签名（绝不在普通 CI 中）；调试 HAP 包含 x86_64 供模拟器；许可证 rawfiles、对应源码清单。
-  - Android：未签名发布 APK 由必需的标签作业构建，然后在离线/HSM 签名环境签名（绝不在普通 CI 中），AAB 可选；mapping/原生符号归档；libbox 用校验和、SBOM 和声明从固定 sing-box 源码标签构建。
-  - 服务器镜像：`ghcr.io/<owner>/ownmesh-control-plane` 和出口镜像（例如 `ownmesh/egress`，提供 `egress-proxy` 和 `egress-ctl` 服务/入口点），带摘要、SBOM 证明、无密钥 Sigstore/OIDC 签名和来自发布工作流的来源证明。
-  - 源码包：GPL 组件的对应源码，加上固定上游 noVNC 源码标签、`apps/desktop/third_party/novnc/` 补丁/构建脚本、补丁文件和打包桌面应用的 MPL-2.0 声明。
-  - `meshctl.pyz`（Python 3.12 zipapp）和 wheel、`SHA256SUMS`，以及离线发布密钥的分离签名；SBOM。
-- **发布清单：** 干净标签、CI 通过、未签名构建产物带哈希/SBOM/来源证明、离线/HSM 发布清单和平台包签名已验证、发布作业仅验证并发布、记录可复现重建比较（或记录不可复现输入）、链接 M0.5 垂直切片证据（包括 G2 重点示例和六个 G3 收口用例——引导定位符持久性、错过轮换、主机轮换重启、出口防火墙、真实桌面协商、UDP 共存——加上 GetTickCount64/恢复即关闭、维护 helper 路径/唯一错误码、HAP 标签门禁措辞；干净拆分启动/备份 helper/冻结/按服务 UID/TLS 续期）、记录 1.0 前在自托管 `soak` 运行器/VM 上的连续 24 小时浸泡及持久证据/清理 + 基准账本、记录所需平台证据（HarmonyOS HAP 发布标签强制构建、Android 构建、Windows/Linux 主机集成、真实固定 Headscale + Compose 单机/拆分、guards 内核测试；缺少证据即 BLOCKED 并写明负责人及任何范围缩减；PR 静态检查和可选每夜冒烟构建不同，绝不作发布豁免）、验证所有六个运行器中的精确字节信任文档向量、按 `13` §5/§6 和 ADR-0010 的每个产物/阶段一条分级/保管规则（移动端签名沿用同一发布启动阶段单一维护者令牌/第二位维护者双人规则，不另立规则；G2-15）、验证补丁版 noVNC 源码/声明/许可证义务（固定上游版本检查、确定性补丁应用、MPL-2.0 声明、补丁源码/补丁/构建脚本包含在发布源码包中）、链接设计/评审记录、`docs/zh-CN` 镜像完整并已链接（翻译执行在完成前仍为发布门禁；陈旧镜像阻止 1.0）、所有个人数据/品牌检查通过、干净主机快速开始清单通过、从先前稳定版升级已测试、记录备份主机侧验证和离线恢复演练证据、许可证声明存在、发布说明已发布。
-- **1.0 门禁（A-17、G1-21、G1-22）：** 自我评审、GPT-6-Astra xhigh 设计评审轮次、威胁模型验证和自动化安全测试均通过且所有阻塞性发现关闭；M0.5 垂直切片在并行客户端实现之前通过；在 1.0 稳定标签之前记录一次在自托管 `soak` 运行器/VM 上的完整连续 24 小时浸泡及基准账本（指标/日志/校验和/时间戳和清理证据）（不推迟到 1.0 之后；缺少运行器/证据即 BLOCKED，绝不用多次全新的 6 小时托管运行替代）；记录 G2-01..G2-15 和 G3-01..G3-09 重点验收/收口证据（包括六个 G3 收口用例、GetTickCount64/恢复即关闭、维护 helper/唯一错误码、补丁版 noVNC 线路/许可证/源码证据）；所有必需平台和主机集成证据齐备，其中 HarmonyOS HAP 发布标签构建是强制的（PR 静态检查和可选每夜冒烟构建不同，绝不作发布豁免）；验证补丁版 noVNC MPL-2.0 声明/源码和发布源码包内容；明确发布启动人员配置和签名保管（发布启动阶段单一维护者离线硬件令牌；任命第二位维护者后双人保管）。缺少所需运行器、设备或构建机器或浸泡环境会使相应证据为 **BLOCKED**；绝不写成通过，任何范围缩减必须由负责人在发布评审中记录。在将实例暴露给不受信网络之前建议进行独立第三方渗透测试，但它不是 1.0 发布阻塞项；其状态和已接受的残留风险会被记录。
+- **候选版。** 核对[产品验收表](../../reviews/release-readiness-v1.0.md)与设计 14 各项退出标准。声明前运行 `python tools/check_repo.py --require-rc`，同时人工审阅实际构建、真机结果与已知限制。转交给后续里程碑的检查仍需完成。
+- **正式发布。** 同一清单记录实际分发文件、源码、许可证、可复现比较、恢复与持续运行证据。按 [ADR-0012](../adr/0012-solo-maintainer-gates.md) 对最终版本执行构建、离线签名、干净环境验签、发布。CI 不接触私钥。
+
 - **回滚：** 先前稳定版产物保持可用；服务器升级保留先前镜像摘要和迁移前 DB 备份。客户端降级可能无法打开更新的 DB/schema；记录兼容窗口。
 
 ## 7. 验收追溯矩阵
@@ -187,10 +173,10 @@
 | 部署边界：Caddy `admin off`、公共 hs 允许列表（无管理 gRPC）、mesh 引导查找允许列表、相邻容器管理拒绝、备份 helper/冻结/Headscale 静默/清单密文、按服务挂载、出口拆分/防火墙/TLS 续期、唯一 `maintenance_in_progress`、只读 `ops.token`（G2-02/G2-05/G2-07/G2-08/G2-09/G3-04/G3-06/G3-08） | 真实容器负向测试（Headscale/egress-proxy/egress-ctl 主机网络）、真实固定客户端加入/DERP、`ss`/进程套接字归属断言、引导查找路由/404/头/日志测试、密封引导包备份/恢复隔离测试、主机侧备份/恢复演练、helper 实际 ops.token 路径/冻结响应契约快照、只读根文件系统/UID 测试、M0.5 门禁 |
 | 移动端（`09-mobile-harmony-android.md`）：VPN 生命周期、后台、远程/文件、引导定位符/审核/获取/确认和 8 KiB 引导包处理 | 模拟器功能测试 + 记录的真机验收；共享规范格式/编码解码器测试和 G3-02 追赶向量 |
 | 部署与运维（`10-deployment-and-operations.md`） | Compose 配置、按服务密钥归属、主机侧备份/恢复和冻结/静默、迁移、干净主机快速开始、guards；egress-proxy/egress-ctl UID 10002/10003 和 Caddy h1/h2/HY2 UDP 443 归属 |
-| 性能预算（`11-performance-engineering.md`） | CI 大小/延迟门禁（包括实验室 LCP）+ 基准账本 + 托管每夜 `soak-short` ≤180 分钟 + 1.0 前带持久证据/清理的自托管连续 `soak-24h`（缺少运行器/证据 = BLOCKED）；此处不重复数值预算 |
-| 防护（`15-guards.md`，`14-delivery-roadmap.md` 中的 WS9/M5） | 必需单元作业 + 每夜/自托管内核测试（缺少自托管运行器 = BLOCKED） |
-| 发布签名与供应链 | 构建/离线签名/发布验证、单一维护者发布启动令牌之后双人保管、SBOM/来源证明、无密钥镜像签名、可复现性验证、干净主机验证、补丁版 noVNC MPL 声明/源码和发布源码包 |
-| 双语文档与 UI | 逻辑键/占位符复数一致性 CI（G1-24）+ 零/一/多 EN/zh-CN 夹具 + `docs/zh-CN` 镜像陈旧门禁（翻译执行在完成前仍为发布门禁） |
+| 性能与持续运行 | 设计 11 预算、LCP 记录与第 5.2 节的服务指标 |
+| 终端防护 | 单元测试、Linux 命名空间和默认启用 WFP 前的实测 |
+| 签名与供应链 | 第 6 节与 ADR-0012 |
+| 双语 | 用户路径和 UI 文案同步，设计镜像在里程碑复核 |
 | G3 收口证据（G3-01..G3-09） | 六个重点 M0.5/每夜用例（引导定位符持久性、错过轮换、主机轮换重启、出口防火墙、真实桌面协商、UDP 共存）+ GetTickCount64/恢复即关闭 + 维护 helper 路径/唯一错误码 + HarmonyOS 标签/PR/可选每夜措辞检查；缺少环境 = BLOCKED |
 | M0.5 垂直切片和强制证据 | 在并行客户端工作前记录脚本化固定 Headscale 单机/拆分 Compose 运行（G2 重点示例、六个 G3 收口用例、干净拆分启动、备份 helper/冻结包括密封 blob、按服务 UID/TLS 续期）；缺少运行器/设备/构建机器/浸泡运行器 = BLOCKED，绝不通过 |
 | 开源治理（`13-open-source-governance.md`） | CI 中的许可证/声明/密钥/版本检查；固定 noVNC 版本/补丁相对上游应用的确定性、MPL-2.0 声明和补丁源码/源码包包含（`novnc-patch`、`license-secret-scan`） |

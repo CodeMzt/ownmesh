@@ -6,8 +6,17 @@ All notable changes to OwnMesh are documented in this file. The format follows
 
 ## [Unreleased]
 
+### Changed
+
+- Corrected the v1.0 readiness assessment. The [installed product paths](docs/reviews/release-readiness-v1.0.md)
+  remain open. Repository CI checks the evidence table and `--require-rc` checks candidate eligibility.
+
 ### Added
 
+- Local first-client issuance with `meshctl device add` and automatic Headscale address
+  adoption after join. The Caddy image now packages the Web console for the overlay admin
+  origin. `host-agent init-config` generates runtime JSON with embedded installation pins.
+  Use matching control, Caddy and CLI builds and regenerate the Caddy configuration.
 - **M0.5 closure & solo-maintainer governance (`ADR-0012`):** right-sized v1.0 release
   gates for a single maintainer while preserving all 9 security invariants; closed M0.5
   and signed off M1 `E1–E11` with archived evidence packs `R13`–`R16` (public VPS ACME
@@ -18,10 +27,10 @@ All notable changes to OwnMesh are documented in this file. The format follows
   upgrade required), aligned `tools/meshctl/pyproject.toml` pins with `requirements.txt`,
   and added `deploy/alerts/ownmesh.rules.yml` (16 rules over 15 exported `ownmesh_*`
   metrics).
-- **M3 file transfer, desktop parity & packaging:** implemented `ownmesh-transfer` v1
+- **M3 file transfer and desktop packaging:** implemented `ownmesh-transfer` v1
   streaming downloads (`download_begin`, `download_read`, `download_close`) in
   `host-agent` with `files=read` download-only authorization (keeping uploads and
-  `KindFileOp` strictly `files=write`); completed all 11 desktop IPC commands (transfer
+  `KindFileOp` strictly `files=write`); added desktop IPC handlers (transfer
   pipeline, remote control/clipboard/display/quality, system actions); added unsigned
   packaging scripts and workflow (`apps/desktop/tools/package-desktop.ps1`,
   `.github/workflows/desktop-package.yml`).

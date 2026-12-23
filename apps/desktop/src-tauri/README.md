@@ -390,20 +390,19 @@ Both routes refresh signed inventory every 15 seconds while visible.
    from the OS vault into zeroized memory and uses `SoftwareP256Signer`; the CNG handle
    backend in `ownmesh-ssh` remains unwired. Linux Secret Service vault/signer are unwired
    (fail closed).
-4. **Files / transfer / clipboard / password rotation.** The read-only SFTP browser uses
-   `russh-sftp` on the pinned SSH connection. Production transfer, file modification,
-   rate limiting, progress reporting, clipboard and password rotation remain unavailable.
-   Native folder confirmation requires manual platform verification.
+4. **Files and controls.** File operations, streaming transfers, control and manual clipboard
+   have handlers. Confirm picker and transfer behavior on installed platforms. Password
+   rotation still returns `UNSUPPORTED`.
+
 5. **Background trust refresh.** Visible remote and file routes poll.
    An SSE subscription, OS sleep/lock notifications and background
    managed-host lease refresh remain outstanding. Native file and RFB
    sessions are capped by the original signed authorization deadline.
-6. **Shell features.** Tray, single-instance support, updater, interactive
-   remote input and automatic reconnect remain unavailable.
+6. **Shell features.** Tray, single-instance support, updater, automatic
+   reconnect remain unavailable.
 7. **Bridge pacing.** `remote_quality` records the requested cadence and the patched noVNC
    performs 60/30/15 request pacing; the Rust bridge validates every client message but does
    not itself throttle request rates.
-8. **Packaging and real-environment verification.** No installer, no WebView2 launch test,
-   no real Windows Credential Manager test, no Linux build/test, and no real host-agent /
-   TightVNC / TigerVNC / packaged-noVNC E2E. These require the Windows/Linux release
-   pipeline and are tracked as BLOCKED for release gates, not waived.
+8. **Installed acceptance.** Unsigned installers, Linux GUI tests with a test vault
+   and the isolated TigerVNC run are component evidence. See the
+   [DESKTOP path](../../../docs/reviews/release-readiness-v1.0.md) for installed tests.

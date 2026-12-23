@@ -667,6 +667,19 @@ ticket, and bundle, and Python/Rust/Go/Kotlin/ArkTS/TS runners consume the same 
 
 ## 9. Desktop architecture (Tauri 2 + Rust)
 
+**Minimum implementation order.** A fresh launch offers **Import bundle**. Start with
+a native file picker feeding Rust and reuse signature and fingerprint confirmation.
+Distinguish trust saved, joining, online and remote access ready. Resume at the last
+confirmed step without consuming a one-time credential twice. Configured users go straight
+to the workspace.
+
+Reuse the OS network service and vault. Elevate service installation once where needed.
+Run the UI as the user and accept only validated profiles and fixed service operations.
+Keep login and SSH keys distinct, register the SSH public key and verify the target
+against signed inventory. Prompt natively for the desktop password on first use with
+remember and forget bound to the target and fingerprint. A Linux target can run without
+the desktop controller.
+
 ### 9.1 Crates and dependency direction
 
 ```text

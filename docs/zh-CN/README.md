@@ -9,7 +9,7 @@ source_rev: 5232bee0b333066af5ff43741f3421e5d00e06a2
 
 OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本；面向用户的指南在 `docs/zh-CN/` 下提供对应的简体中文镜像。
 
-> **状态（简体中文，基线 2026-12-14；2026-12-23 更新门禁裁剪；最新门禁记录见 `docs/reviews/`）：** v1.0 设计基线已完成——16 份设计文档、12 份 ADR（含面向个人维护者裁剪 v1.0 发布、CI 与治理门禁的 [ADR-0012](adr/0012-solo-maintainer-gates.md)）与品牌体系，简体中文镜像位于 `docs/zh-CN/`。GPT-6-Astra xhigh 独立评审共 4 轮；第 4 轮结论为 **APPROVE WITH REQUIRED CHANGES**，唯一剩余 Major 为 G4-01，随后已在设计、ADR-0004、配置契约与评审/决议记录中修复，设计可按条件冻结。M0 contracts 已在 `contracts/` 中实现并通过校验；M0 基础与 M0.5 纵向切片组件（控制面、主机代理、出口代理、共享 Go 引擎、`meshctl`、guards、Rust 桌面核心 + Tauri 2 外壳、Web 控制台、Android/HarmonyOS 应用逻辑、部署骨架）已落地并有组件测试，但 **M0.5 集成门禁尚未通过（OPEN）**，尚无已签名的发布产物或已分发的 GHCR 镜像。带日期的测试矩阵、隔离/公网验证记录与环境阻塞项见 [M0.5 退出清单](../reviews/m0.5-exit.md)、[M0.5 证据索引](../reviews/m0.5-evidence-index.md)、[M0.5 发布就绪报告](../reviews/release-readiness-m0.5.md) 与 [Linux 集成报告](../reviews/linux-integration-report.md)；各组件 README 仍是其行为与限制的权威来源。另见 [开发里程碑与证据](development/milestones-and-evidence.md) 与 [设计 14 · 交付路线图](design/14-delivery-roadmap.md)。设计文档描述完整目标架构；实现、命令或状态有出入时，以组件 README 与当前仓库实际状态为准。
+> **开发中。** M0.5 和 M1 已完成阶段验收。见[当前工作与试用顺序](development/milestones-and-evidence.md)、[产品验收表](../reviews/release-readiness-v1.0.md)和[个人维护者决策](adr/0012-solo-maintainer-gates.md)。
 
 ## 按角色导航
 
@@ -77,27 +77,25 @@ OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本
 
 ## 组件与基础文档
 
-各组件 README 目前为英文，是该组件已实现行为与测试结果的权威来源。下表摘要与当前仓库基线对应；没有任何组件宣称通过 M0.5 门禁。
-
-| 领域 | README | 当前状态（摘要） |
-|---|---|---|
-| Contracts | [contracts/README.md](../../contracts/README.md) | 版本账本、bootstrap/protocol/config/tokens/i18n 契约与冻结向量；由 `tools/check_contracts.py` 校验。另见 [contracts/api/README.md](../../contracts/api/README.md) |
-| Bootstrap | [contracts/bootstrap/README.md](../../contracts/bootstrap/README.md)、[locator.md](../../contracts/bootstrap/locator.md) | 引导包 schema、定位器语法、合成示例与严格解析器向量 |
-| Protocol | [contracts/protocol/README.md](../../contracts/protocol/README.md) | 常量、错误、状态机、传输帧/日志、Ed25519 向量 |
-| Config | [contracts/config/README.md](../../contracts/config/README.md) | `deployment.toml` → `control.toml` schema、示例与校验规则 |
-| 设计令牌 / i18n / API | [contracts/design/README.md](../../contracts/design/README.md)、[contracts/i18n/README.md](../../contracts/i18n/README.md)、[contracts/api/README.md](../../contracts/api/README.md) | 令牌与双语目录已校验；API 快照见 `contracts/api/` |
-| 工具 | [tools/README.md](../../tools/README.md)、[tools/meshctl/README.md](../../tools/meshctl/README.md) | 向量生成与契约/仓库校验；运维 CLI `meshctl`（配置、引导、密钥、备份/恢复、主机代理 pins、doctor、出口 join、`secret set acme-dns`） |
-| 控制面 | [services/control-plane/README.md](../../services/control-plane/README.md) | M0.5 纵向切片已实现；详情与最新测试结果见组件 README |
-| 主机代理 | [services/host-agent/README.md](../../services/host-agent/README.md) | Go 代理，含进程内 SSH、SFTP、传输、RFB 守卫与策略租约；详情与限制见组件 README |
-| 出口代理 | [services/egress-agent/README.md](../../services/egress-agent/README.md) | `egress-ctl` + `egress-proxy` Go 进程；真实部署边界见组件 README 与 `docs/reviews/` |
-| 共享 Go 引擎 | [packages/remote-go/README.md](../../packages/remote-go/README.md) | 信任/VncAuth/RFB/传输客户端/文件日志/SSH 客户端/C ABI；详情与限制见组件 README |
-| 桌面端 | [apps/desktop/README.md](../../apps/desktop/README.md) | Rust 核心 crate + Tauri 2 外壳 + 补丁版 noVNC；打包安装器与 OS vault 等限制见组件 README |
-| Web 控制台 | [apps/web/README.md](../../apps/web/README.md) | React/Vite 管理端 UI；详情与验证范围见组件 README |
-| 移动端 | [apps/android/README.md](../../apps/android/README.md)、[apps/harmony/README.md](../../apps/harmony/README.md) | Android 与 HarmonyOS 应用逻辑、RFB 解码器接线与模拟器证据；真机验收与签名发布仍开放，详情见组件 README |
-| 守卫 | [packages/guards/README.md](../../packages/guards/README.md) | 可选出口守卫规划器、签名恢复授权、nftables/WFP 计划生成；Linux 隔离 nftables IPv4/IPv6 夹具已通过 CI，WFP 与重启持久化仍 BLOCKED |
-| 部署 | [deploy/README.md](../../deploy/README.md)、[deploy/images/egress/README.md](../../deploy/images/egress/README.md) | Compose 渲染与不变量测试、生产 Dockerfile；最新镜像与部署验收边界见 `docs/reviews/` |
-| 安全元数据 | [security/README.md](../../security/README.md)、[security/disclosure.md](../../security/disclosure.md) | 发布密钥登记表（`keys: []`）与漏洞披露元数据；发布锚点尚未发布 |
-| 品牌 | [design/brand/README.md](../../design/brand/README.md) | Orbit 徽标、字标、应用图标、社交卡片与品牌规范图 |
+| 领域 | README |
+| --- | --- |
+| Contracts | [contracts/README.md](../../contracts/README.md) |
+| Bootstrap | [contracts/bootstrap/README.md](../../contracts/bootstrap/README.md)、[locator.md](../../contracts/bootstrap/locator.md) |
+| Protocol | [contracts/protocol/README.md](../../contracts/protocol/README.md) |
+| Config | [contracts/config/README.md](../../contracts/config/README.md) |
+| 设计令牌 / i18n / API | [contracts/design/README.md](../../contracts/design/README.md)、[contracts/i18n/README.md](../../contracts/i18n/README.md)、[contracts/api/README.md](../../contracts/api/README.md) |
+| 工具 | [tools/README.md](../../tools/README.md)、[tools/meshctl/README.md](../../tools/meshctl/README.md) |
+| 控制面 | [services/control-plane/README.md](../../services/control-plane/README.md) |
+| 主机代理 | [services/host-agent/README.md](../../services/host-agent/README.md) |
+| 出口代理 | [services/egress-agent/README.md](../../services/egress-agent/README.md) |
+| 共享 Go 引擎 | [packages/remote-go/README.md](../../packages/remote-go/README.md) |
+| 桌面端 | [apps/desktop/README.md](../../apps/desktop/README.md) |
+| Web 控制台 | [apps/web/README.md](../../apps/web/README.md) |
+| 移动端 | [apps/android/README.md](../../apps/android/README.md)、[apps/harmony/README.md](../../apps/harmony/README.md) |
+| 守卫 | [packages/guards/README.md](../../packages/guards/README.md) |
+| 部署 | [deploy/README.md](../../deploy/README.md)、[deploy/images/egress/README.md](../../deploy/images/egress/README.md) |
+| 安全元数据 | [security/README.md](../../security/README.md)、[security/disclosure.md](../../security/disclosure.md) |
+| 品牌 | [design/brand/README.md](../../design/brand/README.md) |
 
 ## Contracts、安全与项目政策
 

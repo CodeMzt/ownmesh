@@ -1,16 +1,9 @@
 name: CI
 
-# Implemented M0 contract checks and M0.5 component test jobs. Every job runs the
-# real commands against the sources in this repository; nothing is simulated and
-# no job is marked passing when its toolchain or runtime is missing.
-#
-# Not defined here (tracked in docs/reviews/release-readiness-m0.5.md):
-#   * harmony-build: the mandatory unsigned HAP release-tag gate lives in
-#     harmony-hap.yml on the self-hosted Windows build machine (tag-only, never
-#     simulated on a hosted runner).
-#   * Compose/Headscale/egress runtime, Docker images, soak-short/soak-24h,
-#     release signing: tracked separately from these component checks.
-#
+# Includes fixtures and component tests. Only candidate and stable v1.0.0 tags
+# require the installed product evidence in docs/reviews/release-readiness-v1.0.md.
+# HAP builds are local under ADR-0012. No signing takes place here.
+
 # Least privilege: read-only contents at workflow and job level; no secrets, no
 # release/signing/publish steps, no pull_request_target. Third-party actions are
 # pinned to full commit SHAs.
@@ -19,6 +12,9 @@ on:
   push:
     branches:
       - main
+    tags:
+      - 'v1.0.0-rc.*'
+      - 'v1.0.0'
   pull_request:
     branches:
       - main
@@ -60,7 +56,11 @@ jobs:
       - name: Validate contracts
         run: .venv/bin/python tools/check_contracts.py
       - name: Repository hygiene
-        run: .venv/bin/python tools/check_repo.py
+        run: |
+          case "$GITHUB_REF" in
+            refs/tags/v1.0.0|refs/tags/v1.0.0-rc.*) .venv/bin/python tools/check_repo.py --require-rc ;;
+            *) .venv/bin/python tools/check_repo.py ;;
+          esac
 
   python-control-plane:
     name: Control plane (pytest)

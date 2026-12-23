@@ -18,16 +18,11 @@ apps/desktop/
   README.md                  # this file
 ```
 
-The desktop entry point in `src/` reuses the web console UI. It adds a
-view-only remote desktop route and read-only SFTP browser for provisioned
-instances. A fresh install still needs enrollment, a device signer and a
-vault-backed credential before it can open a live remote session.
-
-The signed inventory drives device selection. The user explicitly starts
-each session. Both routes withdraw access when hidden, unmounted or denied.
-The viewer loads the pinned noVNC bundle on demand. It erases the visible
-and offscreen canvases and discards queued drawing work when the session
-ends. Keyboard, pointer and clipboard sharing stay disabled.
+The desktop shell reuses the Web console and includes control, manual text clipboard
+and file transfer paths. The Linux GUI tests use provisioned identities. A clean
+install still lacks a working first-run path, network activation, device key
+registration and native password prompt. See [installed acceptance](../../docs/reviews/release-readiness-v1.0.md).
+The Enroll action below delivers a bundle for another device from a configured session.
 
 Enroll and Rotate token open a native **Save As** dialog before requesting
 new credentials. Choose a new JSON file in a private local directory.
@@ -305,9 +300,9 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
 
 ## Not implemented here / honest gaps
 
-* **Packaging and native integration**. Windows installer, signing, Linux
-  WebKitGTK verification, native password dialog, tray, updater and a packaged
-  WebView connected to a real server remain release checks.
+* **Packaging and native integration.** Unsigned installers have been built.
+  Verify the installed WebView, native password prompt and connection to a real server.
+
 * **OS vault live backends**: Windows CNG non-exportable P-256 signing and Linux Secret
   Service keyring integration are architecture/trait + fail-closed cfg modules only. No
   light/real-vault test was run on this machine; no temporary key files are written.
@@ -328,8 +323,8 @@ gating, token redaction from logs; deterministic `node build.mjs --check` and
   patched noVNC request cadence + validator; the host guard remains authoritative.
 * **Admin HTTP client, trust-state persistence, read-only SFTP listing, native folder
   picker, root registry and journal scan/cleanup** are implemented in `src-tauri`.
-  OS clipboard integration, transfer/file operations, the password-ticket
-  rotation helper and updater remain unavailable.
+  Transfer and manual clipboard handlers need installed testing. The password-ticket
+  rotation flow remains unsupported.
 * **Windows ACL restriction** of `%ProgramData%\OwnMesh\host-agent\policy-keys.json` is an
   installer/service concern; the Rust code writes with temp+fsync+rename and sets
   `0600`/`0700` on Unix only.

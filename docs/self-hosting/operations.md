@@ -114,9 +114,9 @@ Purposes: `host-policy`, `password-ticket`, `target-authority`, `audit-archive`,
   signed host-policy announcement arrays; a host verifies at least one signature under a
   persisted pre-existing pinned key, persists new bindings/tombstones atomically to
   `policy-keys.json` **before** applying them, and never falls back to stale installation
-  pins. Hosts offline past the overlap need re-enrollment. `meshctl host-agent init-config`
-  can emit first-boot pins (`--pins-out`); `meshctl host-agent verify-pins FILE` validates
-  `policy-keys.json` (exit 3 on failure).
+  pins. Hosts offline past the overlap need re-enrollment. `verify-pins` checks only the installation export.
+  The host agent owns the persistent `policy-keys.json` file.
+
 - `keys rotate` does not print or copy keys; existing secrets are not overwritten.
 
 Overlap expectations from design 10 §5.3 (target; control-plane actions pending):
@@ -138,9 +138,27 @@ one verified backup.
 
 ## Device revocation and host-agent lifecycle runbook
 
-Run these from the console (implemented in the control plane) or, once the admin API client
-lands, `meshctl device ...` (currently a placeholder). All sensitive actions need a **Fresh**
-session; non-Fresh sessions get `403 fresh_login_required` and must step up.
+### Configure a managed host
+
+On the control host, supply the device ID, name and actual assigned address shown in the
+console. The file root must be absolute on the target. For Windows, use `--platform windows`
+and a Windows path.
+
+```sh
+meshctl host-agent init-config --config /srv/ownmesh/deployment.toml \
+  --target-id "$DEVICE_ID" --target-name "$DEVICE_NAME" --listen-address "$OVERLAY_IP" \
+  --platform linux --files-root /srv/ownmesh-share --out host-agent.json
+```
+
+Transfer `host-agent.json` privately and run `host-agent -config host-agent.json -check-config`
+on the target. The config uses overlay port 22380 and loopback VNC on 5900. It embeds
+`initial_pins` for first boot. No additional pin file is required. Check the first signed
+lease and renewal after restart on the target.
+
+### Revoke a device
+
+Use the console. Sensitive operations require a **Fresh** session.
+Step up after `403 fresh_login_required`.
 
 1. Confirm the device identity and reason in the audit log.
 2. **Revoke** the device (typed exact-name confirmation). One transaction disables it, deletes
@@ -169,9 +187,8 @@ Disable / enable / reset-enrollment triage:
   `409 device_state_invalid` with `recovery:"reset-enrollment"` → **Reset enrollment** (Fresh)
   → same device/name `pending` → **Enroll** for a new one-time bundle. Never Enroll while
   disabled; never reset a `revoked` device (terminal).
-- Interrupted resets/revocations: node deletion and egress kick are enqueued as outbox jobs;
-  there is no outbox dispatcher in the M0.5 control plane yet, so expect pending cleanup until
-  the real adapters land. Never edit the database by hand.
+- The control worker retries Headscale cleanup after interrupted resets or revocations.
+  Check egress termination separately. Never edit the database by hand.
 
 Host-agent lifecycle notes:
 
@@ -181,8 +198,7 @@ Host-agent lifecycle notes:
 - After any agent restart, no SSH authentication is possible until a fresh nonce-bearing
   host-policy lease is verified against the persisted pins; grants and leases are memory-only.
 - A corrupt or missing `policy-keys.json` after first boot fails closed and requires host
-  re-enrollment; never edit pins by hand. Use `meshctl host-agent verify-pins FILE` to check
-  structure (public pins/tombstones only; no secrets or grants).
+  re-enrollment. Never edit pins by hand.
 
 ## Security checklist
 

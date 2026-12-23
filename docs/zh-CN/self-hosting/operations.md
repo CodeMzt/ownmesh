@@ -95,9 +95,8 @@ meshctl keys pins --purpose password-ticket --state-root /srv/ownmesh
   材料。
 - 主机上的**新** `host-policy` / `password-ticket` 公钥通过已签名主机策略公告数组分发；主机先用
   持久化的既有固定密钥验证至少一个签名，原子地把新绑定/墓碑写入 `policy-keys.json` 后再应用，
-  绝不回退到过时的安装固定值。离线超过重叠期的主机需要重新注册。`meshctl host-agent init-config`
-  可输出首次启动固定值（`--pins-out`）；`meshctl host-agent verify-pins FILE` 校验
-  `policy-keys.json`（失败退出码 3）。
+  绝不回退到过时的安装固定值。离线超过重叠期的主机需要重新注册。`verify-pins` 只校验安装导出材料。运行态的 `policy-keys.json` 由代理独占维护。
+
 - `keys rotate` 不打印也不复制密钥；已有密钥不被覆盖。
 
 设计 10 §5.3 的重叠期要求（目标；控制面动作待实现）：
@@ -118,9 +117,21 @@ meshctl keys pins --purpose password-ticket --state-root /srv/ownmesh
 
 ## 设备撤销与 host-agent 生命周期手册
 
-从控制台操作（控制面已实现），或等管理 API 客户端落地后使用 `meshctl device ...`（目前为占位
-命令）。所有敏感操作都需要 **Fresh** 会话；非 Fresh 会话返回 `403 fresh_login_required`，必须先
-step-up。
+### 配置受管主机
+
+在控制主机上填入控制台中的设备 ID、名称与实际分配的地址。文件目录必须是目标机上的绝对路径。Windows 使用 `--platform windows` 和 Windows 路径。
+
+```sh
+meshctl host-agent init-config --config /srv/ownmesh/deployment.toml \
+  --target-id "$DEVICE_ID" --target-name "$DEVICE_NAME" --listen-address "$OVERLAY_IP" \
+  --platform linux --files-root /srv/ownmesh-share --out host-agent.json
+```
+
+将 `host-agent.json` 私下放到目标机，运行 `host-agent -config host-agent.json -check-config`。生成物使用覆盖网络端口 22380、本地回环 VNC 5900，内含首次启动用的 `initial_pins`。无需另装固定值文件。首次签名策略和重启续租需在目标机另行确认。
+
+### 撤销设备
+
+在控制台操作。敏感操作要求 **Fresh** 会话，收到 `403 fresh_login_required` 后重新验证。
 
 1. 在审计日志中确认设备身份与原因。
 2. **撤销**设备（输入精确名称确认）。单个事务会禁用设备、删除会话与可信密钥、撤销 token 与目标
@@ -141,8 +152,7 @@ step-up。
 - 节点缺失/无效的禁用覆盖设备：启用返回 `409 device_state_invalid` 且 `recovery:"reset-enrollment"`
   → **重置注册**（Fresh）→ 同设备/名称进入 `pending` → **注册** 获得新的一次性 bundle。绝不要在
   禁用状态下注册；绝不重置 `revoked` 设备（终态）。
-- 中断的重置/撤销：节点删除与出口踢除作为 outbox 作业排队；M0.5 控制面尚无 outbox 分发器，因此
-  在真实适配器落地前清理会保持待处理。绝不手工编辑数据库。
+- 中断的重置或撤销会排入后台队列。控制面会重试 Headscale 清理，出口会话终止情况需单独核对。不要手工编辑数据库。
 
 Host-agent 生命周期说明：
 
@@ -151,7 +161,6 @@ Host-agent 生命周期说明：
 - 代理重启后，必须用持久化固定值验证新的带 nonce 主机策略 lease，才能接受 SSH；授权与 lease 只在
   内存中。
 - 首次启动后 `policy-keys.json` 损坏或缺失会失败即关闭，需要重新注册主机；绝不手动编辑固定值。
-  可用 `meshctl host-agent verify-pins FILE` 检查结构（仅公钥固定值/墓碑；不含密钥或授权）。
 
 ## 安全检查清单
 

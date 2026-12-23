@@ -5,11 +5,7 @@
 本指南按**症状**组织。每节列出可能原因、安全的诊断步骤与修复方法，并给出对应设计条款与验收测试
 编号；当前仓库尚不能复现的步骤会明确说明。
 
-> **当前状态。** OwnMesh 正在活跃开发中，M0.5 门禁尚未通过。远程桌面/文件端到端、真实
-> Headscale/Tailscale、真实 Hysteria 2/GOST、Docker Compose 启动以及打包客户端均未验证。设计中的
-> 部分命令（`meshctl doctor overlay <scope>`、`meshctl status`、`meshctl device ...`、
-> `meshctl egress status`、`meshctl caddy apply-config`）在当前 CLI 骨架中不存在；条目使用现成
-> 命令时会注明，否则说明应直接检查什么。见[里程碑与证据](../development/milestones-and-evidence.md)。
+> **先核对版本能力。** [当前缺口](../development/milestones-and-evidence.md)列出尚未实现的功能。若管理页返回 404 但会话 API 可达，先检查控制台资源部署。首次配置只显示重新检查、VPN 内核缺失或真实 SSH 被禁用时，不要重置凭据或关闭系统防护。
 
 ## 按症状选择
 
@@ -40,8 +36,8 @@
 
 今天真实存在的 `meshctl` 命令：`config init|validate|render`、`bootstrap`、`keys
 status|rotate|pins`、`backup init-key|create|verify|combine|restore|thaw`、`restore --quarantine`、
-`egress join-token`、`host-agent init-config|verify-pins`、`doctor`。以退出码 4 失败的占位命令：
-`egress join|register|status`、`device ...`、`target ...`。设计 10 中提到的其他命令（例如
+`first-boot`、`device add`（仅首台）、`egress join-token|adopt|join`、`host-agent init-config|verify-pins`、`doctor`。以退出码 4 失败的占位命令：
+`egress register|status`、`device list|revoke`、`target ...`。设计 10 中提到的其他命令（例如
 `meshctl status`、`meshctl caddy apply-config`、`meshctl upgrade`、`meshctl admin`、
 `meshctl support bundle`）都是规划中，当前不可用。
 

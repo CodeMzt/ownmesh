@@ -41,11 +41,8 @@ Status: Draft for review · Depends on: `10-deployment-and-operations.md`, `11-p
   assigned.
 - **Traceable requirements.** Each design requirement that can fail has a test ID; release
   acceptance records which manual checks were performed, by whom, on which build/device.
-- **Evidence is binary (G1-21).** A required CI runner, device, build machine, or soak
-  environment that is unavailable produces **BLOCKED evidence**; it is never reported as
-  passed, skipped, or waived. Scope reduction is an owner-recorded decision per
-  `14-delivery-roadmap.md`. A missing `soak` runner or durable 24 h evidence is BLOCKED
-  and is never replaced by several fresh 6 h GitHub-hosted runs (G2-14).
+- **Evidence.** Record unfinished work as OPEN, missing environments as BLOCKED and verified outcomes as PASS.
+
 - **Security depth where trust lives (ADR-0012).** Security and protocol critical modules
   carry explicit positive, negative, and golden-vector tests; rigid ≥90%/≥80% branch-coverage
   CI gates are dropped for v1.0.
@@ -69,7 +66,7 @@ Status: Draft for review · Depends on: `10-deployment-and-operations.md`, `11-p
 | L3 Component | React components with mocked API, Compose screenshots/state, ArkUI logic extraction | Every PR | Testing Library + Vitest, Compose test, Node logic tests |
 | L4 Integration | FastAPI with temp SQLite + fake Headscale/egress adapters; SSH/SFTP/RFB loopback fixtures including hostile raw clients; Compose config/render tests; host-agent loopback | Every PR | pytest + httpx, Go loopback fixtures, Playwright offline fixtures |
 | L5 End-to-end | Real browser ↔ control plane (dev Compose); pinned-Headscale + single-host/split Compose vertical slice (M0.5); mobile VPN/remote flows | M0.5 gate, nightly, release | Playwright, Compose harness, emulator labs, manual real-device checklist |
-| L6 Performance & security | Budgets, benchmarks, hosted short soak, self-hosted continuous 24 h soak, fuzz targets, dependency and container scanning | Nightly/weekly soak/release | size-limit, Lighthouse, Criterion, fuzzers, CodeQL, Trivy/Grype, soak harness |
+| L6 Performance & security | Budgets, benchmarks, hosted short soak, ADR-0012 endurance, fuzz targets, dependency and container scanning | Nightly/weekly soak/release | size-limit, Lighthouse, Criterion, fuzzers, CodeQL, Trivy/Grype, soak harness |
 
 Test code ownership follows the source tree. Contract vectors live in `contracts/` and are
 executed by every language binding; adding a vector without updating all consumers fails CI.
@@ -843,9 +840,8 @@ raw VNC/RFB/SSH inputs:
   `/etc/ownmesh/backup-signing-<kid>.key` (root/backup UID, `0400`) and never in the API;
   control-plane's read-only audit archive key is `signing/audit-archive-<kid>.key`
   (purpose `audit_archive`). Secret permissions are also asserted after restore.
-- Clean-host quick start (C-01): download `meshctl.pyz`, `SHA256SUMS`, detached signature, and
-  release key; verify the release-key SHA-256 fingerprint from the independent channel and
-  verify the checksum signature with OpenSSL or minisign; then execute §2.4 of
+- Clean-host quick start (C-01). Check the trusted SPKI fingerprint, manifest signature
+  and artifact hashes, then execute §2.4 of
   `10-deployment-and-operations.md` on a fresh host and pass its clean-host checklist.
 - Migration `meshctl migrate-legacy --from <legacy-dir> --config <control.toml> [--dry-run|--apply]`
   fixture: preserves subscription token hashes (old URLs work), trusted-device P-256 keys,
@@ -967,87 +963,33 @@ runners. Vectors also cover boundary, tamper, and malformed inputs.
 | `desktop-windows` | windows-latest | clippy, `cargo test --locked`, Tauri build check; packaged noVNC path/pin check; no installer upload |
 | `remote-go` | ubuntu-24.04 | `gofmt -l`, `go vet`, `go test -race ./...`, shared-library build smoke, host transfer client flows, canonical SetPixelFormat/allowed-encoding vectors, G3-02 catch-up vectors, mobile-decoder format/encoding cross-language tests |
 | `host-agent` | ubuntu-24.04 + windows-latest | shared `services/host-agent` Go tests with `-race`: SSH/channel allowlist and `ownmesh-transfer` begin/resume/write/commit/abort, RFB guard raw-client corpus including legal SetPixelFormat/allowed encodings and hostile pixel formats/encodings, G3-02 catch-up, monotonic policy lease (`GetTickCount64`/resume-close fallback; no `QueryUnbiasedInterruptTime`), G3-03 pre-existing-pin host-policy/ticket verification, durable pin state paths/atomic writes (Windows/Linux), dual-sign verification, Windows path corpus and Linux policy/units; no signing material |
-| `guards` | ubuntu + windows (unit) | Python unit tests per `15-guards.md` on every PR; nftables namespace and Windows WFP kernel tests run nightly on privileged self-hosted runners, not on PRs |
+| `guards` | Linux / Windows | Unit and Linux namespace tests. Manually test elevated WFP before enabling by default |
 | `android` | ubuntu-24.04 + SDK | PR: Gradle `lintDebug testDebugUnitTest assembleDebug` with cached SDK; `libbox` built from the pinned sing-box source tag with fixed Go/NDK/gomobile and checksums. Tags: required unsigned release APK build for offline signing; no signed release upload |
 | `harmony-static` | ubuntu-24.04 | PR only: Node logic tests, ArkTS/manifest and HAP content checks, G3-02 catch-up and decoder format/encoding tests; no DevEco build and no signing |
-| `harmony-build` | self-hosted Windows or designated build machine | Tags (mandatory release-tag gate) build the unsigned release HAP: DevEco unsigned release HAP build, ABI/license/content verification; signing only in the offline environment; PR runs `harmony-static` only; optional nightly smoke builds are a separate non-gating convenience, never a release exemption. A missing/misconfigured build machine is BLOCKED, never optional for the tag |
 | `novnc-patch` | ubuntu-24.04 | Verify exact noVNC upstream version pin in `contracts/version.json`; fetch/checkout the pinned upstream tag; deterministically apply/compare `apps/desktop/third_party/novnc/` patch and build script (diff vs pinned upstream reproducible); verify MPL-2.0 notices, patch file, patched-source/source-bundle manifest; run patched noVNC format/encoding/pacing unit tests (real TightVNC/TigerVNC trace runs in nightly/M0.5) |
 | `license-secret-scan` | ubuntu-24.04 | gitleaks, REUSE/license allowlist, `tools/check_personal_data`, brand/name/affiliation scan, SBOM dry run; verify patched noVNC MPL-2.0 notices, patch/source files, and release source-bundle inclusion |
 | `docs` | ubuntu-24.04 | markdown lint, link check, Mermaid render, bilingual structure/heading parity, `docs/zh-CN` mirror staleness |
 | `codeql` | ubuntu-24.04 | CodeQL for Python, JS/TS, Go, Kotlin, Rust where supported |
 
-Branch protection requires all mandatory jobs, approvals per `13-open-source-governance.md`
-§3 launch rules (maintainer approval while <3 maintainers; two approvals once ≥3 exist), and
-linear history. Flaky tests are quarantined with an owner and issue within one week; they
-cannot remain silently skipped. The required PR job set matches `13` §5: `contracts`,
-`python`, `web`, `desktop-linux`, `desktop-windows`, `remote-go`, `host-agent`, `guards`
-(unit), `android`, `harmony-static`, `novnc-patch`, `license-secret-scan`, `docs`, and
-`codeql`. `harmony-build` is a mandatory release-tag gate, not a PR job; PR static checks
-and optional nightly smoke builds are distinct and never a release exemption (G3-09).
+Use the local DevEco workstation for the release-tag HAP. PR static checks cannot establish device readiness.
 
-### 5.2 Scheduled and release jobs
+### 5.2 Integration, endurance and release
 
-| Job | Runner | Triggers | Key steps | Timeout | Evidence / blocking |
-|---|---|---|---|---|---|
-| `nightly` (includes `soak-short`) | ubuntu-24.04 + privileged self-hosted Linux/Windows (guards kernel) | Nightly | Compose acceptance single-host/split with real pinned Headscale and egress-proxy/egress-ctl, clean split pending-egress startup, G2 acceptance (Caddy admin off, public hs allowlist, clean split, per-service UID/TLS renewal, lifecycle reset-enrollment, step-up 403/429, backup helper/freeze/quiesce), G3 closure cases (sealed bundle locator persistence/restart/authority rotation/master rotation/terminal erasure/backup restore + real Caddy route; missed rotation K0-only catch-up; host rotation restart with persisted pins/fresh lease/no new bundle/no stale grants; egress production-UID firewall + registration/TLS staging + public HY2 auth + denied private/loopback/control/overlay/metadata/link-local/CGNAT/multicast + UDS peer UID + TLS old-pair fallback; actual packaged patched noVNC through Rust bridge/host guard/real TightVNC/TigerVNC with exact wire offers/colors/pacing/clipboard/release WebView + patch reproducibility/MPL notices; Caddy+HY2 coexistence with `ss`/process UDP 443 ownership, Caddy h1/h2, public external HY2 auth, overlay-only SOCKS/traffic/metrics), GetTickCount64/resume-close, maintenance helper path/sole `maintenance_in_progress`, bootstrap locator/public-lookup acceptance (mesh-only allowlist, uniform 404, no-store/no ETag/no CORS, log redaction, non-consumption, 8 KiB cap, QR Q/H capacity), local ACME CA, emulator jobs, fuzz seeds, benchmarks, Lighthouse, scans, SBOM drift, guards kernel tests, `soak-short` ≤180 min (hosted), synthetic perf | 180 min | Nightly gate |
-| `soak-short` | ubuntu-24.04 (GitHub-hosted) | Nightly | Short soak + Compose acceptance + synthetic perf on single-host and split; completes within 180 min including setup; unbounded growth/timeout fails | 180 min | Nightly gate |
-| `soak-24h` (superseded by ADR-0012) | Manual one-shot run (GitHub-hosted Linux 4–6 h OR local Ubuntu host 12–24 h) | Once before 1.0 tag | Saved metrics, logs, `SHA256SUMS`, and cleanup check; no permanent `[self-hosted, linux, soak]` runner or weekly 24 h cadence required | 4–6 h / 12–24 h | 1.0 RC gate |
-| `release` | protected `release` environment | Tags, after `build` and offline signing | Verify tag/version, Ed25519 release manifest and platform signatures, hashes, SBOMs, image keyless signatures/provenance, patched noVNC patch/source/MPL-notice inclusion in the release source bundle, HAP mandatory tag-build evidence wording (PR static/optional nightly smoke distinct), G3 closure evidence; publish only | 30 min | Release gate |
+Normal CI checks contracts, components and the structure of the [product acceptance table](../reviews/release-readiness-v1.0.md).
+Fixtures establish protocol or rendering behavior. Building establishes package creation.
+Exercise the installed application to establish usability.
 
-- **Nightly (job ≤180 min, hosted):** Compose acceptance for single-host and split with the
-  real pinned Headscale and `egress-proxy`/`egress-ctl`, `soak-short` + synthetic perf (per
-  `11` §6.1), emulator jobs, fuzz seeds (Go/Rust), Criterion/pytest benchmarks, Lighthouse,
-  dependency/container scans, SBOM drift, guards nftables namespace and Windows WFP kernel
-  tests on privileged self-hosted runners, libbox pinned-source build verification,
-  per-subject inventory/304 and digest/session-stability tests, host-side backup/freeze/
-  quiesce and manifest tests (including sealed issued-bundle blob backup/restore-quarantine
-  erasure), real pinned noVNC patch reproducibility check and the actual packaged patched
-  noVNC wire trace through the Rust bridge/host guard against real TightVNC/TigerVNC, the
-  six G3 closure cases (locator persistence, missed rotation, host rotation restart, egress
-  firewall, real desktop negotiation, UDP coexistence), GetTickCount64/resume-close and
-  maintenance helper path/error-code tests, and a local ACME CA certificate/lifecycle run.
-  A hosted runner never runs the 24 h soak.
-- **Continuous 24 h soak (`soak-24h`, G2-14, independent job):** runs on the self-hosted
-  Linux runner/VM labeled `soak` (`runs-on: [self-hosted, linux, soak]`) or an externally
-  supervised VM, with a continuous ≥24 h workload on one stack and durable evidence upload
-  per `11` §6.1. GitHub-hosted job limits are 6 h; a hosted workflow may only dispatch and
-  collect. Cleanup (stack/volume destruction or recycling, temporary credential rotation,
-  no residual containers/volumes) is verified and uploaded. A missing `soak` runner or
-  evidence is **BLOCKED**, never waived or replaced by several fresh 6 h runs. Its result
-  is release evidence, not post-1.0 reporting; a weekly failure is investigated before the
-  next tag, and the pre-1.0 24 h soak is a release gate below.
-- **Release tag (`v*`), split build → offline/HSM sign → publish verify:**
-  1. **Build:** CI build jobs produce unsigned artifacts plus SHA-256 hashes, CycloneDX SBOM,
-     and build provenance. No release-signing private key exists in workflow variables,
-     runners, or general CI.
-  2. **Offline/HSM signing:** the offline release-signing environment (air-gapped workstation
-     or org HSM/hardware token) signs the Ed25519 release manifest and platform packages
-     (Windows Authenticode, APK, HAP) with keys that never enter general CI: the single
-     maintainer operates the offline hardware token at launch, and two-person custody is
-     mandatory once a second maintainer is appointed (G1-21, ADR-0010, `13` §6). Android and
-     HarmonyOS package signing happens here, not in ordinary CI. The HarmonyOS HAP is built
-     by the mandatory `harmony-build` tag job on its self-hosted Windows/designated build
-     machine and only signed here; the Android release APK build is likewise required from
-     the tag job. Windows Authenticode SHOULD be present for official builds; unsigned builds
-     are permitted only when clearly labeled `unsigned` in release notes, artifact
-     names/metadata, and updater UI, and `--require-platform-signatures` enforces signing for
-     official signed releases. Dual-signed host-policy/inventory overlap vectors and
-     rotated/retired authority keys (including exact-byte JSON object envelopes, ticket,
-     bundle, `content_digest`, G3-02 catch-up, and status-transition vectors in all six
-     runners) are verified before publication; the release source bundle includes the pinned
-     upstream noVNC source/patch and patched files with MPL-2.0 notices. G3 closure evidence
-     (six cases) and the maintenance/clock/HAP-wording checks are linked.
-  3. **Publish verify:** the CI release/publish job only verifies signatures and publishes
-     the GitHub Release with artifacts, SBOMs, provenance, hashes, detached signatures, and
-     verification instructions. Container images are signed keylessly with Sigstore/OIDC
-     plus provenance in the release workflow. `meshctl` and clients verify the release
-     manifest and artifact hashes against the pinned release key. Reproducibility is
-     verified by a rebuild comparison from the same commit/toolchain/lockfiles or by the
-     recorded non-reproducible inputs. Missing platform evidence (HarmonyOS HAP mandatory
-     release-tag build, Android build, Windows/Linux host integration, real Headscale/
-     Compose, self-hosted `soak-24h` evidence/cleanup, patched noVNC source/notice evidence)
-     is **BLOCKED**, never a pass; the release record names the owner and any approved scope
-     reduction.
+1. Request admin root, deep link, assets and session API on the rendered deployment.
+   Verify denial off-overlay. Feed generated agent config unchanged to the real agent
+   and check first start and restart.
+2. Inspect package contents, then join and open a session from clean app state. No injected
+   signer, memory vault, seeded enrollment or fixture frames. Keep fast fixture tests.
+3. For G2-14 under [ADR-0012](../adr/0012-solo-maintainer-gates.md), run 4–6 h hosted Linux or 12–24 h local Ubuntu.
+   First verify service metrics and workload on one deployment. Track restarts, errors and
+   cleanup. Retain logs, timestamps and checksums. Record repeated create/destroy smoke
+   cycles separately. They cannot establish long-lived service memory behavior.
+4. Missing hardware blocks the corresponding result. Record cancellations, fix or rerun
+   affected jobs and identify the tested revision.
 
 ### 5.3 Caching and reliability
 
@@ -1074,75 +1016,14 @@ and optional nightly smoke builds are distinct and never a release exemption (G3
   Prereleases publish to a separate tag prefix (`v1.0.0-rc.1`).
 - **Changelog:** Keep a Changelog sections; generated PR links; manual release notes highlight
   security fixes, breaking changes, migrations, and performance deltas.
-- **Artifacts per release:**
-  - Web bundle (`web-<version>.tar.gz`, SHA-256, SBOM, provenance; unsigned build artifact).
-  - Windows desktop: NSIS installer + portable ZIP + update manifest; Authenticode is
-    applied in the offline/HSM signing environment for official builds. Unsigned builds are
-    permitted only when clearly labeled `unsigned` in release notes, artifact names/metadata,
-    and updater UI; `--require-platform-signatures` enforces signed official releases.
-  - Linux desktop: `.deb` + user-install tarball for amd64 (x86_64).
-  - HarmonyOS: unsigned release HAP for arm64 built by the mandatory `harmony-build` tag job
-    on its self-hosted Windows/designated build machine, then signed in the offline/HW
-    signing environment (never in ordinary CI); debug HAP includes x86_64 for emulator;
-    license rawfiles, corresponding source manifest.
-  - Android: unsigned release APK built by the required tag job, then signed in the
-    offline/HSM signing environment (never in ordinary CI), AAB optional; mapping/native
-    symbols archived; libbox built from the pinned sing-box source tag with checksums, SBOM,
-    and notices.
-  - Server images: `ghcr.io/<owner>/ownmesh-control-plane` and the egress image (e.g.
-    `ownmesh/egress`, providing the `egress-proxy` and `egress-ctl` services/entrypoints)
-    with digest, SBOM attestation, keyless Sigstore/OIDC signature, and provenance from the
-    release workflow.
-  - Source bundle: corresponding source for GPL components, plus the pinned upstream noVNC
-    source tag, `apps/desktop/third_party/novnc/` patch/build script, patched files, and
-    MPL-2.0 notices for the packaged desktop app.
-  - `meshctl.pyz` (Python 3.12 zipapp) and wheel, `SHA256SUMS`, and detached signature by the
-    offline release key; SBOM.
-- **Release checklist:** clean tag, CI green, build artifacts unsigned with hashes/SBOM/
-  provenance, offline/HSM release-manifest and platform-package signatures verified, publish
-  job only verified and published, reproducible rebuild comparison recorded (or
-  non-reproducible inputs documented), M0.5 vertical-slice evidence linked (including the
-  G2 focused examples and the six G3 closure cases — locator persistence, missed rotation,
-  host rotation restart, egress firewall, real desktop negotiation, UDP coexistence — plus
-  GetTickCount64/resume-close, maintenance helper path/sole-code, HAP tag-gate wording; clean
-  split startup/backup helper/freeze/per-service UID/TLS renewal), pre-1.0 continuous 24 h
-  soak on the self-hosted `soak` runner/VM with durable evidence/cleanup + benchmark ledger
-  recorded, required platform evidence recorded (HarmonyOS HAP release-tag mandatory build,
-  Android build, Windows/Linux host integration, real pinned Headscale + Compose single-host/
-  split, guards kernel tests; missing evidence is BLOCKED with owner and any scope reduction;
-  PR static checks and optional nightly smoke builds are distinct and never a release
-  exemption), exact-byte trust-document vectors across all six runners verified, one
-  classification/custody rule per artifact/stage from `13` §5/§6 and ADR-0010 (mobile signing
-  uses that same launch single-maintainer token / second-maintainer two-person rule, no
-  separate rule; G2-15), patched noVNC source/notice/license obligations verified (pinned
-  upstream version check, deterministic patch apply, MPL-2.0 notices, patched source/patch/
-  build script included in the release source bundle),
-  design/review records linked, `docs/zh-CN` mirrors complete and linked (translation
-  execution remains a release gate until complete; stale mirrors block 1.0), all
-  personal-data/brand checks pass, clean-host quick start checklist passed, upgrade from
-  previous stable tested, backup host-side verification and offline restore drill evidence
-  recorded, license notices present, release notes published.
-- **1.0 gate (A-17, G1-21, G1-22):** self-review, GPT-6-Astra xhigh design-review rounds,
-  threat-model verification, and automated security tests pass with all blocking findings
-  closed; the M0.5 vertical slice passed before parallel client implementation; one complete
-  continuous 24 h soak on the self-hosted `soak` runner/VM plus the benchmark ledger
-  (metrics/logs/checksums/timestamps and cleanup evidence) is recorded before the 1.0 stable
-  tag (not deferred to post-1.0; missing runner/evidence is BLOCKED and is never replaced by
-  several fresh 6 h hosted runs); G2-01..G2-15 and G3-01..G3-09 focused acceptance/closure
-  evidence is recorded (including the six G3 closure cases, GetTickCount64/resume-close,
-  maintenance helper/sole code, and patched noVNC wire/license/source evidence); all
-  required platform and host-integration evidence is present, with the HarmonyOS HAP
-  release-tag build mandatory (PR static checks and optional nightly smoke builds distinct,
-  never a release exemption); patched noVNC MPL-2.0 notices/source and release source-bundle
-  contents verified; launch staffing
-  and signing custody are named (single maintainer offline hardware token at launch;
-  two-person custody once a second maintainer is appointed). A required runner, device, or
-  build machine or soak environment that is missing makes the corresponding evidence
-  **BLOCKED**; it is never
-  written as passed, and any scope reduction must be recorded by the owner in the release
-  review. An independent third-party penetration test is recommended before exposing an
-  instance to untrusted networks but is not a 1.0 release blocker; its status and accepted
-  residual risks are recorded.
+- **Candidate.** Reconcile the [product acceptance table](../reviews/release-readiness-v1.0.md) with the exits in design 14.
+  Run `python tools/check_repo.py --require-rc` and review the tested builds, devices
+  and limitations. Work transferred to a later milestone is still due there.
+- **Publication.** Use the same checklist for artifact classification, corresponding
+  source, notices, reproducibility, restore and endurance. Under [ADR-0012](../adr/0012-solo-maintainer-gates.md),
+  build the final revision, sign offline, verify on a clean host and publish.
+  Keep private keys out of CI.
+
 - **Rollback:** artifacts of previous stable remain available; server upgrade keeps previous
   image digest and pre-migration DB backup. Client downgrade may not open newer DB/schema;
   document compatibility window.
@@ -1161,10 +1042,10 @@ and optional nightly smoke builds are distinct and never a release exemption (G3
 | Deployment boundary: Caddy `admin off`, public hs allowlist (no management gRPC), mesh bootstrap-lookup allowlist, adjacent-container admin denial, backup helper/freeze/Headscale quiesce/manifest ciphertext, per-service mounts, egress split/firewall/TLS renewal, sole `maintenance_in_progress`, read-only `ops.token` (G2-02/G2-05/G2-07/G2-08/G2-09/G3-04/G3-06/G3-08) | Actual-container negative tests (Headscale/egress-proxy/egress-ctl host-network), real pinned client join/DERP, `ss`/process socket-ownership assertions, bootstrap lookup route/404/header/log tests, sealed bundle backup/restore-quarantine tests, host-side backup/restore drills, helper actual ops.token path/freeze response contract snapshot, read-only-rootfs/UID tests, M0.5 gate |
 | Mobile (`09-mobile-harmony-android.md`): VPN lifecycle, background, remote/files, locator/review/fetch/confirmation and 8 KiB bundle handling | Emulator functional tests + recorded real-device acceptance; shared canonical format/encoding decoder tests and G3-02 catch-up vectors |
 | Deployment and operations (`10-deployment-and-operations.md`) | Compose config, per-service secret ownership, host-side backup/restore and freeze/quiesce, migration, clean-host quick start, guards; egress-proxy/egress-ctl UIDs 10002/10003 and Caddy h1/h2/HY2 UDP 443 ownership |
-| Performance budgets (`11-performance-engineering.md`) | CI size/latency gates (including lab LCP) + benchmark ledger + hosted nightly `soak-short` ≤180 min + pre-1.0 self-hosted continuous `soak-24h` with durable evidence/cleanup (missing runner/evidence = BLOCKED); no duplicated numeric budgets here |
-| Guards (`15-guards.md`, WS9/M5 in `14-delivery-roadmap.md`) | Required unit job + nightly/self-hosted kernel tests (missing self-hosted runner = BLOCKED) |
-| Release signing and supply chain | Build/offline-sign/publish verification, single-maintainer launch token then two-person custody, SBOM/provenance, keyless image signatures, reproducibility verification, clean-host verification, patched noVNC MPL notices/source and release source bundle |
-| Bilingual docs and UI | Logical-key/placeholder plural parity CI (G1-24) + zero/one/many EN/zh-CN fixtures + `docs/zh-CN` mirror staleness gate (translation execution remains a release gate until complete) |
+| Performance and endurance | Design 11 budgets, recorded LCP and §5.2 service metrics |
+| Guards | Unit tests, Linux namespaces and manual WFP test before default enablement |
+| Signing and supply chain | §6 and ADR-0012 |
+| Bilingual | User paths and UI synchronized, design mirrors reviewed at milestones |
 | G3 closure evidence (G3-01..G3-09) | Six focused M0.5/nightly cases (locator persistence, missed rotation, host rotation restart, egress firewall, real desktop negotiation, UDP coexistence) + GetTickCount64/resume-close + maintenance helper path/sole code + HarmonyOS tag/PR/optional-nightly wording check; missing environment = BLOCKED |
 | M0.5 vertical slice and mandatory evidence | Scripted pinned-Headscale single-host/split Compose run (G2 focused examples, six G3 closure cases, clean split startup, backup helper/freeze including sealed blobs, per-service UID/TLS renewal) recorded before parallel client work; missing runner/device/build machine/soak runner = BLOCKED, never pass |
 | Open-source governance (`13-open-source-governance.md`) | License/notice/secret/version checks in CI; pinned noVNC version/patch apply-vs-upstream determinism, MPL-2.0 notices and patched-source/source-bundle inclusion (`novnc-patch`, `license-secret-scan`) |

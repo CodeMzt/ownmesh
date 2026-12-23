@@ -6,13 +6,10 @@ This guide is organised by **symptom**. Each section lists the likely causes, sa
 steps, and the fix. Design references are given for the governing behaviour and acceptance
 test IDs; where the current repository cannot reproduce a step yet, the entry says so.
 
-> **Current status.** OwnMesh is in active development and the M0.5 gate has not passed. Remote
-> desktop/files E2E, real Headscale/Tailscale, real Hysteria 2/GOST, Docker Compose startup,
-> and packaged clients are not verified. Some commands in the design (`meshctl doctor overlay
-> <scope>`, `meshctl status`, `meshctl device ...`, `meshctl egress status`,
-> `meshctl caddy apply-config`) do not exist in the current CLI skeleton; where an entry uses a
-> current command it says so, and otherwise it describes what to inspect directly. See
-> [milestones and evidence](../development/milestones-and-evidence.md).
+> **Check the build first.** See [known gaps](../development/milestones-and-evidence.md).
+> If the session API responds while the admin page returns 404, check Web asset delivery.
+> Retrying setup, resetting credentials or disabling protections cannot install a missing
+> VPN kernel or enable a disabled SSH implementation.
 
 ## Pick a symptom group
 
@@ -47,8 +44,8 @@ test IDs; where the current repository cannot reproduce a step yet, the entry sa
 
 `meshctl` commands that really exist today: `config init|validate|render`, `bootstrap`,
 `keys status|rotate|pins`, `backup init-key|create|verify|combine|restore|thaw`,
-`restore --quarantine`, `egress join-token`, `host-agent init-config|verify-pins`, `doctor`.
-Placeholders that exit 4: `egress join|register|status`, `device ...`, `target ...`. Everything
+`restore --quarantine`, `first-boot`, `device add` (first client only), `egress join-token|adopt|join`, `host-agent init-config|verify-pins`, `doctor`.
+Placeholders that exit 4: `egress register|status`, `device list|revoke`, `target ...`. Everything
 else named in design 10 (for example `meshctl status`, `meshctl caddy apply-config`,
 `meshctl upgrade`, `meshctl admin`, `meshctl support bundle`) is planned, not available.
 

@@ -12,10 +12,10 @@ Status: Draft for review · Depends on: all design documents (`00`–`15`), `con
 > gates, `arm64` server images, 4-machine simultaneous desktop matrix, quarterly restore
 > calendar, and Sigstore/SLSA/full SBOM/lazy-consensus requirements).
 
-This roadmap turns the design into verifiable increments. Each milestone has a demoable
-outcome, explicit exit criteria, and tests that run from a clean checkout. Work is split
-into workstreams with disjoint directory ownership so parallel contributors/subagents can
-work without merge conflicts.
+The [product acceptance table](../reviews/release-readiness-v1.0.md) records current
+results. Section 3 sets implementation order. Section 2 lists responsibilities and
+technical requirements. Directory ownership does not decide whether a feature works.
+The contributor changing a boundary owns the first test across both sides.
 
 ## 1. Workstreams and ownership
 
@@ -27,7 +27,7 @@ work without merge conflicts.
 | WS3 Web/Desktop UI | `apps/web/` | routed, tokenized, bilingual React UI with Tauri-only remote/files gating; perf fixes; Vitest/Playwright |
 | WS4 Desktop core/hosts | `apps/desktop/`, `services/host-agent/` | Rust workspace/core, runtime config, Rust-owned VncAuth WebSocket bridge, packaged pinned upstream noVNC + narrow first-party patch under `apps/desktop/third_party/novnc/` with MPL-2.0 notices/patch/build script and real wire trace, shared Go host-agent (Windows/Linux adapters: in-process SSH, RFB guard including validated SetPixelFormat/allowed encodings, monotonic policy lease on `GetTickCount64`/resume-close fallback, G3-03 host-policy verification and durable host-key pins, host-owned `ownmesh-transfer` begin/resume/write/commit/abort subsystem, SFTP/file ops), packaging |
 | WS5 Shared Go engine | `packages/remote-go/` | split internal packages, C ABI/JNI exports, cross-language golden vectors (Python/Rust/Go/Kotlin/ArkTS/TS), G3-02 catch-up/canonical decoder format vectors, host transfer client flows, race/fuzz tests |
-| WS6 HarmonyOS | `apps/harmony/` | restructured ArkTS, bilingual resources, generalized bootstrap, physical-network portal fetch, build scripts, HAP checks; release-tag HAP build mandatory on self-hosted Windows runner/designated build machine, PR static/logic checks only (`harmony-static`), optional nightly smoke builds distinct and never a release exemption |
+| WS6 HarmonyOS | `apps/harmony/` | restructured ArkTS, bilingual resources, generalized bootstrap, physical-network portal fetch, build scripts, HAP checks; release-tag HAP build mandatory on local Windows runner/designated build machine, PR static/logic checks only (`harmony-static`), optional nightly smoke builds distinct and never a release exemption |
 | WS7 Android | `apps/android/` | Compose app, pinned-source libbox VpnService, JNI engine, i18n, tests, APK build |
 | WS8 Assurance & docs | `docs/`, `tests/`, `CHANGELOG.md`, reviews | translations, acceptance, benchmarks, review gates (G3 closure evidence), patched noVNC MPL source/notice audit, release-signing handoff, release notes |
 | WS9 Guards | `packages/guards/`, `docs/design/15-guards.md` | WFP/nftables policy generators, signed short-lived recovery tickets, unit tests, isolated namespace/Windows kernel tests, docs |
@@ -49,7 +49,7 @@ separable so the release is not held hostage by polish:
 
 | Bucket | Items | Rule |
 |---|---|---|
-| **1.0 must — existing capability parity** | Four clients with existing capability parity (Web/desktop admin, remote desktop/files on desktop/HarmonyOS/Android; HarmonyOS VPN/remote/files; Android M1–M3 in 09 §8); runtime bootstrap with sealed issued-bundle storage/lookup/erasure + per-subject signed inventory with signed authority status/content_digest, G3-02 catch-up and MUST dual-sign (304) + Rust VncAuth WebSocket bridge + pinned/patched noVNC with real wire trace + shared host-agent with monotonic lease (`GetTickCount64`/resume-close), persisted host-key pins, RFB SetPixelFormat/allowed-encoding guard, and host-owned transfer; Fresh/step-up with local 403/429 errors, bundle/reset-enrollment lifecycle, dual-role, verifier writable migration, restore quarantine, `covered_ms`, guards with existing capabilities (G1-20 tests, disabled by default); single-host and split Compose with real pinned Headscale, Caddy `admin off` with `protocols h1 h2`, public hs allowlist, per-service UID/mounts (`egress-proxy` 10002/`egress-ctl` 10003), egress split/firewall/UDS auth, pending/register/TLS renewal/old-pair fallback, public HY2 UDP 443 coexistence, host-side backup helper/freeze/quiesce (including sealed bundles), read-only `ops.token` and sole `maintenance_in_progress`, clean split startup; bilingual UI catalogs and complete EN/zh-CN docs; CI/test/performance/security gates including M0.5 G2 focused and six G3 closure evidence and the pre-1.0 continuous 24 h soak on the self-hosted soak runner + ledger | Unverified → release blocked; removing/deferring an existing capability or mandatory gate requires an owner-recorded scope reduction (ADR where it changes scope), never a silent pass |
+| **1.0 must — existing capability parity** | Four clients with existing capability parity (Web/desktop admin, remote desktop/files on desktop/HarmonyOS/Android; HarmonyOS VPN/remote/files; Android M1–M3 in 09 §8); runtime bootstrap with sealed issued-bundle storage/lookup/erasure + per-subject signed inventory with signed authority status/content_digest, G3-02 catch-up and MUST dual-sign (304) + Rust VncAuth WebSocket bridge + pinned/patched noVNC with real wire trace + shared host-agent with monotonic lease (`GetTickCount64`/resume-close), persisted host-key pins, RFB SetPixelFormat/allowed-encoding guard, and host-owned transfer; Fresh/step-up with local 403/429 errors, bundle/reset-enrollment lifecycle, dual-role, verifier writable migration, restore quarantine, `covered_ms`, guards with existing capabilities (G1-20 tests, disabled by default); single-host and split Compose with real pinned Headscale, Caddy `admin off` with `protocols h1 h2`, public hs allowlist, per-service UID/mounts (`egress-proxy` 10002/`egress-ctl` 10003), egress split/firewall/UDS auth, pending/register/TLS renewal/old-pair fallback, public HY2 UDP 443 coexistence, host-side backup helper/freeze/quiesce (including sealed bundles), read-only `ops.token` and sole `maintenance_in_progress`, clean split startup; bilingual UI catalogs and complete EN/zh-CN docs; CI/test/performance/security gates including M0.5 G2 focused and six G3 closure evidence and the pre-1.0 ADR-0012 endurance run with service metrics | Unverified → release blocked; removing/deferring an existing capability or mandatory gate requires an owner-recorded scope reduction (ADR where it changes scope), never a silent pass |
 | **1.0 should — new polish (may ship in 1.0.x)** | New interaction polish not present in the legacy capability set: command palette (`Ctrl/Cmd+K`), extra keyboard/gamification polish, animated visual snapshots, signed Windows builds beyond the minimum, extra locale scaffolding, shell completions, haptics beyond selection/drop | Drop from 1.0 release notes without ADR; tracked in CHANGELOG/issues; not a reason to delay parity |
 | **Post-1.0** | Lossy/hardware RFB codecs, per-app split tunneling, native iOS/macOS, Android home-screen widgets, multi-user/multi-tenant, plugin ecosystem, extra locales beyond en/zh-CN | Must not block 1.0; design hooks only |
 
@@ -186,7 +186,7 @@ Deliverables:
 - CI workflow skeleton with contracts/python/web/desktop/remote-go/host-agent/android/
   harmony-static/novnc-patch/license-secret-scan/guards jobs (jobs skip cleanly until their
   project exists, then become required; `novnc-patch` verifies the pinned noVNC
-  version/patch/MPL source; guards kernel tests remain nightly/self-hosted).
+  version/patch/MPL source). Apply ADR-0012 to guards.
 
 Exit criteria:
 
@@ -679,9 +679,8 @@ Deliverables:
 - Development Compose profile with fake Headscale/egress and seeded demo data for unit/dev
   convenience only; clean-host quickstart/dry-run checklist per
   `10-deployment-and-operations.md` §2.1/§2.4 with **real pinned Headscale** acceptance:
-  download `meshctl.pyz` + `SHA256SUMS` + detached signature + `release-key.pub`, verify
-  the release-key SHA-256 fingerprint from the documented independent channel, verify the
-  signed checksum with OpenSSL/minisign, then bootstrap and onboard a clean client through
+  verify the trusted SPKI fingerprint, manifest signature and artifact hashes,
+  then bootstrap and onboard a clean client through
   join → final profile to the overlay-only admin origin.
 - **Unified host-agent (G1-02/G1-03/G1-04):** implement `services/host-agent/` as one
   shared Go codebase with Windows and Linux platform adapters (no personal names/paths).
@@ -966,13 +965,10 @@ Deliverables:
   upload/resume/download with client-local temp, canonical SetPixelFormat and allowed
   encoding decoder (shared format/encoding vectors), no Continuous Updates;
   Canvas/state/polling performance fixes.
-- Env-driven build scripts (no hard-coded absolute host paths); arm64 release / x86_64 debug split;
-  content checker updated; license rawfiles cover all direct dependencies; CI produces an
-  unsigned HAP with SHA-256 hashes, CycloneDX SBOM, notices, and corresponding-source
-  manifest; PRs run `harmony-static` only while the mandatory release-tag `harmony-build`
-  job runs on a self-hosted Windows/designated build machine (missing = BLOCKED); optional
-  nightly smoke builds are distinct and never a release exemption (G3-09); official
-  signing uses the offline/HSM handoff, never CI.
+- Use environment-configured builds, arm64 for release and x86_64 for emulator tests.
+  Include license rawfiles, notices and corresponding source. Use local DevEco at tag time.
+  PRs run static checks. Inspect the HAP itself and exercise the installed build.
+  Keep signing offline per ADR-0012.
 - Node logic tests, Go unit/race tests (including signed-inventory negative cases and
   G3-02 catch-up vectors, physical-network portal fetch while the VPN is down or rebuilding,
   dual-sign/status/content_digest verification, Fresh step-up 403/429 semantics,
@@ -989,11 +985,9 @@ Exit criteria:
   close tests pass on the NAPI/C ABI boundary; host transfer and SetPixelFormat tests pass
   with the shared mobile decoder format/encoding tests and real patched noVNC/mobile
   first-frame trace.
-- Harmony static checks pass from a clean clone; the mandatory `harmony-build` tag job
-  produces the unsigned HAP on its self-hosted Windows/designated build machine and the
-  HAP contains no personal strings; PR static checks and optional nightly smoke builds are
-  distinct and never a release exemption (G3-09); device acceptance/smoke evidence is
-  recorded (missing runner/device = BLOCKED).
+- Harmony static checks pass from a clean clone. The local release HAP contains the
+  required arm64 runtime, no fixture provider and no personal strings. Record hardware
+  acceptance via HARMONY. A separately compiled library cannot satisfy this check.
 - Mobile budgets are the `11-performance-engineering.md` §4.3 values (HAP size, VPN memory,
   cold start, frame rate, input latency, battery — hardware-sensitive rows tracked on the
   named device); status freshness ≤10 s; reconnect ≤3 attempts/5 min; signed inventory
@@ -1022,7 +1016,7 @@ Deliverables:
   UI from disabled invalid-node devices (no dead end); dual-role-aware device pickers.
 - Android `libbox` built from a pinned sing-box source tag with fixed Go/NDK/gomobile
   toolchains in a reproducible CI job; source tag, toolchain versions/digests, patches,
-  SHA-256, CycloneDX SBOM, checksums, notices, and corresponding source recorded; no
+  SHA-256, notices and corresponding source recorded. No
   official prebuilt AAR is assumed.
 - VpnService lifecycle with a VPN `specialUse` foreground service/notification as the only
   FGS, bootstrap/onboarding with two-phase join/final profiles (poll ≤60 s, atomic switch,
@@ -1048,7 +1042,7 @@ Deliverables:
 - WS9 Guards: WFP/nftables policy generators in `packages/guards/`, signed short-lived
   recovery tickets bound to a policy hash, unit tests, isolated Linux network-namespace
   and Windows WFP kernel tests, and `docs/design/15-guards.md`; the CI `guards` job remains
-  required (unit tests on PR; kernel tests nightly/self-hosted). G1-20 behavior: WFP objects
+  required (Linux namespace CI, manual WFP check before default enablement). G1-20 behavior: WFP objects
   persisted/installed in a transaction with dynamic sessions only for recovery; nft
   inbound-reply exemption only on `ct direction reply`; the rescue endpoint allowed only
   via a signed grant; recovery-created connections torn down via TCP teardown / ct-mark
@@ -1060,7 +1054,7 @@ Deliverables:
 Exit criteria:
 
 - `./gradlew testDebugUnitTest assembleDebug` passes in CI; release build scripts documented
-  and the required tag build produces unsigned APK hashes/SBOM for the offline signing
+  and the tag build produces unsigned APK hashes for the offline signing
   handoff; missing SDK/build machine = BLOCKED.
 - Device/emulator acceptance records cover VPN connect/disconnect, login, overview,
   traffic, permissions, host transfer (resume/reselect), remote view, two-phase profile
@@ -1078,7 +1072,7 @@ Exit criteria:
   transfer, SetPixelFormat/allowed-encoding decoder trace, JNI fd error/cancel/reuse tests,
   and journal reselect tests pass.
 - Guards exit (G1-20): WFP/nftables policy/generator unit tests pass on PR; Linux namespace
-  and Windows WFP kernel tests pass nightly/self-hosted; persistent-object transaction,
+  tests pass on hosted CI. Before enabling WFP by default, verify the persistent-object transaction,
   installer-exit/crash/reboot/tunnel-loss, recovery connection kept past expiry, rescue
   signed-grant, and `ct direction reply` tests pass; recovery-ticket signature, expiry,
   single-use, and policy-hash binding tests pass; guards are disabled by default;
@@ -1086,133 +1080,39 @@ Exit criteria:
 
 ### M6 · Assurance, docs, and release candidate
 
-Deliverables:
+Packaging and release rehearsals can start early. Declare a candidate only after M2–M5
+meet their applicable exits and every product path in the [release checklist](../reviews/release-readiness-v1.0.md)
+has evidence. Run `python tools/check_repo.py --require-rc`. M0.5 and M1 keep their own
+sign-offs. A fixture cannot carry a deferred requirement over the next milestone.
 
-- Complete English + zh-CN mirrors for design docs (`00`–`15`), ADRs,
-  user/self-hosting/development docs, troubleshooting, SECURITY/CONTRIBUTING/COC/CHANGELOG,
-  third-party notices, and SBOM; UI catalogs remain bilingual in the same PR, and CI blocks
-  missing or stale mirrors (design/ADR mirrors under the 10-working-day policy). Creating
-  and reviewing the `docs/zh-CN/` mirrors is an explicit execution item and remains a
-  release gate until complete (G1-24 / C-04).
-- Cross-platform CI green; secret/personal-data/brand/license scans clean; performance
-  ledger with measured results vs `11-performance-engineering.md`, including mobile
-  budgets and one complete pre-1.0 **continuous 24 h soak** result from the self-hosted
-  Linux `soak` runner/VM (or externally supervised VM; `runs-on: [self-hosted, linux,
-  soak]`, timeout 1620 min) with uploaded durable metrics/logs/SHA-256 checksums/timestamps
-  and verified cleanup (stack/volumes destroyed or recycled, temporary credentials rotated,
-  no residual containers/volumes). A hosted workflow only dispatches/collects; missing
-  runner/evidence/cleanup is BLOCKED and never replaced by several fresh 6 h hosted runs.
-- Release gates recorded: self-review, GPT-6-Astra xhigh design-review rounds,
-  threat-model verification, automated security tests, and the **M0.5 vertical slice**
-  all complete with every blocking finding closed; G2-01..G2-15 focused acceptance
-  evidence (including clean split startup, backup helper/freeze/Headscale quiesce,
-  per-service UID/TLS renewal, retired-authority vectors, monotonic lease, Caddy admin off,
-  public hs allowlist, lifecycle recovery, SetPixelFormat, host transfer) and
-  G3-01..G3-09 closure evidence (six G3 closure cases, GetTickCount64/resume-close,
-  maintenance helper actual path/sole `maintenance_in_progress`, patched noVNC wire/MPL/
-  source/patch checks, HarmonyOS HAP tag-gate/PR-static/optional-nightly wording) is
-  recorded. An independent third-party penetration test is recommended before exposing an instance
-  to untrusted networks; it is not a 1.0 release blocker and its absence is recorded as
-  residual risk.
-- Release signing handoff (build → offline sign → publish verify): CI produces unsigned
-  artifacts with SHA-256 hashes, SBOM, provenance, notices, and corresponding source; the
-  offline release-signing environment or organization HSM/hardware token signs the Ed25519
-  release manifest plus Windows Authenticode, APK, and HAP — with the **single maintainer
-  operating the offline hardware token at launch**, and **two-person custody mandatory once
-  a second maintainer is appointed** (G1-21, ADR-0010; do not claim dual control at
-  launch). The release checklist has one classification/custody rule per artifact and stage
-  (`12` §6, `13` §5/§6, ADR-0010; G2-15): mobile signing uses this same
-  launch-second-maintainer custody branch with no separate rule; the lab LCP budget in
-  `11` §4.1 is a deterministic CI gate while hardware-sensitive metrics stay tracked
-  (ADR-0007). The CI release/publish job verifies signatures, checksums, provenance, and
-  the signed manifest before publishing. Container images use keyless Sigstore/OIDC signing
-  and provenance. The release source bundle contains the pinned upstream noVNC tag,
-  `apps/desktop/third_party/novnc/` patch/build script/patched files, and MPL-2.0 notices;
-  the release job verifies `novnc-patch`, license checks, and patched source/notice
-  inclusion.
-- Release candidate artifacts built for **all required platforms** (Windows, Linux, Android,
-  HarmonyOS HAP via the mandatory release-tag self-hosted build — PR static checks and
-  optional nightly smoke builds distinct, never a release exemption, server images,
-  `meshctl`) plus the release source bundle, with
-  verification instructions and a reproducible rebuild comparison; missing platform
-  evidence is BLOCKED, not skipped.
-
-Exit criteria:
-
-- All budgets in `11-performance-engineering.md` pass or have approved, documented
-  exceptions; the pre-1.0 continuous 24 h soak on the self-hosted `soak` runner/VM +
-  benchmark ledger with durable evidence/cleanup is recorded (G1-22/G2-14).
-- Clean-clone quickstart reaches a working single-host deployment against the **real pinned
-  Headscale** and the split profile acceptance passes, including independent release-key
-  fingerprint verification, signed `SHA256SUMS` verification, and release artifact
-  signature verification; a missing runner/environment is BLOCKED, never recorded as
-  passed.
-- No open S0/S1 defects; release checklist in `12-quality-testing-release.md` complete.
-- Self-review, GPT-6-Astra xhigh rounds, threat-model verification, and automated security
-  tests are recorded with all blocking findings closed; third-party penetration-test status
-  (performed or residual risk) is recorded.
-- All zh-CN mirrors are complete, the UI same-PR bilingual gate is green, and no
-  user-facing translation is stale.
-- Release artifacts are signed through the offline/HSM handoff and verified by the publish
-  job; no signing material exists in CI; the signing handoff and backup/restore quarantine
-  rehearsal are recorded; G2 focused acceptance, six G3 closure cases, and exact-byte
-  trust-document vectors (including G3-02 catch-up/G3-03 pins) across six runners are
-  recorded; patched noVNC MPL-2.0 notices/source/patch and release source-bundle
-  inclusion are verified; GetTickCount64/resume-close and maintenance helper path/sole-code
-  checks are recorded; launch maintainer/custodian staffing and the required platform
-  evidence (HarmonyOS HAP mandatory tag build with PR static/optional nightly smoke wording
-  distinct, Android build, Windows/Linux host integration, real pinned Headscale + Compose,
-  guards kernel tests, self-hosted soak evidence/cleanup) are named or recorded as BLOCKED
-  with an owner-approved scope reduction.
+For publication, use the same checklist for artifact custody, clean install, performance,
+bilingual user paths, self-review, threat model, security findings, restore and the
+ADR-0012 endurance run. Preserve §1.2 evidence, exact-byte vectors, noVNC patch and
+source obligations. Record any residual risks including external review status.
+Verify final hashes and signatures offline before publishing.
 
 ## 3. Sequencing and dependencies
 
-```mermaid
-flowchart LR
-    M0["M0 Foundation"] --> M1["M1 Control plane"]
-    M0 --> M2["M2 Deployment"]
-    M1 --> M2
-    M1 --> M05["M0.5 Vertical slice gate"]
-    M2 --> M05
-    M05 --> M3["M3 Web/Desktop UI"]
-    M05 --> M4["M4 remote-go + Harmony"]
-    M05 --> M5["M5 Android + Guards"]
-    M2 --> M6["M6 Release candidate"]
-    M3 --> M6
-    M4 --> M5
-    M5 --> M6
-```
+1. **ADMIN (M2 + M3).** Break the bootstrap cycle. Issue the first bundle locally on
+   the control host, then onboard a clean Windows operator. Serve the Web build on the
+   overlay admin host. Create the next device there. A dev server is insufficient.
+2. **HOST (M2 + M3).** In parallel, start with Linux. Feed actual CLI output directly
+   to the agent, then check Windows. Test a fresh install and restart with learned pins.
+3. **DESKTOP (M3).** Use that Windows operator and Linux target. First list a directory
+   and see a frame. Then test the controls, data integrity, revocation and reverse roles.
+   Stop at the first broken dependency. Keep one test that reproduces it.
+4. **HARMONY (M4).** Reuse the working target. Start with a tablet, verify routed
+   connectivity before remote operations, then check phone layout and background resume.
+   The tablet can enter a limited network trial before remote operations are complete.
+5. **ANDROID (M5).** Reuse the mobile engine and target. Check Keystore, actual SSH and
+   transfer in the measured APK. Keep guards optional under ADR-0012.
+6. **RECOVERY (cross-platform).** Test rollback before each limited trial. Move one
+   device at a time. Keep a known working admin connection outside the trial network.
+   Never infer release readiness from the number of devices migrated.
 
-Parallelism rules:
-
-- M0 may start under the conditional approval; affected M0 contracts are frozen to the G3
-  decisions before their M0.5 implementations start. M1/M2 first build the thin shared
-  slice (pinned Headscale + host-network/Unix-socket single-host and split clean-start
-  Compose, Caddy `admin off` with `protocols h1 h2`, per-service UID/TLS, sealed bundle
-  storage/lookup/erasure, trust catch-up/MUST dual-sign, host persisted pins, egress
-  proxy/ctl split with firewall/UDS/public HY2 UDP 443, egress pending/register, per-subject
-  dual-signed inventory/status/content_digest/304, host-agent SSH/RFB guard/SetPixelFormat/
-  monotonic lease/`GetTickCount64`/host-owned transfer, patched noVNC wire trace, Fresh
-  step-up 403/429, bundle/reset-enrollment, read-only ops.token/sole maintenance code,
-  host-side backup helper/freeze and restore quarantine).
-  **M0.5 must pass with the G2 focused examples plus the six G3 closure cases and its
-  evidence be recorded before M3, M4, or M5 client implementation is assigned**; after that
-  gate, clients proceed in parallel against frozen OpenAPI/contracts/fixtures. A missing
-  runner or build machine blocks M0.5.
-- M4 must land `packages/remote-go` before M5's JNI integration; M5 can build UI/VPN after
-  M0.5 passes.
-- M5 also lands WS9 Guards; guard unit tests can start after M0, while kernel tests need
-  self-hosted Linux/Windows runners (missing runner = BLOCKED evidence, G1-20 tests still
-  required).
-- M3's Rust-owned VncAuth bridge is a hard deliverable and is never deferred or marked
-  optional; it uses the loopback WebSocket bridge/CSP contract (G1-16), and M3 exit blocks
-  M6.
-- M2 egress integration depends on M1 internal endpoints and credential derivation.
-- M6 starts only when all platform release criteria are met, including M0.5, the mandatory
-  HarmonyOS HAP tag build, Android/Windows/Linux host integration, real pinned Headscale/
-  Compose, guards kernel tests, and the pre-1.0 continuous 24 h soak on the self-hosted
-  `soak` runner/VM + ledger/evidence/cleanup; any missing environment is BLOCKED and any
-  scope reduction is owner-recorded.
+These are dependencies for demonstrations, not a freeze on unrelated work. A broken path
+blocks only the corresponding claim and downstream use. Implement the shortest working
+path first. Defer polish, extra providers and parallel control interfaces until it works.
 
 ## 4. Risk register
 
@@ -1220,19 +1120,19 @@ Parallelism rules:
 |---|---|---|---|
 | Rewriting control plane breaks subtle security behavior | Medium | High | Port behavior tests first; add new negative tests; keep old repo as reference/rollback; feature flag fake adapters |
 | Android build environment unavailable on contributor machine | Medium | Medium | CI job with SDK and pinned Go/NDK/gomobile toolchains for libbox; local setup documented; commit Gradle wrapper; pin JDK 17/21 toolchain; required tag build evidence, missing runner = BLOCKED |
-| HarmonyOS HAP build needs Windows/DevEco and external forks | High | Medium | Env-driven scripts; PR runs static/logic checks only (`harmony-static`); mandatory release-tag build on self-hosted Windows/designated build machine; optional nightly smoke builds are distinct and never a release exemption; document external checkouts/digests; no false claim of local build; missing build machine = BLOCKED |
+| HAP lacks runtime or includes fixtures | High | High | Inspect the packaged ABI and run HARMONY with a real device identity |
 | Required runner/device/build machine/soak environment unavailable at a gate | Medium | High | Mandatory evidence rule (§1.2): record BLOCKED with owner; provide environment or owner-approved scope reduction/deferral in release review; never report skipped/untested as passed; a missing `soak` runner/evidence is never replaced by several fresh 6 h hosted runs |
 | Patched noVNC diverges from pinned upstream or MPL source/notice obligations are missed | Medium | High | Pin exact upstream version in `contracts/version.json`; `novnc-patch` deterministically applies/compares the patch vs pinned upstream on every PR; real packaged noVNC wire trace against TightVNC/TigerVNC; MPL-2.0 notices/patch/patched source/release source bundle verified by `license-secret-scan`/`release`; version bump requires regenerated patch + trace |
 | Personal data or brand/affiliation leakage into new repo via copied tests/fixtures | Medium | High | `check_personal_data` + brand/name scan CI gate with denylist patterns; manual review of every ported file; synthetic fixtures only |
 | Scope explosion across four clients | High | High | Milestones with hard exit criteria; M0.5 vertical slice before parallel clients; existing parity = must, new polish = should (§1.1); Android phased M5; defer non-goals; use shared contracts/engines |
 | Design docs diverge from implementation | Medium | Medium | Docs updated in same PR; traceability matrix; review gates at each milestone |
-| GPL compliance gaps in mobile artifacts | Medium | High | Third-party notices + SBOM + rawfile license checks; corresponding source manifests; legal review recommended before public release |
+| GPL compliance gaps in mobile artifacts | Medium | High | Verify licenses, patches and corresponding source at staging |
 | Performance regressions during restructuring | Medium | Medium | Budgets from M0; benchmark fixtures; measure before/after; track ledger |
 | Key management usability for non-expert users | Medium | Medium | Bootstrap generates keys and shows fingerprints; backup/restore commands; docs with copy-paste examples; no secret printing |
 | Bilingual mirrors lag behind design or UI changes | Medium | Medium | M0 scaffolding and `docs` job stale labels; same-PR UI gate; 10-working-day design/ADR SLA; `docs/zh-CN` mirror creation is an explicit P1 execution item and 1.0 release gate until complete; M6 blocks incomplete pairs |
 | Release signing handoff stalls or signing material is mishandled | Medium | High | Single maintainer with offline hardware token at launch; two-person custody mandatory after a second maintainer (no dual-control claim at launch); dedicated backup signing key with offline-pinned public half; rehearse build → offline sign → publish verify in M6 |
-| Guards kernel tests unavailable on hosted CI | Medium | Medium | Policy/generator unit tests required on PR; nftables namespace and WFP tests run nightly on isolated self-hosted runners; missing runner = BLOCKED; no fake pass |
-| Self-hosted soak runner unavailable or evidence/cleanup missing | Medium | High | Dedicated trusted Linux runner/VM labeled `soak` (or externally supervised VM); continuous 24 h one-stack workload, durable metrics/logs/checksums/timestamps upload, mandatory cleanup/credential rotation; weekly runs surface gaps early; missing runner/evidence/cleanup = BLOCKED, never several fresh 6 h hosted runs |
+| WFP unverified | Medium | Medium | Leave disabled. Require elevated manual testing before default enablement |
+| Soak measures only the sampler | Medium | High | Verify live service samples and workload before the long run |
 | Third-party penetration test not performed before 1.0 | Medium | Medium | Recommended before untrusted exposure; residual risk recorded explicitly; self-review, GPT-6-Astra xhigh, threat-model verification, and automated security tests remain release gates |
 
 ## 5. Change control

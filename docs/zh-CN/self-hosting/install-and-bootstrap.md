@@ -5,14 +5,11 @@
 本页用今天实际存在的命令，从空的 Linux 主机走到准备好的状态树，然后描述
 [设计 10 §2.4](../design/10-deployment-and-operations.md) 中尚未完整实现的目标启动流程。
 
-> **今天不要把它当作可用的生产安装。** `meshctl bootstrap --apply` 只准备本地状态树与渲染配置；
-> 它不启动 Caddy、Headscale、控制面、覆盖客户端或首个设备 bundle。Dockerfile 尚未构建，出口镜像
-> 是桩（退出码 70），控制面没有真实 Headscale 适配器或出口采集器，且 `egress join`、`device`、
-> `target` CLI 命令是占位命令（退出码 4）。完整的干净主机运行是 **M0.5 门禁**，尚未通过。
+> **开发中。** `meshctl bootstrap --apply` 只准备本地状态和配置。首台设备签发可用，安装版入网仍待[验收](../development/milestones-and-evidence.md)。
 
 ## 0. 获取 `meshctl`
 
-尚无发布产物（见[安装与验证](../user-guide/install-and-verify.md)）。目前请用 Python 3.12 从
+尚无签名正式版（见[安装与验证](../user-guide/install-and-verify.md)）。目前请用 Python 3.12 从
 仓库运行 `meshctl`：
 
 ```sh
@@ -22,11 +19,7 @@ PYTHONPATH=tools/meshctl .venv/bin/python -m meshctl --help
 # 或安装控制台脚本：.venv/bin/pip install -e tools/meshctl
 ```
 
-Windows 等价写法见 [tools/meshctl/README.md](../../../tools/meshctl/README.md)。发布件出现后，
-目标流程是：下载 `meshctl.pyz`、`SHA256SUMS`、`SHA256SUMS.sig`、`release-key.pub`；通过独立渠道
-核对发布密钥指纹；用 `minisign` 或 OpenSSL 验证校验和签名；核对哈希后运行
-（[security/README.md](../../../security/README.md)、
-[设计 10 §2.4](../design/10-deployment-and-operations.md)）。发布校验工具尚未提供。
+Windows 命令见 [meshctl](../../../tools/meshctl/README.md)。正式发布后按[发布清单](../../reviews/release-readiness-v1.0.md)核对可信公钥指纹、签名清单和文件摘要。
 
 ## 1. 主机准备
 
@@ -111,32 +104,31 @@ unset MESHCTL_ADMIN_PASSWORD
 已有密钥绝不被覆盖（幂等；已存在的校验器会被保留并标记）。不打印也不默认任何密码。退出码：
 0 成功、1 运行时失败、2 用法/配置错误。
 
-**它目前不做的事：** 不启动服务、不加入覆盖网络、不采纳 Headscale 地址、不注册出口，也不签发
-首个设备 bundle。在目标设计中这些是 `bootstrap` 的第 2–8 步（Caddy + Headscale、覆盖加入、
-实际地址渲染、控制面、首个 bundle、出口加入/注册、doctor）；在当前骨架中，签发设备 bundle 与
-出口编排需要管理 API / `meshctl device` / `meshctl egress join`，尚未实现。在 Windows 或非 root
-下，POSIX 模式/chown 是尽力而为，并在 `limitations` 中报告。
+**执行边界。** 启动服务、加入覆盖网络、采纳地址、注册出口与首包交付需要额外步骤。`first-boot` 与 `egress join` 见 [meshctl 文档](../../../tools/meshctl/README.md)。首台设备引导还没有通过安装版验收。
 
-## 5. 启动服务栈（目标流程——尚未验证）
+## 5. 启动服务栈
 
-生成的 Compose 项目位于 `<state_root>/config/compose/`。目标引导完成本地预备并生成密钥后，
-预期命令为：
+控制主机完成密钥、DNS 和镜像准备后，先用下面的命令检查计划，再执行。分离部署在两条命令中都加 `--profile control`。旧版 Caddy 镜像不含控制台，须同步更新镜像和渲染配置。
 
 ```sh
-# 校验渲染出的项目
-docker compose --env-file /srv/ownmesh/config/.env \
-  -f /srv/ownmesh/config/compose/compose.single-host.yml config --quiet
-
-# 单主机（出口是可选的 `egress` 配置档案）
-docker compose --env-file /srv/ownmesh/config/.env --profile egress \
-  -f /srv/ownmesh/config/compose/compose.single-host.yml up -d
+meshctl first-boot --config /srv/ownmesh/deployment.toml
+meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
 ```
 
-分离模式：控制节点使用 `compose.split-control.yml`；出口节点加入后使用
-`compose.split-egress.yml`。`deploy/README.md` 把这些命令记为"M0.5 集成之后"；本仓库**尚未运行
-过它们**。必须先构建镜像（control-plane、含固定版本 DNS 模块的 Caddy、overlay 客户端），而出
-口镜像仍是桩。目标设计中，只有在首次引导之后才支持直接 `docker compose up`。绝不要添加
-`ports:` 映射、桥接网络、Docker 套接字挂载或 `:latest` 标签。
+分离模式使用 `compose.split-control.yml` 和 `compose.split-egress.yml`。单机与隔离分离部署均有[阶段验证](../../reviews/m0.5-evidence-index.md)。完成引导并准备镜像后才直接启动 Compose。不要添加端口映射、桥接网络、Docker 套接字挂载或浮动标签。
+
+### 交付首台设备的引导包
+
+在控制机上使用同一版本的 `meshctl` 和控制面。确认 `dev_control` 已采纳地址。准备好接收设备后再签发，分离部署加 `--profile control`。
+
+```sh
+meshctl device add --config /srv/ownmesh/deployment.toml \
+  --name work-pc --platform windows --bundle-out /root/first.json
+```
+
+输出文件包含凭据，须经私密通道传递并单独比对指纹，导入后删除。不要发送到聊天、邮件或日志。文件必须是新文件。尚未使用的有效引导包可用相同名称和平台重新取回，换一个输出文件即可。有效期为 15 分钟。若已使用，先检查加入状态，避免重复注册。
+
+客户端消费首包后，控制面自动核对 Headscale 的设备归属、预授权标识和地址。收到 `final` 后再从覆盖网络打开管理网址，用管理员密码和已启用的验证码登录。其余设备从控制台添加。生成文件并不代表桌面安装版已经能导入和接管网络。
 
 ## 6. 出口（目标流程）
 
@@ -145,9 +137,8 @@ docker compose --env-file /srv/ownmesh/config/.env --profile egress \
   `egress-ctl` 用一次性加入 token + 服务 token 完成认证注册（`POST /internal/v1/egress/register`：
   已采纳覆盖地址、指标 SPKI 固定值与证书、指标端口、节点 ID、传输 `both|hy2|socks5`）后，出口
   才变为 `active`，同时递增 `subscription_rev` 并重渲染配置。
-- **分离：** 控制节点以 `--profile control` 启动。出口节点按设计使用
-  `meshctl bootstrap --profile egress --join <token>`；当前 CLI 骨架的 `bootstrap` 没有 `--join`
-  参数，`meshctl egress join` 是占位命令（退出码 4）。
+- **分离：** 在控制节点用 `meshctl egress join-token --bundle-dir <dir>` 生成私有加入包。在出口节点执行 `meshctl egress join --bundle-dir <dir>`，控制节点确认地址和身份后，出口节点使用 `--identity-file` 完成加入。完整参数见 [meshctl](../../../tools/meshctl/README.md)。
+
 - **目前确实可用的命令：** `meshctl egress join-token` 使用 `ops.token` bearer 调用回环 ops
   监听的 `POST /ops/v1/egress/join-tokens`，并只打印一次一次性 token（按密钥对待）：
 
@@ -183,6 +174,4 @@ meshctl doctor --config /srv/ownmesh/deployment.toml --state-root /srv/ownmesh \
 `config init`/`validate --strict`/`bootstrap`；所有服务使用 host 网络且无桥接、无发布端口；仅回环
 的控制监听；Caddy `admin off` 且仅 `h1 h2`；控制面启动前完成控制节点覆盖加入与地址采纳；按服务
 的所有权与模式；公开引导查询允许列表与脱敏；首个设备 join → final；主机侧备份与隔离恢复演练；
-`meshctl doctor --security`。**本仓库尚未记录任何一行通过**；证据门禁见
-[设计 14 §2](../design/14-delivery-roadmap.md)，状态见
-[开发里程碑与证据](../development/milestones-and-evidence.md)。
+`meshctl doctor --security`。已完成的阶段验证见[证据索引](../../reviews/m0.5-evidence-index.md)。安装版端到端进度见[产品验收表](../../reviews/release-readiness-v1.0.md)。

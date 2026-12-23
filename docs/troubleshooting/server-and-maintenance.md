@@ -83,23 +83,12 @@ corrupt-state errors; agent fails to start; after any restart no lease can be ve
 
 **Safe diagnosis**
 
-- Run `meshctl host-agent verify-pins <path>` (validates structure, public-key encodings,
-  timestamps, duplicate kids, and forbids secret/grant fields; exit 3 on failure). Inspect the
-  file's ownership/mode on Linux (`0600`/`0700`, service account/root) or ProgramData ACL on
-  Windows. Compare pinned key objects with the active/retiring keys from
-  `meshctl keys pins --purpose host-policy|password-ticket` and `keys-manifest.json`.
-- Do not share the whole file publicly if you do not need to; it contains only public pins and
-  tombstones, but is still host state.
-
-**Fix**
-
-- Fix ownership/ACLs/modes; fix NTP. If the file is truly corrupt (not merely wrong perms) or
-  keys are lost, re-enroll the host: remove the corrupt state and generate fresh first-boot pins
-  with `meshctl host-agent init-config --config <deployment.toml> --out <config> --pins-out
-  <pins>` (it refuses to overwrite existing pins; `policy-keys.json` must not be hand-edited),
-  then enroll the target (Fresh `enroll-target`) and update grants explicitly. Never force
-  fallback to stale installation pins and never re-announce a tombstoned kid. References:
-  `services/host-agent/README.md` "Persisted pin state", `tools/meshctl` tests, G3-03.
+- `meshctl host-agent verify-pins` checks only the optional `--pins-out` installation export.
+  For persistent agent state, inspect startup errors, Linux modes or Windows ACLs, the
+  target identity and the system clock.
+- If corrupt, isolate the old state and follow [managed host setup](../self-hosting/operations.md)
+  to re-enroll. Verify the fingerprint before granting access again. Never edit the state,
+  replace it with installation material or restore retired keys.
 
 ## Host-agent restart requires a fresh lease (expected) / channel denied
 

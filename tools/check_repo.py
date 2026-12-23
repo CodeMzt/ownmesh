@@ -52,6 +52,7 @@ Usage: .venv\\Scripts\\python.exe tools\\check_repo.py
 
 from __future__ import annotations
 
+import argparse
 import json
 import os
 import re
@@ -696,7 +697,7 @@ def check_yaml() -> None:
                 R.check(False, f"{rel}: YAML parse error: {exc}")
 
     workflow_files = sorted((github / "workflows").glob("*.yml")) + sorted((github / "workflows").glob("*.yaml"))
-    R.check(len(workflow_files) >= 2, "expected ci.yml and the tag-only harmony HAP workflow under .github/workflows/")
+    R.check(len(workflow_files) >= 2, "expected ci.yml and the manual harmony HAP workflow under .github/workflows/")
     for path in workflow_files:
         rel = path.relative_to(ROOT).as_posix()
         text = path.read_text(encoding="utf-8")
@@ -761,6 +762,7 @@ def check_yaml() -> None:
         R.check("tools/check_contracts.py" in ci_text, "ci.yml must run tools/check_contracts.py")
         R.check("tools/vector" in ci_text or "build_vectors.py" in ci_text, "ci.yml should verify vector freshness")
         R.check("tools/check_repo.py" in ci_text, "ci.yml must run tools/check_repo.py")
+        R.check("tools/check_repo.py --require-rc" in ci_text, "ci.yml must check candidate evidence on release tags")
         R.check("permissions:" in ci_text, "ci.yml must declare permissions")
         R.check("contents: read" in ci_text, "ci.yml must declare least-privilege contents: read")
         jobs = parsed_files.get(".github/workflows/ci.yml", {}).get("jobs", {}) if isinstance(parsed_files.get(".github/workflows/ci.yml"), dict) else {}
@@ -777,12 +779,10 @@ def check_yaml() -> None:
         triggers = hap_data.get("on", hap_data.get(True))
         R.check(isinstance(triggers, dict), f"{hap_rel}: must define triggers")
         if isinstance(triggers, dict):
-            R.check("pull_request" not in triggers, f"{hap_rel}: tag-only release gate must not run on pull requests")
-            push = triggers.get("push")
-            tags = push.get("tags") if isinstance(push, dict) else None
-            R.check(isinstance(tags, list) and any("v*" in str(t) for t in tags), f"{hap_rel}: must trigger on v* tags")
+            R.check(set(triggers) == {"workflow_dispatch"}, f"{hap_rel}: optional runner must be manual-only")
+
         jobs = hap_data.get("jobs", {})
-        R.check(isinstance(jobs, dict) and "harmony-build" in jobs, f"{hap_rel}: must define the mandatory harmony-build tag job")
+        R.check(isinstance(jobs, dict) and "harmony-build" in jobs, f"{hap_rel}: must define the manual harmony-build job")
         job = jobs.get("harmony-build", {}) if isinstance(jobs, dict) else {}
         if isinstance(job, dict):
             runs_on = job.get("runs-on")
@@ -924,11 +924,11 @@ def check_novnc_pin() -> None:
     R.check(archive.is_file(), f"pinned noVNC source archive missing: {pin.get('source_archive')}")
 
 
-def _m05_table_cells(line: str) -> list[str]:
+def _table_cells(line: str) -> list[str]:
     return [cell.strip() for cell in line.strip().strip("|").split("|")]
 
 
-def _m05_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
+def _markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
     lines = text.splitlines()
     tables: list[tuple[list[str], list[list[str]]]] = []
     index = 0
@@ -938,11 +938,11 @@ def _m05_markdown_tables(text: str) -> list[tuple[list[str], list[list[str]]]]:
             and index + 1 < len(lines)
             and re.match(r"^\s*\|[\s:|-]+\|\s*$", lines[index + 1])
         ):
-            header = _m05_table_cells(lines[index])
+            header = _table_cells(lines[index])
             rows: list[list[str]] = []
             cursor = index + 2
             while cursor < len(lines) and lines[cursor].lstrip().startswith("|"):
-                rows.append(_m05_table_cells(lines[cursor]))
+                rows.append(_table_cells(lines[cursor]))
                 cursor += 1
             tables.append((header, rows))
             index = cursor
@@ -966,7 +966,7 @@ def _m05_status_tokens(cell: str) -> list[str]:
 
 def _m05_exit_statuses(exit_text: str) -> dict[str, str]:
     rows: dict[str, str] = {}
-    for header, table_rows in _m05_markdown_tables(exit_text):
+    for header, table_rows in _markdown_tables(exit_text):
         if not header or header[0] != "#" or "Status" not in header:
             continue
         if len(header) < 2 or not header[1].lower().startswith("criterion"):
@@ -981,7 +981,7 @@ def _m05_exit_statuses(exit_text: str) -> dict[str, str]:
 
 def _m05_index_criteria_statuses(index_text: str) -> dict[str, str]:
     rows: dict[str, str] = {}
-    for header, table_rows in _m05_markdown_tables(index_text):
+    for header, table_rows in _markdown_tables(index_text):
         if not header or header[0] != "#" or "Status" not in header:
             continue
         if not any("Authority clause" in cell for cell in header):
@@ -996,7 +996,7 @@ def _m05_index_criteria_statuses(index_text: str) -> dict[str, str]:
 
 def _m05_index_finding_statuses(index_text: str) -> dict[str, str]:
     rows: dict[str, str] = {}
-    for header, table_rows in _m05_markdown_tables(index_text):
+    for header, table_rows in _markdown_tables(index_text):
         if not header or header[0] != "Finding" or "Status" not in header:
             continue
         status_index = header.index("Status")
@@ -1048,7 +1048,7 @@ def m05_g2_g3_coverage_errors(index_text: str) -> list[str]:
         for key in sorted(found - set(expected)):
             errors.append(f"index has unexpected {key}")
     seen: set[str] = set()
-    for header, table_rows in _m05_markdown_tables(index_text):
+    for header, table_rows in _markdown_tables(index_text):
         if not header or header[0] != "Finding" or "Status" not in header:
             continue
         for row in table_rows:
@@ -1292,7 +1292,57 @@ def check_vector_freshness() -> None:
     R.check(proc.returncode == 0, f"vector freshness check failed: {(proc.stderr or proc.stdout).strip()[:400]}")
 
 
+PRODUCT_PATHS = {"ADMIN", "HOST", "DESKTOP", "HARMONY", "ANDROID", "RECOVERY"}
+
+
+def product_acceptance_errors(reviews: Path, *, require_rc: bool = False) -> list[str]:
+    """Check the one human-reviewed table. A build or CI run cannot fill a path."""
+    checklist = reviews / "release-readiness-v1.0.md"
+    if not checklist.is_file():
+        return [f"missing {checklist.name}"]
+    text = checklist.read_text(encoding="utf-8")
+    status = re.findall(r"^Product status: \*\*(\w+)\*\*$", text, re.M)
+    if status not in (["DEVELOPMENT"], ["RC"]):
+        return ["expected one product status: DEVELOPMENT or RC"]
+    tables = [rows for header, rows in _markdown_tables(text) if header[:3] == ["Path", "State", "Evidence"]]
+    if len(tables) != 1:
+        return ["expected one product acceptance table"]
+    rows = tables[0]
+    if (
+        any(len(row) != 4 or not row[3] for row in rows)
+        or len(rows) != len(PRODUCT_PATHS)
+        or {row[0] for row in rows} != PRODUCT_PATHS
+    ):
+        return ["expected one complete row per path: " + ", ".join(sorted(PRODUCT_PATHS))]
+    errors = []
+    pending = []
+    for key, state, evidence, _ in rows:
+        if state in {"OPEN", "BLOCKED"}:
+            pending.append(key)
+            continue
+        match = re.fullmatch(r"\[([a-f0-9]{7,40})\]\(([A-Za-z0-9_-][A-Za-z0-9_.-]*\.md)\)", evidence)
+        if state != "PASS" or not match:
+            errors.append(f"{key}: expected OPEN, BLOCKED or PASS with [commit](report.md)")
+            continue
+        commit, name = match.groups()
+        report = reviews / name
+        if report == checklist or report.is_symlink() or not report.is_file():
+            errors.append(f"{key}: missing or invalid evidence report {name}")
+            continue
+        body = report.read_text(encoding="utf-8")
+        if not re.search(rf"\b{key}\b", body) or not re.search(rf"\b{commit}[a-f0-9]*\b", body):
+            errors.append(f"{key}: {name} must identify the path and build {commit}")
+    if pending and (require_rc or status == ["RC"]):
+        errors.append("outstanding product paths: " + ", ".join(pending))
+    if require_rc and status != ["RC"]:
+        errors.append("product status is DEVELOPMENT")
+    return errors
+
+
 def main() -> int:
+    parser = argparse.ArgumentParser(description="Check repository and product evidence consistency")
+    parser.add_argument("--require-rc", action="store_true", help="also require reviewed product acceptance")
+    args = parser.parse_args()
     files = git_candidate_files()
     source = "git candidates"
     if files is None:
@@ -1308,6 +1358,8 @@ def main() -> int:
     check_gitignore()
     check_novnc_pin()
     check_m05_consistency()
+    for error in product_acceptance_errors(ROOT / "docs" / "reviews", require_rc=args.require_rc):
+        R.check(False, "product acceptance: " + error)
     check_dockerfile_syntax_pins()
     check_vector_freshness()
     if FAILURES:

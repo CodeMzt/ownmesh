@@ -72,19 +72,8 @@ Windows `%ProgramData%\OwnMesh\host-agent\policy-keys.json`（ACL 仅限服务�
 
 **安全诊断**
 
-- 运行 `meshctl host-agent verify-pins <path>`（校验结构、公钥编码、时间戳、重复 kid，并禁止密钥/
-  授权字段；失败退出码 3）。检查 Linux 文件所有权/模式（`0600`/`0700`，服务账户/root）或 Windows
-  ProgramData ACL。将固定密钥对象与 `meshctl keys pins --purpose host-policy|password-ticket` 及
-  `keys-manifest.json` 中的活动/退役密钥比较。
-- 如无必要不要公开分享整个文件；它只含公钥固定值与墓碑，但仍是主机状态。
-
-**修复**
-
-- 修复所有权/ACL/模式；修复 NTP。若文件确实损坏（不只是权限错误）或密钥丢失，重新注册主机：删除
-  损坏状态，用 `meshctl host-agent init-config --config <deployment.toml> --out <config> --pins-out
-  <pins>` 生成新的首次启动固定值（拒绝覆盖已有固定值；绝不要手改 `policy-keys.json`），然后注册目标
-  （Fresh `enroll-target`）并显式更新授权。绝不强制回退到过时安装固定值，也绝不重新公布已立墓碑的
-  kid。参考：`services/host-agent/README.md` "Persisted pin state"、`tools/meshctl` 测试、G3-03。
+- `meshctl host-agent verify-pins` 只检查可选的 `--pins-out` 安装材料。对代理持久状态，检查启动错误、Linux 文件权限或 Windows ACL，并核对控制台目标身份和系统时间。
+- 若确实损坏，隔离旧状态并按[受管主机配置](../self-hosting/operations.md)重新注册，核对指纹后重新授权。不要手改状态、复制安装材料覆盖状态或恢复已退役密钥。
 
 ## Host-agent 重启需要新 lease（预期）/ 通道被拒
 

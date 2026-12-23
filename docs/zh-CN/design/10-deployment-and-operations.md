@@ -64,7 +64,7 @@ flowchart TB
 - 主机网络与卷：不存在桥接网络。命名卷为 `headscale-data`、`control-data`、`auth-secrets`、`caddy-data`、`caddy-config`、`egress-state`、`egress-tls`、`overlay-state`。绑定挂载为 `${state_root}/config`（ro）、`${state_root}/secrets` 下按服务划分子目录并仅以只读方式挂载给所属服务、`${state_root}/backups`（仅主机侧备份辅助程序使用），以及专用的可写出口 TLS 目录（卷 `egress-tls`）挂载于 `/var/lib/ownmesh/egress-tls`（`0750`，所有者 `10003:ownmesh-egress`，`hy2/` 可被代理的附加组读取，`metrics/` 仅 `egress-ctl` 可读）。共享套接字目录是主机绑定挂载 `/run/ownmesh/control`，模式 `0750`，所有者 `10001:ownmesh-http`；`ownmesh-http` 组 GID 在安装时分配并记录在 `.env` 中。`app.sock` 由控制平面创建并授予组访问权限（`0660`），只有控制平面和 Caddy 容器挂载该目录。没有其他容器挂载它。出口进程间传输使用单独的主机运行时目录 `/run/ownmesh/egress`（两个出口服务共享的 tmpfs 支持 `/run` 绑定挂载），模式 `0750`，所有者 `10003:ownmesh-egress`；`ownmesh-egress` 组 GID 在安装时分配并记录在 `.env` 中。父目录由提供方 `egress-ctl` 拥有，`egress-ctl` 在此创建 `auth.sock`、`gost-auth.sock`（GOST gRPC 插件；组 `ownmesh-egress` 包含代理 10002；无 IP 回环）和可选 `proxy-stats.sock`（仅辅助/诊断，非唯一统计来源）（`0660`，校验对端 UID）。`egress-proxy` 拥有由提供方创建的可写子目录 `/run/ownmesh/egress/proxy`（`0750`，`10002:ownmesh-egress`），并在其中创建/重绑 `control.sock`（`0660`，对端 UID 10003）；`egress-ctl` 通过组 `ownmesh-egress` 穿越该子目录并连接。两个套接字均保持为客户端不可达的本地 UDS（§4.5）。**按服务身份与挂载矩阵（无统一所有权）：** `control-plane` `10001:10001` —— rw `control-data`、rw `auth-secrets`（仅校验器/TOTP）、rw 套接字目录、ro 其使用的不可变根（`master.key`、主机策略/密码票据/目标权威签名密钥）；无法访问 Caddy/Headscale/出口 TLS 私有材料；`caddy` `20001:20001` 加附加组 `ownmesh-http` —— rw `caddy-data`/`caddy-config`、ro 配置、ro 自有 DNS 密钥 `secrets/caddy/acme-dns.env`（`20001:20001`，`0400`），控制平面永不可读；无管理 API；`headscale` `20002:20002` —— rw `headscale-data`、ro 配置/密钥；`egress-proxy` `10002:10002` 加附加组 `ownmesh-egress` —— ro 配置、ro `/var/lib/ownmesh/egress-tls/hy2/`（证书+密钥可经组读取；密钥 `0440` `10003:ownmesh-egress`）、`/run/ownmesh/egress` 仅穿越加上其自身可写的 `/run/ownmesh/egress/proxy` 子目录用于 `control.sock`、tmpfs `/tmp`；**无**服务/指标令牌、无控制凭据、无可写状态卷、无控制平面密钥；`egress-ctl` `10003:10003` 加附加组 `ownmesh-egress` —— rw `egress-state`、rw `/var/lib/ownmesh/egress-tls`（`0750` `10003:ownmesh-egress`；`hy2/` 证书 `0644` + 密钥 `0440`，`metrics/` 目录 `0700` `10003:10003`、密钥 `0400`；仅 `egress-ctl` 写入）、ro 服务/指标令牌（`10003:10003`）与配置、rw `/run/ownmesh/egress`（拥有 `auth.sock`/`gost-auth.sock` 及可选 `proxy-stats.sock`）加上穿越进入 `proxy/` 以连接 `control.sock`、tmpfs `/tmp`；无控制平面密钥、无主密钥或签名密钥；`overlay-client` `20003:20003` —— rw `overlay-state`、ro 一次性加入配置；主机侧备份辅助程序 —— root/操作员（或专用备份 UID），是 `/etc/ownmesh/backup-signing-<kid>.key`（`0400`）的唯一持有者并具有显式本地卷读取权限。`meshctl` 以 root 运行以创建目录、组（`ownmesh-http`、`ownmesh-egress`）和所有权。
 - 可变认证密钥：`admin.verifier` 和 `admin.totp` 只存在于可写命名卷 `auth-secrets` 中，挂载于 `/var/lib/ownmesh/secrets/`（目录 `0700`，文件 `0400`，所有者 `10001:10001`），以读写方式挂载到控制平面和短生命周期的 `meshctl admin` 辅助容器，绝不挂载到其他服务。控制平面根文件系统为 `read_only: true`；`auth-secrets` 是其唯一可写的密钥挂载。不可变根（`master.key`、主机策略/密码票据/目标权威/审计归档签名密钥、出口服务/指标令牌、`secrets.dir/ops.token`）以只读方式挂载于 `/run/secrets`，按服务限定范围；`egress-proxy` 完全接收不到令牌，只有 `egress-ctl` 接收出口服务令牌和出口指标令牌；Caddy 的 DNS 密钥从 `secrets/caddy/acme-dns.env` 只读挂载；出口 TLS 密钥/证书只存在于 `egress-ctl` 所有的可写 `egress-tls` 目录中；备份签名密钥仅供主机侧辅助程序使用，绝不挂载到控制平面 API 进程，而审计归档签名密钥对控制平面只读。
 - 健康与日志：间隔 10 s，超时 3 s，重试 6 次，启动期 30 s，`restart: unless-stopped`。`/healthz` 是回环 `127.0.0.1:8003` 上的存活探针。`/readyz` 只报告进程可服务性（配置已加载、数据库已打开/可写、schema 位于最新版本、写入进程存活、签名密钥已加载）；Headscale、出口（`pending`/`active`/`degraded`）和流量状态出现在 `dependencies` 与指标中，绝不改变其 200/503 状态。Caddy 健康检查探测其公网/覆盖网络 HTTPS vhost 和 `meshctl status`；它们从不调用管理 API（因为不存在）。Docker `json-file` 日志使用 `max-size: 10m`、`max-file: 5`、结构化 JSON，且不得包含令牌、cookie、密码或完整订阅 URL。
-- 启动顺序由 `meshctl` 负责，是 §2.4 与 §1.4 中的无环状态机：本地预备/密钥/schema/种子（无服务依赖）→ 启动 Caddy 与 Headscale → 控制节点加入覆盖网络并采纳地址 → 渲染实际地址 DNS 规则/端点/模板 → 以出口待定状态启动 control-plane → 首个引导包 → 出口加入/地址采纳，启动两个出口服务（`meshctl egress join` 启动 `egress-proxy` 与 `egress-ctl` 并等待 ctl 注册），`egress-ctl` 认证注册（已采纳地址、SPKI 固定值、指标端口、节点 ID），原子激活并重新渲染档案 → `doctor` 与冒烟测试。仅在首次引导完成后才支持直接运行 `docker compose up`。
+- 启动顺序遵循 §2.4。先准备本地状态，启动核心服务，再加入覆盖网络并采纳实际地址。随后应用配置、签发首包，并按 §1.4 注册出口。
 - 主机覆盖网络与套接字信任：覆盖网络连通性由配置管理且带持久状态目录的 Headscale 客户端提供——即 Compose 的 `overlay-client`（主机网络、`/dev/net/tun`、`NET_ADMIN`），或操作员原生 Tailscale 客户端（或 sing-box `tailscale.system_interface=true`），使用同一生成的加入配置。没有节点名、地址或密钥被编译进镜像。Caddy 通过 `remote_ip` 观察覆盖网络源地址。`Host` 与 `X-Forwarded-For/Proto` 仅在经由 `app.sock` 到达（即来自 Caddy）时才可信；直接调用 `127.0.0.1:8002` 或 `127.0.0.1:8003` 的调用方无法注入转发的身份，且运维端点绝不由 Caddy 路由。由于 Caddy 以 `admin off` 运行，任何主机网络进程（Headscale、`egress-proxy`、`egress-ctl` 或相邻容器）都无法通过本地 API 读取、写入、加载或停止 Caddy 配置。
 
 ### 1.2 分离配置档案
@@ -110,7 +110,7 @@ flowchart TB
 | 项目 | 要求 |
 |---|---|
 | 主机与容量 | Linux x86_64 或 arm64 VPS，Ubuntu 24.04 LTS 或 Debian 12+，公网 IPv4，无 CGNAT；root 或 sudo；最低 2 vCPU、2 GB RAM、20 GB SSD（§6） |
-| 工具 | Python 3.12（运行 `meshctl.pyz` zipapp 或 wheel）、curl、OpenSSL 3.x、Docker Engine 27+ 与 Compose v2.29+；当 OpenSSL 验证校验和签名时 `minisign` 可选 |
+| 工具 | Python 3.12（运行 `meshctl.pyz` zipapp 或 wheel）、curl、OpenSSL 3.x、Docker Engine 27+ 与 Compose v2.29+，以及可信的发布验证工具 |
 | 域名 | 顶点域如 `example.test`；为 `mesh`、`hs`、`egress` 配置公网 `A`/`AAAA`；用于通配符 DNS-01（`*.<domain>`）的 DNS API 或 RFC 2136 |
 | 端口 | 入站 `80/tcp`、`443/tcp`（Caddy，仅显式 `protocols h1 h2`；无 HTTP/3/QUIC）、`443/udp`（`egress-proxy` 上的 Hysteria 2，公网通配符默认 `0.0.0.0:443/udp`）；可选 `3478/udp` 用于 STUN；没有管理、控制、指标或镜像仓库端口对公网开放 |
 | 网络 | 用于镜像拉取和 ACME 的出站 HTTPS；NTP 可达；CA 端点可达；不需要云服务商 API、Kubernetes、外部数据库、邮件服务器或 GitHub 账号 |
@@ -142,10 +142,10 @@ flowchart TB
 |---|---|
 | `meshctl config init\|validate\|render` | 写入带注释的 `deployment.toml`；校验 schema 与可达性（包括支持的覆盖网络前缀：`100.64.0.0/10` 内的 IPv4 `/16`–`/24`，`fd7a:115c:a1e0::/48` 内的 IPv6 `/48`–`/64`）；渲染 `.env`、Compose 文件及各服务运行时配置（不含密钥） |
 | `meshctl caddy apply-config` | 无需管理 API 应用 Caddy 配置变更：对渲染配置运行 `caddy validate`，原子替换配置文件，重启 Caddy 服务/容器；通过公网/覆盖网络 HTTPS vhost 与 `meshctl status` 检查健康 |
-| `meshctl bootstrap` | 按照 §2.4 状态机的幂等首次安装：`--config <deployment.toml>`、`--profile single-host\|control\|egress`、`--with-egress`、`--dns-provider`、`--no-start`、`--join <token>`。干净的控制节点以 `egress.phase=pending` 启动；出口加入/注册将其激活。重复运行会验证并修复；它们不得轮换密钥或覆盖数据 |
+| `meshctl bootstrap`、`meshctl first-boot` | `bootstrap` 准备状态和密钥。`first-boot` 启动单主机或分离控制机，加入并采纳地址。两者默认仅输出计划，执行需 `--apply`。首包签发和出口注册单独进行。 |
 | `meshctl up\|down\|status` | 带 `--profile`、`--with-egress` 的服务控制；`status --json` 报告健康、版本、摘要、已采纳覆盖网络地址和出口阶段（`pending`/`active`/`degraded`） |
 | `meshctl doctor` | DNS、监听器/端口、TLS 到期、覆盖网络成员关系与已采纳地址、Headscale、出口认证/指标和固定值、SQLite 完整性、时钟偏差、磁盘、密钥模式/所有权、套接字目录/组、公网暴露；`--security` 增加暴露探测 |
-| `meshctl device add\|list\|show\|disable\|enable\|reset-enrollment\|revoke\|rotate-token\|rotate-credential` | 注册（`--name`、`--platform`、`--kind`、`--bundle-out`、`--qr`）、检查、禁用/启用、重置注册、撤销、轮换订阅令牌（`rotate-token` 撤销旧令牌并返回 `reauth` 引导包），或轮换凭据（`rotate-credential` 仅返回 `{credential_epoch, subscription_rev}` 元数据，绝不返回引导包/令牌）。禁用保留 Headscale 节点、令牌和密钥，对 `/sub` 返回 404，撤销登录会话，并拒绝出口/主机访问。启用：`proxy_only` 设备无需 Headscale 节点，恢复生效令牌/凭据并返回 `reauth` 引导包；具有有效现有 Headscale 节点/地址的覆盖网络设备返回活跃状态并返回 `reauth` 引导包；节点缺失/无效的覆盖网络设备返回 `409 device_state_invalid` 与 `recovery:"reset-enrollment"`。`reset-enrollment` 仅允许从具有无效/已移除成员关系的 `disabled` 覆盖网络设备执行（绝不从 `revoked`）；它撤销令牌/凭据/密钥/证书/授权/登录会话，将 `headscale_delete_node`/`egress_kick`/`host_revoke` 入队，清除固定地址，将同一设备 ID/名称设为 `pending`，且仅返回元数据（审计 `reset-enrollment`）。`--enroll` 是 CLI 便捷参数，立即执行 `enroll` 调用以返回新的一次性引导包；API 语义保持 reset→pending 然后 enroll |
+| `meshctl device add --config FILE --name NAME --platform PLATFORM --bundle-out NEW_FILE` | 仅控制机本地首台客户端。分离部署加 `--profile control`。其他设备、目标与授权操作使用控制台和既有管理 API，见 02 §7。 |
 | `meshctl target enroll\|list\|revoke` | 根据已验证的 SSH 主机密钥签发目标证书（`--device`、`--transport linux-ssh\|exchange`、`--ssh-host-key`）；保留 `linux-ssh`/`exchange` 枚举值作为统一主机代理的平台变体。绝不凭空创建授权。相同的固定值/轮换操作可通过控制台的 `enroll-target` / `rotate-host-key` 动作使用（02 §7.2） |
 | `meshctl keys status\|rotate\|generate` | 检查纪元；轮换实例主密钥、主机策略、密码票据、目标权威、审计归档签名、备份签名（主机侧辅助程序密钥）、出口 TLS（密钥有重叠期时使用 `--overlap`；双签名/目标重新签发语义见 §5.3）；`generate release --offline` 用于私有构建 |
 | `meshctl admin set-password\|totp\|reset` | 通过与控制平面相同的原子路径在可写 auth-secrets 卷（`/var/lib/ownmesh/secrets/`，临时文件 + fsync + 重命名，所有者 `10001:10001`，模式 `0700`/`0400`）更改校验器或 TOTP；`reset` 是仅限主机 shell 的应急操作，打印一次性本地恢复码 |
@@ -161,47 +161,47 @@ flowchart TB
 命令在控制主机上运行；`<version>` 是正在安装的发布版本，尖括号中的值为运维输入。
 
 ```bash
-# 0. 从发布页面下载 meshctl.pyz、SHA256SUMS、其分离签名和 release-key.pub。
-#    将 release-key.pub 的 SHA-256 指纹与独立渠道（项目站点/发布公告）比对，
-#    然后在运行任何内容之前验证校验和签名。
-test "$(sha256sum release-key.pub | cut -d' ' -f1)" = "<release-key-sha256-from-independent-channel>"
-minisign -Vm SHA256SUMS -p release-key.pub
-#    使用 OpenSSL 验证分离签名的替代方式（PEM 格式的 Ed25519 发布密钥）：
-# openssl pkeyutl -verify -pubin -inkey release-key.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig
-sha256sum -c --ignore-missing SHA256SUMS
-sudo install -m 0755 meshctl.pyz /usr/local/bin/meshctl
+# 0. 使用可信检出中的验证工具。完整发布目录、可信指纹和公钥准备方式见 security/README.md。
+python3 tools/release/verify_release.py --artifacts-dir dist/release --pub release-key.pub \
+  --expected-fingerprint "<trusted-spki-sha256>" || exit 1
+sudo install -m 0755 dist/release/meshctl.pyz /usr/local/bin/meshctl
 
 # 1. 创建状态根，生成并编辑 deployment.toml（domain、hosts、overlay、[tls]、[tls.acme]、[traffic]）。
-sudo install -d -m 0750 /srv/ownmesh && sudo -H meshctl config init /srv/ownmesh
+sudo install -d -m 0750 /srv/ownmesh && sudo -H meshctl config init --out /srv/ownmesh
 
-# 2. 校验后首次引导：本地预备、Caddy+Headscale、覆盖网络加入/采纳、渲染、control-plane、首个引导包。
+# 2. 编辑部署配置。先准备匹配镜像与受保护的密码输入文件。
 sudo -H meshctl config validate --config /srv/ownmesh/deployment.toml --strict
 sudo -H meshctl bootstrap --config /srv/ownmesh/deployment.toml \
-  --profile single-host --with-egress --dns-provider <provider>
+  --profile single-host --with-egress --apply --admin-password-stdin < "$PRIVATE_PASSWORD_FILE"
+
+# 3. 按自托管指南配好 DNS 凭据与证书后启动。首台设备准备好时再执行最后一步。
+sudo -H meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
+sudo -H meshctl device add --config /srv/ownmesh/deployment.toml \
+  --name work-pc --platform windows --bundle-out /root/first.json
 ```
 
-`bootstrap` 会两次提示输入管理密码，并可选注册 TOTP，创建状态根、`ownmesh-http` 与 `ownmesh-egress` 组、共享套接字目录 `/run/ownmesh/control`（`0750`，所有者 `10001:ownmesh-http`）、共享出口运行时目录 `/run/ownmesh/egress`（`0750`，所有者 `10003:ownmesh-egress`，以及由提供方创建的可写 `/run/ownmesh/egress/proxy`，`0750`，所有者 `10002:ownmesh-egress`）、各服务密钥目录（control-plane `10001:10001`，只读根中的 `secrets.dir/ops.token` 为 `0400`；Caddy `secrets/caddy/` 归 `20001:20001` 并带组 `ownmesh-http`；Headscale `20002:20002`；出口令牌 `10003:10003` 用于 `egress-ctl` 存在副本；覆盖网络加入配置 `20003:20003`）、写入 `admin.verifier`/`admin.totp` 的可写 auth-secrets 卷，以及位于 `/etc/ownmesh/backup-signing-<kid>.key`（`0400`，root/操作员）的主机侧备份签名密钥，并打印管理 URL `https://admin.example.test/`、主机策略密钥、密码票据密钥、目标权威、备份签名密钥和发布锚的指纹，以及 `/srv/ownmesh/bundles/` 下为 `owner-device` 准备的一次性首次设备引导包（`0600`，15 分钟后过期，绝不记录日志），其精确的签名绑定字节在返回定位符之前已密封在 `bootstrap_bundles` 中。
+`bootstrap` 创建状态树、服务密钥和管理员校验器。可加 `--with-totp`。只有最后一条命令会交付首包，有效期 15 分钟。受保护的输入文件由当前 shell 读取，不放入仓库、状态树或备份密钥目录。
 
-首次引导按固定、无环的顺序执行：
+控制主机启动顺序如下。地址采纳依赖运行中的控制服务。
 
 1. **本地预备（不依赖服务、覆盖网络、DNS 或公网）：** 校验配置（包括支持的 IPv4/IPv6 覆盖网络前缀）；创建目录、组和按服务所有权；创建控制平面密钥（主密钥、主机策略、密码票据、目标权威、审计归档）、位于 `egress-ctl` 所有的可写 `egress-tls` 目录中的初始 HY2 与指标出口 TLS 对（`hy2/` 供 `egress-proxy` 组读取；`metrics/` 仅 ctl），以及主机侧备份签名密钥；安装以 UID `10002`/`10003` 为键的主机防火墙/cgroup 出口规则，若无法应用则故障关闭；向 auth-secrets 卷植入初始数据；设置 Caddy 自有 DNS 密钥所有权；运行 schema 迁移并植入所有者/基础设施清单。
-2. **Caddy + Headscale：** 仅启动 Caddy 与 Headscale。Headscale 绑定回环 `127.0.0.1:8080`、运维私有 `127.0.0.1:50443`（或禁用）及 STUN；Caddy 以 `admin off` 运行（无 `127.0.0.1:2019`），通过通配符 TLS（ACME DNS-01 或内部 CA）提供公网 `hs.<domain>`，且仅代理为固定版本 Headscale 生成的允许列表，覆盖客户端加入与 DERP 所需的 Tailscale 节点控制/Noise/DERP HTTP 路由——绝不代理 `/headscale.v1.HeadscaleService/*` 或管理/指标/调试路径。`admin.<domain>`/`internal.<domain>` 此时尚不可用，因为控制平面未运行。
+2. **准备核心服务。** 启动 Headscale 并验证本地 API 密钥。等待迁移、控制面、Caddy 和 Headscale 就绪。此时不向用户签发引导包。
 3. **控制节点覆盖网络加入与采纳：** 为控制节点签发一次性预授权密钥；配置管理的覆盖网络客户端以持久状态目录加入 `https://hs.<domain>`；Headscale 顺序分配器分配节点的 IPv4/IPv6；`bootstrap` 从 Headscale 采纳精确地址，校验其位于已配置前缀内且唯一，并记录。不预分配或配置任何地址。
 4. **实际地址渲染：** 根据已采纳地址渲染 DNS 规则/应答（`admin`/`internal` 指向已采纳控制覆盖网络地址）、端点、`server.headscale_url`/源以及档案模板。出口待定时，不渲染出口指标 URL/固定值/SOCKS 端点；待定档案省略出口出站/SOCKS 端点并携带 `egress_available:false`。基础设施地址变化时（首次引导、出口注册、重新注册）重新渲染。
-5. **control-plane：** 使用渲染配置启动控制平面；它绑定 `/run/ownmesh/control/app.sock`、`127.0.0.1:8002` 和 `127.0.0.1:8003`，Caddy 将 vhost 代理到该套接字。在 `features.egress=true` 时，干净的控制节点（单主机或分离）以 `egress.phase=pending` 启动；启动时不要求 `egress.metrics_url`、固定值和 SOCKS 端点，健康报告出口待定，无采集器轮询。
-6. **首个引导包：** 签发首个 `purpose=enroll` 引导包，在返回引导包/定位符之前，于同一已提交事务中将其精确的规范签名绑定字节签名并密封到 `bootstrap_bundles`，并打印管理 URL 和密钥指纹（控制台关闭或重启后的稍后查询返回相同字节/指纹）。
+5. **应用配置。** 根据地址和配置变化按需重建受影响的控制面与 Caddy 容器，确认服务健康后再交付首包。出口注册前保持 `egress.phase=pending`。
+6. **首个引导包。** 地址采纳后在控制机执行 `meshctl device add`。通过本地 Compose 管道调用既有注册事务，将签名后的规范字节密封写入 `bootstrap_bundles`，提交后再写入新建的 `0600` 文件。仅显示管理 URL、输出路径与引导包指纹。
 7. **出口加入与注册：** 启用时，在分离配置的出口节点上执行 `meshctl bootstrap --profile egress --join <token>` 进行本地预备，用一次性预授权密钥加入其覆盖网络客户端，等待控制平面采纳其 Headscale 分配地址，在该实际覆盖网络地址上渲染出口监听器（HY2 位于所配置的公网通配符 UDP 地址；SOCKS/中继和流量/指标/健康位于已采纳覆盖网络地址；代理仅回环统计 API `127.0.0.1:21090`/`:21091`），并启动**两个**服务。`egress-ctl` 执行认证注册步骤（一次性加入令牌加服务令牌，走其狭窄允许列表：单主机回环 `127.0.0.1:8002`，或分离配置覆盖网络 `internal.<domain>` TCP 443），并发送已采纳覆盖网络地址、TLS SPKI 固定值/证书、指标端口和节点 ID；控制平面校验地址属于该出口 Headscale 节点并匹配预期传输方式，原子存储端点/固定值，设置 `egress.phase=active`，递增 `subscription_rev`，使档案失效并重新渲染，然后开始采集。`meshctl egress join` 启动两个服务并等待 `egress-ctl` 注册提交后再报告完成。失败使阶段保持待定，并可安全重试，不会产生占位 URL/地址。单主机中，共置出口服务使用控制节点的已采纳地址和单一覆盖网络身份（无第二个 Headscale 节点）。随后 `egress-ctl` 对回环 `127.0.0.1:8002`（单主机）或 `internal.<domain>` vhost（分离）运行认证自检，`egress-proxy` 自检其本地 UDS 认证路径和 HY2/SOCKS 监听器。重启保留活跃阶段。
 8. **Doctor 与冒烟测试：** `meshctl doctor --security`、首个客户端上手以及订阅/认证冒烟测试通过。
 
 1. **注册第一台设备。** 通过本地渠道传输引导包：紧凑定位符（`ownmesh://join/v1?s=<percent-encoded canonical portal_origin>&b=<bootstrap_id>&f=<64-lowercase-hex bundle fingerprint>`，≤512 字节，仅用于注册的单个 Q/H 二维码，二维码绝不含引导包/令牌/成员密钥）或完整引导包 JSON（文件/粘贴，≤8 KiB）在客户端导入（§2.5）。定位符在本地校验，显示目标门户主机和指纹摘要，并在任何请求之前要求显式“获取引导包”确认；随后客户端在受保护的物理网络套接字上获取 `GET <s>/api/v1/bootstrap/<b>`（无 cookie/令牌/请求体，禁用重定向/代理，≤8 KiB），校验 schema/签名/`portal_origin==s`/`bootstrap_id==b`/完整指纹==`f`，并在存储任何内容之前显示完整指纹/字段确认屏（手动 JSON 从不发起获取）。确认后，客户端从公网物理网络门户获取加入档案（受保护套接字，使用 `X-OwnMesh-Bootstrap` 原子消费引导包；查询从不消费），使用一次性预授权密钥启动 VPN，带退避轮询订阅直到 `phase=final`（≤60 s），校验并原子切换到最终档案，安装签名 DNS 规则，然后登录到仅覆盖网络的管理源。定位符/引导包是凭据，不得通过聊天或电子邮件发送；定位符/二维码/引导包数据绝不记录日志或自动应用，已注册设备重新引导是破坏性操作，仅在新状态完全存储后才擦除旧信任。
-2. **确认覆盖网络。** `meshctl device list` 必须显示设备在线及其 Headscale 分配的覆盖网络地址，`meshctl doctor` 必须通过其覆盖网络和 DNS 检查。
+2. **确认覆盖网络。** 客户端消费引导包后，控制面后台按轮次核对 Headscale 的设备归属、预授权标识和地址。写入前重读设备状态并检查维护冻结与恢复隔离。核对通过后设备激活，客户端取得带实际地址的 `final` 配置。
 3. **从已注册设备打开管理控制台。** `https://admin.example.test/` 仅通过覆盖网络档案解析。使用密码和 TOTP 登录，然后将设备密钥注册为可信设备。敏感操作要求 **Fresh** 密码+TOTP 登录会话；仅可信设备或过期的登录会话会以 `403 fresh_login_required` 被拒绝，并使用 `POST /api/v1/session/step-up`（密码 + TOTP；保留登录会话 ID/cookie 和 UI 草稿）。
-4. **注册其余设备与目标，安装主机代理，然后安排备份。** 使用控制台或 `meshctl device add`；在 `meshctl target enroll` 之前离线核验 SSH 主机密钥；在 Windows/Linux 受管主机上安装签名的 `services/host-agent` 包，并通过相应的 `enroll-target`/`rotate-host-key` 动作注册（代理生成其主机密钥；原始 VNC 保持仅回环、仅代理可访问）；运行一次主机侧 `meshctl backup create` 辅助程序，并配置每日主机侧计划任务（§5.2）。
-5. **应急访问。** 如果首个引导包过期，控制主机上的 root shell 可运行 `meshctl device add --name <device> --platform <platform> --bundle-out -`。不存在网络可达的应急路径。
+4. **注册其余设备与目标。** 从控制台签发，带外核对代理主机密钥后执行 `enroll-target`。明确授权并验证撤销。按 §5.2 演练备份。
+5. **首次签发重试。** 用同一名称、平台和新的文件路径重试。仍有效且未使用时取回原字节。等待加入期间不轮换。过期后仅待加入的同一首台设备可补发。该入口不提供管理员登录或已入网设备恢复。
 
 **干净主机验收清单（C-01）。** 仅满足 §2.1 前置条件的新 Linux VM 必须通过以下全部条目，快速开始才视为验证通过：
 
-- `release-key.pub` 的 SHA-256 指纹与通过独立渠道发布的值一致，且 `SHA256SUMS` 签名通过 OpenSSL 或 minisign 验证；`sha256sum -c` 对 `meshctl.pyz` 成功。
+- 验证工具核对公钥的 SPKI SHA-256 指纹、清单签名和所有文件摘要。
 - `meshctl.pyz` 在 Python 3.12 下运行，`config init`/`validate --strict` 成功，且 `bootstrap` 在没有任何预装仓库状态的情况下完成。
 - 每个服务容器使用 `network_mode: host`；不存在 Docker 桥接网络；控制平面没有面向 Caddy 的 TCP 端口；`127.0.0.1:8002`/`127.0.0.1:8003` 和 Headscale `127.0.0.1:8080` 仅回环；Headscale `127.0.0.1:50443` 为运维私有或禁用；Caddy **没有** `127.0.0.1:2019` 监听器（`admin off`）；每个 Caddy server 都显式设置 `protocols h1 h2`（禁用 HTTP/3/QUIC；无 Caddy UDP 443 套接字，该端口仅属于 `egress-proxy` HY2）；Caddy 仅能访问 `/run/ownmesh/control/app.sock`（目录 `0750` `10001:ownmesh-http`，套接字 `0660`）。
 - 首次引导在控制平面启动前即可访问公网 `https://hs.<domain>`；控制节点获得 Headscale 分配地址并被采纳和校验（无预分配地址）；`admin.<domain>`/`internal.<domain>` DNS 规则解析到该已采纳地址；分离配置的出口节点同样获得并采纳自己的 Headscale 分配地址，并通过 `egress-ctl` 注册激活；单主机出口为仅覆盖网络监听器复用控制节点的地址和身份，而 `egress-proxy` 将 HY2 绑定到公网通配符 UDP 地址；干净的控制节点在注册成功前报告出口待定。
@@ -372,6 +372,12 @@ MESH_IMAGE_EGRESS=ownmesh/egress@sha256:<digest>
 `meshctl config validate --strict` 必须拒绝未知键、类型不匹配、越界值、`instance.domain` 之外的主机名、已移除的键（`overlay.control_address`、`overlay.egress_address`、`server.bind`、`server.internal_bind`、`server.behind_proxy`、`server.trusted_proxies` 及任何地址预分配键）、不支持的 ACME 模式、所选 Caddy 镜像中不存在的 DNS 提供程序、未固定摘要的镜像引用、非本地或带符号链接的路径、缺失/全局可读/所有权错误的密钥（按服务矩阵：控制平面不可变根 `10001:10001` `0700`/`0400`；Caddy DNS 密钥 `20001:20001` `0400`；Headscale 配置/密钥 `20002:20002`；出口令牌 `10003:10003`；覆盖网络加入配置 `20003:20003`；auth-secrets 卷 `10001:10001`，`0700`/`0400`；egress-tls 目录 `10003:ownmesh-egress` `0750`，`hy2/` 证书 `0644`/密钥 `0440`，`metrics/` 目录 `0700` `10003:10003`/密钥 `0400`；渲染出的 Caddy server 缺少显式 `protocols h1 h2` 或启用 HTTP/3/QUIC，或存在任何 Caddy UDP 443 绑定；UID `10002`/`10003` 的出口主机防火墙/cgroup 规则缺失或过宽）、超出 1–28 的配额周期日、非顺序分配或前缀与 `overlay.ipv4_cidr`/`overlay.ipv6_cidr` 不一致的 Headscale 分配设置，以及**不支持的覆盖网络前缀**：`overlay.ipv4_cidr` 不是包含于 `100.64.0.0/10` 的 `/16`–`/24`，或 `overlay.ipv6_cidr` 不是包含于 `fd7a:115c:a1e0::/48` 的 `/48`–`/64`（任意 ULA 前缀如 `fd00:64::/48` 被拒绝；同一支持前缀会渲染进 Headscale 配置模板）。基础设施地址绝不从配置校验：`doctor` 验证已采纳地址位于前缀内且唯一。它应对渲染后的项目运行 `docker compose config --quiet`，且必须从诊断信息中脱敏密钥。
 
 错误使用稳定错误码、字段路径和修复提示，例如 `error[CFG014] overlay.ipv4_cidr: 100.64.0.0/30 is smaller than /24; hint: choose a /16–/24 prefix inside 100.64.0.0/10`、`error[CFG015] overlay.ipv6_cidr: fd00:64::/48 is outside fd7a:115c:a1e0::/48; hint: choose a /48–/64 prefix inside fd7a:115c:a1e0::/48`、`error[CFG031] instance.admin_host: public A record exists; hint: remove it and enroll the device first`、`error[CFG040] overlay.control_address: removed key; hint: delete it; Headscale assigns and OwnMesh adopts infrastructure addresses`，或 `error[SEC003] secrets/master.key: mode 0644; hint: chown 10001:10001 && chmod 0400`。`doctor` 使用相同格式及 `RUN`、`NET`、`TLS` 码，`--json` 返回 `{code, path, message, hint}`。
+
+**首次交付的三个接口。** 实现与安装版验收分开记录，操作步骤见[自托管指南](../self-hosting/install-and-bootstrap.md)。
+
+- 首台管理设备尚未入网，不能依赖管理页发包。复用控制机本地引导流程和现有签发事务，向操作者私下交付首包。不得向公网开放管理 API，也不直接写数据库。后续设备通过管理台签发。
+- 由 Caddy 镜像携带 Web 生产构建产物，沿用组网内管理域名和同源 API。验证首页、静态资源、刷新深链接及会话 API。仅对已知页面路由回退到首页，缺失资源、API 和公网请求保留原错误。
+- 让 `meshctl host-agent init-config` 接受目标身份、实际组网地址和文件根目录，输出 Go 程序直接读取的配置。安装公钥写入 `initial_pins`，运行态 `policy-keys.json` 由代理独占写入。重启保留已学习状态，损坏时明确报错。用两平台生成物调用真实 `-check-config`，再验证首次签名租约和重启。
 
 ## 4. 网络与证书
 
@@ -627,6 +633,8 @@ flowchart LR
 
 ## 7. 从旧私有部署迁移
 
+**日常试用走并行部署。** 下面的停机迁移步骤只适用于决定替换旧实例之后。首次试用采用独立实例、设备身份与测试目录。先核对双栈网段、DNS、路由优先级、默认出口、VPN 独占及监听地址。保留原管理连接。逐台切换前验证旧配置可恢复。管理失联、解析异常、出口不符或授权撤销失败时，断开试验 VPN，恢复原配置，复测管理连接和日常站点。不要把旧系统的私钥或订阅复制进新实例。
+
 旧版部署由许多主机脚本、nginx 与 Certbot、systemd 单元、硬编码的个人域名、地址和设备列表、OpenSSH/authorized_keys/强制命令闸门、VNC direct-tcpip 转发以及 Windows DPAPI 保护的密钥组成。这些脚本、取值或密钥均不在此仓库中发布。迁移是一次性操作员任务：`meshctl migrate-legacy --from <legacy-dir> --config <control.toml> [--dry-run|--apply]` 自动化数据导入，而 DNS 切换、密钥导出、主机代理安装和客户端重新注册仍为人工步骤。绝不通过将旧配置文件复制到新密钥目录来迁移。
 
 | 旧版制品 | 目标 | 自动化 | 备注 |
@@ -663,7 +671,7 @@ flowchart LR
 
 ## 8. 部署验收矩阵
 
-门禁：**PR** 在 CI 中运行静态和配置检查；**夜间** 运行 180 分钟作业，覆盖短浸泡、Compose 集成和性能采样；**每周** 在标记 `soak` 的专用自托管 Linux runner/VM（或外部监管 VM）上运行 24 h 浸泡，带连续 24 小时工作负载、持久证据上传（指标、日志、校验和、时间戳）和清理（销毁/回收栈、轮换临时凭据、确认无残留容器/卷）；GitHub 托管作业（6 小时上限）仅可编排/调度并收集制品，绝不得声称完成浸泡；runner 缺失或证据缺失为 **BLOCKED**，不得豁免，也不得以多次新的更短运行替代；**发布** 在确切发布的摘要上运行完整行。1.0 之前需要 24 h 浸泡加基准账本（`11-performance-engineering.md`）。测试框架在 `12-quality-testing-release.md` 中规定。
+PR 运行静态和配置检查，发布时对最终摘要执行适用的验收。持续运行按设计 11 第 6.1 节执行。
 
 | ID | 领域 | 场景与方法 | 通过标准 | 门禁 |
 |---|---|---|---|---|
@@ -684,9 +692,9 @@ flowchart LR
 | D-15 | 设备撤销 | 撤销一个具有活跃 SSH/远程桌面会话和代理连接的已注册设备；检查主机、出口、Headscale | 订阅和新认证被拒绝；`headscale_delete_node` 入队并幂等重试；主机代理应用修订号变化/空授权策略，最迟在租约到期时关闭所有 OwnMesh 通道/中继（默认 120 s，最大 300 s；轮询 15 s/最大 30 s）；目标访问被移除；记录审计；`--close-sessions` 保持可选；不写入 `authorized_keys` | 夜间 |
 | D-16 | DNS 与覆盖网络 | 从公网和覆盖网络解析器解析 admin/internal；验证加入档案控制 URL；基础设施地址变化后重新渲染模板；重新注册后重测 | 无公网应答；覆盖网络应答为已采纳控制覆盖网络地址；不依赖 DHCP DNS；加入档案连接 `https://hs.<domain>`，绝不连接 `admin`；模板/DNS/端点在地址变化时重新渲染且客户端刷新；无地址预分配或 `address_index` | 夜间 |
 | D-17 | 旧版迁移 | 在 dry-run 和 apply 中导入合成旧版夹具（多个 DB、令牌哈希、可信/SSH 密钥、scrypt 校验器、旧版 `desktop.sign`、流量采样宽度、承载传输的桌面端、主机脚本）；测试无法解析的校验器 | 计数匹配；不导入明文密码；令牌哈希/可信密钥/SSH 密钥/管理员校验器保留到 auth-secrets 卷；旧 `desktop.sign` 仅作为 `host-policy-legacy-1`；生成新的独立密码票据密钥；保留 2 s/60 s/3600 s 流量并保留空缺；新 HKDF 纪元凭据无宽限期；无法解析的校验器失败但不重置；映射为目标或 client+targets 行的双角色桌面端保持源资格；主机脚本映射到主机代理；回滚恢复旧栈 | 夜间 |
-| D-18 | 资源基线与浸泡 | 十台合成设备和一个出口节点；夜间 180 分钟作业（短浸泡 + Compose 集成 + 性能）；每周在标记 `soak` 的专用自托管 Linux runner/VM（或外部监管 VM）上 24 h 浸泡 | 内存和 CPU 在 §6 范围内；RSS 增长不超出预算；磁盘增长在预测内；夜间作业在 180 分钟内完成；每周作业运行连续 24 h 工作负载，上传持久证据（指标、日志、校验和、时间戳），清理栈（销毁/回收、轮换临时凭据、确认无残留容器/卷）；托管 6 小时作业仅编排/调度且绝不声称完成浸泡；runner/证据缺失为 BLOCKED，绝不以多次新的 6 小时运行替代；1.0 之前记录 24 h 浸泡加 `11` 基准账本 | 夜间（180 分钟）、每周（24 h，自托管） |
+| D-18 | 资源与持续运行 | 设计 11 第 6.1 节 | 服务 RSS、CPU 和磁盘增长在预算内，记录工作负载与清理结果 | 发布前 |
 | D-19 | 加固 | 检查容器、rootfs、挂载、UID/GID、密钥所有权/模式、主机监听器、网络命名空间，以及公网端口扫描 | 按服务非 root UID：控制平面 `10001:10001`，Caddy `20001:20001` + `ownmesh-http`，Headscale `20002:20002`，`egress-proxy` `10002:10002` + `ownmesh-egress`（无令牌），`egress-ctl` `10003:10003` + `ownmesh-egress`，覆盖网络 `20003:20003`；控制平面 rootfs 只读，审计归档密钥只读，备份签名密钥仅主机侧，`secrets.dir/ops.token` `0400` `10001:10001` 位于只读根（不在 auth-secrets 中），`egress-tls` 仅 `egress-ctl` 可在 `0750` `10003:ownmesh-egress` 下写入，其中 `hy2/` 证书 `0644`/密钥 `0440` 且 `metrics/` 目录 `0700` `10003:10003`/密钥 `0400`，Caddy DNS 密钥 `20001:20001`；能力已丢弃，无 Docker 套接字；不可变根按服务只读，auth-secrets 卷可写且带 `0700`/`0400`；套接字目录 `0750`，套接字 `0660`，出口运行目录 `0750` `10003:ownmesh-egress`；无桥接网络；监听器符合 §4.5，无 Caddy 管理端口/套接字，Caddy `protocols h1 h2`，无 Caddy UDP 443，HY2 UDP 443 归 `egress-proxy`；覆盖网络端口不可公网访问；主机代理原始 VNC 不可从覆盖网络/公网访问；主机代理 `policy-keys.json` ACL 为 `0600`/目录 `0700`（Windows 服务/SYSTEM/管理员 ACL） | 发布 |
-| D-20 | 文档 | 在干净主机上使用暂存 DNS 提供商和本地 ACME CA，逐字执行 §2.4（包括步骤 0 发布验证和干净主机验收清单） | 发布密钥指纹与独立渠道匹配；OpenSSL/minisign 验证 `SHA256SUMS`；每条命令成功；首台设备导入后管理控制台可达；清单通过；回滚已记录文档 | 发布 |
+| D-20 | 文档 | 在干净主机执行第 2.4 节 | 核对指纹、清单签名和文件摘要，首台设备入网后能访问管理台，可回退 | 发布 |
 | D-21 | 签名清单 | 从覆盖网络 admin vhost 获取 `/api/v1/inventory`；使用固定/多重签名权威密钥、主体绑定、到期时间、按主体 `sequence`/`revision`、ETag `"rev-<revision>-seq-<sequence>"`/304 验证签名；运行两个客户端跨越 >2 个 TTL 轮询，包含不相关和相关变更；测试篡改、回滚、错误主体、未知 kid 文档 | 有效文档验证通过；篡改/过时/回滚/错误主体/未知 kid 被拒绝；一个主体的签发绝不使另一主体失效且不发出全局失效；会话仅在相关内容变化时更新；304 稳定；两个客户端显示有界的按主体签发且无不相关断开；显示名称绝不授权 | 夜间 |
 | D-22 | 主机代理 SSH/RFB/传输与监听器 | 在 Linux 和 Windows 受管主机上，从覆盖网络客户端和公网连接；尝试 `direct-tcpip`（包括 5900）、shell、任意 exec、转发，以及从覆盖网络客户端直接访问原始 VNC；运行原始 RFB 策略测试；尝试以原始 SFTP/文件操作访问 `.ownmesh-part-*`/`.ownmesh-trash*` 和另一主体的临时/传输 | 统一 `services/host-agent` 仅监听覆盖网络 `:22380`；公网连接被拒绝；主机密钥已验证并固定；仅 `sftp`、`ownmesh-transfer`、`ownmesh-rfb` 和固定 exec 通道可用；所有通用转发/shell/agent/X11 被拒绝；RFB 护栏按已验证策略租约执行查看/控制/剪贴板权限，并在策略违规时关闭；客户端提供的内部临时/回收站路径被拒绝；回环/Unix 套接字上的原始 VNC 仅代理服务身份可达；无系统 OpenSSH、`authorized_keys` 或强制命令闸门 | 发布 |
 | D-23 | 主机策略租约 | 授权不变的正常运行主机持续 >1 h；控制平面分区；完整进程/操作系统服务重启；目标禁用；活动会话过期；策略修订号变化；主机离线超过密钥重叠期 | 每 15 s 轮询（最大 30 s）；验证通过的响应具有默认 120 s / 最大 300 s 租约；续租绝不假装授权变化或重写状态；分区期间内存中最后一个有效租约保持到 `expires_at`，随后所有 OwnMesh 会话/通道/中继关闭且新认证被拒绝；任何进程/操作系统重启后授权和租约截止时间消失，代理使用已持久化固定值（`policy-keys.json`）获取新的带 nonce 响应，并在验证新租约前拒绝所有 SSH（无过期授权）；撤销/禁用期间在有界排空内发出签名空授权或到期；策略修订号变化立即检查；离线超过重叠期的主机需要新引导包 | 夜间 |

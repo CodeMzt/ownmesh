@@ -63,6 +63,7 @@
     {"commit": "d8251663ded5bcf5", "run_id": "51329236977", "conclusion": "success", "workflow": "desktop-package.yml"},
     {"commit": "2b6e283", "run_id": "51332797196", "conclusion": "failure"},
     {"commit": "422f12d", "run_id": "51336417717", "conclusion": "cancelled"},
-    {"commit": "7ac2b22", "run_id": "51341254247", "conclusion": "success"}
+    {"commit": "7ac2b22", "run_id": "51341254247", "conclusion": "success"},
+    {"commit": "9f76103", "run_id": "51346815399", "conclusion": "cancelled"}
   ]
 }
