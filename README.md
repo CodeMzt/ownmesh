@@ -7,16 +7,18 @@ route selected traffic through your own egress node.
 
 English · [简体中文](README.zh-CN.md)
 
-> **M0.5 engineering preview · 2026-12-15 UTC**
-> The v1.0 design baseline includes 16 design documents and 11 ADRs with
-> Simplified Chinese mirrors. Four design reviews led to a conditional freeze
-> after the G4-01 socket-ownership fix. The software is still under integration.
-> No signed public release is available. Use an isolated test environment.
+> **v1.0 release-candidate readiness · 2026-12-23 UTC**
+> The v1.0 design baseline includes 16 design documents and 12 ADRs (including
+> [ADR-0012 · Solo-maintainer gates](docs/adr/0012-solo-maintainer-gates.md)) with
+> Simplified Chinese mirrors. M0.5 is **CLOSED** and M1 `E1–E11` is signed off; Wave 1–4
+> feature, packaging, and release-tooling batches are green on public CI (run `51341254247`,
+> 13/13 success). No signed `v1.0.0` release tag exists yet — offline Ed25519 key ceremony
+> and final soak completion remain ahead.
 >
-> [Release gates](docs/reviews/release-readiness-m0.5.md) ·
-> [Linux integration](docs/reviews/linux-integration-report-4.md) ·
-> [Recovery drill](docs/reviews/restore-drill.md) ·
-> [Client checks](docs/reviews/client-integration.md)
+> [v1.0 release readiness](docs/reviews/release-readiness-v1.0.md) ·
+> [M0.5 exit](docs/reviews/m0.5-exit.md) ·
+> [Evidence index](docs/reviews/m0.5-evidence-index.md) ·
+> [ADR-0012](docs/adr/0012-solo-maintainer-gates.md)
 
 ![OwnMesh brand preview](design/brand/shots/social-preview.png)
 
@@ -24,13 +26,13 @@ English · [简体中文](README.zh-CN.md)
 
 | Area | Verified in the reference implementation | Remaining checks |
 |---|---|---|
-| [Control plane](services/control-plane/README.md) and [Web](apps/web/README.md) | Real Headscale enrollment, signed inventory, TLS-pinned traffic collection, SSE and HTTP contract tests for 48 operations | Full browser workflows and operational load |
-| [Linux deployment](deploy/README.md) and [egress](services/egress-agent/README.md) | Two TUN clients, Caddy, per-UID nftables, authenticated Hysteria and SOCKS TCP, SOCKS UDP and attributed byte counts | Clean host, split nodes, public certificates, live rotation and 24-hour stability |
-| [meshctl](tools/meshctl/README.md) | Encrypted snapshot, signed manifest, isolated restart, blocked recovery and successful reconciliation on a copy | Quiesced production backup, offline recipient keys and split recovery |
-| [Desktop](apps/desktop/README.md) and [host agent](services/host-agent/README.md) | Rust shell, SSH, SFTP, read-only file browsing, RFB and a browser pixel check with a test server | Installed desktop workflows, native vault and complete file operations |
-| [Android](apps/android/README.md) and [shared Go engine](packages/remote-go/README.md) | Linked JNI and libbox, ART, offline system VPN consent, TUN startup, revocation and descriptor cleanup on API 35 | Physical devices, online routing, handover and battery testing |
-| [HarmonyOS](apps/harmony/README.md) | Default HAP and separate unsigned native verification and configuration-check packages for two ABIs | Device NAPI, HUKS, VPN lifecycle and networking |
-| [Guards](packages/guards/README.md) and distribution | Policy and recovery logic with test fixtures | Endpoint kernel and WFP tests, installers, release signatures and provenance |
+| [Control plane](services/control-plane/README.md) and [Web](apps/web/README.md) | Real Headscale enrollment, signed inventory, TLS-pinned traffic collection, SSE, 48-op HTTP contract tests, M1 `E1–E11` signed off | Production load beyond 12 h soak |
+| [Linux deployment](deploy/README.md) and [egress](services/egress-agent/README.md) | Public VPS ACME DNS-01 (RFC 2136) + reboot (R13), reproducible unsigned GHCR images (R14), 3-guest KVM split acceptance (R15), `egress.hy2_host` DNS SANs, 16 alert rules | Automatic ACME renewal, 12 h `G2-14` soak completion |
+| [meshctl](tools/meshctl/README.md) and release tools | `meshctl.pyz`, GPL/MPL source bundle, `check_notices.py`, offline Ed25519 sign/verify round-trip, 36/36 `PASS` pre-1.0 dataplane + quarantine restore drill | Offline release key ceremony & `release-keys.json` anchor |
+| [Desktop](apps/desktop/README.md) and [host agent](services/host-agent/README.md) | All 11 IPC commands live, `ownmesh-transfer` streaming downloads (`files=read`), Linux desktop + real host-agent + Tauri GUI E2E, unsigned Win (NSIS/MSI) + Linux (deb/AppImage) installers | 1 manual Win11 desktop↔host run, native Secret Service/CNG vault |
+| [Android](apps/android/README.md) and [shared Go engine](packages/remote-go/README.md) | Canonical `rfb.*`/`files.list`/`transfer.*` ops (SFTP/transfer gated behind `!ownmesh_no_ssh`), 168 unit tests, 607 EN/zh-CN strings, lint 0 errors (`abortOnError = true`), arm64 APK `68,142,241` B (≤65 MiB) | Keystore C ABI SSH injection, physical arm64 device |
+| [HarmonyOS](apps/harmony/README.md) | 72 Node tests, `clipboard_permission_required` i18n, clean unsigned HAP (`2,541,167` B, DevEco `26.0.1.450`), dual-ABI native libs (`rfbfixture=0 marker=0`) | Physical device NAPI/HUKS/VPN/networking, `v1.0.0` HAP tag build |
+| [Guards](packages/guards/README.md) and distribution | Linux nftables namespace tests in CI, unsigned desktop/server/HAP artifacts with `SHA256SUMS`, solo-maintainer custody rules (`ADR-0012`) | Elevated Win11 WFP check (before enabling by default), signed `v1.0.0` GitHub Release |
 
 ## What it does
 
@@ -82,7 +84,7 @@ This repository is being built from a reviewed design baseline rather than ad-ho
   brand and voice, design system, UX, web/desktop, mobile, deployment/operations,
   performance, quality/testing/release, open-source governance, delivery roadmap, and
   optional guards. Simplified Chinese mirrors live under `docs/zh-CN/` for all 16 design
-  documents, the 11 ADRs, and the user, self-hosting, development, and troubleshooting guides.
+  documents, the 12 ADRs, and the user, self-hosting, development, and troubleshooting guides.
 - [Architecture decision records](docs/adr/0001-clean-repository-gpl.md)
 - [Brand assets and guidelines](design/brand/README.md)
 - [Review records](docs/reviews/) — self-reviews and independent GPT-6-Astra xhigh design

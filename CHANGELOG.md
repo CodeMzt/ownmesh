@@ -8,6 +8,35 @@ All notable changes to OwnMesh are documented in this file. The format follows
 
 ### Added
 
+- **M0.5 closure & solo-maintainer governance (`ADR-0012`):** right-sized v1.0 release
+  gates for a single maintainer while preserving all 9 security invariants; closed M0.5
+  and signed off M1 `E1–E11` with archived evidence packs `R13`–`R16` (public VPS ACME
+  DNS-01 RFC 2136, reproducible unsigned GHCR images, isolated three-guest KVM split
+  deployment, clock-skew probe, and real-Caddy `G3-01` locator/quarantine).
+- **M2 egress & observability:** added optional `egress.hy2_host` DNS SAN wiring through
+  `tlsmgr.EnsureInitial` and `RenewalManager.DNSNames` (`meshctl` + `egress-ctl` lockstep
+  upgrade required), aligned `tools/meshctl/pyproject.toml` pins with `requirements.txt`,
+  and added `deploy/alerts/ownmesh.rules.yml` (16 rules over 15 exported `ownmesh_*`
+  metrics).
+- **M3 file transfer, desktop parity & packaging:** implemented `ownmesh-transfer` v1
+  streaming downloads (`download_begin`, `download_read`, `download_close`) in
+  `host-agent` with `files=read` download-only authorization (keeping uploads and
+  `KindFileOp` strictly `files=write`); completed all 11 desktop IPC commands (transfer
+  pipeline, remote control/clipboard/display/quality, system actions); added unsigned
+  packaging scripts and workflow (`apps/desktop/tools/package-desktop.ps1`,
+  `.github/workflows/desktop-package.yml`).
+- **M4/M5 shared Go engine & mobile clients:** implemented decoupled locking and canonical
+  `rfb.*`, `files.list`, and `transfer.*` operations in `packages/remote-go` (gating
+  SFTP/transfer behind `!ownmesh_no_ssh` to preserve Android's 65 MiB arm64 APK cap);
+  wired HarmonyOS NAPI result/quality/display handling, `clipboard_permission_required`
+  i18n, and HAP metadata/`SHA256SUMS` generation; wired Android canonical op constants,
+  strict transfer error mapping, EN/zh-CN parity (607 strings), and fixed the
+  `LocalContextConfigurationRead` lint error (`abortOnError = true`).
+- **M6 release engineering tooling:** added `tools/release/{sign_manifest.py,
+  verify_release.py,build_meshctl_pyz.py,build_source_bundle.py,run_soak.py,
+  check_notices.py}`, updated `SECURITY.md` with solo-maintainer wording, and created
+  `docs/reviews/release-readiness-v1.0.md` (`G2-15`).
+
 - Device creation, actions and deletion now require an `Idempotency-Key`.
   Retries on the same source device can recover the outcome for the configured
   retention (`retention.idempotency_hours`, 1–168 hours, default 24).

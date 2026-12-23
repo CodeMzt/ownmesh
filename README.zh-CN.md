@@ -6,15 +6,17 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 
 [English](README.md) · 简体中文
 
-> **M0.5 工程预览 · 2026-12-15 UTC**
-> v1.0 设计基线包括 16 份设计文档和 11 份 ADR，均有简体中文镜像。经过四轮独立评审，
-> G4-01 套接字目录所有权问题已修正，设计有条件冻结。软件仍在集成阶段，尚无签名正式版，
-> 请在隔离环境中试用。
+> **v1.0 发布候选就绪 · 2026-12-23 UTC**
+> v1.0 设计基线包括 16 份设计文档和 12 份 ADR（含
+> [ADR-0012 · 个人维护者门禁](docs/zh-CN/adr/0012-solo-maintainer-gates.md)），均有简体中文镜像。
+> M0.5 已**关闭（CLOSED）**，M1 `E1–E11` 已签署；Wave 1–4 功能、打包与发布工具批次在公网 CI
+> 全绿（run `51341254247`，13/13 success）。尚无签名 `v1.0.0` 正式版标签——仍待离线 Ed25519
+> 密钥仪式与 12 小时 soak 完成。
 >
-> [发布门槛](docs/reviews/release-readiness-m0.5.md) ·
-> [Linux 集成](docs/reviews/linux-integration-report-4.md) ·
-> [恢复演练](docs/reviews/restore-drill.md) ·
-> [客户端验证](docs/reviews/client-integration.md)
+> [v1.0 发布就绪清单](docs/reviews/release-readiness-v1.0.md) ·
+> [M0.5 退出表](docs/reviews/m0.5-exit.md) ·
+> [证据索引](docs/reviews/m0.5-evidence-index.md) ·
+> [ADR-0012](docs/zh-CN/adr/0012-solo-maintainer-gates.md)
 
 ![OwnMesh 品牌预览](design/brand/shots/social-preview.png)
 
@@ -22,13 +24,13 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 
 | 组件 | 参考实现实测 | 仍待验收 |
 |---|---|---|
-| [控制面](services/control-plane/README.md)和 [Web](apps/web/README.md) | 真实 Headscale 加入、签名库存、指标证书绑定、流量采集、SSE 与 48 个操作的 HTTP 契约检查 | 完整浏览器流程和实际负载 |
-| [Linux 部署](deploy/README.md)和[出口](services/egress-agent/README.md) | 双 TUN、Caddy、按 UID 生效的 nftables、Hysteria 与 SOCKS 认证后 TCP、SOCKS UDP、按设备计量 | 干净宿主、分机部署、公网证书、在线轮换与 24 小时稳定性 |
-| [meshctl](tools/meshctl/README.md) | 加密快照、清单验签、隔离重启、故障中断与副本恢复 | 生产停写、离线收件人密钥及分机恢复 |
-| [桌面](apps/desktop/README.md)和[主机代理](services/host-agent/README.md) | Rust 外壳、SSH、SFTP、只读文件浏览、RFB、浏览器对测试服务逐像素验收 | 安装后流程、系统凭据库与完整文件操作 |
-| [Android](apps/android/README.md) 和[共享 Go 引擎](packages/remote-go/README.md) | JNI、libbox、ART、API 35 断网模拟器的系统 VPN 授权、建立 TUN、撤销与描述符回收 | 真机、联网转发、网络切换与耗电 |
-| [HarmonyOS](apps/harmony/README.md) | 默认 HAP 和两种双 ABI 独立未签名原生检查包 | 设备侧 NAPI、HUKS、VPN 生命周期和联网 |
-| [终端防护](packages/guards/README.md)和分发 | 策略与恢复逻辑的测试夹具 | 终端内核与 WFP 实机、安装包、发布签名和来源证明 |
+| [控制面](services/control-plane/README.md)和 [Web](apps/web/README.md) | 真实 Headscale 加入、签名库存、指标证书绑定、流量采集、SSE、48 个操作契约测试，M1 `E1–E11` 已签署 | 超出 12 小时 soak 的生产负载 |
+| [Linux 部署](deploy/README.md)和[出口](services/egress-agent/README.md) | 公网 VPS ACME DNS-01（RFC 2136）与重启（R13）、可复现未签名 GHCR 镜像（R14）、三机 KVM split 验收（R15）、`egress.hy2_host` DNS SAN 与 16 条告警规则 | 自动 ACME 续期、12 小时 `G2-14` soak 完成 |
+| [meshctl](tools/meshctl/README.md)与发布工具 | `meshctl.pyz`、GPL/MPL 源码包、`check_notices.py`、离线 Ed25519 签名/验签往返、36/36 `PASS` 发布前数据面与隔离恢复演练 | 离线发布密钥仪式与 `release-keys.json` 公钥锚定 |
+| [桌面](apps/desktop/README.md)和[主机代理](services/host-agent/README.md) | 全部 11 个 IPC 命令上线、`ownmesh-transfer` 流式下载（`files=read`）、Linux 桌面+真实主机代理+Tauri GUI E2E、未签名 Win（NSIS/MSI）与 Linux（deb/AppImage）安装包 | 1 次手动 Win11 桌面↔主机联调、原生 Secret Service/CNG 凭据库 |
+| [Android](apps/android/README.md) 和[共享 Go 引擎](packages/remote-go/README.md) | 统一 `rfb.*`/`files.list`/`transfer.*` 操作（SFTP/传输由 `!ownmesh_no_ssh` 门控）、168 项单测、607 条英/中双语对齐、lint 0 错误（`abortOnError = true`）、arm64 APK `68,142,241` B（≤65 MiB） | Keystore C ABI SSH 注入、物理 arm64 真机 |
+| [HarmonyOS](apps/harmony/README.md) | 72 项 Node 测试、`clipboard_permission_required` 双语文案、干净未签名 HAP（`2,541,167` B，DevEco `26.0.1.450`）、双 ABI 原生库（`rfbfixture=0 marker=0`） | 真机 NAPI/HUKS/VPN/联网、`v1.0.0` 标签 HAP 构建 |
+| [终端防护](packages/guards/README.md)和分发 | CI Linux nftables 命名空间测试、带 `SHA256SUMS` 的未签名桌面/服务端/HAP 产物、个人维护者托管规则（`ADR-0012`） | 提权 Win11 WFP 验证（默认启用前）、已签名 `v1.0.0` GitHub Release |
 
 ## 核心能力
 
@@ -77,7 +79,7 @@ tools/        meshctl 与仓库检查脚本
 - [设计文档总览](docs/design/00-product-scope.md)：00–15 涵盖产品范围、总体架构、控制面/
   API/数据、网络/隧道/流量、安全与信任、品牌与文案、设计系统、交互、Web/桌面架构、
   移动端、部署运维、性能、质量与发布、开源治理、交付路线图与可选 guards；
-  简体中文镜像位于 `docs/zh-CN/`，涵盖全部 16 份设计文档、11 份 ADR，以及用户、自托管、
+  简体中文镜像位于 `docs/zh-CN/`，涵盖全部 16 份设计文档、12 份 ADR，以及用户、自托管、
   开发与故障排查指南。
 - [架构决策记录](docs/adr/0001-clean-repository-gpl.md)
 - [品牌资产与规范](design/brand/README.md)
