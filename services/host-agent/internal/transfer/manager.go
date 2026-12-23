@@ -188,7 +188,7 @@ func (m *Manager) recoverLocked() error {
 		return fmt.Errorf("transfer: read records dir: %w", err)
 	}
 	for _, ent := range entries {
-		if ent.IsDir() {
+		if ent.IsDir() || ent.Type()&os.ModeSymlink != 0 {
 			continue
 		}
 		name := ent.Name()
@@ -212,8 +212,15 @@ func (m *Manager) recoverLocked() error {
 		}
 		m.records[rec.TransferID] = rec
 	}
-	// Clean up stale open records.
+	// Clean up stale open records and retry temp removal for expired records.
 	for _, rec := range m.records {
+		if rec.State == StateExpired && !rec.TempRemoved && (rec.LastError == "expired" || rec.LastError == "temp_truncated") && (rec.RootHash == "" || rec.RootHash == m.root.Hash()) {
+			m.removeTempLocked(rec)
+			if rec.TempRemoved {
+				_, _ = m.persistLocked(rec)
+			}
+			continue
+		}
 		if rec.State != StateOpen {
 			continue
 		}
@@ -221,21 +228,31 @@ func (m *Manager) recoverLocked() error {
 			m.expireLocked(rec)
 			continue
 		}
+		if rec.RootHash != "" && rec.RootHash != m.root.Hash() {
+			continue
+		}
 		fi, lerr := m.root.LstatInternal(tempRel(rec))
 		if lerr != nil {
-			// Referenced temp missing: close the record so it cannot be resumed.
+			// Referenced temp missing or unsafe (e.g., symlink): close the
+			// record so it cannot be resumed, without following/deleting links.
 			rec.State = StateExpired
-			rec.LastError = "temp_missing"
-			rec.TempRemoved = true
+			if isPathCode(lerr, "not_found") {
+				rec.LastError = "temp_missing"
+				rec.TempRemoved = true
+			} else {
+				rec.LastError = "temp_not_regular"
+				rec.TempRemoved = false
+			}
 			_, _ = m.persistLocked(rec)
-			m.audit.Log(audit.Event{Event: "transfer_expired", Code: "temp_missing", Principal: rec.Principal, Detail: rec.TransferID})
+			m.audit.Log(audit.Event{Event: "transfer_expired", Code: rec.LastError, Principal: rec.Principal, Detail: rec.TransferID})
 			continue
 		}
 		if !fi.Mode().IsRegular() {
 			rec.State = StateExpired
 			rec.LastError = "temp_not_regular"
-			rec.TempRemoved = true
+			rec.TempRemoved = false
 			_, _ = m.persistLocked(rec)
+			m.audit.Log(audit.Event{Event: "transfer_expired", Code: "temp_not_regular", Principal: rec.Principal, Detail: rec.TransferID})
 			continue
 		}
 		if fi.Size() < rec.BytesCommitted {
@@ -327,10 +344,29 @@ func (m *Manager) closeHandleLocked(id string) {
 	}
 }
 
+func isPathCode(err error, code string) bool {
+	var pe *pathsafe.Error
+	return errors.As(err, &pe) && pe.Code == code
+}
+
 func (m *Manager) removeTempLocked(rec *Record) {
 	m.closeHandleLocked(rec.TransferID)
-	if fi, err := m.root.LstatInternal(tempRel(rec)); err == nil && fi.Mode().IsRegular() {
-		_ = m.root.RemoveInternal(tempRel(rec))
+	if rec.RootHash != "" && rec.RootHash != m.root.Hash() {
+		rec.TempRemoved = false
+		return
+	}
+	fi, err := m.root.LstatInternal(tempRel(rec))
+	if err != nil {
+		rec.TempRemoved = isPathCode(err, "not_found")
+		return
+	}
+	if !fi.Mode().IsRegular() {
+		rec.TempRemoved = false
+		return
+	}
+	if rerr := m.root.RemoveInternal(tempRel(rec)); rerr != nil && !isPathCode(rerr, "not_found") {
+		rec.TempRemoved = false
+		return
 	}
 	rec.TempRemoved = true
 }
@@ -793,13 +829,17 @@ func (m *Manager) Abort(c Caller, p AbortParams) (map[string]any, *ProtoError) {
 		return nil, perr("invalid_state", "invalid transfer state")
 	}
 	m.closeHandleLocked(rec.TransferID)
+	tempRemoved := false
 	if _, lerr := m.root.LstatInternal(tempRel(rec)); lerr == nil {
 		if rerr := m.root.RemoveInternal(tempRel(rec)); rerr != nil {
 			return nil, perr("io_error", "remove temp failed: %v", rerr)
 		}
+		tempRemoved = true
+	} else if isPathCode(lerr, "not_found") {
+		tempRemoved = true
 	}
 	rec.State = StateAborted
-	rec.TempRemoved = true
+	rec.TempRemoved = tempRemoved
 	rec.LastError = "aborted"
 	if _, perr2 := m.persistLocked(rec); perr2 != nil {
 		return nil, perr("io_error", "persist transfer record failed")
@@ -829,8 +869,9 @@ func (m *Manager) Status(c Caller, p StatusParams) (map[string]any, *ProtoError)
 	}, nil
 }
 
-// CleanupExpired expires all open records past their TTL. It only touches
-// temps referenced by the manager's own records.
+// CleanupExpired expires all open records past their TTL and retries temp
+// removal for previously expired records whose temp remained on disk. It only
+// touches temps referenced by the manager's own records.
 func (m *Manager) CleanupExpired() int {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -839,6 +880,14 @@ func (m *Manager) CleanupExpired() int {
 		if rec.State == StateOpen && m.expired(rec) {
 			m.expireLocked(rec)
 			n++
+			continue
+		}
+		if rec.State == StateExpired && !rec.TempRemoved && (rec.LastError == "expired" || rec.LastError == "temp_truncated") && (rec.RootHash == "" || rec.RootHash == m.root.Hash()) {
+			m.removeTempLocked(rec)
+			if rec.TempRemoved {
+				_, _ = m.persistLocked(rec)
+				n++
+			}
 		}
 	}
 	return n

@@ -795,3 +795,476 @@ func TestPrefixHashEmpty(t *testing.T) {
 	_ = io.Discard
 	_ = errors.Is
 }
+
+func writeRawRecord(t *testing.T, stateDir, name string, data []byte) string {
+	t.Helper()
+	p := filepath.Join(stateDir, "transfers", name)
+	if err := os.WriteFile(p, data, 0o600); err != nil {
+		t.Fatalf("write raw record %s: %v", name, err)
+	}
+	return p
+}
+
+func TestCrashRecoveryQuarantineAndTempStates(t *testing.T) {
+	env := newTestEnv(t)
+	payload := bytes.Repeat([]byte("crash-recovery-"), 2000) // 30000 bytes
+
+	// Valid open record with trailing uncommitted bytes past BytesCommitted.
+	resTrunc := env.begin("truncate.bin", payload)
+	idTrunc := resTrunc["transfer_id"].(string)
+	if _, pe := env.mgr.Write(callerAlice, WriteParams{TransferID: idTrunc, Offset: 0, Length: 12000}, payload[:12000]); pe != nil {
+		t.Fatal(pe)
+	}
+	recTrunc, _ := env.mgr.Record(idTrunc)
+
+	// Valid open record whose temp will be shortened below BytesCommitted.
+	resShort := env.begin("short.bin", payload)
+	idShort := resShort["transfer_id"].(string)
+	if _, pe := env.mgr.Write(callerAlice, WriteParams{TransferID: idShort, Offset: 0, Length: 10000}, payload[:10000]); pe != nil {
+		t.Fatal(pe)
+	}
+	recShort, _ := env.mgr.Record(idShort)
+
+	if err := env.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+
+	// Simulate uncommitted trailing bytes on recTrunc.
+	truncTemp := filepath.Join(env.root, "Documents", recTrunc.TempName)
+	f, err := os.OpenFile(truncTemp, os.O_WRONLY|os.O_APPEND, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := f.Write([]byte("UNCOMMITTED-TAIL")); err != nil {
+		_ = f.Close()
+		t.Fatal(err)
+	}
+	_ = f.Close()
+
+	// Simulate truncated temp on recShort.
+	shortTemp := filepath.Join(env.root, "Documents", recShort.TempName)
+	if err := os.Truncate(shortTemp, 5000); err != nil {
+		t.Fatal(err)
+	}
+
+	// Unreferenced temp file in Documents must NOT be scanned or deleted.
+	untrackedTemp := filepath.Join(env.root, "Documents", ".ownmesh-part-untracked-do-not-delete")
+	if err := os.WriteFile(untrackedTemp, []byte("keep"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	// Corrupt and invalid records that must be quarantined on startup.
+	corruptID := "11111111111111111111111111111111"
+	mismatchID := "22222222222222222222222222222222"
+	badTempID := "33333333333333333333333333333333"
+	badDirID := "44444444444444444444444444444444"
+	badStateID := "55555555555555555555555555555555"
+	badSizeID := "66666666666666666666666666666666"
+	badExpID := "77777777777777777777777777777777"
+	validBase := func(id string) Record {
+		return Record{
+			TransferID: id, Principal: callerAlice.Principal, Device: callerAlice.Device, Account: "alice",
+			RootHash: env.mgr.RootHash(), DestRelDir: "Documents", DestName: "q.bin",
+			TempName: TempPrefix + "00000000-0000-4000-8000-000000000001",
+			Size: 100, ChunkSize: ChunkSize, CreatedAt: env.now().UTC().Format(time.RFC3339Nano),
+			UpdatedAt: env.now().UTC().Format(time.RFC3339Nano), ExpiresAt: env.now().Add(time.Hour).UTC().Format(time.RFC3339Nano),
+			State: StateOpen,
+		}
+	}
+	mustJSON := func(r Record) []byte {
+		b, err := json.Marshal(r)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+	rMismatch := validBase("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	rBadTemp := validBase(badTempID)
+	rBadTemp.TempName = "not-a-host-temp"
+	rBadDir := validBase(badDirID)
+	rBadDir.DestRelDir = "../escape"
+	rBadState := validBase(badStateID)
+	rBadState.State = "bogus"
+	rBadSize := validBase(badSizeID)
+	rBadSize.BytesCommitted = 101
+	rBadExp := validBase(badExpID)
+	rBadExp.ExpiresAt = "not-a-timestamp"
+
+	quarantineTargets := []string{
+		writeRawRecord(t, env.state, corruptID+".json", []byte("{not json")),
+		writeRawRecord(t, env.state, mismatchID+".json", mustJSON(rMismatch)),
+		writeRawRecord(t, env.state, badTempID+".json", mustJSON(rBadTemp)),
+		writeRawRecord(t, env.state, badDirID+".json", mustJSON(rBadDir)),
+		writeRawRecord(t, env.state, badStateID+".json", mustJSON(rBadState)),
+		writeRawRecord(t, env.state, badSizeID+".json", mustJSON(rBadSize)),
+		writeRawRecord(t, env.state, badExpID+".json", mustJSON(rBadExp)),
+	}
+
+	// Open record expired at startup whose temp exists on disk.
+	expID := "88888888888888888888888888888888"
+	rExp := validBase(expID)
+	rExp.TempName = TempPrefix + "00000000-0000-4000-8000-000000000002"
+	rExp.ExpiresAt = env.now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	expTemp := filepath.Join(env.root, "Documents", rExp.TempName)
+	if err := os.WriteFile(expTemp, []byte("expired-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRawRecord(t, env.state, expID+".json", mustJSON(rExp))
+
+	// Previously expired record with temp_removed=false (transient delete failure retry).
+	retryID := "99999999999999999999999999999999"
+	rRetry := validBase(retryID)
+	rRetry.TempName = TempPrefix + "00000000-0000-4000-8000-000000000003"
+	rRetry.State = StateExpired
+	rRetry.LastError = "expired"
+	rRetry.TempRemoved = false
+	retryTemp := filepath.Join(env.root, "Documents", rRetry.TempName)
+	if err := os.WriteFile(retryTemp, []byte("retry-delete"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRawRecord(t, env.state, retryID+".json", mustJSON(rRetry))
+
+	// Record belonging to a different root must NOT delete matching file in this root.
+	otherRootID := "abababababababababababababababab"
+	rOtherRoot := validBase(otherRootID)
+	rOtherRoot.RootHash = strings.Repeat("f", 64)
+	rOtherRoot.TempName = TempPrefix + "00000000-0000-4000-8000-000000000004"
+	rOtherRoot.ExpiresAt = env.now().Add(-time.Second).UTC().Format(time.RFC3339Nano)
+	otherRootTemp := filepath.Join(env.root, "Documents", rOtherRoot.TempName)
+	if err := os.WriteFile(otherRootTemp, []byte("foreign-root-file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRawRecord(t, env.state, otherRootID+".json", mustJSON(rOtherRoot))
+
+	// Open record belonging to a different root (non-expired) must stay untouched.
+	otherOpenID := "cdcdcdcdcdcdcdcdcdcdcdcdcdcdcdcd"
+	rOtherOpen := validBase(otherOpenID)
+	rOtherOpen.RootHash = strings.Repeat("e", 64)
+	rOtherOpen.TempName = TempPrefix + "00000000-0000-4000-8000-000000000005"
+	rOtherOpen.BytesCommitted = 5
+	otherOpenTemp := filepath.Join(env.root, "Documents", rOtherOpen.TempName)
+	if err := os.WriteFile(otherOpenTemp, []byte("foreign-open-longer-bytes"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRawRecord(t, env.state, otherOpenID+".json", mustJSON(rOtherOpen))
+
+	// Symlink temp file and symlink record (skipped when OS refuses symlinks).
+	outsideDir := t.TempDir()
+	outsideSecret := filepath.Join(outsideDir, "secret.txt")
+	if err := os.WriteFile(outsideSecret, []byte("do-not-touch"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkID := "efefefefefefefefefefefefefefefef"
+	symlinkTemp := filepath.Join(env.root, "Documents", TempPrefix+"00000000-0000-4000-8000-000000000006")
+	symlinkTested := false
+	if err := os.Symlink(outsideSecret, symlinkTemp); err == nil {
+		symlinkTested = true
+		rSym := validBase(symlinkID)
+		rSym.TempName = filepath.Base(symlinkTemp)
+		writeRawRecord(t, env.state, symlinkID+".json", mustJSON(rSym))
+	}
+	outsideRec := filepath.Join(outsideDir, "outside.json")
+	if err := os.WriteFile(outsideRec, mustJSON(validBase("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f")), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	symlinkRecPath := filepath.Join(env.state, "transfers", "0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f.json")
+	symlinkRecTested := os.Symlink(outsideRec, symlinkRecPath) == nil
+
+	// Reopen manager to trigger recoverLocked().
+	env.mgr = env.open()
+	defer func() { _ = env.mgr.Close() }()
+
+	// Every bad record was quarantined (moved aside, not deleted).
+	for _, p := range quarantineTargets {
+		if _, err := os.Stat(p); !os.IsNotExist(err) {
+			t.Errorf("bad record still active: %s", p)
+		}
+		if _, err := os.Stat(p + ".quarantine"); err != nil {
+			t.Errorf("bad record not quarantined at %s.quarantine: %v", p, err)
+		}
+	}
+
+	// Trailing uncommitted bytes truncated immediately on restart (before Resume).
+	fi, err := os.Stat(truncTemp)
+	if err != nil || fi.Size() != 12000 {
+		t.Fatalf("truncTemp after restart: size=%v err=%v, want 12000", fi, err)
+	}
+	gotTrunc, ok := env.mgr.Record(idTrunc)
+	if !ok || gotTrunc.State != StateOpen || gotTrunc.BytesCommitted != 12000 {
+		t.Fatalf("truncated open record = %+v ok=%v", gotTrunc, ok)
+	}
+
+	// Shortened temp removed and record marked expired/temp_truncated.
+	if _, err := os.Stat(shortTemp); !os.IsNotExist(err) {
+		t.Fatalf("truncated temp not deleted: %v", err)
+	}
+	gotShort, _ := env.mgr.Record(idShort)
+	if gotShort.State != StateExpired || gotShort.LastError != "temp_truncated" || !gotShort.TempRemoved {
+		t.Fatalf("short record = %+v", gotShort)
+	}
+
+	// Expired record at startup removed its temp and persisted expired state.
+	if _, err := os.Stat(expTemp); !os.IsNotExist(err) {
+		t.Fatalf("expired temp not removed on startup: %v", err)
+	}
+	gotExp, _ := env.mgr.Record(expID)
+	if gotExp.State != StateExpired || gotExp.LastError != "expired" || !gotExp.TempRemoved {
+		t.Fatalf("expired record = %+v", gotExp)
+	}
+
+	// Retry record removed its orphan temp on restart and updated TempRemoved.
+	if _, err := os.Stat(retryTemp); !os.IsNotExist(err) {
+		t.Fatalf("retry temp not removed on restart: %v", err)
+	}
+	gotRetry, _ := env.mgr.Record(retryID)
+	if gotRetry.State != StateExpired || !gotRetry.TempRemoved {
+		t.Fatalf("retry record = %+v", gotRetry)
+	}
+
+	// Different-root records never touched files in the current root.
+	if _, err := os.Stat(otherRootTemp); err != nil {
+		t.Fatalf("wrong-root expired record touched current root file: %v", err)
+	}
+	gotOtherRoot, _ := env.mgr.Record(otherRootID)
+	if gotOtherRoot.State != StateExpired || gotOtherRoot.TempRemoved {
+		t.Fatalf("wrong-root expired record = %+v", gotOtherRoot)
+	}
+	fiOtherOpen, err := os.Stat(otherOpenTemp)
+	if err != nil || fiOtherOpen.Size() != int64(len("foreign-open-longer-bytes")) {
+		t.Fatalf("wrong-root open record modified current root file: fi=%v err=%v", fiOtherOpen, err)
+	}
+	gotOtherOpen, _ := env.mgr.Record(otherOpenID)
+	if gotOtherOpen.State != StateOpen {
+		t.Fatalf("wrong-root open record = %+v", gotOtherOpen)
+	}
+	if _, pe := env.mgr.Status(callerAlice, StatusParams{TransferID: otherOpenID}); pe == nil || pe.Code != "unauthorized_binding" {
+		t.Fatalf("wrong-root status = %v, want unauthorized_binding", pe)
+	}
+
+	// Unreferenced temp file was never deleted by startup recovery or CleanupExpired.
+	_ = env.mgr.CleanupExpired()
+	if _, err := os.Stat(untrackedTemp); err != nil {
+		t.Fatalf("unreferenced temp deleted by bounded cleanup: %v", err)
+	}
+
+	// Symlink temp was neither followed nor deleted.
+	if symlinkTested {
+		gotSym, _ := env.mgr.Record(symlinkID)
+		if gotSym.State != StateExpired || gotSym.LastError != "temp_not_regular" || gotSym.TempRemoved {
+			t.Fatalf("symlink record = %+v", gotSym)
+		}
+		if _, err := os.Lstat(symlinkTemp); err != nil {
+			t.Fatalf("symlink temp was deleted: %v", err)
+		}
+		if got, err := os.ReadFile(outsideSecret); err != nil || string(got) != "do-not-touch" {
+			t.Fatalf("symlink target modified: %q %v", got, err)
+		}
+	}
+	if symlinkRecTested {
+		if _, ok := env.mgr.Record("0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f0f"); ok {
+			t.Fatalf("symlink record in records dir was followed and loaded")
+		}
+	}
+
+	// CleanupExpired retries an expired record persisted with TempRemoved=false.
+	retry2ID := "12121212121212121212121212121212"
+	rRetry2 := validBase(retry2ID)
+	rRetry2.TempName = TempPrefix + "00000000-0000-4000-8000-000000000007"
+	rRetry2.State = StateExpired
+	rRetry2.LastError = "expired"
+	rRetry2.TempRemoved = false
+	retry2Temp := filepath.Join(env.root, "Documents", rRetry2.TempName)
+	if err := os.WriteFile(retry2Temp, []byte("retry2"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	writeRawRecord(t, env.state, retry2ID+".json", mustJSON(rRetry2))
+	if err := env.mgr.Close(); err != nil {
+		t.Fatal(err)
+	}
+	// Make temp read-only? Skip OS-dependent failure injection; load record directly
+	// via a second manager only after checking the normal retry path above, and verify
+	// audit coverage from startup recovery.
+	env.mgr = env.open()
+	if _, err := os.Stat(retry2Temp); !os.IsNotExist(err) {
+		t.Fatalf("retry2 temp still exists after restart: %v", err)
+	}
+	if !env.auditL.HasMatch("transfer_record_quarantined", "corrupt_record") {
+		t.Fatalf("missing quarantine audit event")
+	}
+	if !env.auditL.HasMatch("transfer_expired", "expired") || !env.auditL.HasMatch("transfer_expired", "temp_truncated") {
+		t.Fatalf("missing expiry audit events: %+v", env.auditL.Events())
+	}
+}
+
+func TestExpirySweepAndActiveSlotReclaim(t *testing.T) {
+	env := newTestEnv(t)
+	defer func() { _ = env.mgr.Close() }()
+	payload := []byte("expiry-sweep-payload")
+
+	// Fill both active slots (MaxActivePerDevice=2).
+	r1 := env.begin("slot1.bin", payload)
+	id1 := r1["transfer_id"].(string)
+	rec1, _ := env.mgr.Record(id1)
+	r2 := env.begin("slot2.bin", payload)
+	id2 := r2["transfer_id"].(string)
+	rec2, _ := env.mgr.Record(id2)
+	if _, pe := env.mgr.Begin(callerAlice, BeginParams{DestRelDir: "Documents", DestName: "slot3.bin", Size: int64(len(payload)), SourceMtimeNS: 1, ChunkSize: ChunkSize}); pe == nil || pe.Code != "invalid_state" {
+		t.Fatalf("expected active limit rejection, got %v", pe)
+	}
+
+	// Advance past TTL: Begin expires stale records, cleans temps, and admits slot3.
+	env.advance(time.Hour + time.Second)
+	r3 := env.begin("slot3.bin", payload)
+	id3 := r3["transfer_id"].(string)
+	for _, pair := range []struct {
+		id, temp string
+	}{{id1, rec1.TempName}, {id2, rec2.TempName}} {
+		rec, _ := env.mgr.Record(pair.id)
+		if rec.State != StateExpired || !rec.TempRemoved {
+			t.Fatalf("stale record %s not expired on Begin: %+v", pair.id, rec)
+		}
+		if _, err := os.Stat(filepath.Join(env.root, "Documents", pair.temp)); !os.IsNotExist(err) {
+			t.Fatalf("stale temp %s still exists", pair.temp)
+		}
+	}
+
+	// Advance 30m: slot3 is still valid; add slot4 at t+30m.
+	env.advance(30 * time.Minute)
+	r4 := env.begin("slot4.bin", payload)
+	id4 := r4["transfer_id"].(string)
+	if _, pe := env.mgr.Write(callerAlice, WriteParams{TransferID: id3, Offset: 0, Length: int64(len(payload))}, payload); pe != nil {
+		t.Fatal(pe)
+	}
+	if _, pe := env.mgr.Write(callerAlice, WriteParams{TransferID: id4, Offset: 0, Length: int64(len(payload))}, payload); pe != nil {
+		t.Fatal(pe)
+	}
+	rec3, _ := env.mgr.Record(id3)
+	rec4, _ := env.mgr.Record(id4)
+
+	// Advance 35m: slot3 (created at t=0) expires; slot4 (created at t+30m) remains open.
+	env.advance(35 * time.Minute)
+	if n := env.mgr.CleanupExpired(); n != 1 {
+		t.Fatalf("CleanupExpired = %d, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", rec3.TempName)); !os.IsNotExist(err) {
+		t.Fatalf("expired open-handle temp not removed")
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", rec4.TempName)); err != nil {
+		t.Fatalf("non-expired temp was removed: %v", err)
+	}
+	if got3, _ := env.mgr.Record(id3); got3.State != StateExpired || !got3.TempRemoved {
+		t.Fatalf("slot3 record = %+v", got3)
+	}
+	if got4, _ := env.mgr.Record(id4); got4.State != StateOpen {
+		t.Fatalf("slot4 record = %+v, want open", got4)
+	}
+
+	// Commit after expiry (without janitor running) triggers expiry and never publishes.
+	env.advance(time.Hour)
+	if _, pe := env.mgr.Commit(callerAlice, CommitParams{TransferID: id4}); pe == nil || pe.Code != "replay_rejected" {
+		t.Fatalf("commit after expiry = %v, want replay_rejected", pe)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", "slot4.bin")); !os.IsNotExist(err) {
+		t.Fatalf("expired transfer published destination")
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", rec4.TempName)); !os.IsNotExist(err) {
+		t.Fatalf("expired transfer temp not removed by commit-time expiry")
+	}
+
+	// Abort after expiry also triggers expiry and removes the temp.
+	r5 := env.begin("slot5.bin", payload)
+	id5 := r5["transfer_id"].(string)
+	rec5, _ := env.mgr.Record(id5)
+	env.advance(time.Hour + time.Second)
+	if _, pe := env.mgr.Abort(callerAlice, AbortParams{TransferID: id5}); pe == nil || pe.Code != "replay_rejected" {
+		t.Fatalf("abort after expiry = %v, want replay_rejected", pe)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", rec5.TempName)); !os.IsNotExist(err) {
+		t.Fatalf("expired transfer temp not removed by abort-time expiry")
+	}
+	if got5, _ := env.mgr.Record(id5); got5.State != StateExpired || !got5.TempRemoved {
+		t.Fatalf("slot5 record = %+v", got5)
+	}
+
+	// CleanupExpired retries an expired record in memory whose TempRemoved=false.
+	r6 := env.begin("slot6.bin", payload)
+	id6 := r6["transfer_id"].(string)
+	env.mgr.mu.Lock()
+	rec6Ptr := env.mgr.records[id6]
+	rec6Ptr.State = StateExpired
+	rec6Ptr.LastError = "expired"
+	rec6Ptr.TempRemoved = false
+	temp6 := rec6Ptr.TempName
+	env.mgr.mu.Unlock()
+	if n := env.mgr.CleanupExpired(); n != 1 {
+		t.Fatalf("CleanupExpired retry = %d, want 1", n)
+	}
+	if _, err := os.Stat(filepath.Join(env.root, "Documents", temp6)); !os.IsNotExist(err) {
+		t.Fatalf("CleanupExpired retry did not delete temp")
+	}
+	if got6, _ := env.mgr.Record(id6); !got6.TempRemoved {
+		t.Fatalf("CleanupExpired retry did not persist TempRemoved=true: %+v", got6)
+	}
+}
+
+func TestAbortCommitRace(t *testing.T) {
+	env := newTestEnv(t)
+	defer func() { _ = env.mgr.Close() }()
+	payload := bytes.Repeat([]byte("race-payload-"), 1024)
+	wantSum := sha256.Sum256(payload)
+	wantHex := hex.EncodeToString(wantSum[:])
+
+	for i := 0; i < 20; i++ {
+		name := "race-" + strconv.Itoa(i) + ".bin"
+		res := env.begin(name, payload)
+		id := res["transfer_id"].(string)
+		env.writeAll(callerAlice, id, payload, ChunkSize)
+		recBefore, _ := env.mgr.Record(id)
+
+		start := make(chan struct{})
+		var wg sync.WaitGroup
+		var commitErr, abortErr *ProtoError
+		wg.Add(2)
+		go func() {
+			defer wg.Done()
+			<-start
+			_, commitErr = env.mgr.Commit(callerAlice, CommitParams{TransferID: id})
+		}()
+		go func() {
+			defer wg.Done()
+			<-start
+			_, abortErr = env.mgr.Abort(callerAlice, AbortParams{TransferID: id})
+		}()
+		close(start)
+		wg.Wait()
+
+		if _, err := os.Stat(filepath.Join(env.root, "Documents", recBefore.TempName)); !os.IsNotExist(err) {
+			t.Fatalf("iter %d: temp %s left behind", i, recBefore.TempName)
+		}
+		recAfter, _ := env.mgr.Record(id)
+		destPath := filepath.Join(env.root, "Documents", name)
+		switch recAfter.State {
+		case StateCommitted:
+			if commitErr != nil || abortErr == nil || abortErr.Code != "replay_rejected" {
+				t.Fatalf("iter %d committed mismatch: commitErr=%v abortErr=%v", i, commitErr, abortErr)
+			}
+			got, err := os.ReadFile(destPath)
+			if err != nil {
+				t.Fatalf("iter %d missing committed dest: %v", i, err)
+			}
+			gotSum := sha256.Sum256(got)
+			if hex.EncodeToString(gotSum[:]) != wantHex {
+				t.Fatalf("iter %d committed sha256 mismatch", i)
+			}
+		case StateAborted:
+			if abortErr != nil || commitErr == nil || commitErr.Code != "replay_rejected" {
+				t.Fatalf("iter %d aborted mismatch: commitErr=%v abortErr=%v", i, commitErr, abortErr)
+			}
+			if _, err := os.Stat(destPath); !os.IsNotExist(err) {
+				t.Fatalf("iter %d aborted transfer published destination", i)
+			}
+		default:
+			t.Fatalf("iter %d unexpected final state: %+v", i, recAfter)
+		}
+	}
+}

@@ -43,16 +43,30 @@ func ValidateLocalTempName(name string) error {
 	return nil
 }
 
-// CleanupLocalTemp removes only a validated client-local temp basename inside
-// dir. It refuses host-internal names and path traversal; missing files are
-// ignored.
+// CleanupLocalTemp removes only a validated client-local regular temp file
+// inside dir. It refuses host-internal names, path traversal, symlinks, and
+// directories; missing files are ignored.
 func CleanupLocalTemp(dir, name string) error {
+	if dir == "" {
+		return fail(CodeTempNameInvalid, "local temp directory is required")
+	}
 	if err := ValidateLocalTempName(name); err != nil {
 		return err
 	}
-	target := filepath.Join(filepath.Clean(dir), name)
-	if filepath.Dir(target) != filepath.Clean(dir) {
+	cleanDir := filepath.Clean(dir)
+	target := filepath.Join(cleanDir, name)
+	if filepath.Dir(target) != cleanDir {
 		return fail(CodeTempNameInvalid, "temp path escapes the directory")
+	}
+	fi, err := os.Lstat(target)
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			return nil
+		}
+		return fail(CodeTempNameInvalid, "local temp cleanup failed")
+	}
+	if !fi.Mode().IsRegular() {
+		return fail(CodeTempNameInvalid, "refusing to remove non-regular local temp")
 	}
 	if err := os.Remove(target); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fail(CodeTempNameInvalid, "local temp cleanup failed")
