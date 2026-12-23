@@ -7,25 +7,38 @@
 [ADR-0004 · 部署配置档案](../adr/0004-deployment-profiles.md) 定义。本指南把该目标映射到本仓库
 实际存在的工具上，并标明哪些仍只是骨架。
 
-> **请先读这里——当前状态。** 部署树是 **M0.5 骨架**，不是可用的安装器：
+> **请先读这里——当前状态（2026-12-23 UTC）。** M0.5 已按
+> [ADR-0012](../adr/0012-solo-maintainer-gates.md) 的个人维护者适配门禁**关闭（CLOSED）**
+> （基线 `3891ad4`，公网 CI `51276766366` **success**），M1 `E1–E11` 已由个人维护者签署。
+> 已发布容器镜像仍为**未签名 M0.5 构建**——**M6 发布签名尚未完成**：
 >
-> - `meshctl` 真正实现了配置校验/渲染、本地状态树的 dry-run 与 `--apply` 首次引导、密钥
->   状态/轮换计划、主机侧备份助手、恢复隔离对账、host-agent 固定值助手与 `doctor`。需要运行中
->   控制面与 Docker 的命令——`meshctl egress join|register|status`、`meshctl device ...`、
->   `meshctl target ...`——是明确的占位命令，以退出码 4 失败
->   （[tools/meshctl/README.md](../../../tools/meshctl/README.md)）。
-> - 生成的 Compose 文件是合法 YAML 并通过不变量测试，但**尚未构建任何 Docker 镜像**，未在
->   Docker 主机上启动过 Compose 项目；出口镜像是桩，入口以退出码 70 结束，因为尚未随仓库提供
->   Hysteria 2 与 GOST 二进制（[deploy/README.md](../../../deploy/README.md)、
->   [deploy/images/egress/README.md](../../../deploy/images/egress/README.md)）。
-> - `deploy/images.lock.example.toml` 中的镜像摘要是**合成占位值**（`resolved = false`，警告
->   `CFG092`），直到出现已签名发布清单。
-> - 控制面目前没有真实 Headscale 适配器，也没有出口采集器
->   （[services/control-plane/README.md](../../../services/control-plane/README.md)）。
-> - M0.5 集成门禁**尚未通过**。缺少运行器或环境属于 BLOCKED 证据，绝不被豁免
->   （[设计 14 §1.2](../design/14-delivery-roadmap.md)）。
+> - `meshctl` 已实现配置校验/渲染、dry-run 与 `--apply` 首次引导、first-boot、密钥状态/轮换计划、
+>   主机侧备份助手、恢复隔离对账、`secret set acme-dns --stdin`、host-agent 固定值助手、
+>   `egress join-token`、`egress adopt`、split `egress join` 配置包/身份流程与 `doctor`。
+>   `meshctl egress register|status`、`meshctl device ...` 与 `meshctl target ...` 仍为明确的
+>   退出码 4 占位命令（[tools/meshctl/README.md](../../../tools/meshctl/README.md)）。
+> - 已完成的服务端与部署证据包索引见
+>   [m0.5-evidence-index.md](../../reviews/m0.5-evidence-index.md)：
+>   - [R13](../../reviews/r13-public-acme-evidence.md)：单主机公网 VPS ACME DNS-01（RFC 2136）
+>     通配符签发、fail-closed/持久化重启与公网 TLS 外部 Hysteria 2（单次签发；自动续期未测，
+>     DNS 与服务同 VPS）。
+>   - [R14](../../reviews/r14-ghcr-cold-start-evidence.md)：未签名 M0.5 GHCR 发布工作流
+>     （`release-images.yml`）、5/5 独立可复现重建摘要一致及摘要固定单主机 VPS 冷启动。
+>   - [R15](../../reviews/r15-split-ghcr-kvm-evidence.md)：三虚拟机隔离 KVM split GHCR 验收
+>     （自动化 `split.conf` drop-in、中断重试 `pending -> failed -> active`、计数核实的 split
+>     拒绝矩阵、Caddy `h1`/`h2`、`eth1` Hysteria 2、覆盖网络 SOCKS5 TCP/UDP 与双机同时重启恢复）。
+>   - [R16](../../reviews/r16-m05-closure-evidence.md)：单主机 R14 VPS 重启与外部 Hysteria 2、
+>     真实 Caddy 下的 `G3-01` locator/轮换/隔离、隔离 KVM `CLOCK_REALTIME` `±1 s / ±6 s`
+>     偏移探针，以及本地 Windows 11 DevEco Studio 未签名 HAP 构建。
+> - `deploy/images.lock.example.toml` 仍包含**合成占位摘要**
+>   （`status = "synthetic-example-unresolved"`，`resolved = false`，警告 `CFG092`）。R14 已发布
+>   **未签名** GHCR 摘要（`status = "release-unsigned"`，`resolved = true`，独立 `CFG092` 未签名锁
+>   警告）。离线 Ed25519 发布清单签名、`SHA256SUMS`、`THIRD_PARTY_NOTICES.md`、GPL/MPL 源码包
+>   （`G2-15`）及发布前一次性 soak（`G2-14`）位于 **M6**；客户端下载流式传输（`G2-11`）与移动端
+>   模拟器/目标机 SSH 集成位于 **M3–M5**。
 >
-> 不要把该骨架暴露到公网当作生产安装使用。用它来校验配置、准备主机和演练操作。
+> 请将未签名 M0.5 镜像视为预发布测试构建，而非已签名生产发行版；就绪度判断以已记录的证据边界
+> 与 `ADR-0012` 为准。
 
 ## 部署配置档案
 
