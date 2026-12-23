@@ -21,8 +21,13 @@ use crate::core::{
 };
 use crate::error::CommandError;
 use crate::core::files::{DirectoryEntry, FileConnection, FolderSelection};
+use crate::core::remote_ops::{ClipboardReadOutcome, ClipboardSendOutcome, ResetPasswordOutcome};
+use crate::core::system::{NetworkRefreshView, NetworkStatusView, UpdaterCheckView};
+use crate::core::transfer::{EnqueueRequest, FileOpResult, TransferItemView};
 use crate::http::ApiOutcome;
-use crate::remote::{ConnectOutcome, DisconnectOutcome, QualityOutcome, StartRfbOutcome};
+use crate::remote::{
+    CaptureOutcome, ConnectOutcome, DisconnectOutcome, QualityOutcome, StartRfbOutcome,
+};
 
 pub struct AppState {
     pub core: Arc<AppCore>,
@@ -380,32 +385,110 @@ pub fn journal_validate_for_resume(
 }
 
 // ---------------------------------------------------------------------------------------
-// Declared-but-unimplemented interfaces: always return a structured NOT_IMPLEMENTED error
-// (never a fake success). Transfer payload protocols, the host clipboard relay, the
-// password-ticket rotation flow and native pickers are tracked M3 work.
+// File transfers (`ownmesh-transfer` v1) and remote file ops (`ownmesh-fileop-v1`)
 // ---------------------------------------------------------------------------------------
 
-macro_rules! not_implemented_command {
-    ($name:ident, $feature:literal $(, $arg:ident : $ty:ty )* $(,)?) => {
-        #[tauri::command(rename_all = "snake_case")]
-        #[allow(unused_variables)]
-        pub fn $name($($arg: $ty),*) -> Result<JsonValue, CommandError> {
-            Err(CommandError::not_implemented($feature))
-        }
-    };
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_enqueue(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    request: EnqueueRequest,
+) -> Result<TransferItemView, CommandError> {
+    let core = core_of(&state);
+    core.files_enqueue(request, move |snapshot| {
+        let _ = app.emit("transfer-progress", &snapshot);
+    })
+    .await
 }
 
-not_implemented_command!(files_enqueue, "files.enqueue", request: JsonValue);
-not_implemented_command!(files_control, "files.control", transfer_id: String, action: String);
-not_implemented_command!(files_manage, "files.manage", action: String, payload: Option<JsonValue>);
-not_implemented_command!(files_set_rate_limit, "files.set_rate_limit", transfer_id: String, preset: String);
-not_implemented_command!(remote_send_clipboard, "remote.send_clipboard", session_id: String, text: String);
-not_implemented_command!(remote_read_clipboard, "remote.read_clipboard", session_id: String);
-not_implemented_command!(remote_reset_password, "remote.reset_password", target_id: String);
-not_implemented_command!(remote_set_capture, "remote.set_capture", session_id: String, captured: bool);
-not_implemented_command!(updater_check, "updater.check");
-not_implemented_command!(network_status, "network.status");
-not_implemented_command!(network_refresh, "network.refresh");
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_control(
+    state: State<'_, AppState>,
+    transfer_id: String,
+    action: String,
+) -> Result<TransferItemView, CommandError> {
+    let core = core_of(&state);
+    core.files_control(&transfer_id, &action)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_manage(
+    state: State<'_, AppState>,
+    session_id: String,
+    action: String,
+    payload: Option<JsonValue>,
+) -> Result<FileOpResult, CommandError> {
+    let core = core_of(&state);
+    core.files_manage(&session_id, &action, payload).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn files_set_rate_limit(
+    state: State<'_, AppState>,
+    transfer_id: String,
+    preset: String,
+) -> Result<TransferItemView, CommandError> {
+    state.core.files_set_rate_limit(&transfer_id, &preset)
+}
+
+// ---------------------------------------------------------------------------------------
+// Remote clipboard, capture tracking, password reset (fail-closed), network & updater
+// ---------------------------------------------------------------------------------------
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_send_clipboard(
+    state: State<'_, AppState>,
+    session_id: String,
+    text: String,
+) -> Result<ClipboardSendOutcome, CommandError> {
+    let core = core_of(&state);
+    core.remote_send_clipboard(&session_id, &text).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_read_clipboard(
+    state: State<'_, AppState>,
+    session_id: String,
+) -> Result<ClipboardReadOutcome, CommandError> {
+    let core = core_of(&state);
+    core.remote_read_clipboard(&session_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn remote_reset_password(
+    state: State<'_, AppState>,
+    target_id: String,
+) -> Result<ResetPasswordOutcome, CommandError> {
+    let core = core_of(&state);
+    core.remote_reset_password(&target_id).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remote_set_capture(
+    state: State<'_, AppState>,
+    session_id: String,
+    captured: bool,
+) -> Result<CaptureOutcome, CommandError> {
+    state.core.remote_set_capture(&session_id, captured)
+}
+
+#[tauri::command]
+pub fn updater_check(state: State<'_, AppState>) -> UpdaterCheckView {
+    state.core.updater_check()
+}
+
+#[tauri::command]
+pub fn network_status(state: State<'_, AppState>) -> NetworkStatusView {
+    state.core.network_status()
+}
+
+#[tauri::command]
+pub async fn network_refresh(
+    state: State<'_, AppState>,
+) -> Result<NetworkRefreshView, CommandError> {
+    let core = core_of(&state);
+    core.network_refresh().await
+}
 
 // ---------------------------------------------------------------------------------------
 // Preferences / diagnostics / version

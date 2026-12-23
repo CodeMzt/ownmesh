@@ -9,7 +9,7 @@ import type { DeviceActionResponse, ProblemDetails } from '@/api/types';
 export interface Target {
   target_id: string;
   name: string;
-  grant: { remote: 'deny' | 'view' | 'control'; files: 'deny' | 'read' | 'write' };
+  grant: { remote: 'deny' | 'view' | 'control'; files: 'deny' | 'read' | 'write'; clipboard?: boolean };
   revoked: boolean;
   certificate_valid_now: boolean;
   certificate: { certificate_id: string; revision: number; not_after: string };
@@ -28,7 +28,14 @@ export interface FileEntry {
   modified_unix_s: number | null;
 }
 export interface FileSession { session_id: string; remote_root_id: string; target_id: string; read_only: boolean }
-interface DesktopSession { session_id: string; effective_mode: string; target_id: string; host_key_verified: boolean }
+interface DesktopSession {
+  session_id: string;
+  effective_mode: string;
+  target_id: string;
+  host_key_verified: boolean;
+  control_allowed?: boolean;
+  clipboard_allowed?: boolean;
+}
 interface Bridge { session_id: string; ws_url: string; port: number; single_use: boolean }
 export type RemotePacing = 'smooth' | 'balanced' | 'low';
 export interface RemoteQualityOutcome {

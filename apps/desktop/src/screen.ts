@@ -1,16 +1,54 @@
+import { invoke } from '@tauri-apps/api/core';
 import type RFB from '../third_party/novnc/dist/novnc/core/rfb.js';
 import { desktop, type RemotePacing } from './bridge';
 
-type Session = Awaited<ReturnType<typeof desktop.openScreen>>;
+type Session = Awaited<ReturnType<typeof desktop.openScreen>> & {
+  control_allowed?: boolean;
+  clipboard_allowed?: boolean;
+};
 type Bridge = Awaited<ReturnType<typeof desktop.start>>;
+
+export type RemoteSessionMode = 'view' | 'control';
+
+export const MAX_CLIPBOARD_TEXT_BYTES = 65_536;
+
+export interface EffectiveSessionPolicy {
+  mode: RemoteSessionMode;
+  clipboard: boolean;
+}
 
 export interface ViewerOptions {
   preset?: RemotePacing;
+  mode?: RemoteSessionMode;
+  clipboard?: boolean;
+  onSessionReady?: (policy: EffectiveSessionPolicy) => void;
 }
 
 export interface ViewerHandle {
   stop: () => void;
   setPacing: (preset: RemotePacing) => void;
+  setCapture?: (captured: boolean) => Promise<void>;
+  sendClipboard?: (text: string) => Promise<number>;
+  readClipboard?: () => Promise<string>;
+}
+
+const utf8Encoder = new TextEncoder();
+
+export function validateClipboardText(text: string): number {
+  if (typeof text !== 'string' || text.length === 0) {
+    throw { code: 'INVALID_INPUT', message: 'Clipboard text must not be empty.', retryable: false };
+  }
+  if (text.includes('\0')) {
+    throw { code: 'INVALID_INPUT', message: 'Clipboard text must not contain NUL bytes.', retryable: false };
+  }
+  const byteLength = utf8Encoder.encode(text).byteLength;
+  if (byteLength === 0) {
+    throw { code: 'INVALID_INPUT', message: 'Clipboard text must not be empty.', retryable: false };
+  }
+  if (byteLength > MAX_CLIPBOARD_TEXT_BYTES) {
+    throw { code: 'INPUT_TOO_LARGE', message: 'Clipboard text exceeds 65,536 bytes.', retryable: false };
+  }
+  return byteLength;
 }
 
 export function validateBridge(bridge: Bridge, session: Session): boolean {
@@ -44,6 +82,12 @@ export function openViewer(
   notify: (status: 'connected' | 'closed' | 'failed', error?: unknown) => void,
   options: ViewerOptions = {},
 ): ViewerHandle {
+  const requestedMode: RemoteSessionMode = options.mode === 'control' ? 'control' : 'view';
+  // Clipboard is never requested or enabled on view-only sessions.
+  const requestedClipboard = requestedMode === 'control' && options.clipboard === true;
+  let effectiveMode: RemoteSessionMode = 'view';
+  let clipboardGranted = false;
+  let captured = false;
   let closed = false;
   let session: Session | undefined;
   let rfb: RFB | undefined;
@@ -58,7 +102,14 @@ export function openViewer(
 
   const closeNative = () => {
     const id = session?.session_id;
+    const wasCaptured = captured;
+    captured = false;
+    clipboardGranted = false;
+    effectiveMode = 'view';
     session = undefined;
+    if (id && wasCaptured) {
+      void invoke('remote_set_capture', { session_id: id, captured: false }).catch(() => undefined);
+    }
     if (id) void desktop.closeScreen(id).catch(() => undefined);
   };
   const shutdown = (status?: 'closed' | 'failed', error?: unknown) => {
@@ -133,9 +184,18 @@ export function openViewer(
     ]);
     if (closed) return;
     logging.initLogging('none');
-    session = await desktop.openScreen(target);
+    session = requestedMode === 'control'
+      ? await invoke<Session>('remote_connect', { target_id: target, mode: 'control' })
+      : await desktop.openScreen(target);
     if (closed) return closeNative();
-    if (session.target_id !== target || session.effective_mode !== 'view' || !session.host_key_verified) return fail();
+    if (session.target_id !== target || !session.host_key_verified) return fail();
+    if (requestedMode === 'view') {
+      if (session.effective_mode !== 'view') return fail();
+    } else if (session.effective_mode !== 'control' && session.effective_mode !== 'view') {
+      return fail();
+    }
+    effectiveMode = requestedMode === 'control' && session.effective_mode === 'control' ? 'control' : 'view';
+    clipboardGranted = effectiveMode === 'control' && requestedClipboard && session.clipboard_allowed === true;
     await syncPacing();
     if (closed) return;
     const activeSession = session;
@@ -145,13 +205,15 @@ export function openViewer(
     if (!validateBridge(bridge, activeSession)) return fail();
     const initialPreset = requestedPreset;
     const instance = new Renderer(screen, bridge.ws_url, {
-      shared: false, ownmeshClipboardGranted: false, ownmeshPacingPreset: initialPreset,
+      shared: false,
+      ownmeshClipboardGranted: clipboardGranted,
+      ownmeshPacingPreset: initialPreset,
     });
     rfb = instance;
     rendererPreset = initialPreset;
     void syncPacing();
-    instance.viewOnly = true;
-    instance.focusOnClick = false;
+    instance.viewOnly = effectiveMode !== 'control';
+    instance.focusOnClick = effectiveMode === 'control';
     instance.resizeSession = false;
     instance.scaleViewport = true;
     instance.addEventListener('disconnect', end);
@@ -161,6 +223,7 @@ export function openViewer(
       if (closed) return;
       clearTimeout(timer);
       instance._url = null;
+      options.onSessionReady?.({ mode: effectiveMode, clipboard: clipboardGranted });
       notify('connected');
     });
   }
@@ -174,5 +237,49 @@ export function openViewer(
     void syncPacing();
   };
 
-  return { stop: () => shutdown(), setPacing };
+  const setCapture = async (nextCaptured: boolean): Promise<void> => {
+    if (closed || !session) {
+      throw { code: 'SESSION_NOT_FOUND', message: 'No active session.', retryable: false };
+    }
+    if (nextCaptured && effectiveMode !== 'control') {
+      throw { code: 'GRANT_DENIED', message: 'Input capture requires control mode.', retryable: false };
+    }
+    const res = await invoke<{ captured: boolean }>('remote_set_capture', {
+      session_id: session.session_id,
+      captured: nextCaptured,
+    });
+    if (closed) return;
+    captured = res.captured === true;
+  };
+
+  const sendClipboard = async (text: string): Promise<number> => {
+    if (closed || !session) {
+      throw { code: 'SESSION_NOT_FOUND', message: 'No active session.', retryable: false };
+    }
+    if (effectiveMode !== 'control' || !clipboardGranted) {
+      throw { code: 'GRANT_DENIED', message: 'Clipboard access is not granted.', retryable: false };
+    }
+    const expectedBytes = validateClipboardText(text);
+    const res = await invoke<{ session_id: string; bytes: number }>('remote_send_clipboard', {
+      session_id: session.session_id,
+      text,
+    });
+    return typeof res?.bytes === 'number' ? res.bytes : expectedBytes;
+  };
+
+  const readClipboard = async (): Promise<string> => {
+    if (closed || !session) {
+      throw { code: 'SESSION_NOT_FOUND', message: 'No active session.', retryable: false };
+    }
+    if (effectiveMode !== 'control' || !clipboardGranted) {
+      throw { code: 'GRANT_DENIED', message: 'Clipboard access is not granted.', retryable: false };
+    }
+    const res = await invoke<{ session_id: string; text: string }>('remote_read_clipboard', {
+      session_id: session.session_id,
+    });
+    validateClipboardText(res.text);
+    return res.text;
+  };
+
+  return { stop: () => shutdown(), setPacing, setCapture, sendClipboard, readClipboard };
 }

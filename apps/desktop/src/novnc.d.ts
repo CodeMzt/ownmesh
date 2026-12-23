@@ -9,6 +9,9 @@ declare module '*/novnc/core/rfb.js' {
     resizeSession: boolean;
     focusOnClick: boolean;
     disconnect(): void;
+    setClipboardGranted(granted: boolean): void;
+    readonly clipboardGranted: boolean;
+    clipboardPasteFrom(text: string): void;
     setRequestPacing(preset: string): void;
     readonly requestPacingPreset: string;
     readonly requestedUpdatesPerSecond: number;

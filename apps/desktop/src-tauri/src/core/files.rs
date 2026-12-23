@@ -40,9 +40,19 @@ pub struct DirectoryEntry {
 struct Browser {
     binding: FileConnection,
     target: TargetSnapshot,
+    source_device_id: String,
     sftp: RawSftpSession,
-    _ssh: SshConnection,
+    ssh: Arc<Mutex<SshConnection>>,
     busy: Mutex<()>,
+}
+
+/// Metadata and shared SSH handle for an active, verified file session.
+pub(crate) struct ActiveFileSession {
+    pub binding: FileConnection,
+    pub source_device_id: String,
+    pub host_key_fingerprint: String,
+    pub files_access: FileAccess,
+    pub ssh: Arc<Mutex<SshConnection>>,
 }
 
 #[derive(Default)]
@@ -262,7 +272,7 @@ impl AppCore {
             session_id: opaque_id("files")?,
             remote_root_id: opaque_id("remote")?,
             target_id: target_id.to_string(),
-            read_only: true,
+            read_only: target.grant.files != FileAccess::Write,
         };
         let now = self.now();
         let remaining = expires
@@ -280,8 +290,9 @@ impl AppCore {
         let browser = Arc::new(Browser {
             binding: binding.clone(),
             target,
+            source_device_id: source,
             sftp,
-            _ssh: ssh,
+            ssh: Arc::new(Mutex::new(ssh)),
             busy: Mutex::new(()),
         });
         rt.files.browser = Some(browser.clone());
@@ -321,6 +332,28 @@ impl AppCore {
             return Err(err);
         }
         Ok(browser)
+    }
+
+    pub(crate) fn active_file_session(
+        &self,
+        session_id: &str,
+    ) -> Result<ActiveFileSession, CommandError> {
+        let mut rt = lock(&self.runtime);
+        let browser = rt.files.browser.clone().ok_or_else(denied)?;
+        if browser.binding.session_id != session_id {
+            return Err(denied());
+        }
+        if let Err(err) = Self::verified_target(&rt, self.now(), &browser.target.target_id) {
+            rt.files.disconnect();
+            return Err(err);
+        }
+        Ok(ActiveFileSession {
+            binding: browser.binding.clone(),
+            source_device_id: browser.source_device_id.clone(),
+            host_key_fingerprint: browser.target.ssh_host_fingerprint.clone(),
+            files_access: browser.target.grant.files.clone(),
+            ssh: browser.ssh.clone(),
+        })
     }
 
     pub async fn files_list(

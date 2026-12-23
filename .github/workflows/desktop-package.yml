@@ -1,0 +1,141 @@
+name: Desktop packaging (unsigned)
+
+# Manual unsigned installer builds for Windows (NSIS/MSI) and Linux (deb/AppImage).
+# No signing keys or release secrets are used; official signing remains offline.
+# Third-party actions are pinned to full 40-character commit SHAs matching ci.yml.
+
+on:
+  workflow_dispatch: {}
+
+permissions:
+  contents: read
+
+concurrency:
+  group: desktop-package-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  package-windows:
+    name: Unsigned Windows installers (NSIS + MSI)
+    runs-on: windows-latest
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Install Tauri CLI v2
+        shell: pwsh
+        run: |
+          cargo install tauri-cli --version "^2" --locked
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build shared web console assets
+        shell: pwsh
+        run: |
+          npm --prefix apps/web ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix apps/web run prebuild
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          npm --prefix apps/desktop ci
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Build unsigned Windows installers and SHA256SUMS
+        shell: pwsh
+        run: |
+          $outDir = Join-Path $env:RUNNER_TEMP "ownmesh-desktop-windows"
+          pwsh -NoLogo -NoProfile -File apps/desktop/tools/package-desktop.ps1 -OutDir $outDir -Bundles "nsis,msi"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+      - name: Upload unsigned Windows installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ownmesh-desktop-windows-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/ownmesh-desktop-windows/
+          if-no-files-found: error
+          retention-days: 30
+
+  package-linux:
+    name: Unsigned Linux installers (deb + AppImage)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    permissions:
+      contents: read
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Set up Node 22
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "22"
+      - name: Install GTK and WebKit development packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
+      - name: Install Tauri CLI v2
+        run: cargo install tauri-cli --version "^2" --locked
+      - name: Build shared web console and desktop frontend
+        run: |
+          npm --prefix apps/web ci
+          npm --prefix apps/web run prebuild
+          npm --prefix apps/desktop ci
+          npm --prefix apps/desktop run build
+      - name: Build unsigned Linux packages (deb + AppImage)
+        working-directory: apps/desktop
+        run: cargo tauri build --no-sign --bundles deb,appimage
+      - name: Collect installers, metadata, and SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          out="${RUNNER_TEMP}/ownmesh-desktop-linux"
+          rm -rf "$out"
+          mkdir -p "$out"
+          for kind in deb appimage; do
+            if [[ -d "apps/desktop/target/release/bundle/$kind" ]]; then
+              find "apps/desktop/target/release/bundle/$kind" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} "$out/" \;
+            fi
+          done
+          test -n "$(ls -A "$out")"
+          commit="$(git rev-parse HEAD)"
+          version="$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json", encoding="utf-8"))["version"])')"
+          built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"
+          OUT_DIR="$out" COMMIT="$commit" VERSION="$version" BUILT_AT="$built_at" python3 - <<'PY'
+          import hashlib, json, os
+          from pathlib import Path
+
+          out = Path(os.environ["OUT_DIR"])
+          artifacts = []
+          sums = []
+          for p in sorted(out.iterdir()):
+              if not p.is_file():
+                  continue
+              digest = hashlib.sha256(p.read_bytes()).hexdigest()
+              artifacts.append({"name": p.name, "size_bytes": p.stat().st_size, "sha256": digest})
+              sums.append(f"{digest}  {p.name}")
+          meta = {
+              "product": "ownmesh-desktop",
+              "version": os.environ["VERSION"],
+              "git_commit": os.environ["COMMIT"],
+              "signed": False,
+              "bundles": ["deb", "appimage"],
+              "built_at_utc": os.environ["BUILT_AT"],
+              "artifacts": artifacts,
+          }
+          meta_path = out / "ownmesh-desktop.meta.json"
+          meta_path.write_text(json.dumps(meta, indent=2) + "\n", encoding="utf-8")
+          meta_digest = hashlib.sha256(meta_path.read_bytes()).hexdigest()
+          sums.append(f"{meta_digest}  ownmesh-desktop.meta.json")
+          (out / "SHA256SUMS").write_text("\n".join(sums) + "\n", encoding="utf-8")
+          PY
+      - name: Upload unsigned Linux installers
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ownmesh-desktop-linux-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/ownmesh-desktop-linux/
+          if-no-files-found: error
+          retention-days: 30

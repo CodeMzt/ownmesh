@@ -6,6 +6,9 @@
 //! all logic here is unit/integration testable without a Tauri runtime or WebView.
 
 pub mod files;
+pub mod remote_ops;
+pub mod system;
+pub mod transfer;
 mod enrollment;
 
 use std::collections::BTreeMap;
@@ -727,9 +730,24 @@ pub struct ApiRequest {
 // AppCore
 // ---------------------------------------------------------------------------------------
 
+struct PendingTransfer {
+    req: transfer::EnqueueRequest,
+    on_progress: Arc<dyn Fn(transfer::TransferItemView) + Send + Sync>,
+    run_id: u64,
+}
+
+#[derive(Default)]
+struct TransferJobs {
+    next_run_id: u64,
+    jobs: BTreeMap<String, PendingTransfer>,
+}
+
 pub struct AppCore {
     files_connecting: tokio::sync::Mutex<()>,
     folder_picker: tokio::sync::Mutex<()>,
+    transfer_upload_slot: Arc<tokio::sync::Mutex<()>>,
+    transfer_download_slot: Arc<tokio::sync::Mutex<()>>,
+    transfer_jobs: Mutex<TransferJobs>,
     config: CoreConfig,
     clock: Arc<dyn Clock>,
     vault: Arc<dyn SecretVault>,
@@ -737,6 +755,7 @@ pub struct AppCore {
     credentials: Arc<dyn CredentialProvider>,
     runtime: Mutex<Runtime>,
     remotes: RemoteManager,
+    transfers: transfer::SharedTransferController,
 }
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
@@ -972,6 +991,9 @@ impl AppCore {
         Arc::new(AppCore {
             files_connecting: tokio::sync::Mutex::new(()),
             folder_picker: tokio::sync::Mutex::new(()),
+            transfer_upload_slot: Arc::new(tokio::sync::Mutex::new(())),
+            transfer_download_slot: Arc::new(tokio::sync::Mutex::new(())),
+            transfer_jobs: Mutex::new(TransferJobs::default()),
             config,
             clock,
             vault,
@@ -979,6 +1001,7 @@ impl AppCore {
             credentials,
             runtime: Mutex::new(runtime),
             remotes,
+            transfers: Arc::new(transfer::TransferController::new()),
         })
     }
 
@@ -2866,6 +2889,426 @@ impl AppCore {
             }
         };
         Ok(view)
+    }
+
+    // -----------------------------------------------------------------------------------
+    // File transfers (`ownmesh-transfer` v1) & remote file ops (`ownmesh-fileop-v1`)
+    // -----------------------------------------------------------------------------------
+
+    /// Validate and enqueue a file transfer, spawning the background Tokio worker loop.
+    pub async fn files_enqueue<F>(
+        self: &Arc<Self>,
+        request: transfer::EnqueueRequest,
+        on_progress: F,
+    ) -> Result<transfer::TransferItemView, CommandError>
+    where
+        F: Fn(transfer::TransferItemView) + Send + Sync + 'static,
+    {
+        request.validate().map_err(|e| e.to_command_error())?;
+        let session = self.active_file_session(&request.session_id)?;
+        if request.direction == transfer::TransferDirection::Upload {
+            transfer::require_write_access(&session.files_access)
+                .map_err(|e| e.to_command_error())?;
+        }
+        // Fail fast with structured errors before occupying a queue slot.
+        let _store = self.journal_store()?;
+        let _key = self.journal_key()?;
+        let roots_map = self.load_roots()?;
+        let registry = Self::roots_as_registry(&roots_map)?;
+        let local_root = registry
+            .resolve(&request.local_root_id)
+            .ok_or_else(|| transfer::TransferError::NeedsReselect("missing_local_root").to_command_error())?;
+        let total_bytes = if request.direction == transfer::TransferDirection::Upload {
+            let (dir_rel, name) = transfer::split_rel_dir_and_name(&request.local_rel_path)
+                .map_err(|e| e.to_command_error())?;
+            let parent = transfer::download::resolve_safe_parent_dir(local_root, &dir_rel)
+                .map_err(|e| e.to_command_error())?;
+            let file = transfer::download::open_regular_readonly(&parent, &name)
+                .map_err(|e| e.to_command_error())?;
+            file.metadata()
+                .map_err(|_| CommandError::coded("IO_ERROR", false))?
+                .len() as i64
+        } else {
+            0
+        };
+
+        let (item, _) = self
+            .transfers
+            .enqueue(&request, &session.binding.target_id, total_bytes, self.now())
+            .map_err(|e| e.to_command_error())?;
+        let callback: Arc<dyn Fn(transfer::TransferItemView) + Send + Sync> = Arc::new(on_progress);
+        {
+            let mut jobs = lock(&self.transfer_jobs);
+            jobs.jobs.insert(
+                item.transfer_id.clone(),
+                PendingTransfer {
+                    req: request,
+                    on_progress: callback,
+                    run_id: 0,
+                },
+            );
+        }
+        self.spawn_transfer_dispatcher();
+        Ok(item)
+    }
+
+    pub fn files_control(
+        self: &Arc<Self>,
+        transfer_id: &str,
+        action: &str,
+    ) -> Result<transfer::TransferItemView, CommandError> {
+        require_path_segment("transfer_id", transfer_id, 64)?;
+        let item = self
+            .transfers
+            .control(transfer_id, action, self.now())
+            .map_err(|e| e.to_command_error())?;
+        let journal_exists = item.journal_id.as_deref().is_some_and(|jid| {
+            self.journal_store()
+                .ok()
+                .and_then(|s| s.path_for(jid).ok())
+                .is_some_and(|p| p.exists())
+        });
+        let notify = {
+            let mut jobs = lock(&self.transfer_jobs);
+            match item.state {
+                transfer::TransferState::Cancelled => {
+                    jobs.jobs.remove(transfer_id).map(|j| j.on_progress)
+                }
+                transfer::TransferState::Queued => {
+                    if let Some(job) = jobs.jobs.get_mut(transfer_id) {
+                        if action == "retry" && !journal_exists {
+                            job.req.journal_id = None;
+                        } else if let Some(jid) = &item.journal_id {
+                            job.req.journal_id = Some(jid.clone());
+                        }
+                        Some(job.on_progress.clone())
+                    } else {
+                        None
+                    }
+                }
+                _ => jobs.jobs.get(transfer_id).map(|j| j.on_progress.clone()),
+            }
+        };
+        if let Some(cb) = notify {
+            cb(item.clone());
+        }
+        if item.state == transfer::TransferState::Queued {
+            self.spawn_transfer_dispatcher();
+        }
+        Ok(item)
+    }
+
+    pub fn files_set_rate_limit(
+        &self,
+        transfer_id: &str,
+        preset: &str,
+    ) -> Result<transfer::TransferItemView, CommandError> {
+        require_path_segment("transfer_id", transfer_id, 64)?;
+        self.transfers
+            .set_rate_limit(transfer_id, preset, self.now())
+            .map_err(|e| e.to_command_error())
+    }
+
+    pub async fn files_manage(
+        &self,
+        session_id: &str,
+        action: &str,
+        payload: Option<JsonValue>,
+    ) -> Result<transfer::FileOpResult, CommandError> {
+        require_path_segment("session_id", session_id, 64)?;
+        let session = self.active_file_session(session_id)?;
+        transfer::require_write_access(&session.files_access)
+            .map_err(|e| e.to_command_error())?;
+        let req = transfer::FileOpRequest::from_action_payload(action, payload.as_ref())
+            .map_err(|e| e.to_command_error())?;
+        let channel = {
+            let mut ssh = session.ssh.lock().await;
+            ssh.exec_fixed(ownmesh_ssh::channels::FixedExec::FileOp)
+                .await
+                .map_err(|e| CommandError::from_ssh(&e))?
+        };
+        let current = self.active_file_session(session_id)?;
+        transfer::require_write_access(&current.files_access)
+            .map_err(|e| e.to_command_error())?;
+        let result = tokio::time::timeout(
+            Duration::from_secs(15),
+            transfer::execute_fileop(channel.into_stream(), &req),
+        )
+        .await
+        .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?
+        .map_err(|e| e.to_command_error())?;
+        self.active_file_session(session_id)?;
+        Ok(result)
+    }
+
+    fn spawn_transfer_dispatcher(self: &Arc<Self>) {
+        loop {
+            let Some(item) = self.transfers.next_dispatchable(self.now()) else {
+                break;
+            };
+            let (req, on_progress, run_id) = {
+                let mut jobs = lock(&self.transfer_jobs);
+                let run_id = jobs.next_run_id.wrapping_add(1);
+                let Some(job) = jobs.jobs.get_mut(&item.transfer_id) else {
+                    let err = transfer::TransferError::InvalidState;
+                    let _ = self.transfers.mark_error(
+                        &item.transfer_id,
+                        transfer::TransferState::Failed,
+                        &err,
+                        self.now(),
+                    );
+                    continue;
+                };
+                job.run_id = run_id;
+                let req = job.req.clone();
+                let on_progress = job.on_progress.clone();
+                jobs.next_run_id = run_id;
+                (req, on_progress, run_id)
+            };
+            on_progress(item.clone());
+            let core = self.clone();
+            tokio::spawn(async move {
+                core.run_transfer_task(item.transfer_id, req, on_progress, run_id)
+                    .await;
+            });
+        }
+    }
+
+    async fn run_transfer_task(
+        self: Arc<Self>,
+        transfer_id: String,
+        req: transfer::EnqueueRequest,
+        on_progress: Arc<dyn Fn(transfer::TransferItemView) + Send + Sync>,
+        run_id: u64,
+    ) {
+        let slot = match req.direction {
+            transfer::TransferDirection::Upload => self.transfer_upload_slot.clone(),
+            transfer::TransferDirection::Download => self.transfer_download_slot.clone(),
+        };
+        let slot_guard = slot.lock_owned().await;
+        let is_current_run = || {
+            lock(&self.transfer_jobs)
+                .jobs
+                .get(&transfer_id)
+                .is_some_and(|j| j.run_id == run_id)
+        };
+        if !is_current_run() {
+            drop(slot_guard);
+            self.spawn_transfer_dispatcher();
+            return;
+        }
+        match self.transfers.signal_for(&transfer_id) {
+            transfer::LoopSignal::Continue => {}
+            transfer::LoopSignal::Pause | transfer::LoopSignal::Cancel => {
+                drop(slot_guard);
+                self.spawn_transfer_dispatcher();
+                return;
+            }
+        }
+
+        let outcome: Result<i64, transfer::TransferError> = async {
+            let session = self
+                .active_file_session(&req.session_id)
+                .map_err(|_| transfer::TransferError::GrantDenied)?;
+            if req.direction == transfer::TransferDirection::Upload {
+                transfer::require_write_access(&session.files_access)?;
+            }
+            let store = self
+                .journal_store()
+                .map_err(|_| transfer::TransferError::Io("journal_io_error"))?;
+            let key = self
+                .journal_key()
+                .map_err(|_| transfer::TransferError::Io("journal_key_unavailable"))?;
+            let roots_map = self
+                .load_roots()
+                .map_err(|_| transfer::TransferError::Io("root_registry_error"))?;
+            let registry = Self::roots_as_registry(&roots_map)
+                .map_err(|_| transfer::TransferError::Io("root_registry_error"))?;
+            let limiter = self
+                .transfers
+                .limiter(&transfer_id)
+                .ok_or(transfer::TransferError::InvalidState)?;
+            let channel = {
+                let mut ssh = session.ssh.lock().await;
+                ssh.open_ownmesh_transfer().await.map_err(|e| match e {
+                    ownmesh_ssh::SshError::HostKeyMismatch
+                    | ownmesh_ssh::SshError::ChannelRejected(_)
+                    | ownmesh_ssh::SshError::ForbiddenChannel(_)
+                    | ownmesh_ssh::SshError::GrantDenied(_)
+                    | ownmesh_ssh::SshError::GrantKeyMismatch => transfer::TransferError::GrantDenied,
+                    _ => transfer::TransferError::TransportLost,
+                })?
+            };
+            let mut client = transfer::TransferClient::new(channel.into_stream());
+            let authorize = || {
+                let current = self
+                    .active_file_session(&req.session_id)
+                    .map_err(|_| transfer::TransferError::GrantDenied)?;
+                if current.binding.target_id != session.binding.target_id
+                    || current.binding.remote_root_id != session.binding.remote_root_id
+                {
+                    return Err(transfer::TransferError::GrantDenied);
+                }
+                if req.direction == transfer::TransferDirection::Upload {
+                    transfer::require_write_access(&current.files_access)?;
+                }
+                Ok(())
+            };
+            let check_signal = || {
+                if !is_current_run() {
+                    return transfer::LoopSignal::Pause;
+                }
+                self.transfers.signal_for(&transfer_id)
+            };
+            match req.direction {
+                transfer::TransferDirection::Download => {
+                    let dl_req = transfer::DownloadRequest {
+                        peer_id: &session.binding.target_id,
+                        account: &session.source_device_id,
+                        host_key_fingerprint: &session.host_key_fingerprint,
+                        local_root_id: &req.local_root_id,
+                        local_rel_path: &req.local_rel_path,
+                        remote_root_id: &session.binding.remote_root_id,
+                        remote_rel_path: &req.remote_rel_path,
+                        expected_root_hash: None,
+                        expected_sha256: req.expected_sha256.as_deref(),
+                        resume_journal_id: req.journal_id.as_deref(),
+                    };
+                    let res = transfer::download_file(
+                        &mut client,
+                        &store,
+                        &key,
+                        &registry,
+                        &dl_req,
+                        &limiter,
+                        authorize,
+                        check_signal,
+                        |p| {
+                            if !is_current_run() {
+                                return;
+                            }
+                            let state = p.verifying.then_some(transfer::TransferState::Verifying);
+                            if let Some(view) = self.transfers.update_progress(
+                                &transfer_id,
+                                p.bytes,
+                                p.total_bytes,
+                                state,
+                                Some(&p.journal_id),
+                                self.now(),
+                            ) {
+                                on_progress(view);
+                            }
+                        },
+                        || self.now(),
+                    )
+                    .await?;
+                    Ok(res.bytes)
+                }
+                transfer::TransferDirection::Upload => {
+                    let up_req = transfer::UploadRequest {
+                        peer_id: &session.binding.target_id,
+                        account: &session.source_device_id,
+                        host_key_fingerprint: &session.host_key_fingerprint,
+                        local_root_id: &req.local_root_id,
+                        local_rel_path: &req.local_rel_path,
+                        remote_root_id: &session.binding.remote_root_id,
+                        remote_rel_path: &req.remote_rel_path,
+                        resume_journal_id: req.journal_id.as_deref(),
+                    };
+                    let res = transfer::upload_file(
+                        &mut client,
+                        &store,
+                        &key,
+                        &registry,
+                        &up_req,
+                        &limiter,
+                        authorize,
+                        check_signal,
+                        |p| {
+                            if !is_current_run() {
+                                return;
+                            }
+                            let state = p.verifying.then_some(transfer::TransferState::Verifying);
+                            if let Some(view) = self.transfers.update_progress(
+                                &transfer_id,
+                                p.bytes,
+                                p.total_bytes,
+                                state,
+                                Some(&p.journal_id),
+                                self.now(),
+                            ) {
+                                on_progress(view);
+                            }
+                        },
+                        || self.now(),
+                    )
+                    .await?;
+                    Ok(res.bytes)
+                }
+            }
+        }
+        .await;
+
+        if is_current_run() {
+            match outcome {
+                Ok(bytes) => {
+                    lock(&self.transfer_jobs).jobs.remove(&transfer_id);
+                    if let Some(view) = self.transfers.mark_completed(&transfer_id, bytes, self.now()) {
+                        on_progress(view);
+                    }
+                }
+                Err(transfer::TransferError::Paused) => {
+                    let cur = self.transfers.get(&transfer_id).map(|v| v.state);
+                    if cur == Some(transfer::TransferState::Active) {
+                        if let Some(view) = self.transfers.mark_error(
+                            &transfer_id,
+                            transfer::TransferState::Paused,
+                            &transfer::TransferError::Paused,
+                            self.now(),
+                        ) {
+                            on_progress(view);
+                        }
+                    }
+                }
+                Err(transfer::TransferError::Cancelled) => {
+                    lock(&self.transfer_jobs).jobs.remove(&transfer_id);
+                    if let Some(view) = self.transfers.get(&transfer_id) {
+                        if view.state == transfer::TransferState::Cancelled {
+                            on_progress(view);
+                        } else if let Some(updated) = self.transfers.mark_error(
+                            &transfer_id,
+                            transfer::TransferState::Cancelled,
+                            &transfer::TransferError::Cancelled,
+                            self.now(),
+                        ) {
+                            on_progress(updated);
+                        }
+                    }
+                }
+                Err(err @ transfer::TransferError::NeedsReselect(_)) => {
+                    if let Some(view) = self.transfers.mark_error(
+                        &transfer_id,
+                        transfer::TransferState::NeedsReselect,
+                        &err,
+                        self.now(),
+                    ) {
+                        on_progress(view);
+                    }
+                }
+                Err(err) => {
+                    if let Some(view) = self.transfers.mark_error(
+                        &transfer_id,
+                        transfer::TransferState::Failed,
+                        &err,
+                        self.now(),
+                    ) {
+                        on_progress(view);
+                    }
+                }
+            }
+        }
+        drop(slot_guard);
+        self.spawn_transfer_dispatcher();
     }
 
     // -----------------------------------------------------------------------------------

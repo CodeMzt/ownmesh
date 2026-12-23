@@ -47,20 +47,45 @@
   },
   "bundle": {
     "active": true,
-    "targets": "all",
+    "targets": ["nsis", "msi", "deb", "appimage"],
     "createUpdaterArtifacts": false,
     "publisher": "OwnMesh",
-    "homepage": "https://ownmesh.example",
+    "homepage": "https://github.com/CodeMzt/ownmesh",
     "license": "GPL-3.0-or-later",
     "category": "Utility",
-    "shortDescription": "OwnMesh desktop console and remote access client",
-    "longDescription": "OwnMesh (自有组网) desktop app: trusted Rust core, signed trust documents, in-process SSH, Rust-terminated VncAuth and a loopback-only WebSocket RFB bridge for the bundled patched noVNC.",
+    "shortDescription": "OwnMesh desktop client for verified remote access and file browsing",
+    "longDescription": "OwnMesh desktop client built with Tauri 2: trusted Rust core, signed trust documents, in-process SSH, Rust-terminated VncAuth, and a loopback-only WebSocket RFB bridge for the bundled patched noVNC.",
     "icon": [
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
       "icons/icon.ico",
       "icons/icon.png"
-    ]
+    ],
+    "windows": {
+      "certificateThumbprint": null,
+      "digestAlgorithm": "sha256",
+      "nsis": {
+        "installMode": "currentUser"
+      },
+      "wix": {
+        "language": "en-US"
+      }
+    },
+    "linux": {
+      "deb": {
+        "depends": [
+          "libwebkit2gtk-4.1-0",
+          "libgtk-3-0",
+          "libayatana-appindicator3-1",
+          "librsvg2-2"
+        ],
+        "section": "net",
+        "priority": "optional"
+      },
+      "appimage": {
+        "bundleMediaFramework": false
+      }
+    }
   }
 }

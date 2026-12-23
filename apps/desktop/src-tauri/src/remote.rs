@@ -15,13 +15,17 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
+use serde_json::{json, Value as JsonValue};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::sync::Mutex as AsyncMutex;
+use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use ownmesh_rfb::auth::negotiate_upstream_rfb;
 use ownmesh_rfb::bridge::{start_bridge, BridgeConfig, BridgeSession, RfbStream};
 use ownmesh_rfb::credential::{derive_credential, Credential};
 use ownmesh_rfb::protocol::{QualityPreset, RfbPolicy};
-use ownmesh_ssh::channels::{HOST_AGENT_SSH_PORT, SUBSYSTEM_OWNMESH_RFB};
+use ownmesh_ssh::channels::{FixedExec, HOST_AGENT_SSH_PORT, SUBSYSTEM_OWNMESH_RFB};
 use ownmesh_ssh::client::{connect_with_signer, SshClientConfig, SshConnection};
 use ownmesh_ssh::signer::SharedSigner;
 use ownmesh_trust::inventory::{FileAccess, RemoteAccess};
@@ -31,6 +35,10 @@ use crate::error::CommandError;
 use crate::vault::{vnc_credential_vault_key, SecretVault};
 
 pub const DEFAULT_RFB_TOKEN_TTL_SECS: u64 = 30;
+pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 65_536;
+pub const MAX_EXEC_REQUEST_BYTES: usize = 256 * 1024;
+pub const MAX_EXEC_RESPONSE_BYTES: usize = 256 * 1024;
+pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(12);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -176,19 +184,125 @@ pub struct SessionEnded {
     pub reason: String,
 }
 
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CaptureOutcome {
+    pub session_id: String,
+    pub captured: bool,
+    pub effective_mode: String,
+}
+
+#[derive(Debug, Clone)]
+pub struct SessionPolicySnapshot {
+    pub session_id: String,
+    pub target_id: String,
+    pub effective_remote: RemoteAccess,
+    pub clipboard: bool,
+    pub captured: bool,
+}
+
+/// Validate clipboard bytes strictly against `execops/clipboard.go`:
+/// non-empty, <= 65,536 bytes, valid UTF-8, no NUL bytes.
+pub fn validate_clipboard_bytes(bytes: &[u8]) -> Result<&str, CommandError> {
+    if bytes.is_empty() {
+        return Err(CommandError::invalid_input("text", "clipboard text must not be empty")
+            .with_details(json!({ "field": "text", "reason": "empty" })));
+    }
+    if bytes.len() > MAX_CLIPBOARD_TEXT_BYTES {
+        return Err(CommandError::too_large("text", MAX_CLIPBOARD_TEXT_BYTES));
+    }
+    if bytes.contains(&0) {
+        return Err(CommandError::invalid_input("text", "clipboard text must not contain NUL bytes")
+            .with_details(json!({ "field": "text", "reason": "contains_nul" })));
+    }
+    std::str::from_utf8(bytes).map_err(|_| {
+        CommandError::invalid_input("text", "clipboard text must be valid UTF-8")
+            .with_details(json!({ "field": "text", "reason": "invalid_utf8" }))
+    })
+}
+
+/// Validate UTF-8 clipboard text and return its byte length without logging contents.
+pub fn validate_clipboard_text(text: &str) -> Result<usize, CommandError> {
+    Ok(validate_clipboard_bytes(text.as_bytes())?.len())
+}
+
+pub fn build_clipboard_set_request(text: &str) -> Result<Zeroizing<Vec<u8>>, CommandError> {
+    validate_clipboard_text(text)?;
+    let bytes = serde_json::to_vec(&json!({ "op": "set", "text": text }))
+        .map_err(|_| CommandError::internal())?;
+    if bytes.len() > MAX_EXEC_REQUEST_BYTES {
+        return Err(CommandError::too_large("text", MAX_EXEC_REQUEST_BYTES));
+    }
+    Ok(Zeroizing::new(bytes))
+}
+
+pub fn build_clipboard_get_request() -> Zeroizing<Vec<u8>> {
+    Zeroizing::new(br#"{"op":"get"}"#.to_vec())
+}
+
+/// Map host-agent fixed-exec error codes without echoing raw remote messages.
+pub fn map_exec_error_code(code: &str) -> CommandError {
+    let (mapped, reason) = match code {
+        "unauthorized" | "policy_revoked" | "capability_denied" => ("GRANT_DENIED", code),
+        "invalid_clipboard" | "invalid_params" | "invalid_request" => ("INVALID_INPUT", code),
+        "clipboard_too_large" => ("INPUT_TOO_LARGE", "clipboard_too_large"),
+        "clipboard_unavailable" | "rotate_failed" | "no_pins" => ("UNSUPPORTED", code),
+        "replay_rejected" | "challenge_mismatch" | "invalid_ticket" | "ticket_expired"
+        | "source_mismatch" | "target_mismatch" | "expires_mismatch" | "no_pinned_signature"
+        | "signature_verification_failed" | "duplicate_kid" | "unknown_field" => {
+            ("TICKET_INVALID", code)
+        }
+        _ => ("INTERNAL_ERROR", "exec_failed"),
+    };
+    CommandError::coded(mapped, false).with_details(json!({ "reason": reason }))
+}
+
+/// Parse a canonical `{ ok, result?, error? }` fixed-exec JSON response.
+/// Remote error messages and payload text are never copied into errors or logs.
+pub fn parse_exec_response(bytes: &[u8]) -> Result<JsonValue, CommandError> {
+    if bytes.is_empty() || bytes.len() > MAX_EXEC_RESPONSE_BYTES {
+        return Err(CommandError::coded("INVALID_RESPONSE", false));
+    }
+    let trimmed = {
+        let mut end = bytes.len();
+        while end > 0 && matches!(bytes[end - 1], b'\n' | b'\r' | b' ' | b'\t') {
+            end -= 1;
+        }
+        &bytes[..end]
+    };
+    let value: JsonValue = serde_json::from_slice(trimmed)
+        .map_err(|_| CommandError::coded("INVALID_RESPONSE", false))?;
+    let obj = value
+        .as_object()
+        .ok_or_else(|| CommandError::coded("INVALID_RESPONSE", false))?;
+    match obj.get("ok").and_then(JsonValue::as_bool) {
+        Some(true) => Ok(obj.get("result").cloned().unwrap_or_else(|| json!({}))),
+        Some(false) => {
+            let code = obj
+                .get("error")
+                .and_then(JsonValue::as_object)
+                .and_then(|e| e.get("code"))
+                .and_then(JsonValue::as_str)
+                .unwrap_or("exec_failed");
+            Err(map_exec_error_code(code))
+        }
+        None => Err(CommandError::coded("INVALID_RESPONSE", false)),
+    }
+}
+
 struct RemoteSession {
     session_id: String,
     target_id: String,
     requested_mode: RemoteMode,
     effective_remote: RemoteAccess,
     clipboard: bool,
+    captured: bool,
     certificate_revision: u64,
     certificate_id: String,
     ssh_host_fingerprint: String,
     signer_public_b64url: String,
     quality: QualityPreset,
     created_at: i64,
-    conn: Option<SshConnection>,
+    conn: Arc<AsyncMutex<Option<SshConnection>>>,
     rfb_stream: Option<Box<dyn RfbStream>>,
     bridge: Option<BridgeSession>,
 }
@@ -318,12 +432,13 @@ impl RemoteManager {
             requested_mode: plan.requested_mode,
             effective_remote: plan.effective_remote.clone(),
             clipboard: clipboard_allowed,
+            captured: false,
             certificate_revision: plan.certificate.revision,
             certificate_id: plan.certificate.certificate_id.clone(),
             ssh_host_fingerprint: plan.certificate.ssh_host_fingerprint.clone(),
             signer_public_b64url,
             quality: QualityPreset::Balanced,
-            conn: Some(conn),
+            conn: Arc::new(AsyncMutex::new(Some(conn))),
             rfb_stream: Some(stream),
             bridge: None,
             created_at: now,
@@ -376,12 +491,16 @@ impl RemoteManager {
                 .ok_or_else(|| CommandError::coded("RFB_CHANNEL_UNAVAILABLE", false))?;
             // Effective policy: never broader than the session's accepted mode, even if the
             // signed grant allows control and the user opened a view-only session.
-            let policy = RfbPolicy::new(
+            // Extended clipboard is enabled STRICTLY when effective_remote == Control && clipboard.
+            let clipboard_allowed =
+                session.effective_remote == RemoteAccess::Control && session.clipboard;
+            let mut policy = RfbPolicy::new(
                 session.effective_remote.clone(),
-                session.clipboard,
+                clipboard_allowed,
                 0,
                 0,
             );
+            policy.allow_extended_clipboard = clipboard_allowed;
             (stream, policy)
         };
         let auth = negotiate_upstream_rfb(stream, credential)
@@ -403,7 +522,7 @@ impl RemoteManager {
             Some(session) => {
                 // If the session was disconnected while the handshake was in flight, close
                 // the freshly created bridge immediately.
-                if session.bridge.is_some() || session.conn.is_none() {
+                if session.bridge.is_some() {
                     bridge.close();
                     return Err(CommandError::coded("SESSION_NOT_FOUND", false));
                 }
@@ -440,8 +559,160 @@ impl RemoteManager {
         })
     }
 
-    /// Disconnect one session: closes the bridge (if running), drops the RFB channel and
-    /// gracefully disconnects SSH.
+    /// Snapshot the active session's effective remote/clipboard/capture policy.
+    pub fn session_policy(&self, session_id: &str) -> Option<SessionPolicySnapshot> {
+        let guard = self.lock();
+        let s = guard.get(session_id)?;
+        let clipboard = s.effective_remote == RemoteAccess::Control && s.clipboard;
+        Some(SessionPolicySnapshot {
+            session_id: s.session_id.clone(),
+            target_id: s.target_id.clone(),
+            effective_remote: s.effective_remote.clone(),
+            clipboard,
+            captured: s.captured,
+        })
+    }
+
+    pub fn session_policy_for_target(&self, target_id: &str) -> Option<SessionPolicySnapshot> {
+        let guard = self.lock();
+        let s = guard.values().find(|s| s.target_id == target_id)?;
+        let clipboard = s.effective_remote == RemoteAccess::Control && s.clipboard;
+        Some(SessionPolicySnapshot {
+            session_id: s.session_id.clone(),
+            target_id: s.target_id.clone(),
+            effective_remote: s.effective_remote.clone(),
+            clipboard,
+            captured: s.captured,
+        })
+    }
+
+    pub fn is_captured(&self, session_id: &str) -> Option<bool> {
+        let guard = self.lock();
+        guard.get(session_id).map(|s| s.captured)
+    }
+
+    /// Track input capture for an active session. Rejects `captured: true` on `view` sessions.
+    pub fn set_capture(
+        &self,
+        session_id: &str,
+        captured: bool,
+    ) -> Result<CaptureOutcome, CommandError> {
+        let mut guard = self.lock();
+        let session = guard
+            .get_mut(session_id)
+            .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+        if captured && session.effective_remote != RemoteAccess::Control {
+            session.captured = false;
+            return Err(CommandError::coded("GRANT_DENIED", false)
+                .with_details(json!({ "reason": "capture_requires_control" })));
+        }
+        session.captured = captured;
+        Ok(CaptureOutcome {
+            session_id: session_id.to_string(),
+            captured: session.captured,
+            effective_mode: session.effective_remote.as_str().to_string(),
+        })
+    }
+
+    fn check_exec_policy(session: &RemoteSession, exec: FixedExec) -> Result<(), CommandError> {
+        match exec {
+            FixedExec::ClipboardStdio => {
+                if session.effective_remote != RemoteAccess::Control || !session.clipboard {
+                    return Err(CommandError::coded("GRANT_DENIED", false)
+                        .with_details(json!({ "reason": "clipboard_not_granted" })));
+                }
+                Ok(())
+            }
+            FixedExec::RotatePassword => {
+                if session.effective_remote != RemoteAccess::Control {
+                    return Err(CommandError::coded("GRANT_DENIED", false)
+                        .with_details(json!({ "reason": "control_required" })));
+                }
+                Ok(())
+            }
+            FixedExec::FileOp => Err(CommandError::coded("GRANT_DENIED", false)
+                .with_details(json!({ "reason": "unsupported_remote_exec" }))),
+        }
+    }
+
+    /// Run a fixed exec channel (`ownmesh-clipboard-v1` or `ownmesh-rotate-v1`) on the
+    /// active session's authenticated `SshConnection`. Serialized by the session's async
+    /// mutex so `conn` is never taken out, lost, or raced across concurrent calls or
+    /// disconnects. Request and response payloads are zeroized and never logged.
+    pub async fn exec_fixed_json(
+        &self,
+        session_id: &str,
+        exec: FixedExec,
+        request_json: &[u8],
+        max_response_bytes: usize,
+    ) -> Result<JsonValue, CommandError> {
+        if request_json.len() > MAX_EXEC_REQUEST_BYTES {
+            return Err(CommandError::too_large("request", MAX_EXEC_REQUEST_BYTES));
+        }
+        let max_resp = max_response_bytes.min(MAX_EXEC_RESPONSE_BYTES);
+        let conn_arc = {
+            let guard = self.lock();
+            let session = guard
+                .get(session_id)
+                .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+            Self::check_exec_policy(session, exec)?;
+            session.conn.clone()
+        };
+        let mut conn_guard = conn_arc.lock().await;
+        // Re-verify the session is still registered and authorized after acquiring the lock.
+        {
+            let guard = self.lock();
+            let session = guard
+                .get(session_id)
+                .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+            Self::check_exec_policy(session, exec)?;
+        }
+        let conn = conn_guard
+            .as_mut()
+            .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
+        let raw_response = timeout(DEFAULT_EXEC_TIMEOUT, async {
+            let channel = conn.exec_fixed(exec).await.map_err(|e| CommandError::from_ssh(&e))?;
+            let mut stream = channel.into_stream();
+            if !request_json.is_empty() {
+                stream
+                    .write_all(request_json)
+                    .await
+                    .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?;
+            }
+            stream
+                .flush()
+                .await
+                .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?;
+            // ChannelStream::poll_shutdown sends SSH EOF (not channel close), so the host
+            // agent finishes reading stdin and writes its canonical JSON reply.
+            stream
+                .shutdown()
+                .await
+                .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?;
+            let mut buf = Zeroizing::new(Vec::new());
+            let mut chunk = Zeroizing::new([0u8; 4096]);
+            loop {
+                let n = stream
+                    .read(&mut chunk[..])
+                    .await
+                    .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?;
+                if n == 0 {
+                    break;
+                }
+                if buf.len().saturating_add(n) > max_resp {
+                    return Err(CommandError::coded("RESPONSE_TOO_LARGE", false));
+                }
+                buf.extend_from_slice(&chunk[..n]);
+            }
+            Ok::<Zeroizing<Vec<u8>>, CommandError>(buf)
+        })
+        .await
+        .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))??;
+        parse_exec_response(&raw_response)
+    }
+
+    /// Disconnect one session: closes the bridge (if running), clears capture state, drops
+    /// the RFB channel and gracefully disconnects SSH.
     pub async fn disconnect(&self, session_id: &str) -> Result<DisconnectOutcome, CommandError> {
         let session = {
             let mut guard = self.lock();
@@ -450,6 +721,7 @@ impl RemoteManager {
         let Some(mut session) = session else {
             return Err(CommandError::coded("SESSION_NOT_FOUND", false));
         };
+        session.captured = false;
         let bridge_closed = match session.bridge.take() {
             Some(bridge) => {
                 bridge.close();
@@ -459,8 +731,10 @@ impl RemoteManager {
         };
         // Dropping the RFB stream closes the channel.
         session.rfb_stream.take();
-        if let Some(conn) = session.conn.take() {
-            let _ = conn.disconnect().await;
+        if let Ok(mut conn_guard) = timeout(Duration::from_secs(5), session.conn.lock()).await {
+            if let Some(conn) = conn_guard.take() {
+                let _ = conn.disconnect().await;
+            }
         }
         Ok(DisconnectOutcome {
             session_id: session_id.to_string(),
@@ -477,12 +751,15 @@ impl RemoteManager {
         };
         let mut ended = Vec::with_capacity(sessions.len());
         for mut session in sessions {
+            session.captured = false;
             if let Some(bridge) = session.bridge.take() {
                 bridge.close();
             }
             session.rfb_stream.take();
-            if let Some(conn) = session.conn.take() {
-                let _ = conn.disconnect().await;
+            if let Ok(mut conn_guard) = timeout(Duration::from_secs(5), session.conn.lock()).await {
+                if let Some(conn) = conn_guard.take() {
+                    let _ = conn.disconnect().await;
+                }
             }
             ended.push(SessionEnded {
                 session_id: session.session_id,
@@ -596,5 +873,58 @@ impl CredentialProvider for TestPassphraseCredentialProvider {
 
     fn credential_for(&self, ctx: &CredentialContext<'_>) -> Result<Credential, CommandError> {
         derive_credential(self.passphrase.as_str(), ctx.target_id).map_err(|e| CommandError::from_rfb(&e))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn clipboard_validation_matches_host_execops_rules() {
+        assert_eq!(validate_clipboard_text("abc").unwrap(), 3);
+        let multi = "你好";
+        assert_eq!(validate_clipboard_text(multi).unwrap(), multi.len());
+        let max = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES);
+        assert_eq!(validate_clipboard_text(&max).unwrap(), MAX_CLIPBOARD_TEXT_BYTES);
+        let over = "a".repeat(MAX_CLIPBOARD_TEXT_BYTES + 1);
+        assert_eq!(validate_clipboard_text(&over).unwrap_err().code, "INPUT_TOO_LARGE");
+        assert_eq!(validate_clipboard_text("").unwrap_err().code, "INVALID_INPUT");
+        assert_eq!(validate_clipboard_text("x\0y").unwrap_err().code, "INVALID_INPUT");
+        assert_eq!(validate_clipboard_bytes(&[0xff, 0xfe]).unwrap_err().code, "INVALID_INPUT");
+        let req = build_clipboard_set_request("hello").unwrap();
+        let parsed: JsonValue = serde_json::from_slice(&req).unwrap();
+        assert_eq!(parsed, json!({ "op": "set", "text": "hello" }));
+    }
+
+    #[test]
+    fn exec_response_parser_redacts_messages_and_maps_error_codes() {
+        let ok = parse_exec_response(br#"{"ok":true,"result":{"bytes":5}}"#).unwrap();
+        assert_eq!(ok["bytes"].as_u64(), Some(5));
+        let err = parse_exec_response(
+            br#"{"ok":false,"error":{"code":"clipboard_unavailable","message":"SECRET_BODY"}}"#,
+        )
+        .unwrap_err();
+        assert_eq!(err.code, "UNSUPPORTED");
+        assert!(!format!("{err:?}").contains("SECRET_BODY"));
+        assert_eq!(map_exec_error_code("unauthorized").code, "GRANT_DENIED");
+        assert_eq!(map_exec_error_code("clipboard_too_large").code, "INPUT_TOO_LARGE");
+        assert_eq!(map_exec_error_code("replay_rejected").code, "TICKET_INVALID");
+        assert_eq!(parse_exec_response(b"not json").unwrap_err().code, "INVALID_RESPONSE");
+    }
+
+    #[test]
+    fn rfb_policy_extended_clipboard_strictly_requires_control_and_clipboard() {
+        let mut view = RfbPolicy::new(RemoteAccess::View, false, 640, 480);
+        assert!(!view.allow_extended_clipboard_encoding());
+        view.allow_extended_clipboard = true;
+        view.clipboard = true;
+        assert!(!view.allow_extended_clipboard_encoding());
+        let mut ctrl_no_clip = RfbPolicy::new(RemoteAccess::Control, false, 640, 480);
+        ctrl_no_clip.allow_extended_clipboard = true;
+        assert!(!ctrl_no_clip.allow_extended_clipboard_encoding());
+        let mut ctrl_clip = RfbPolicy::new(RemoteAccess::Control, true, 640, 480);
+        ctrl_clip.allow_extended_clipboard = true;
+        assert!(ctrl_clip.allow_extended_clipboard_encoding());
     }
 }
