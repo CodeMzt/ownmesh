@@ -12,8 +12,8 @@ import (
 )
 
 // Authorizer is called before each transfer operation; it must return nil
-// only when the caller's lease is valid and it holds an active files=write
-// grant for the current policy revision.
+// only when the caller's lease is valid and it holds an active grant
+// permitting the operation for the current policy revision.
 type Authorizer func() *ProtoError
 
 // Server serves the ownmesh-transfer subsystem on one SSH channel.
@@ -22,11 +22,14 @@ type Server struct {
 	rw             io.ReadWriteCloser
 	caller         Caller
 	authorize      Authorizer
+	authorizeWrite Authorizer
 	audit          *audit.Logger
 	ownedDownloads map[string]struct{}
 }
 
-// NewServer creates a transfer subsystem server for one channel.
+// NewServer creates a transfer subsystem server for one channel. When no
+// separate write authorizer is installed via SetWriteAuthorizer, authorize
+// gates all operations.
 func NewServer(m *Manager, rw io.ReadWriteCloser, caller Caller, authorize Authorizer, log *audit.Logger) *Server {
 	if log == nil {
 		log = m.audit
@@ -35,6 +38,37 @@ func NewServer(m *Manager, rw io.ReadWriteCloser, caller Caller, authorize Autho
 		m: m, rw: rw, caller: caller, authorize: authorize, audit: log,
 		ownedDownloads: make(map[string]struct{}),
 	}
+}
+
+// SetWriteAuthorizer installs a stricter authorizer enforced on every
+// non-download operation (all upload operations: begin, resume, write, commit,
+// abort, status, and any unknown operation). When nil, those operations rely
+// solely on the primary Authorizer passed to NewServer.
+func (s *Server) SetWriteAuthorizer(authorize Authorizer) {
+	s.authorizeWrite = authorize
+}
+
+func isDownloadOp(op string) bool {
+	switch op {
+	case "download_begin", "download_read", "download_close":
+		return true
+	default:
+		return false
+	}
+}
+
+func (s *Server) authorizeForOp(op string) *ProtoError {
+	if s.authorize != nil {
+		if pe := s.authorize(); pe != nil {
+			return pe
+		}
+	}
+	if !isDownloadOp(op) && s.authorizeWrite != nil {
+		if pe := s.authorizeWrite(); pe != nil {
+			return pe
+		}
+	}
+	return nil
 }
 
 func (s *Server) closeOwnedDownloads() {
@@ -188,15 +222,23 @@ func (s *Server) Serve() {
 
 // handleRequest returns true when the subsystem must terminate.
 func (s *Server) handleRequest(env *requestEnvelope, id int64) (fatal bool) {
-	// Authorization is re-checked for every request against the verified
-	// lease and files=write grant.
-	if s.authorize != nil {
-		if pe := s.authorize(); pe != nil {
-			s.closeOwnedDownloads()
+	// Authorization is re-checked for every request against the verified lease
+	// and per-operation grant capability (read or write for downloads; write
+	// for all upload and non-download operations).
+	if pe := s.authorizeForOp(env.Op); pe != nil {
+		s.closeOwnedDownloads()
+		if env.Op == "write" {
+			// Consume the paired data frame mandated by the write wire format
+			// so a still-open read-only channel does not desynchronize; never
+			// forward or persist the payload.
+			typ2, _, pe2, eof2 := ReadFrame(s.rw)
 			_ = s.sendError(id, pe)
 			s.audit.Log(audit.Event{Event: "transfer_denied", Code: pe.Code, Principal: s.caller.Principal, Reason: pe.Message})
-			return false
+			return eof2 || pe2 != nil || typ2 != FrameData
 		}
+		_ = s.sendError(id, pe)
+		s.audit.Log(audit.Event{Event: "transfer_denied", Code: pe.Code, Principal: s.caller.Principal, Reason: pe.Message})
+		return false
 	}
 	switch env.Op {
 	case "begin":

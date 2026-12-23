@@ -187,6 +187,90 @@ func TestDownloadSSHStreamingResumeIsolationAndRevocation(t *testing.T) {
 	waitForDownloads(t, h, 0)
 }
 
+func TestDownloadSSHReadOnlyGrant(t *testing.T) {
+	h := newHarness(t, nil)
+	h.fetch()
+
+	payload := bytes.Repeat([]byte("readonly-download-chunk-"), 7000) // 168000 bytes (> 2 chunks)
+	wantSHA := sha256Hex(payload)
+	srcPath := filepath.Join(h.rootDir, "Documents", "readonly.bin")
+	if err := os.WriteFile(srcPath, payload, 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	// devC holds files=read (P-256 key).
+	clientC := h.dial(h.devC)
+	tcC, err := openTransfer(t, clientC)
+	if err != nil {
+		t.Fatalf("open transfer for files=read device: %v", err)
+	}
+	defer tcC.close()
+
+	begin := tcC.call("download_begin", map[string]any{
+		"chunk_size": transfer.ChunkSize, "path": "Documents/readonly.bin",
+	})
+	if transferErrCode(begin) != "" {
+		t.Fatalf("files=read download_begin: %v", begin)
+	}
+	id := begin["result"].(map[string]any)["transfer_id"].(string)
+	var got bytes.Buffer
+	var off int64
+	var gotSHA string
+	chunks := 0
+	for {
+		resp, chunk := tcC.downloadRead(id, off, transfer.MaxDataPayload)
+		if transferErrCode(resp) != "" {
+			t.Fatalf("files=read download_read at %d: %v", off, resp)
+		}
+		res := resp["result"].(map[string]any)
+		got.Write(chunk)
+		chunks++
+		off, _ = strconv.ParseInt(res["next_offset"].(json.Number).String(), 10, 64)
+		if res["eof"] == true {
+			gotSHA, _ = res["sha256"].(string)
+			break
+		}
+	}
+	if chunks < 3 || !bytes.Equal(got.Bytes(), payload) || gotSHA != wantSHA {
+		t.Fatalf("files=read download mismatch: chunks=%d len=%d sha=%q want=%q", chunks, got.Len(), gotSHA, wantSHA)
+	}
+	if dc := tcC.call("download_close", map[string]any{"transfer_id": id}); transferErrCode(dc) != "" {
+		t.Fatalf("files=read download_close: %v", dc)
+	}
+
+	// Open another download, then verify upload begin fails closed and closes
+	// the owned download handle without creating temp files.
+	begin2 := tcC.call("download_begin", map[string]any{
+		"chunk_size": transfer.ChunkSize, "path": "Documents/readonly.bin",
+	})
+	if transferErrCode(begin2) != "" {
+		t.Fatalf("files=read download_begin 2: %v", begin2)
+	}
+	if h.ag.Transfer().ActiveDownloads(h.devC.ID) != 1 {
+		t.Fatalf("expected 1 active download for devC before denied begin")
+	}
+	up := tcC.call("begin", map[string]any{
+		"chunk_size": transfer.ChunkSize, "dest_name": "nope.bin", "dest_rel_dir": "Documents",
+		"size": 16, "source_mtime_ns": 1,
+	})
+	if code := transferErrCode(up); code != "permission_denied" {
+		t.Fatalf("files=read upload begin code = %q, want permission_denied (%v)", code, up)
+	}
+	waitForDownloads(t, h, 0)
+	if _, err := os.Stat(filepath.Join(h.rootDir, "Documents", "nope.bin")); !os.IsNotExist(err) {
+		t.Fatalf("nope.bin should not exist after denied upload begin")
+	}
+	entries, err := os.ReadDir(filepath.Join(h.rootDir, "Documents"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != ".ownmesh-part-deadbeef" && len(e.Name()) > len(".ownmesh-part-") && e.Name()[:len(".ownmesh-part-")] == ".ownmesh-part-" {
+			t.Fatalf("unexpected temp file %q after denied upload begin", e.Name())
+		}
+	}
+}
+
 func waitForDownloads(t *testing.T, h *harness, want int) {
 	t.Helper()
 	deadline := time.Now().Add(3 * time.Second)

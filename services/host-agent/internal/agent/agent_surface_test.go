@@ -156,8 +156,71 @@ func TestSSHSurfaceAuthAndChannelPolicy(t *testing.T) {
 
 	// 4. Capability gating per grant.
 	// devC: control, files=read, clipboard=false (P-256 key).
-	if _, err := openSubsystem(clientC, "ownmesh-transfer"); err == nil {
-		t.Fatalf("files=read device opened ownmesh-transfer")
+	// ownmesh-transfer opens for streaming downloads, while every upload op
+	// and ownmesh-fileop-v1 fail closed.
+	tcC, err := openTransfer(t, clientC)
+	if err != nil {
+		t.Fatalf("files=read device cannot open ownmesh-transfer: %v", err)
+	}
+	dbC := tcC.call("download_begin", map[string]any{"chunk_size": 65536, "path": "Documents/hello.txt"})
+	if transferErrCode(dbC) != "" {
+		t.Fatalf("files=read download_begin failed: %v", dbC)
+	}
+	didC := dbC["result"].(map[string]any)["transfer_id"].(string)
+	drC, ddataC := tcC.downloadRead(didC, 0, 65536)
+	if transferErrCode(drC) != "" || string(ddataC) != "hello sftp\n" {
+		t.Fatalf("files=read download_read = %v %q", drC, ddataC)
+	}
+	if dcC := tcC.call("download_close", map[string]any{"transfer_id": didC}); transferErrCode(dcC) != "" {
+		t.Fatalf("files=read download_close failed: %v", dcC)
+	}
+	// Every upload operation fails closed for files=read without allocating
+	// temp files or exposing upload state (even for an existing transfer id).
+	tcAUp, err := openTransfer(t, client)
+	if err != nil {
+		t.Fatalf("open transfer A for upload probe: %v", err)
+	}
+	upA := tcAUp.call("begin", map[string]any{
+		"chunk_size": 65536, "dest_name": "surface-a.bin", "dest_rel_dir": "Documents",
+		"size": 4, "source_mtime_ns": 1,
+	})
+	if transferErrCode(upA) != "" {
+		t.Fatalf("devA upload begin failed: %v", upA)
+	}
+	upAID := upA["result"].(map[string]any)["transfer_id"].(string)
+	tcAUp.close()
+	beforeEntries, err := os.ReadDir(filepath.Join(h.rootDir, "Documents"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name string
+		resp map[string]any
+	}{
+		{"begin", tcC.call("begin", map[string]any{"chunk_size": 65536, "dest_name": "denied.bin", "dest_rel_dir": "Documents", "size": 4, "source_mtime_ns": 1})},
+		{"resume", tcC.call("resume", map[string]any{"source_mtime_ns": 1, "source_size": 4, "transfer_id": upAID})},
+		{"write", tcC.write(upAID, 0, []byte("nope"))},
+		{"commit", tcC.call("commit", map[string]any{"transfer_id": upAID})},
+		{"abort", tcC.call("abort", map[string]any{"transfer_id": upAID})},
+		{"status", tcC.call("status", map[string]any{"transfer_id": upAID})},
+	} {
+		if code := transferErrCode(tc.resp); code != "permission_denied" {
+			t.Fatalf("files=read %s code = %q, want permission_denied (%v)", tc.name, code, tc.resp)
+		}
+	}
+	tcC.close()
+	afterEntries, err := os.ReadDir(filepath.Join(h.rootDir, "Documents"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(afterEntries) != len(beforeEntries) {
+		t.Fatalf("files=read upload attempts altered Documents entries: before=%d after=%d", len(beforeEntries), len(afterEntries))
+	}
+	if _, err := os.Stat(filepath.Join(h.rootDir, "Documents", "denied.bin")); !os.IsNotExist(err) {
+		t.Fatalf("denied.bin was created by files=read device")
+	}
+	if !waitAudit(t, h.audit, "transfer_denied", "permission_denied") {
+		t.Fatalf("transfer upload denial not audited")
 	}
 	if _, err := execCall(clientC, "ownmesh-fileop-v1", map[string]any{"op": "mkdir", "path": "Documents/x"}); err == nil {
 		t.Fatalf("files=read device invoked ownmesh-fileop-v1")
@@ -204,6 +267,23 @@ func TestSSHSurfaceAuthAndChannelPolicy(t *testing.T) {
 	client2 := h.dial(h.devA)
 	if _, err := openSubsystem(client2, "sftp"); err != nil {
 		t.Fatalf("subsystem after fresh lease failed: %v", err)
+	}
+
+	// 7. files=deny cannot open sftp, ownmesh-transfer, or ownmesh-fileop-v1.
+	h.updateGrant(h.devC.ID, func(g *grant) { g.Files = "deny" })
+	h.fetch()
+	clientCDeny := h.dial(h.devC)
+	if _, err := openSubsystem(clientCDeny, "ownmesh-transfer"); err == nil {
+		t.Fatalf("files=deny device opened ownmesh-transfer")
+	}
+	if _, err := openSubsystem(clientCDeny, "sftp"); err == nil {
+		t.Fatalf("files=deny device opened sftp")
+	}
+	if _, err := execCall(clientCDeny, "ownmesh-fileop-v1", map[string]any{"op": "mkdir", "path": "Documents/deny"}); err == nil {
+		t.Fatalf("files=deny device invoked ownmesh-fileop-v1")
+	}
+	if !waitAudit(t, h.audit, "channel_denied", "capability_denied") {
+		t.Fatalf("files=deny channel denial not audited")
 	}
 }
 

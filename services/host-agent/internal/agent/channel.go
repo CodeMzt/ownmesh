@@ -20,9 +20,9 @@ func capabilityAllowed(kind string, g *policy.Grant) bool {
 		return false
 	}
 	switch kind {
-	case KindSFTP:
+	case KindSFTP, KindTransfer:
 		return g.Files == "read" || g.Files == "write"
-	case KindTransfer, KindFileOp:
+	case KindFileOp:
 		return g.Files == "write"
 	case KindRFB:
 		return g.Remote == "view" || g.Remote == "control"
@@ -157,18 +157,35 @@ func (a *Agent) runSubsystem(ch ssh.Channel, sessID, principal, pub, name string
 		_ = srv.Serve(ch, ch)
 	case KindTransfer:
 		caller := transfer.Caller{Principal: principal, Device: a.cfg.TargetID}
-		auth := func() *transfer.ProtoError {
+		authRead := func() *transfer.ProtoError {
 			select {
 			case <-h.Done():
 				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "channel revoked"}
 			default:
 			}
 			if _, g, ok := a.currentGrant(pub, principal); !ok || !capabilityAllowed(KindTransfer, g) {
-				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "files=write grant or verified lease unavailable"}
+				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "files=read or files=write grant or verified lease unavailable"}
 			}
 			return nil
 		}
-		transfer.NewServer(a.transfer, ch, caller, auth, a.audit).Serve()
+		authWrite := func() *transfer.ProtoError {
+			select {
+			case <-h.Done():
+				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "channel revoked"}
+			default:
+			}
+			_, g, ok := a.currentGrant(pub, principal)
+			if !ok || !capabilityAllowed(KindTransfer, g) {
+				return &transfer.ProtoError{Code: "unauthorized_binding", Message: "files=write grant or verified lease unavailable"}
+			}
+			if g.Files != "write" {
+				return &transfer.ProtoError{Code: "permission_denied", Message: "files=write grant required"}
+			}
+			return nil
+		}
+		srv := transfer.NewServer(a.transfer, ch, caller, authRead, a.audit)
+		srv.SetWriteAuthorizer(authWrite)
+		srv.Serve()
 	case KindRFB:
 		cfg := rfb.Config{
 			Backend: a.cfg.VNCBackend, DialTimeout: 10 * time.Second, Audit: a.audit,

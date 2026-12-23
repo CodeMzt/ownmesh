@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"os"
 	"path/filepath"
 	"strconv"
@@ -525,6 +526,43 @@ func TestDownloadWireFramingAndChannelCleanup(t *testing.T) {
 	}
 	if env.mgr.ActiveDownloads("") != 0 {
 		t.Fatalf("slot leaked after auth denial: %d", env.mgr.ActiveDownloads(""))
+	}
+
+	// Separate write authorizer allows download ops while rejecting upload ops
+	// (including draining a paired write data frame without desynchronizing).
+	c3, c4 := net.Pipe()
+	readAuth := func() *ProtoError { return nil }
+	writeAuth := func() *ProtoError { return perr("permission_denied", "files=write grant required") }
+	srv3 := NewServer(env.mgr, c4, callerAlice, readAuth, env.auditL)
+	srv3.SetWriteAuthorizer(writeAuth)
+	done3 := make(chan struct{})
+	go func() {
+		srv3.Serve()
+		close(done3)
+	}()
+	c3w := &wireClient{t: t, conn: c3, id: 1}
+	defer func() {
+		_ = c3.Close()
+		<-done3
+	}()
+	db3 := c3w.request("download_begin", map[string]any{"chunk_size": ChunkSize, "path": "Documents/wire.bin"})
+	if ok, _ := db3["ok"].(bool); !ok {
+		t.Fatalf("read-only download_begin failed: %v", db3)
+	}
+	wreq, _ := canonjson.MarshalCanonical(map[string]any{"id": c3w.id, "op": "write", "params": map[string]any{"length": 4, "offset": 0, "transfer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}})
+	c3w.sendFrame(FrameRequest, wreq)
+	c3w.sendFrame(FrameData, []byte("nope"))
+	wresp := c3w.readResponse()
+	if code := respError(t, wresp); code != "permission_denied" {
+		t.Fatalf("read-only write code = %s, want permission_denied", code)
+	}
+	if env.mgr.ActiveDownloads("") != 0 {
+		t.Fatalf("slot leaked after write-auth denial: %d", env.mgr.ActiveDownloads(""))
+	}
+	// Channel remains synchronized after denied write.
+	sresp := c3w.request("status", map[string]any{"transfer_id": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"})
+	if code := respError(t, sresp); code != "permission_denied" {
+		t.Fatalf("read-only status code = %s, want permission_denied", code)
 	}
 	_ = canonjson.MarshalCanonical
 }
