@@ -157,7 +157,7 @@ func New(cfg *config.CtlConfig, logger *logx.Logger, version string) (*App, erro
 	metricsIPs = append(metricsIPs, net.ParseIP("127.0.0.1"))
 	oldHY2Pin := st.TLS.HY2Pin
 	oldMetricsPin := st.TLS.MetricsPin
-	hy2Pair, metricsPair, generated, err := tlsmgr.EnsureInitial(cfg.Paths.TLSDir, cfg.Identity.EgressGID, cfg.TLS.CertValidityDays, a.now(), nil, metricsIPs)
+	hy2Pair, metricsPair, generated, err := tlsmgr.EnsureInitial(cfg.Paths.TLSDir, cfg.Identity.EgressGID, cfg.TLS.CertValidityDays, a.now(), cfg.HY2DNSNames(), metricsIPs)
 	if err != nil {
 		return nil, fmt.Errorf("ctlapp: tls init: %w", err)
 	}
@@ -371,6 +371,7 @@ func (a *App) setupRenewal() {
 	rm := &tlsmgr.RenewalManager{
 		HY2Paths: a.hy2Paths, MetricsPaths: a.metricsPaths,
 		CommonName:  "ownmesh-egress-hy2",
+		DNSNames:    a.cfg.HY2DNSNames(),
 		ValidDays:   a.cfg.TLS.CertValidityDays,
 		RenewBefore: time.Duration(a.cfg.TLS.RenewBeforeDays) * 24 * time.Hour,
 		Drain:       drain, API: api, Reloader: reloader, Drainer: drainer,

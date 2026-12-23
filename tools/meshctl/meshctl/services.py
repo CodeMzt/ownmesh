@@ -151,6 +151,7 @@ def egress_ctl_config(
     inst = dep.get("instance", {})
     domain = inst.get("domain", "example.test")
     internal_host = inst.get("internal_host", f"internal.{domain}")
+    hy2_host = inst.get("egress_host") or f"egress.{domain}"
     control = dep.get("control", {})
     ports = dep.get("ports", {})
     overlay = dep.get("overlay", {})
@@ -183,6 +184,7 @@ def egress_ctl_config(
             **({"overlay_ipv6": overlay_ipv6} if overlay_ipv6 is not None else {}),
             "overlay_prefixes": [overlay.get("ipv4_cidr", "100.64.0.0/16"), overlay.get("ipv6_cidr", "fd7a:115c:a1e0::/48")],
             "metrics_port": ports.get("egress_metrics", 9100),
+            "hy2_host": hy2_host,
             "hy2_public_port": ports.get("hy2_udp", 443),
             **_egress_ports(dep),
         },

@@ -16,14 +16,14 @@ No real domains, personal paths, credentials or private keys ship in this tree.
 | `compose/compose.split-control.yml` | Split control node (headscale, migrate, control-plane, caddy, overlay-client) | Same |
 | `compose/compose.split-egress.yml` | Split egress node (overlay-client, egress-ctl, egress-proxy) | Same |
 | `images/control-plane/Dockerfile` | Python 3.12 slim, non-root UID 10001 | Built and exercised in the offline stack |
-| `images/caddy/Dockerfile` | Caddy 2.10.2 + pinned RFC 2136 module | DNS-enabled binary built and tested with a local CA. Public issuance remains open |
-| [Egress builds](images/egress/README.md) | Go supervisor pair and optional Hysteria 2 + GOST image | Real TCP, UDP and counters tested in an isolated namespace |
-| [Linux startup verifier](systemd/README.md) | Host socket and one-shot firewall check | Kernel and socket test passed with a test listener. Deployment-host activation remains open |
-| `images/overlay-client/Dockerfile` | Pinned Tailscale client wrapper with join-config hook | **Not built / join injection pending** |
+| `images/caddy/Dockerfile` | Caddy 2.10.2 + pinned RFC 2136 module | Built and published in the unsigned M0.5 GHCR release (R14). Single-host public Let's Encrypt wildcard DNS-01 issuance via RFC 2136 verified in R13 (single issuance; automatic renewal, secondary NS, and split public ACME remain untested/deferred per `ADR-0012`) |
+| [Egress builds](images/egress/README.md) | Go supervisor pair and optional Hysteria 2 + GOST image | Built and published in R14; real TCP, UDP, and counters verified in single-host (R13/R14/R16) and three-guest isolated KVM split acceptance (R15) |
+| [Linux startup verifier](systemd/README.md) | Host socket and one-shot firewall check | Live activation verified in single-host VPS (R13/R14/R16) and three-guest isolated KVM split acceptance (R15) with `CollectMode=inactive-or-failed` and the rendered `split.conf` drop-in |
+| `images/overlay-client/Dockerfile` | Pinned Tailscale client wrapper with join-config hook | Built and published in R14 unsigned GHCR release; exercised in R14 cold start and R15 split KVM acceptance |
 | `host-agent` (native) | Managed-host agent is a native Go binary built by the host-agent workstream; no server container image is built here | Out of scope for Compose |
 | `scripts/host-prep.sh` | Root helper: create `ownmesh-http`/`ownmesh-egress` groups, bind-volume dirs, runtime dirs incl. G4-01 `egress/proxy` | Review before running; not executed here |
 | `scripts/ownmesh-runtime.conf` | `tmpfiles.d` fragment to recreate `/run/ownmesh/*` at boot | Template (replace GIDs recorded in `.env`) |
-| `alerts/ownmesh.rules.yml` | Prometheus alert rules referenced by design 10 §5.5 | Not included in this deliverable |
+| `alerts/ownmesh.rules.yml` | Prometheus alert rules referenced by design 10 §5.5 | Included for metrics exported by `control-plane` and `egress-ctl`; unexported design 10 §5.5 signals are noted in the file header |
 
 ## Generated vs checked-in
 
@@ -94,13 +94,29 @@ those directories exist (host-prep or bootstrap) before `docker compose up`.
 
 ## Verification boundary
 
-The [isolated Linux report](../docs/reviews/linux-integration-report-4.md)
-describes the tested binaries, versions, traffic checks and recovery limits.
-The smoke harness isolates the services from the host network and uses
-synthetic credentials and its own CA. The distributed production templates
-use host networking. They require independent validation on clean hosts,
-including startup ordering, public DNS, ACME, split-node connectivity,
-host-specific packet tests and authenticated release images.
+M0.5 closed on 2026-12-23 UTC under the right-sized solo-maintainer gates in
+[ADR-0012](../docs/adr/0012-solo-maintainer-gates.md) (baseline `3891ad4`, public CI run
+`51276766366` **success**), backed by:
+
+- [R13](../docs/reviews/r13-public-acme-evidence.md): single-host public VPS ACME DNS-01
+  (RFC 2136) wildcard issuance, fail-closed/persistent reboot, and external Hysteria 2 over
+  public TLS (single issuance; automatic renewal untested, single VPS DNS failure domain).
+- [R14](../docs/reviews/r14-ghcr-cold-start-evidence.md): unsigned M0.5 GHCR release workflow
+  (`release-images.yml`), independent 5/5 reproducible rebuild comparison, and digest-pinned
+  single-host VPS cold start.
+- [R15](../docs/reviews/r15-split-ghcr-kvm-evidence.md): three-guest isolated KVM split GHCR
+  acceptance with automated `split.conf` drop-in, outage retry, counter-verified deny matrix,
+  Caddy `h1`/`h2`, `eth1` Hysteria 2, overlay SOCKS5 TCP/UDP, and simultaneous reboot recovery.
+- [R16](../docs/reviews/r16-m05-closure-evidence.md): single-host R14 VPS reboot + external
+  Hysteria 2, real-Caddy `G3-01` locator/rotation/quarantine on R14 GHCR digests, isolated KVM
+  `CLOCK_REALTIME` `±1 s / ±6 s` skew probe, and local Windows 11 DevEco Studio unsigned HAP
+  build.
+
+Earlier isolated Linux smoke evidence remains archived in
+[linux-integration-report-4.md](../docs/reviews/linux-integration-report-4.md). Published M0.5
+GHCR images are **unsigned** (`signed: false`, no provenance/SBOM); M6 release signing (offline
+Ed25519 manifest, `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, GPL/MPL source bundle) and the
+pre-1.0 one-shot soak run remain ahead.
 
 Backup archives use a local AES-256-GCM key and a signed manifest. Keep the
 verification and decryption material outside the restore target. See

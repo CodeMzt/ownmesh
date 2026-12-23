@@ -1,0 +1,188 @@
+# OwnMesh Prometheus alerting rules
+#
+# Every PromQL expression below uses only metric names actually exported by:
+#   - services/control-plane/app/app.py (GET /metrics on 127.0.0.1:8003)
+#   - services/egress-agent/internal/metrics/registry.go (GET /metrics on overlay :9100)
+#
+# Note on design 10 §5.5 coverage gaps:
+# The control plane and egress agent do not yet export dedicated metrics for
+# disk pressure, backup freshness/verification, verifier write failures,
+# maintenance freeze state, Headscale dependency health, SQLite lock wait, or
+# HTTP request latency. Monitor those via host/node exporters, container health
+# checks, `meshctl backup verify`, and `meshctl doctor` until exported.
+#
+# Disable or filter the `ownmesh.egress` group if `features.egress = false`.
+
+groups:
+  - name: ownmesh.control
+    rules:
+      - alert: OwnMeshControlDown
+        expr: absent(ownmesh_info)
+        for: 2m
+        labels:
+          severity: critical
+          component: control-plane
+        annotations:
+          summary: Control-plane metrics are missing
+          description: "No `ownmesh_info` series has been scraped for 2m. Check the control-plane container, loopback `127.0.0.1:8003/readyz`, and Prometheus scrape config."
+
+      - alert: OwnMeshControlMetricsError
+        expr: ownmesh_metrics_error > 0
+        for: 2m
+        labels:
+          severity: warning
+          component: control-plane
+        annotations:
+          summary: Control-plane /metrics failed to query state
+          description: "Control-plane emitted `ownmesh_metrics_error` for 2m. Inspect control-plane logs and SQLite availability."
+
+      - alert: OwnMeshRestoreQuarantineActive
+        expr: ownmesh_quarantined == 1
+        for: 1m
+        labels:
+          severity: critical
+          component: control-plane
+        annotations:
+          summary: Control-plane restore quarantine is active
+          description: "The restored instance is quarantined; egress auth and host-policy grants remain denied until `meshctl restore --quarantine` completes reconciliation."
+
+      - alert: OwnMeshControlEgressPending
+        expr: ownmesh_egress_phase{phase="pending"} == 1
+        for: 15m
+        labels:
+          severity: critical
+          component: control-plane
+        annotations:
+          summary: Egress registration has been pending for over 15m
+          description: "Control plane reports `ownmesh_egress_phase{phase=\"pending\"}` for 15m. Ignore when `features.egress = false`; otherwise run `meshctl doctor egress` and check join/service tokens and `egress-ctl` registration logs."
+
+      - alert: OwnMeshControlEgressDegraded
+        expr: ownmesh_egress_phase{phase="degraded"} == 1
+        for: 2m
+        labels:
+          severity: critical
+          component: control-plane
+        annotations:
+          summary: Control plane reports egress degraded
+          description: "Control plane reports `ownmesh_egress_phase{phase=\"degraded\"}` for 2m. Run `meshctl doctor egress` and verify overlay reachability, metrics TLS pin, metrics token, and `egress-ctl` health."
+
+      - alert: OwnMeshSSEDisconnectSpike
+        expr: rate(ownmesh_sse_disconnects_total[5m]) > 1
+        for: 5m
+        labels:
+          severity: warning
+          component: control-plane
+        annotations:
+          summary: Elevated control-plane SSE disconnect rate
+          description: "`ownmesh_sse_disconnects_total` is increasing faster than 1/s for 5m. Inspect control-plane and Caddy logs for restart loops or network instability."
+
+  - name: ownmesh.egress
+    rules:
+      - alert: OwnMeshEgressDown
+        expr: absent(ownmesh_egress_uptime_seconds)
+        for: 2m
+        labels:
+          severity: critical
+          component: egress-ctl
+        annotations:
+          summary: Egress agent metrics are missing
+          description: No `ownmesh_egress_uptime_seconds` series has been scraped for 2m. Check `egress-ctl`, overlay connectivity, firewall verifier socket, and scrape configuration.
+
+      - alert: OwnMeshEgressRegistrationInactive
+        expr: ownmesh_egress_registration_active == 0
+        for: 15m
+        labels:
+          severity: critical
+          component: egress-ctl
+        annotations:
+          summary: Egress registration is not active
+          description: "`ownmesh_egress_registration_active` has been 0 for 15m. Check `meshctl egress status`, join/service tokens, control reachability, and initial HY2 pin staging."
+
+      - alert: OwnMeshEgressRegistrationFailed
+        expr: ownmesh_egress_registration_phase{phase="failed"} == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: Egress registration phase is failed
+          description: "`egress-ctl` reports `phase=\"failed\"` for 5m. Inspect `egress-ctl` logs, join token validity, and control-plane `/internal/v1/egress/register` responses."
+
+      - alert: OwnMeshEgressRegistrationFailures
+        expr: increase(ownmesh_egress_registration_attempts_total{outcome="failure"}[15m]) > 3
+        for: 5m
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: Repeated egress registration failures
+          description: More than 3 failed registration attempts occurred in 15m. Check control-plane availability, service token epoch, and join token status.
+
+      - alert: OwnMeshEgressAuthErrorRatioHigh
+        expr: |
+          (
+            sum by (protocol) (rate(ownmesh_egress_auth_requests_total{outcome="error"}[5m]))
+            /
+            clamp_min(sum by (protocol) (rate(ownmesh_egress_auth_requests_total[5m])), 1e-9)
+          ) > 0.05
+          and
+          sum by (protocol) (rate(ownmesh_egress_auth_requests_total[5m])) > 0
+        for: 5m
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: High egress authentication error ratio ({{ $labels.protocol }})
+          description: "Over 5% of egress auth requests for protocol `{{ $labels.protocol }}` returned `error` for 5m. Check service token epoch, narrow-allowlist reachability to control (`127.0.0.1:8002` or split `internal.<domain>`), UDS peer UID 10002, and clock skew."
+
+      - alert: OwnMeshEgressProxyStatsStale
+        expr: ownmesh_egress_proxy_stats_stale == 1
+        for: 5m
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: Egress proxy traffic stats are stale ({{ $labels.protocol }})
+          description: "No fresh proxy stats sample has been collected for `{{ $labels.protocol }}` in 5m. Verify `egress-proxy` loopback stats listeners (`127.0.0.1:21090`/`21091`) and `stats-auth.json`."
+
+      - alert: OwnMeshEgressProxyStatsPollFailures
+        expr: increase(ownmesh_egress_proxy_stats_polls_total{outcome="failure"}[5m]) > 5
+        for: 5m
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: Repeated egress proxy stats poll failures ({{ $labels.protocol }})
+          description: "More than 5 local stats poll failures occurred for `{{ $labels.protocol }}` in 5m. Check `egress-proxy` health, loopback firewall allow rules for UID 10003, and `stats-auth.json` permissions."
+
+      - alert: OwnMeshEgressCertExpiringSoon
+        expr: |
+          ownmesh_egress_tls_cert_not_after_timestamp_seconds > 0
+          and (ownmesh_egress_tls_cert_not_after_timestamp_seconds - time()) < 14 * 86400
+        for: 1h
+        labels:
+          severity: critical
+          component: egress-ctl
+        annotations:
+          summary: Egress TLS certificate expires within 14 days ({{ $labels.pair }})
+          description: "The `{{ $labels.pair }}` certificate expires in less than 14 days. Inspect `egress-ctl` renewal logs, pin-staging state, and `control.sock` reload access."
+
+      - alert: OwnMeshEgressTLSRenewalFailed
+        expr: increase(ownmesh_egress_tls_renewals_total{outcome="failure"}[1h]) > 0
+        for: 5m
+        labels:
+          severity: critical
+          component: egress-ctl
+        annotations:
+          summary: Egress TLS renewal failed
+          description: "At least one TLS renewal attempt failed in the last hour. The previous pair and pin remain active; inspect `egress-ctl` logs, control `/internal/v1/egress/tls`, and `egress-proxy` `control.sock`."
+
+      - alert: OwnMeshEgressPinRetireBacklog
+        expr: ownmesh_egress_tls_pending_retire_pins > 0
+        for: 2h
+        labels:
+          severity: warning
+          component: egress-ctl
+        annotations:
+          summary: Retired HY2 pins still pending removal at control
+          description: "`ownmesh_egress_tls_pending_retire_pins` has remained above 0 for 2h. Verify `egress-ctl` can reach control-plane `/internal/v1/egress/tls` and inspect renewal state."

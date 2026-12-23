@@ -1050,3 +1050,98 @@ func tlsFinalPins(calls []map[string]any) []string {
 }
 
 var _ = errors.New
+
+func TestHY2CertDNSSANsInitialRenewedAndEmpty(t *testing.T) {
+	t.Run("configured_host_initial_and_renewed", func(t *testing.T) {
+		const host = "egress.example.test"
+		h := startHarness(t, func(c *config.CtlConfig, _ *mockControl) {
+			c.Egress.HY2Host = host
+		}, false)
+		defer h.stopApp()
+
+		// (a) Initial self-signed HY2 leaf cert carries the configured DNS SAN;
+		// metrics leaf cert remains overlay-IP/localhost pinned.
+		hy2Init, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "hy2", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "hy2", "key.pem"))
+		if err != nil {
+			t.Fatalf("load initial hy2 pair: %v", err)
+		}
+		if len(hy2Init.Cert.DNSNames) != 1 || hy2Init.Cert.DNSNames[0] != host {
+			t.Fatalf("initial HY2 DNSNames = %v, want [%s]", hy2Init.Cert.DNSNames, host)
+		}
+		if err := hy2Init.Cert.VerifyHostname(host); err != nil {
+			t.Fatalf("initial HY2 cert failed hostname verification for %s: %v", host, err)
+		}
+		metricsInit, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "metrics", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "metrics", "key.pem"))
+		if err != nil {
+			t.Fatalf("load initial metrics pair: %v", err)
+		}
+		if containsStr(metricsInit.Cert.DNSNames, host) {
+			t.Fatalf("metrics cert must not include public HY2 host %s: %v", host, metricsInit.Cert.DNSNames)
+		}
+		if !containsStr(metricsInit.Cert.DNSNames, "localhost") {
+			t.Fatalf("metrics cert should retain localhost SAN: %v", metricsInit.Cert.DNSNames)
+		}
+
+		// (b) Renewed self-signed HY2 leaf cert preserves the configured DNS SAN;
+		// renewed metrics leaf cert stays unchanged in SAN scope.
+		rm := h.app.RenewalManager()
+		rm.RenewBefore = 400 * 24 * time.Hour
+		rm.Now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+		h.app.RunRenewalCheck(context.Background())
+
+		hy2Renewed, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "hy2", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "hy2", "key.pem"))
+		if err != nil {
+			t.Fatalf("load renewed hy2 pair: %v", err)
+		}
+		if hy2Renewed.Pin == hy2Init.Pin {
+			t.Fatalf("expected renewed HY2 cert to rotate pin")
+		}
+		if len(hy2Renewed.Cert.DNSNames) != 1 || hy2Renewed.Cert.DNSNames[0] != host {
+			t.Fatalf("renewed HY2 DNSNames = %v, want [%s]", hy2Renewed.Cert.DNSNames, host)
+		}
+		if err := hy2Renewed.Cert.VerifyHostname(host); err != nil {
+			t.Fatalf("renewed HY2 cert failed hostname verification for %s: %v", host, err)
+		}
+		metricsRenewed, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "metrics", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "metrics", "key.pem"))
+		if err != nil {
+			t.Fatalf("load renewed metrics pair: %v", err)
+		}
+		if containsStr(metricsRenewed.Cert.DNSNames, host) {
+			t.Fatalf("renewed metrics cert must not include public HY2 host %s: %v", host, metricsRenewed.Cert.DNSNames)
+		}
+		if !containsStr(metricsRenewed.Cert.DNSNames, "localhost") {
+			t.Fatalf("renewed metrics cert should retain localhost SAN: %v", metricsRenewed.Cert.DNSNames)
+		}
+	})
+
+	t.Run("empty_host_backward_compatible", func(t *testing.T) {
+		h := startHarness(t, func(c *config.CtlConfig, _ *mockControl) {
+			c.Egress.HY2Host = ""
+		}, false)
+		defer h.stopApp()
+
+		hy2Init, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "hy2", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "hy2", "key.pem"))
+		if err != nil {
+			t.Fatalf("load initial hy2 pair: %v", err)
+		}
+		if len(hy2Init.Cert.DNSNames) != 0 {
+			t.Fatalf("empty hy2_host initial DNSNames = %v, want empty", hy2Init.Cert.DNSNames)
+		}
+
+		rm := h.app.RenewalManager()
+		rm.RenewBefore = 400 * 24 * time.Hour
+		rm.Now = func() time.Time { return time.Now().Add(48 * time.Hour) }
+		h.app.RunRenewalCheck(context.Background())
+
+		hy2Renewed, err := tlsmgr.LoadPair(filepath.Join(h.cfg.Paths.TLSDir, "hy2", "cert.pem"), filepath.Join(h.cfg.Paths.TLSDir, "hy2", "key.pem"))
+		if err != nil {
+			t.Fatalf("load renewed hy2 pair: %v", err)
+		}
+		if hy2Renewed.Pin == hy2Init.Pin {
+			t.Fatalf("expected renewed HY2 cert to rotate pin")
+		}
+		if len(hy2Renewed.Cert.DNSNames) != 0 {
+			t.Fatalf("empty hy2_host renewed DNSNames = %v, want empty", hy2Renewed.Cert.DNSNames)
+		}
+	})
+}

@@ -53,6 +53,9 @@ profile = "single-host"
 # Registration transport submitted as `transport` in POST /internal/v1/egress/register:
 # both | hy2 | socks5 (egress always runs both listeners; "both" is canonical).
 transport = "both"
+# Optional public HY2 DNS name included as a DNS SAN on newly generated and
+# renewed self-signed HY2 leaf certificates (matches control-plane egress.hy2_host).
+# hy2_host = "egress.example.test"
 # Actual Headscale-adopted overlay address(es) of this egress node (never preallocated).
 overlay_ipv4 = "100.64.0.5"
 overlay_ipv6 = "fd7a:115c:a1e0::5"

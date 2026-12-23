@@ -8,17 +8,17 @@ version = "1.0.0"
 description = "OwnMesh operator CLI: config validation/rendering, bootstrap, key and backup helpers"
 requires-python = ">=3.12"
 dependencies = [
-  "cryptography==46.0.3",
+  "cryptography==51.0.1",
   "argon2-cffi==25.1.0",
   "jsonschema==4.25.1",
-  "PyYAML==6.0.3",
+  "PyYAML==6.0.4",
   "httpx==0.28.1",
-  "typer==0.15.4",
-  "click==8.1.8",
+  "typer==0.29.3",
+  "click==8.5.1",
 ]
 
 [project.optional-dependencies]
-test = ["pytest==8.3.5"]
+test = ["pytest==9.2.0"]
 
 [project.scripts]
 meshctl = "meshctl.cli:main"

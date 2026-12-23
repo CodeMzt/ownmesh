@@ -9,31 +9,44 @@ egress node. The target architecture and operating model are defined by
 target onto the tools that actually exist in this repository and marks what is still a
 skeleton.
 
-> **Read this first — current status (2026-12).** The deployment tree is implemented in large
-> part, but it is not yet a signed production installer:
+> **Read this first — current status (2026-12-23 UTC).** M0.5 is **CLOSED** under the
+> right-sized solo-maintainer gates in [ADR-0012](../adr/0012-solo-maintainer-gates.md)
+> (baseline `3891ad4`, public CI run `51276766366` **success**), and M1 `E1–E11` has been
+> signed off by the solo maintainer. Published container images are still **unsigned M0.5**
+> builds — **M6 release signing is still ahead**:
 >
 > - `meshctl` implements configuration validation/rendering, dry-run and `--apply` bootstrap,
 >   first-boot, key status/rotation plans, the host-side backup helper, restore-quarantine
->   reconciliation, host-agent pin helpers, `egress join-token`, `egress adopt`, the split
->   `egress join` bundle/identity flow, and `doctor`. `meshctl egress register|status`,
->   `meshctl device ...`, and `meshctl target ...` remain explicit exit-4 placeholders
->   ([tools/meshctl/README.md](../../tools/meshctl/README.md)).
-> - Production images, including Caddy with the pinned DNS module and the egress image with
->   Hysteria 2/GOST, are reproducibly built offline (R9). Single-host public deployment (R11)
->   and an isolated-KVM split reboot/outage run (R12) have bounded evidence records under
->   [docs/reviews](../reviews/m0.5-evidence-index.md); production clean-host acceptance remains
->   open.
+>   reconciliation, `secret set acme-dns --stdin`, host-agent pin helpers, `egress join-token`,
+>   `egress adopt`, the split `egress join` bundle/identity flow, and `doctor`.
+>   `meshctl egress register|status`, `meshctl device ...`, and `meshctl target ...` remain
+>   explicit exit-4 placeholders ([tools/meshctl/README.md](../../tools/meshctl/README.md)).
+> - Completed server and deployment evidence packs are indexed in
+>   [m0.5-evidence-index.md](../reviews/m0.5-evidence-index.md):
+>   - [R13](../reviews/r13-public-acme-evidence.md): single-host public VPS ACME DNS-01
+>     (RFC 2136) wildcard issuance, fail-closed/persistent reboot, and external Hysteria 2 over
+>     public TLS (single issuance; automatic renewal untested, single VPS DNS failure domain).
+>   - [R14](../reviews/r14-ghcr-cold-start-evidence.md): unsigned M0.5 GHCR release workflow
+>     (`release-images.yml`), independent 5/5 reproducible rebuild comparison, and digest-pinned
+>     single-host VPS cold start.
+>   - [R15](../reviews/r15-split-ghcr-kvm-evidence.md): three-guest isolated KVM split GHCR
+>     acceptance (automated `split.conf` drop-in, outage retry `pending -> failed -> active`,
+>     counter-verified split deny matrix, Caddy `h1`/`h2`, `eth1` Hysteria 2, overlay SOCKS5
+>     TCP/UDP, and simultaneous reboot recovery).
+>   - [R16](../reviews/r16-m05-closure-evidence.md): single-host R14 VPS reboot + external
+>     Hysteria 2, real-Caddy `G3-01` locator/rotation/quarantine on R14 GHCR digests, isolated
+>     KVM `CLOCK_REALTIME` `±1 s / ±6 s` skew probe, and local Windows 11 DevEco Studio
+>     unsigned HAP build.
 > - `deploy/images.lock.example.toml` still contains **synthetic placeholder digests**
->   (`status = "synthetic-example-unresolved"`, `resolved = false`, warning `CFG092`); real
->   isolated digest locks are deployment evidence, not a signed release manifest. Release
->   signing and the clean-host gate remain open.
-> - The control plane includes Headscale and egress-collector adapters exercised by the R11/R12
->   records; unverified production environments must not be presented as production-ready.
-> - The M0.5 integration gate has **not** passed. Missing runners or environments are BLOCKED
->   evidence, never waived ([design 14 §1.2](../design/14-delivery-roadmap.md)).
+>   (`status = "synthetic-example-unresolved"`, `resolved = false`, warning `CFG092`). R14
+>   published **unsigned** GHCR digests (`status = "release-unsigned"`, `resolved = true`,
+>   distinct `CFG092` unsigned-lock warning). Offline Ed25519 release manifest signing,
+>   `SHA256SUMS`, `THIRD_PARTY_NOTICES.md`, GPL/MPL source bundle (`G2-15`), and the pre-1.0
+>   one-shot soak run (`G2-14`) remain ahead in **M6**; client download streaming (`G2-11`)
+>   and mobile emulator/target SSH integration remain ahead in **M3–M5**.
 >
-> Do not expose an unverified deployment to the public Internet as a production install. Use
-> the recorded evidence boundaries and the M0.5 ledger to decide readiness.
+> Treat unsigned M0.5 images as pre-release test builds, not a signed production release. Use
+> the recorded evidence boundaries and `ADR-0012` to decide readiness.
 
 ## Deployment profiles
 

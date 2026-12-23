@@ -547,6 +547,10 @@ type CtlEgress struct {
 	// both | hy2 | socks5 (what this egress node serves; matches control-plane
 	// validation and defaults to "both" because OwnMesh egress always runs both).
 	Transport              string   `toml:"transport"`
+	// HY2Host is the optional public DNS name advertised for Hysteria 2
+	// (matching control-plane egress.hy2_host). When set, newly generated and
+	// renewed self-signed HY2 leaf certificates include it as a DNS SAN.
+	HY2Host                string   `toml:"hy2_host"`
 	OverlayIPv4            string   `toml:"overlay_ipv4"`
 	OverlayIPv6            string   `toml:"overlay_ipv6"`
 	OverlayPrefixes        []string `toml:"overlay_prefixes"`
@@ -707,6 +711,15 @@ func (c *CtlConfig) ApplyDerived() {
 // Prefixes parses the configured overlay prefixes.
 func (c *CtlConfig) Prefixes() ([]netip.Prefix, error) { return ParsePrefixes(c.Egress.OverlayPrefixes) }
 
+// HY2DNSNames returns the DNS SAN slice for self-signed HY2 leaf certificates
+// when egress.hy2_host is configured, or nil when omitted/empty.
+func (c *CtlConfig) HY2DNSNames() []string {
+	if h := strings.TrimSpace(c.Egress.HY2Host); h != "" {
+		return []string{h}
+	}
+	return nil
+}
+
 // Validate checks all egress-ctl configuration invariants.
 func (c *CtlConfig) Validate() error {
 	var errs []error
@@ -824,6 +837,11 @@ func (c *CtlConfig) Validate() error {
 	case "both", "hy2", "socks5":
 	default:
 		add("egress.transport must be both, hy2 or socks5 (registration transport; deployment profile is egress.profile)")
+	}
+	if c.Egress.HY2Host != "" {
+		if len(c.Egress.HY2Host) > 253 || net.ParseIP(c.Egress.HY2Host) != nil || !hostnameRe.MatchString(c.Egress.HY2Host) {
+			add("egress.hy2_host must be a valid lowercase DNS name")
+		}
 	}
 	// The deployment profile and the control origin style must agree.
 	if u, uerr := url.Parse(c.Control.BaseURL); uerr == nil {

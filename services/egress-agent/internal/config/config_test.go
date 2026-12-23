@@ -212,6 +212,25 @@ func TestCtlConfigControlBaseURL(t *testing.T) {
 	if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "egress.profile") {
 		t.Errorf("unknown profile must be rejected, got %v", err)
 	}
+	// Optional hy2_host populates DNS SANs when set and stays nil when omitted.
+	c = validCtlConfig(t, t.TempDir())
+	if got := c.HY2DNSNames(); got != nil {
+		t.Errorf("empty hy2_host should yield nil DNSNames, got %v", got)
+	}
+	c.Egress.HY2Host = "egress.example.test"
+	if err := c.Validate(); err != nil {
+		t.Errorf("valid hy2_host should validate: %v", err)
+	}
+	if got := c.HY2DNSNames(); len(got) != 1 || got[0] != "egress.example.test" {
+		t.Errorf("HY2DNSNames = %v, want [egress.example.test]", got)
+	}
+	for _, bad := range []string{"Egress.Example.Test", "192.0.2.1", "https://egress.example.test", "egress.example.test:443", " egress.example.test", strings.Repeat("a", 254)} {
+		c = validCtlConfig(t, t.TempDir())
+		c.Egress.HY2Host = bad
+		if err := c.Validate(); err == nil || !strings.Contains(err.Error(), "egress.hy2_host") {
+			t.Errorf("invalid hy2_host %q must be rejected, got %v", bad, err)
+		}
+	}
 }
 
 func TestCtlConfigTimeoutAndMiscValidation(t *testing.T) {
