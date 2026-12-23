@@ -84,7 +84,11 @@ func (st *rfbSession) run() {
 			return
 		}
 		st.clientMu.Lock()
-		incremental := publishedFirst && !st.client.ResizePending()
+		// rfb.open already sent the initial non-incremental request. Only send
+		// another non-incremental request after an actual framebuffer resize;
+		// re-sending incremental=false on TigerVNC 1.13.1's same-size
+		// ExtendedDesktopSize confirmation livelocks without delivering pixels.
+		incremental := !st.client.ResizePending()
 		rerr := st.client.RequestUpdate(incremental)
 		if rerr == nil {
 			st.pacer.MarkRequest()

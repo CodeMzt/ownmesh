@@ -999,8 +999,8 @@ func TestRFBOpenSkipsNonPixelUpdatesBeforeFirstFrame(t *testing.T) {
 				t.Fatal("timed out waiting for second FramebufferUpdateRequest")
 			}
 			flags := cfg.requestFlags()
-			if len(flags) < 2 || flags[0] || flags[1] {
-				t.Fatalf("request incremental flags = %v, want [false false ...]", flags)
+			if len(flags) < 2 || flags[0] || !flags[1] {
+				t.Fatalf("request incremental flags = %v, want [false true ...]", flags)
 			}
 			select {
 			case ev := <-h.events:
@@ -1053,8 +1053,8 @@ func TestRFBOpenMixedExtendedDesktopSizeAndTightFillPublishesRealFrame(t *testin
 		t.Fatalf("mixed first_frame mismatch (pixel0=%v)", dst[:4])
 	}
 	flags := waitRequests(t, cfg, 2)
-	if flags[0] || flags[1] {
-		t.Fatalf("expected non-incremental follow-up after resize, got flags=%v", flags)
+	if flags[0] || !flags[1] {
+		t.Fatalf("expected incremental follow-up after same-size ExtendedDesktopSize, got flags=%v", flags)
 	}
 }
 

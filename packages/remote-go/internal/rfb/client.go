@@ -547,10 +547,13 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 			}
 		case EncodingDesktopSize:
 			// x,y are ignored for DesktopSize; w,h are the new size.
-			if err := c.applyDesktopResize(w, h, nil); err != nil {
+			resized, err := c.applyDesktopResize(w, h, nil)
+			if err != nil {
 				return nil, err
 			}
-			ev.Resized = true
+			if resized {
+				ev.Resized = true
+			}
 			ev.Width, ev.Height = c.fb.Width, c.fb.Height
 		case EncodingExtendedDesktopSize:
 			// x = reason, y = result, w/h = new framebuffer size.
@@ -586,10 +589,13 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 			if err := ValidateDimensions(w, h); err != nil {
 				return nil, err
 			}
-			if err := c.applyDesktopResize(w, h, screens); err != nil {
+			resized, err := c.applyDesktopResize(w, h, screens)
+			if err != nil {
 				return nil, err
 			}
-			ev.Resized = true
+			if resized {
+				ev.Resized = true
+			}
 			ev.Width, ev.Height = c.fb.Width, c.fb.Height
 			ev.Screens = screens
 		default:
@@ -606,12 +612,19 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 	return ev, nil
 }
 
-func (c *Client) applyDesktopResize(w, h int, screens []Screen) error {
+func (c *Client) applyDesktopResize(w, h int, screens []Screen) (bool, error) {
 	if err := ValidateDimensions(w, h); err != nil {
-		return err
+		return false, err
+	}
+	// Same-size DesktopSize/ExtendedDesktopSize is a layout confirmation (for
+	// example, TigerVNC's initial ExtendedDesktopSize reply to a non-incremental
+	// request). Do not wipe the framebuffer, pause input, reset Tight streams, or
+	// force another non-incremental request (which livelocks TigerVNC 1.13.1).
+	if w == c.fb.Width && h == c.fb.Height {
+		return false, nil
 	}
 	if err := c.fb.Resize(w, h); err != nil {
-		return err
+		return false, err
 	}
 	c.awaitingFullFrame = true
 	c.fullRequestPending = false
@@ -621,7 +634,7 @@ func (c *Client) applyDesktopResize(w, h int, screens []Screen) error {
 	if c.init != nil {
 		c.init.Width, c.init.Height = w, h
 	}
-	return nil
+	return true, nil
 }
 
 func (c *Client) readServerCutText() (*Event, error) {

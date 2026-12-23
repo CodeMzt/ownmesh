@@ -337,6 +337,18 @@ func TestExtendedDesktopSize(t *testing.T) {
 	if c.FrameBuffer().Width != 128 || c.FrameBuffer().Height != 64 || !c.ResizePending() {
 		t.Fatalf("resize state wrong")
 	}
+	// Same-size ExtendedDesktopSize is a layout confirmation: preserves pixels,
+	// does not report Resized, and does not pause input.
+	cSame, connSame, _ := mustHandshake(t, Options{Policy: controlPolicy(true, false)})
+	completeFirstFrame(t, cSame, connSame, 64, 48)
+	before := append([]byte(nil), cSame.FrameBuffer().Pixels()...)
+	connSame.send(build(64, 48, []Screen{{ID: 1, X: 0, Y: 0, W: 64, H: 48}}))
+	if ev, err := cSame.ReadMessage(); err != nil || ev.Resized || ev.PixelRects != 0 || len(ev.Screens) != 1 {
+		t.Fatalf("same-size ExtendedDesktopSize: %+v %v", ev, err)
+	}
+	if cSame.ResizePending() || !bytes.Equal(cSame.FrameBuffer().Pixels(), before) {
+		t.Fatalf("same-size ExtendedDesktopSize mutated framebuffer or paused input")
+	}
 	// Zero screens is valid (empty layout) but still validated dimensions.
 	c2, conn2, _ := mustHandshake(t, Options{Policy: controlPolicy(true, false)})
 	conn2.send(build(32, 32, nil))
