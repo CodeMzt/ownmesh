@@ -11,6 +11,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/asn1"
+	"encoding/base64"
 	"errors"
 	"fmt"
 	"io"
@@ -519,6 +520,127 @@ func TestLoopbackP1363AndEd25519HostKey(t *testing.T) {
 		t.Fatalf("ed25519 host key with explicit allowlist: %v", err)
 	}
 	_ = client2.Close()
+}
+
+func TestPinnedHostKeyFingerprintFormatsAndValidation(t *testing.T) {
+	_, edPriv, err := ed25519.GenerateKey(rand.Reader)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signerKey := newTestSigner(t, newFakeSSHKey(t))
+	srv := startTestSSHServer(t, edPriv, []ssh.PublicKey{signerKey.PublicKey()})
+
+	sum := sha256.Sum256(srv.hostSigner.PublicKey().Marshal())
+	paddedFP := "SHA256:" + base64.StdEncoding.EncodeToString(sum[:])     // FingerprintPolicy()
+	unpaddedFP := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]) // FingerprintOpenSSH()
+	if !strings.HasSuffix(paddedFP, "=") || strings.HasSuffix(unpaddedFP, "=") {
+		t.Fatalf("unexpected fingerprint padding: padded=%q unpadded=%q", paddedFP, unpaddedFP)
+	}
+
+	// Both padded policy and unpadded OpenSSH fingerprints pass strict parsing and SSH handshake.
+	for _, tc := range []struct {
+		name string
+		fp   string
+	}{
+		{"padded policy fingerprint", paddedFP},
+		{"unpadded openssh fingerprint", unpaddedFP},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			digest, ok := parseSHA256Fingerprint(tc.fp)
+			if !ok || digest != sum {
+				t.Fatalf("parseSHA256Fingerprint(%q) = (%x, %v), want %x", tc.fp, digest, ok, sum)
+			}
+			algs := []string{ssh.KeyAlgoED25519, ssh.KeyAlgoECDSA256}
+			cfg := DialConfig{
+				Host: "127.0.0.1", User: "dev_phone_a", Timeout: 3 * time.Second,
+				HostKeyFingerprint: tc.fp, HostKeyAlgorithms: algs, Signer: signerKey,
+			}
+			client, err := dialTo(context.Background(), &cfg, algs, srv.addr())
+			if err != nil {
+				t.Fatalf("dialTo with %s failed: %v", tc.name, err)
+			}
+			_ = client.Close()
+		})
+	}
+
+	// Wrong 32-byte digest passes syntax validation but fails pinning with CodeHostKeyMismatch.
+	wrongSum := sum
+	wrongSum[0] ^= 0xff
+	wrongPadded := "SHA256:" + base64.StdEncoding.EncodeToString(wrongSum[:])
+	wrongUnpadded := "SHA256:" + base64.RawStdEncoding.EncodeToString(wrongSum[:])
+	for _, tc := range []struct {
+		name string
+		fp   string
+	}{
+		{"wrong digest padded", wrongPadded},
+		{"wrong digest unpadded", wrongUnpadded},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			algs := []string{ssh.KeyAlgoED25519}
+			cfg := DialConfig{
+				Host: "127.0.0.1", User: "dev_phone_a", Timeout: 3 * time.Second,
+				HostKeyFingerprint: tc.fp, HostKeyAlgorithms: algs, Signer: signerKey,
+			}
+			if _, err := dialTo(context.Background(), &cfg, algs, srv.addr()); CodeOf(err) != CodeHostKeyMismatch {
+				t.Fatalf("err = %v, want %s", err, CodeHostKeyMismatch)
+			}
+		})
+	}
+
+	// Malformed fingerprints are rejected by both parseSHA256Fingerprint and DialConfig validation.
+	short31 := make([]byte, 31)
+	long33 := make([]byte, 33)
+	// Flip a non-zero padding bit on the last base64 character before "=".
+	nonCanonical := []byte(paddedFP)
+	nonCanonical[len(nonCanonical)-2] = 'B' // forces low pad bit non-zero if original was 'A'
+	if string(nonCanonical) == paddedFP {
+		nonCanonical[len(nonCanonical)-2] = 'C'
+	}
+	malformed := []struct {
+		name string
+		fp   string
+	}{
+		{"empty", ""},
+		{"wrong prefix MD5", "MD5:" + base64.StdEncoding.EncodeToString(sum[:])},
+		{"lowercase prefix", "sha256:" + base64.StdEncoding.EncodeToString(sum[:])},
+		{"missing prefix", base64.StdEncoding.EncodeToString(sum[:])},
+		{"trailing newline", paddedFP + "\n"},
+		{"trailing crlf", paddedFP + "\r\n"},
+		{"trailing space", paddedFP + " "},
+		{"leading space", " " + paddedFP},
+		{"embedded space", "SHA256: " + base64.StdEncoding.EncodeToString(sum[:])},
+		{"embedded newline", paddedFP[:20] + "\n" + paddedFP[20:]},
+		{"invalid base64 char", "SHA256:" + strings.Repeat("!", 43) + "="},
+		{"url-safe base64 char", "SHA256:" + strings.Repeat("-", 43) + "="},
+		{"double padding mixed", "SHA256:" + strings.Repeat("A", 42) + "=="},
+		{"padding at length 43", "SHA256:" + strings.Repeat("A", 42) + "="},
+		{"no padding at length 44", "SHA256:" + strings.Repeat("A", 44)},
+		{"padding in middle", "SHA256:" + strings.Repeat("A", 20) + "=" + strings.Repeat("A", 23)},
+		{"31-byte digest padded", "SHA256:" + base64.StdEncoding.EncodeToString(short31)},
+		{"31-byte digest unpadded", "SHA256:" + base64.RawStdEncoding.EncodeToString(short31)},
+		{"33-byte digest padded", "SHA256:" + base64.StdEncoding.EncodeToString(long33)},
+		{"33-byte digest unpadded", "SHA256:" + base64.RawStdEncoding.EncodeToString(long33)},
+		{"non-canonical trailing bits", string(nonCanonical)},
+	}
+	for _, tc := range malformed {
+		t.Run("reject/"+tc.name, func(t *testing.T) {
+			if _, ok := parseSHA256Fingerprint(tc.fp); ok {
+				t.Fatalf("parseSHA256Fingerprint(%q) accepted invalid input", tc.fp)
+			}
+			cfg := DialConfig{
+				Host: "100.64.0.10", User: "dev_phone_a",
+				HostKeyFingerprint: tc.fp, Signer: signerKey,
+			}
+			if _, err := Dial(context.Background(), cfg); CodeOf(err) != CodeInvalidConfig {
+				t.Fatalf("Dial(%q) err = %v, want %s", tc.fp, err, CodeInvalidConfig)
+			}
+			var recorded error
+			cb := pinnedHostKeyCallback(tc.fp, []string{ssh.KeyAlgoED25519}, &recorded)
+			if err := cb("127.0.0.1:22380", nil, srv.hostSigner.PublicKey()); CodeOf(err) != CodeHostKeyMismatch {
+				t.Fatalf("callback(%q) err = %v, want %s", tc.fp, err, CodeHostKeyMismatch)
+			}
+		})
+	}
 }
 
 func TestLoopbackWrongHostKeyAndWrongDeviceKey(t *testing.T) {

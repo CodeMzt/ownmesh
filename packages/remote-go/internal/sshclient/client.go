@@ -4,7 +4,9 @@ package sshclient
 
 import (
 	"context"
+	"crypto/sha256"
 	"crypto/subtle"
+	"encoding/base64"
 	"net"
 	"strconv"
 	"strings"
@@ -68,6 +70,49 @@ func normalizeHostKeyAlgos(in []string) ([]string, error) {
 	return out, nil
 }
 
+// parseSHA256Fingerprint parses a pinned host-key fingerprint into its 32-byte
+// SHA-256 digest. It requires the "SHA256:" prefix and accepts strictly valid
+// standard base64 in either padded form (44 chars, single trailing "=") or
+// unpadded OpenSSH form (43 chars, no "="). Whitespace, URL-safe alphabet,
+// mixed padding, non-canonical trailing bits, and non-32-byte digests are
+// rejected.
+func parseSHA256Fingerprint(fp string) ([32]byte, bool) {
+	var out [32]byte
+	b64, ok := strings.CutPrefix(fp, "SHA256:")
+	if !ok {
+		return out, false
+	}
+	for i := 0; i < len(b64); i++ {
+		c := b64[i]
+		if !((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || (c >= '0' && c <= '9') || c == '+' || c == '/' || c == '=') {
+			return out, false
+		}
+	}
+	var (
+		decoded []byte
+		err     error
+	)
+	switch len(b64) {
+	case 44:
+		if !strings.HasSuffix(b64, "=") || strings.Count(b64, "=") != 1 {
+			return out, false
+		}
+		decoded, err = base64.StdEncoding.Strict().DecodeString(b64)
+	case 43:
+		if strings.ContainsRune(b64, '=') {
+			return out, false
+		}
+		decoded, err = base64.RawStdEncoding.Strict().DecodeString(b64)
+	default:
+		return out, false
+	}
+	if err != nil || len(decoded) != 32 {
+		return out, false
+	}
+	copy(out[:], decoded)
+	return out, true
+}
+
 func validateDialConfig(cfg *DialConfig) (algorithms []string, err error) {
 	if cfg == nil {
 		return nil, fail(CodeInvalidConfig, "dial config is required")
@@ -87,7 +132,7 @@ func validateDialConfig(cfg *DialConfig) (algorithms []string, err error) {
 	if cfg.User == "" || strings.ContainsAny(cfg.User, " \t\r\n@") {
 		return nil, fail(CodeInvalidConfig, "SSH user (device principal) is required")
 	}
-	if !strings.HasPrefix(cfg.HostKeyFingerprint, "SHA256:") || len(cfg.HostKeyFingerprint) < 16 {
+	if _, ok := parseSHA256Fingerprint(cfg.HostKeyFingerprint); !ok {
 		return nil, fail(CodeInvalidConfig, "pinned SHA256 host-key fingerprint is required")
 	}
 	if cfg.Signer == nil {
@@ -118,6 +163,7 @@ func pinnedHostKeyCallback(pinned string, algorithms []string, recorded *error) 
 	for _, a := range algorithms {
 		allowed[a] = true
 	}
+	expectedDigest, expectedOK := parseSHA256Fingerprint(pinned)
 	return func(_ string, _ net.Addr, key ssh.PublicKey) error {
 		if key == nil {
 			err := fail(CodeHostKeyAlgoDisallowed, "server presented no host key")
@@ -129,8 +175,13 @@ func pinnedHostKeyCallback(pinned string, algorithms []string, recorded *error) 
 			*recorded = err
 			return err
 		}
-		got := ssh.FingerprintSHA256(key)
-		if subtle.ConstantTimeCompare([]byte(got), []byte(pinned)) != 1 {
+		if !expectedOK {
+			err := fail(CodeHostKeyMismatch, "server host key does not match the pinned target certificate fingerprint")
+			*recorded = err
+			return err
+		}
+		gotDigest := sha256.Sum256(key.Marshal())
+		if subtle.ConstantTimeCompare(gotDigest[:], expectedDigest[:]) != 1 {
 			err := fail(CodeHostKeyMismatch, "server host key does not match the pinned target certificate fingerprint")
 			*recorded = err
 			return err
@@ -149,6 +200,29 @@ func Dial(ctx context.Context, cfg DialConfig) (*Client, error) {
 	}
 	addr := net.JoinHostPort(cfg.Host, strconv.Itoa(cfg.Port))
 	return dialTo(ctx, &cfg, algorithms, addr)
+}
+
+// DialLoopbackTest connects to an ephemeral 127.0.0.1:<port> loopback listener
+// for cross-package integration tests while still enforcing full DialConfig
+// validation (including Port == 0 or 22380) and pinned host-key verification.
+// Only literal 127.0.0.1:<port> addresses are accepted.
+func DialLoopbackTest(ctx context.Context, cfg DialConfig, loopbackAddr string) (*Client, error) {
+	if cfg.Host != "127.0.0.1" {
+		return nil, fail(CodeEndpointNotAllowed, "loopback test dialer only allows host 127.0.0.1")
+	}
+	host, portStr, err := net.SplitHostPort(loopbackAddr)
+	if err != nil || host != "127.0.0.1" {
+		return nil, fail(CodeEndpointNotAllowed, "loopback test address must be 127.0.0.1:<port>")
+	}
+	port, perr := strconv.Atoi(portStr)
+	if perr != nil || port < 1 || port > 65535 {
+		return nil, fail(CodeEndpointNotAllowed, "loopback test port out of range")
+	}
+	algorithms, verr := validateDialConfig(&cfg)
+	if verr != nil {
+		return nil, verr
+	}
+	return dialTo(ctx, &cfg, algorithms, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
 // dialTo performs the loopback/testable connection to an explicit TCP address

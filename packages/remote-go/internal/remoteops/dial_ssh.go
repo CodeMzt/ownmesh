@@ -9,6 +9,8 @@ import (
 	"io"
 	"time"
 
+	"golang.org/x/crypto/ssh"
+
 	"ownmesh/remote-go/internal/keystore"
 	"ownmesh/remote-go/internal/sshclient"
 )
@@ -25,9 +27,20 @@ func (c *sshConn) Close() error {
 	return c.client.Close()
 }
 
+// defaultSSHHostKeyAlgorithms returns the allowed host-key algorithms in
+// preference order for remote-go SSH connections to host-agent (Ed25519 first,
+// preserving ECDSA P-256 from sshclient.AllowedHostKeyAlgorithms).
+func defaultSSHHostKeyAlgorithms() []string {
+	return []string{
+		ssh.KeyAlgoED25519,
+		ssh.KeyAlgoECDSA256,
+	}
+}
+
 type sshDialer struct {
 	key     keystore.SSHKey
 	timeout time.Duration
+	dialFn  func(context.Context, sshclient.DialConfig) (*sshclient.Client, error)
 }
 
 func newDefaultDialer(key keystore.SSHKey, timeout time.Duration) Dialer {
@@ -45,11 +58,16 @@ func (d *sshDialer) Dial(ctx context.Context, p DialParams) (io.ReadWriteCloser,
 	if timeout <= 0 {
 		timeout = d.timeout
 	}
-	client, derr := sshclient.Dial(ctx, sshclient.DialConfig{
+	dialFn := d.dialFn
+	if dialFn == nil {
+		dialFn = sshclient.Dial
+	}
+	client, derr := dialFn(ctx, sshclient.DialConfig{
 		Host:               p.Host,
 		Port:               p.Port,
 		User:               p.TargetID,
 		HostKeyFingerprint: p.HostKeyFingerprint,
+		HostKeyAlgorithms:  defaultSSHHostKeyAlgorithms(),
 		Signer:             signer,
 		Timeout:            timeout,
 	})
