@@ -21,24 +21,29 @@ checklist did not carry those requirements forward.
 
 | Boundary | Reproduction at `9f76103` | Next demonstration |
 |---|---|---|
-| First operator | `first_boot.py` leaves first issuance separate. Reference session API 200, admin root and deep link 404 | Windows joins from the first local bundle, then enrolls another device through the console |
+| First operator | `first_boot.py` leaves first issuance separate. Reference session API 200, admin root and deep link 404 | An operator joins from the first local bundle, then enrolls another device through the console |
 | Managed host | Both `host_agent_config` platform outputs fail on `schema` with the Windows agent. The example passes | Unedited output, valid policy on first boot and restart |
 | Desktop | Setup offers retry only. `bundle_apply_trust` returns `network_profile_applied=false`. Linux lacks a system vault | Clean Windows install connects to Linux, then reverse roles without test keys |
 | HarmonyOS | Default HAP has no .so, VPN startup is empty, target fingerprint is missing and file calls return unsupported | Tablet joins, routes and resumes, then controls a host and reads a file back. Verify phone next |
 | Android | Measured APK disables real SSH | Remeasure with SSH enabled and exercise network, remote and files on arm64 |
 
-**Progress since that reproduction.** The local `meshctl device add` command issues the first
-bundle. With simulated Headscale responses, the control service reaches second-device
-creation without a pre-existing admin device. Caddy served the production Web build over loopback TLS. The Windows agent accepted generated IPv4 and IPv6 configurations.
-[ADMIN and HOST](../reviews/release-readiness-v1.0.md) still require matching images,
-installed clients and live leases.
+**Progress since that reproduction.** Local first-device issuance and overlay-only
+administration are deployed on the isolated server. The tablet fetched the signed
+bundle, verified its independent fingerprint, registered and reconnected after an
+in-place upgrade. The overlay session endpoint returned 200. With exit routing
+selected, a public HTTPS read succeeded and HY2 recorded traffic in both directions
+for the tablet. An authenticated operator then loaded overview, devices, permissions
+and trusted devices. HUKS key registration and a subsequent device-key login succeeded.
+Enrollment of a second device remains open. Windows and Linux accepted generated
+agent configurations for IPv4 and IPv6. Desktop setup and Linux credential storage still need installed-client
+verification. See [current gaps](../reviews/release-readiness-v1.0.md).
 
 ## Working agreement
 
 - Deliver the smallest reproduction, fix and regression test across producer and consumer.
   Do not require a second CLI interface for actions already available through a working UI.
 - Start with a separate deployment and test directory. Keep SSH, administration and the
-  existing egress working. Trial Windows and Linux, then a tablet. Switch only proven
+  existing egress working. Begin with the tablet. Keep bound desktops online. Switch only proven
   functions. Roll back by disconnecting the trial, restoring the profile and verifying
   administration, DNS and ordinary sites.
 - Record device, build, network, action, expected and observed outcomes. Restore access

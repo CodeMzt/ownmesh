@@ -1094,16 +1094,22 @@ Verify final hashes and signatures offline before publishing.
 ## 3. Sequencing and dependencies
 
 1. **ADMIN (M2 + M3).** Break the bootstrap cycle. Issue the first bundle locally on
-   the control host, then onboard a clean Windows operator. Serve the Web build on the
-   overlay admin host. Create the next device there. A dev server is insufficient.
+   the control host. Use an unbound operator device, starting with the tablet where
+   the desktops already carry a live network. Serve the Web build on the overlay
+   admin host. Use a real session to enroll the next device there.
 2. **HOST (M2 + M3).** In parallel, start with Linux. Feed actual CLI output directly
    to the agent, then check Windows. Test a fresh install and restart with learned pins.
-3. **DESKTOP (M3).** Use that Windows operator and Linux target. First list a directory
+3. **DESKTOP (M3).** Use an unbound Windows client and the Linux target. First list a directory
    and see a frame. Then test the controls, data integrity, revocation and reverse roles.
    Stop at the first broken dependency. Keep one test that reproduces it.
 4. **HARMONY (M4).** Reuse the working target. Start with a tablet, verify routed
    connectivity before remote operations, then check phone layout and background resume.
    The tablet can enter a limited network trial before remote operations are complete.
+   Start in mesh-only mode. Check the assigned node and read the overlay session API
+   after a cold start. Opt into exit routing separately, verify an ordinary HTTPS read
+   against the per-device traffic counters, and check that the public portal still works.
+   Disconnect and reconnect without reusing a bootstrap credential. Record admin login
+   only after an authenticated request succeeds.
 5. **ANDROID (M5).** Reuse the mobile engine and target. Check Keystore, actual SSH and
    transfer in the measured APK. Keep guards optional under ADR-0012.
 6. **RECOVERY (cross-platform).** Test rollback before each limited trial. Move one

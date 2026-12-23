@@ -16,12 +16,30 @@ out of Git. One Windows/Linux pair can swap roles. Use the same Linux target for
 
 | Path | State | Evidence | Required observation and current gap |
 |---|---|---|---|
-| ADMIN | OPEN | - | Fresh deployment → first operator bundle without an existing admin session → actual overlay login → create and enroll a second device. Admin root and deep link load with assets. Local issuance and simulated Headscale registration passed. Real Caddy served the built assets over loopback TLS. Verify the rebuilt images with an installed client. |
-| HOST | OPEN | - | For both OS targets, feed generated config directly to the real agent, check identity and signed policy after restart. Windows `-check-config` accepted generated IPv4 and IPv6 configurations. Linux runtime, signed lease and restart still need observation. |
-| DESKTOP | OPEN | - | Win11 and Linux installations join, register keys, remember credentials, reconnect after restart and pass the shared session test in both directions. Setup only retries, trust import skips network setup, native key and password provisioning are missing, Linux vault is unavailable. Include password rotation and record LCP. |
-| HARMONY | OPEN | - | Device-installable build with verifier, VPN and remote engine → enroll → switch networks → resume from background → shared session test. Default HAP lacks native libraries, the VPN extension does nothing, target identity is empty and file calls return unsupported. |
-| ANDROID | OPEN | - | Physical arm64 install → consent → routed join/final → egress recovery → shared session test with Keystore. Real SSH is disabled in the measured build. Recheck size with SSH included. |
+| ADMIN | OPEN | - | The isolated server issued a real first tablet bundle. Overlay HTTPS served the redirect, SPA, JavaScript and session API. Off-overlay and unknown routes returned 404. The tablet authenticated and loaded protected data. Enroll a second device through the console. |
+| HOST | OPEN | - | For both OS targets, feed generated config directly to the real agent, check identity and signed policy after restart. Native Windows and Linux amd64 `-check-config` accepted unedited IPv4 and IPv6 output from `meshctl`. Signed leases, key updates and restart still need observation. |
+| DESKTOP | OPEN | - | The native picker, signed-out Tailscale join, active key registration, native password dialog and Linux Secret Service backend are implemented. Exercise both installed clients against a real host in both directions, including restart, password rotation, shared session test and LCP. |
+| HARMONY | OPEN | - | The standard build verifies bootstrap data. A separate debug-signed arm64 tablet trial enrolled and reconnected with mesh or exit routing. Verify network changes and background resume. Remote control and files need the production bridge. Repeat on a phone. |
+| ANDROID | OPEN | - | Pairing uses a separate Keystore SSH key. The public key and signature formats have JVM coverage. The measured build excludes SSH. Wire in the native callbacks, remeasure, then verify consent, routing, egress recovery and the shared session test on physical arm64. |
 | RECOVERY | OPEN | - | Exercise direct and egress routes, DNS, loss and recovery of the tunnel, disable/re-enroll and rollback to the previous network. Preserve a separate management path. Server-only drills cover part of this. |
+
+**Tablet network trial · 2026-12-23.** The isolated deployment accepted one client,
+assigned IPv4 and IPv6, and reported both nodes online. The installed debug build
+retained identity through an in-place update. After disconnect, reconnect used the
+stored subscription. Both routing modes reached the overlay session API (HTTP 200).
+This endpoint permits anonymous reads. The first password login succeeded but the
+overview returned 401. After fixing session cookie handling, the installed tablet
+logged in and fetched overview, devices, permissions and trusted devices (HTTP 200).
+The tablet registered separate HUKS login and SSH access keys (201). After sign-out,
+device-key login returned 200, created a `trusted_key` session and loaded the overview.
+SSH authorization to a target remains untested.
+
+A diagnostic build also read the public portal and an independent HTTPS site (both 200) with the exit
+enabled. The server recorded bidirectional HY2 traffic for that device. The final
+trial HAP removed the diagnostic requests and temporary counters. It is 70,109,202
+bytes, SHA-256 `e8ff50d21f2c435e40b59c377eff40c4fb489c959d66df3cc38fbb44cf46de15`.
+This signature is for local testing only. Switching modes immediately after disconnect
+failed once before the subscription request reached the server. A second attempt worked without re-enrollment.
 
 **Shared session test.** From a clean install, resolve a target through verified inventory.
 View blocks input. Control allows typing. Clipboard works only when granted. Read allows
