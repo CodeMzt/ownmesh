@@ -429,13 +429,14 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		_ = client.Close()
 		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during open"}
 	}
-	go st.run()
-	return map[string]any{
+	resp := map[string]any{
 		"opened": true,
 		"width":  init.Width,
 		"height": init.Height,
 		"title":  init.Name,
-	}, nil
+	}
+	go st.run()
+	return resp, nil
 }
 
 func (o *ops) removeSession(sess *transport.Session) {
