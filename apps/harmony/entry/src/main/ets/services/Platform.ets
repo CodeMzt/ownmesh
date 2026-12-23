@@ -7,6 +7,7 @@ import { common } from '@kit.AbilityKit';
 import { picker, fileIo as fs } from '@kit.CoreFileKit';
 import { scanBarcode, scanCore } from '@kit.ScanKit';
 import { util } from '@kit.ArkTS';
+import { sha256Hex } from '../core/sha256';
 
 export interface ClipboardRead {
   ok: boolean;
@@ -26,6 +27,11 @@ export async function copyText(text: string): Promise<boolean> {
 }
 
 // Reads the local clipboard only when called from an explicit user action.
+// HarmonyOS API 12+ gates SystemPasteboard.getData() behind the restricted ACL
+// permission ohos.permission.READ_PASTEBOARD, which module.json5 intentionally
+// omits to stay permission-minimal. Without that permission (or migrating the
+// UI trigger to ArkUI's PasteButton security component), getData() throws
+// BusinessError 201 and this adapter returns 'clipboard_permission_required'.
 export async function readText(): Promise<ClipboardRead> {
   try {
     const board: pasteboard.SystemPasteboard = pasteboard.getSystemPasteboard();
@@ -41,6 +47,10 @@ export async function readText(): Promise<ClipboardRead> {
     }
     return { ok: true, text: plain, reason: '' };
   } catch (e) {
+    const err = e as BusinessError;
+    if (err !== undefined && err !== null && err.code === 201) {
+      return { ok: false, text: '', reason: 'clipboard_permission_required' };
+    }
     return { ok: false, text: '', reason: 'unavailable' };
   }
 }
@@ -90,10 +100,31 @@ export async function pickTextFile(context: common.UIAbilityContext, maxBytes: n
   }
 }
 
-// Picks a local folder root (opaque root registration belongs to the files module).
+// Picks a local folder root. The UI receives only a deterministic,
+// collision-resistant SHA-256 token; the raw URI stays in ephemeral process
+// memory (`persisted: false`) until the files module persists verified grants,
+// so entries disappear after restart (needs_reselect semantics).
+const FOLDER_ROOT_DOMAIN: string = 'ownmesh-folder-root-v1\u0000';
+const FOLDER_ROOT_TOKEN_HEX_LENGTH: number = 16;
+const pickedFolderRoots: Map<string, string> = new Map<string, string>();
+
+export function deriveFolderRootToken(uri: string): string {
+  return 'root_' + sha256Hex(FOLDER_ROOT_DOMAIN + uri).substring(0, FOLDER_ROOT_TOKEN_HEX_LENGTH);
+}
+
+export function getPickedFolderUri(rootToken: string): string | null {
+  const uri = pickedFolderRoots.get(rootToken);
+  return uri !== undefined ? uri : null;
+}
+
+export function clearPickedFolderRoots(): void {
+  pickedFolderRoots.clear();
+}
+
 export interface FolderPickResult {
   ok: boolean;
   rootToken: string;
+  persisted: boolean;
   reason: string;
 }
 
@@ -105,12 +136,17 @@ export async function pickFolder(context: common.UIAbilityContext): Promise<Fold
     const documentPicker: picker.DocumentViewPicker = new picker.DocumentViewPicker(context);
     const uris: Array<string> = await documentPicker.select(options);
     if (uris === undefined || uris.length === 0) {
-      return { ok: false, rootToken: '', reason: 'cancelled' };
+      return { ok: false, rootToken: '', persisted: false, reason: 'cancelled' };
     }
-    // The UI only receives an opaque token; stored paths never leave the journal module.
-    return { ok: true, rootToken: 'root_' + (uris[0].length % 997).toString().padStart(3, '0'), reason: '' };
+    const uri: string = uris[0];
+    if (uri === undefined || uri.length === 0) {
+      return { ok: false, rootToken: '', persisted: false, reason: 'unavailable' };
+    }
+    const rootToken: string = deriveFolderRootToken(uri);
+    pickedFolderRoots.set(rootToken, uri);
+    return { ok: true, rootToken: rootToken, persisted: false, reason: '' };
   } catch (e) {
-    return { ok: false, rootToken: '', reason: 'unavailable' };
+    return { ok: false, rootToken: '', persisted: false, reason: 'unavailable' };
   }
 }
 

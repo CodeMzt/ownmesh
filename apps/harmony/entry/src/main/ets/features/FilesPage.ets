@@ -231,23 +231,31 @@ export struct FilesPage {
       .width('100%')
       .alignItems(HorizontalAlign.Start)
       if (this.store.files.rootToken.length > 0) {
-        Column({ space: 2 }) {
-          ForEach(['Documents', 'Projects', 'design-notes.pdf'], (name: string) => {
-            Row({ space: SPACE_3 }) {
-              Text(name)
-                .fontSize(FONT_CALLOUT)
-                .fontColor($r('app.color.om_ink_primary'))
-                .layoutWeight(1)
-            }
+        if (!this.store.previewMode) {
+          Text(this.store.t('files.engineNotLinkedBody'))
+            .fontSize(FONT_CAPTION)
+            .fontColor($r('app.color.om_ink_tertiary'))
+            .lineHeight(18)
             .width('100%')
-            .constraintSize({ minHeight: 44 })
-          }, (name: string) => name)
+        } else {
+          Column({ space: 2 }) {
+            ForEach(['Documents', 'Projects', 'design-notes.pdf'], (name: string) => {
+              Row({ space: SPACE_3 }) {
+                Text(name)
+                  .fontSize(FONT_CALLOUT)
+                  .fontColor($r('app.color.om_ink_primary'))
+                  .layoutWeight(1)
+              }
+              .width('100%')
+              .constraintSize({ minHeight: 44 })
+            }, (name: string) => name)
+          }
+          .width('100%')
+          .padding({ left: SPACE_4, right: SPACE_4, top: SPACE_2, bottom: SPACE_2 })
+          .backgroundColor($r('app.color.om_surface_card'))
+          .borderRadius(RADIUS_MD)
+          .border({ width: 1, color: $r('app.color.om_border_subtle') })
         }
-        .width('100%')
-        .padding({ left: SPACE_4, right: SPACE_4, top: SPACE_2, bottom: SPACE_2 })
-        .backgroundColor($r('app.color.om_surface_card'))
-        .borderRadius(RADIUS_MD)
-        .border({ width: 1, color: $r('app.color.om_border_subtle') })
       }
       OmButton({
         label: this.store.t('files.upload'),

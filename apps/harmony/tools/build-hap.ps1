@@ -1,4 +1,4 @@
-# SPDX-License-Identifier: GPL-3.0-or-later
+﻿# SPDX-License-Identifier: GPL-3.0-or-later
 # Builds the unsigned debug HAP with the DevEco Studio bundled toolchain.
 # No absolute tool paths, user names, or signing material live in this script:
 #   -StudioHome / DEVECO_STUDIO_HOME : DevEco Studio installation directory
@@ -54,7 +54,73 @@ try {
     New-Item -ItemType Directory -Force -Path $OutDir | Out-Null
     $dest = Join-Path $OutDir 'OwnMesh-unsigned.hap'
     Copy-Item -LiteralPath $artifact -Destination $dest -Force
+    $destHash = (Get-FileHash -LiteralPath $dest -Algorithm SHA256).Hash.ToLowerInvariant()
+    if ($destHash -ne $hash) {
+      throw "Copied HAP checksum mismatch: expected $hash, got $destHash"
+    }
     Write-Output "Copied to: $dest"
+
+    $gitCommit = 'unknown'
+    $gitDirty = $null
+    $gitCmd = Get-Command git -ErrorAction SilentlyContinue
+    if ($null -ne $gitCmd) {
+      $ErrorActionPreference = 'Continue'
+      $rawCommit = & $gitCmd.Source -C $appRoot rev-parse HEAD 2>$null
+      $commitExit = $LASTEXITCODE
+      if ($commitExit -eq 0 -and -not [string]::IsNullOrWhiteSpace(($rawCommit | Out-String))) {
+        $gitCommit = ($rawCommit | Out-String).Trim()
+      }
+      $rawStatus = & $gitCmd.Source -C $appRoot status --porcelain 2>$null
+      $statusExit = $LASTEXITCODE
+      $ErrorActionPreference = 'Stop'
+      if ($statusExit -eq 0) {
+        $gitDirty = [bool]($rawStatus | Where-Object { -not [string]::IsNullOrWhiteSpace($_) })
+      }
+    }
+
+    $studioVersion = $null
+    $studioBuild = $null
+    $productInfoPath = Join-Path $StudioHome 'product-info.json'
+    $buildTxtPath = Join-Path $StudioHome 'build.txt'
+    if (Test-Path -LiteralPath $productInfoPath) {
+      try {
+        $productInfo = Get-Content -LiteralPath $productInfoPath -Raw -Encoding UTF8 | ConvertFrom-Json
+        if (-not [string]::IsNullOrWhiteSpace($productInfo.version)) { $studioVersion = [string]$productInfo.version }
+        if (-not [string]::IsNullOrWhiteSpace($productInfo.buildNumber)) { $studioBuild = [string]$productInfo.buildNumber }
+      } catch {
+        # Fall back to build.txt if product-info.json cannot be parsed.
+      }
+    }
+    if ([string]::IsNullOrWhiteSpace($studioBuild) -and (Test-Path -LiteralPath $buildTxtPath)) {
+      $buildLine = (Get-Content -LiteralPath $buildTxtPath -Raw -Encoding UTF8).Trim()
+      if (-not [string]::IsNullOrWhiteSpace($buildLine)) {
+        $studioBuild = $buildLine
+        if ([string]::IsNullOrWhiteSpace($studioVersion)) { $studioVersion = $buildLine }
+      }
+    }
+    if ([string]::IsNullOrWhiteSpace($studioVersion)) { $studioVersion = 'unknown' }
+
+    $meta = [ordered]@{
+      artifact = 'OwnMesh-unsigned.hap'
+      signed = $false
+      size_bytes = [int64]$size
+      sha256 = $hash
+      built_at_utc = [DateTimeOffset]::UtcNow.ToString('yyyy-MM-ddTHH:mm:ssZ')
+      git_commit = $gitCommit
+      git_dirty = $gitDirty
+      deveco_studio_version = $studioVersion
+      deveco_studio_build = $studioBuild
+    }
+    $utf8NoBom = New-Object System.Text.UTF8Encoding($false)
+    $metaPath = Join-Path $OutDir 'OwnMesh-unsigned.hap.meta.json'
+    $metaJson = (($meta | ConvertTo-Json -Depth 4).Replace("`r`n", "`n")) + "`n"
+    [System.IO.File]::WriteAllText($metaPath, $metaJson, $utf8NoBom)
+    $metaHash = (Get-FileHash -LiteralPath $metaPath -Algorithm SHA256).Hash.ToLowerInvariant()
+    $sumsPath = Join-Path $OutDir 'SHA256SUMS'
+    $sumsContent = "$hash  OwnMesh-unsigned.hap`n$metaHash  OwnMesh-unsigned.hap.meta.json`n"
+    [System.IO.File]::WriteAllText($sumsPath, $sumsContent, $utf8NoBom)
+    Write-Output "Metadata: $metaPath"
+    Write-Output "Checksums: $sumsPath"
   }
 } finally {
   Pop-Location

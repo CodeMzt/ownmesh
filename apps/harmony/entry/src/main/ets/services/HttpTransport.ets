@@ -32,8 +32,14 @@ export interface HttpResult {
   errorCode: string;
 }
 
-function methodOf(method: string): http.RequestMethod {
+// Returns null for unsupported methods (including PATCH, whose RequestMethod
+// enum value requires API 26.0.0 while compatibleSdkVersion is 6.1.1(24), and
+// which no HarmonyOS caller currently sends).
+function methodOf(method: string): http.RequestMethod | null {
   const upper = method.toUpperCase();
+  if (upper === 'GET') {
+    return http.RequestMethod.GET;
+  }
   if (upper === 'POST') {
     return http.RequestMethod.POST;
   }
@@ -43,20 +49,22 @@ function methodOf(method: string): http.RequestMethod {
   if (upper === 'DELETE') {
     return http.RequestMethod.DELETE;
   }
-  if (upper === 'PATCH') {
-    return http.RequestMethod.PATCH;
-  }
   if (upper === 'HEAD') {
     return http.RequestMethod.HEAD;
   }
-  return http.RequestMethod.GET;
+  return null;
 }
 
 export async function httpRequest(spec: HttpRequestSpec): Promise<HttpResult> {
+  const method: http.RequestMethod | null = methodOf(spec.method);
+  if (method === null) {
+    // Fail closed rather than silently rewriting PATCH/unknown methods to GET.
+    return { ok: false, status: 0, body: '', contentType: '', cookies: '', retryAfter: '', replayed: false, errorCode: 'unsupported_method' };
+  }
   const client: http.HttpRequest = http.createHttp();
   try {
     const options: http.HttpRequestOptions = {
-      method: methodOf(spec.method),
+      method: method,
       header: spec.headers,
       expectDataType: http.HttpDataType.STRING,
       usingCache: false,
