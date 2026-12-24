@@ -108,7 +108,13 @@ def effective_grant(conn, source_id: str, target_id: str) -> dict[str, Any]:
     return {"remote": m["remote"], "files": m["files"], "clipboard": bool(m["clipboard"])}
 
 
-def device_to_json(conn, device: dict[str, Any], *, caller_id: str | None = None) -> dict[str, Any]:
+def device_to_json(
+    conn,
+    device: dict[str, Any],
+    *,
+    caller_id: str | None = None,
+    online: bool = False,
+) -> dict[str, Any]:
     trow = target_row(conn, device["id"])
     addresses = [a for a in (device.get("ipv4"), device.get("ipv6")) if a]
     out: dict[str, Any] = {
@@ -128,7 +134,7 @@ def device_to_json(conn, device: dict[str, Any], *, caller_id: str | None = None
         "ipv6": device.get("ipv6"),
         "address_conflict": device.get("address_conflict"),
         "egress_pref": device.get("egress_pref") or "hy2",
-        "online": False,
+        "online": bool(online),
         "last_seen": None,
         "egress": None,
         "egress_usage": None,
@@ -290,7 +296,7 @@ def patch_device(runtime, conn, device: dict[str, Any], payload: dict[str, Any],
     _audit(conn, "device-update", device["id"], detail={"fields": sorted(values)}, request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return device_to_json(conn, row)
+    return device_to_json(conn, row, online=runtime.device_online(row))
 
 
 def _validate_egress_pref(runtime, conn, device: dict[str, Any], pref: Any) -> None:

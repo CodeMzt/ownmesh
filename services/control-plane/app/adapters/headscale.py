@@ -84,6 +84,7 @@ def _node(data: dict, *, include_expired: bool = False) -> dict[str, Any] | None
         "user_id": _check_owner(owner, name),
         "addresses": addresses,
         "preauth_id": _identifier(preauth["id"]) if preauth else None,
+        "online": data.get("online") is True,
     }
 
 
@@ -234,6 +235,22 @@ class HeadscaleClient:
             if len(nodes) != 1 or nodes[0]["user"] != name or nodes[0]["user_id"] != uid:
                 raise ProblemError("headscale_conflict", "ambiguous Headscale device identity")
             return nodes[0]
+
+    async def list_nodes(self) -> list[dict[str, Any]]:
+        """Return non-expired nodes with exact identifiers and presence fields."""
+        async with self._operation() as client:
+            data = await self._request(client, "GET", "node")
+            seen_ids: set[str] = set()
+            nodes: list[dict[str, Any]] = []
+            for raw in _rows(data, "nodes"):
+                nid = _identifier(raw["id"])
+                if nid in seen_ids:
+                    raise ValueError
+                seen_ids.add(nid)
+                node = _node(raw)
+                if node is not None:
+                    nodes.append(node)
+            return nodes
 
     async def get_node(self, node_id: str, *, include_expired: bool = False) -> dict | None:
         async with self._operation() as client:

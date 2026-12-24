@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import secrets
+import time
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -124,6 +125,20 @@ class Runtime:
     enrolling: set[str] = field(default_factory=set)
     cleaning_headscale: set[str] = field(default_factory=set)
     egress_metrics: EgressMetricsAdapter = field(default_factory=HttpEgressMetricsAdapter)
+    # Replace the snapshot as a unit. An online node ID alone is not an identity.
+    node_presence: tuple[frozenset[tuple[str, str]], float] = field(default_factory=lambda: (frozenset(), 0.0))
+
+    def update_node_presence(self, nodes: list[dict[str, Any]]) -> None:
+        online = frozenset((n["id"], n["user"]) for n in nodes if n["online"])
+        self.node_presence = (online, time.monotonic())
+
+    def device_online(self, device: dict[str, Any]) -> bool:
+        if device["status"] != "active" or device["kind"] == "proxy_only":
+            return False
+        online, polled_at = self.node_presence
+        age = time.monotonic() - polled_at
+        return (0 <= age <= self.settings.mesh.inventory_stale_s
+                and (device.get("headscale_node_id"), device.get("headscale_user")) in online)
 
     @property
     def fake_headscale(self) -> FakeHeadscale:

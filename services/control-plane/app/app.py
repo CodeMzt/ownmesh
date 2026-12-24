@@ -1028,7 +1028,12 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 .where(schema.devices.c.status != "revoked")
                 .order_by(schema.devices.c.display_order, schema.devices.c.id)
             ).all()
-            listed = [devices.device_to_json(conn, dict(r._mapping), caller_id=ctx["device"]["id"]) for r in rows]
+            listed = []
+            for row in rows:
+                device = dict(row._mapping)
+                listed.append(devices.device_to_json(
+                    conn, device, caller_id=ctx["device"]["id"], online=runtime.device_online(device)
+                ))
             inv_rev = get_rev(conn, "inventory_rev")
         data = {"devices": listed, "inventory": {"revision": inv_rev, "stale": False}, "activity": []}
         etag = _api_etag(inv_rev, data)
@@ -1060,7 +1065,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     app.add_api_route("/api/v1/devices", _create_device, methods=["POST"])
 
     def _device_etag(runtime: Runtime, conn, device: dict[str, Any], caller_id: str) -> str:
-        data = devices.device_to_json(conn, device, caller_id=caller_id)
+        data = devices.device_to_json(conn, device, caller_id=caller_id, online=runtime.device_online(device))
         return _api_etag(get_rev(conn, "policy_rev"), data)
 
     @app.get("/api/v1/devices/{device}")
@@ -1072,7 +1077,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             row = devices.get_device_row(conn, device)
             if row is None:
                 raise ProblemError("not_found", "device not found")
-            data = devices.device_to_json(conn, row, caller_id=ctx["device"]["id"])
+            data = devices.device_to_json(conn, row, caller_id=ctx["device"]["id"], online=runtime.device_online(row))
             etag = _api_etag(get_rev(conn, "policy_rev"), data)
         return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
 
@@ -1250,8 +1255,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     def _access_matrix(runtime: Runtime, conn) -> dict[str, Any]:
         device_rows = [dict(r._mapping) for r in conn.execute(select(schema.devices)).all()]
         by_id = {d["id"]: d for d in device_rows}
-        sources = [devices.device_to_json(conn, d) for d in device_rows if devices.source_eligible(d)]
-        targets = [devices.device_to_json(conn, d) for d in device_rows if devices.target_eligible(conn, d)]
+        sources = [devices.device_to_json(conn, d, online=runtime.device_online(d)) for d in device_rows if devices.source_eligible(d)]
+        targets = [devices.device_to_json(conn, d, online=runtime.device_online(d)) for d in device_rows if devices.target_eligible(conn, d)]
         rule_rows = conn.execute(select(schema.access_rules).order_by(schema.access_rules.c.source_id, schema.access_rules.c.target_id)).all()
         rules = []
         for row in rule_rows:

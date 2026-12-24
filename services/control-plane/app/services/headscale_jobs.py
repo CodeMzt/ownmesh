@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import time
 from contextlib import asynccontextmanager, suppress
 
 from sqlalchemy import select, update
@@ -178,13 +179,33 @@ async def reconcile_join(runtime, after: str = "") -> str:
     return device_id
 
 
+async def refresh_presence(runtime) -> bool:
+    """Refresh the in-memory Headscale node presence snapshot once."""
+    if not isinstance(runtime.headscale, HeadscaleClient) or not runtime.settings.headscale.base_url:
+        return False
+    if runtime.is_quarantined() or active_freeze(runtime):
+        return False
+    try:
+        nodes = await runtime.headscale.list_nodes()
+    except ProblemError as exc:
+        logger.warning("Headscale presence refresh failed: %s", exc.code)
+        return False
+    runtime.update_node_presence(nodes)
+    return True
+
+
 async def _worker(runtime) -> None:
     cursor = ""
+    next_presence = 0.0
+    interval = float(runtime.settings.mesh.inventory_refresh_s)
     while True:
         try:
             if await dispatch_headscale(runtime):
                 await asyncio.sleep(0)
                 continue
+            if time.monotonic() >= next_presence:
+                await refresh_presence(runtime)
+                next_presence = time.monotonic() + interval
             cursor = await reconcile_join(runtime, cursor)
         except Exception:
             # Avoid exception text as it may contain upstream or SQL data.
