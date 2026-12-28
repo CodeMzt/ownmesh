@@ -520,7 +520,7 @@ jobs:
           python tools/native.py check app/build/outputs/apk/release/app-release-unsigned.apk --release --full
       - name: Save Gradle dependency cache on main push success and miss
         if: success() && github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.gradle-cache.outputs.cache-hit != 'true'
-        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830 # v4.3.0
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.gradle/caches/modules-2/files-2.1
