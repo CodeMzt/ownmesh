@@ -4,6 +4,6 @@ argon2-cffi==25.1.0
 jsonschema==4.25.1
 PyYAML==6.0.4
 httpx==0.28.1
-typer==0.29.3
+typer==0.29.5
 click==8.5.1
 pytest==9.2.0
