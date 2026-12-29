@@ -91,7 +91,7 @@ func desktopConfig(path, base string) (*config.Config, error) {
 	if err := cfg.Finalize(); err != nil {
 		return nil, err
 	}
-	if protectedShare(cfg.FilesRoot) || !plainDirectory(cfg.FilesRoot) {
+	if !plainDirectory(cfg.FilesRoot) || protectedShare(cfg.FilesRoot) {
 		return nil, errors.New("choose an existing dedicated local folder outside the installation and server data")
 	}
 	if !writableShare(cfg.FilesRoot) {
@@ -101,16 +101,6 @@ func desktopConfig(path, base string) (*config.Config, error) {
 		return nil, err
 	}
 	return cfg, nil
-}
-
-// Reject redirected folders before computing the share/state relationship.
-func plainDirectory(path string) bool {
-	info, err := os.Lstat(path)
-	if err != nil || !info.IsDir() {
-		return false
-	}
-	real, err := filepath.EvalSymlinks(path)
-	return err == nil && filepath.Clean(path) == real
 }
 
 func desktopBinding(cfg *config.Config) []byte {

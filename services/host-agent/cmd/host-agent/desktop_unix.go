@@ -5,6 +5,7 @@ package main
 import (
 	"errors"
 	"os"
+	"path/filepath"
 	"syscall"
 
 	"golang.org/x/sys/unix"
@@ -21,6 +22,15 @@ func desktopBase() (string, error) {
 		return "", errors.New("run the launcher as your desktop user without sudo")
 	}
 	return os.UserHomeDir()
+}
+
+func plainDirectory(path string) bool {
+	info, err := os.Lstat(path)
+	if err != nil || !info.IsDir() {
+		return false
+	}
+	real, err := filepath.EvalSymlinks(path)
+	return err == nil && filepath.Clean(path) == real
 }
 
 func privateDirectory(path string) bool {

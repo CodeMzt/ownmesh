@@ -23,6 +23,10 @@ func desktopBase() (string, error) {
 	return os.UserCacheDir()
 }
 
+func plainDirectory(path string) bool {
+	return len(filepath.VolumeName(path)) == 2 && store.IsPlainDirectory(path)
+}
+
 func privateDirectory(path string) bool {
 	return len(filepath.VolumeName(path)) == 2 && store.HasPrivateDACL(path)
 }
@@ -44,5 +48,7 @@ func writableShare(path string) bool {
 
 func protectedShare(root string) bool {
 	dir := filepath.Dir(installationState)
-	return len(filepath.VolumeName(root)) != 2 || contains(root, dir) || contains(dir, root)
+	real, err := filepath.EvalSymlinks(root)
+	return err != nil || len(filepath.VolumeName(root)) != 2 || contains(root, dir) || contains(dir, root) ||
+		contains(real, dir) || contains(dir, real)
 }

@@ -225,6 +225,17 @@ func rejectReparsePath(path string) error {
 	return nil
 }
 
+// IsPlainDirectory permits case variations and DOS short names, but never a
+// reparse point in any component. The handle check compares the final path
+// with the spelling expanded by GetLongPathName, which does not follow links.
+func IsPlainDirectory(path string) bool {
+	if rejectReparsePath(path) != nil {
+		return false
+	}
+	h, err := openDirectoryNoReparse(path, windows.FILE_READ_ATTRIBUTES)
+	return err == nil && windows.CloseHandle(h) == nil
+}
+
 func openDirectoryNoReparse(path string, access uint32) (windows.Handle, error) {
 	p, err := windows.UTF16PtrFromString(path)
 	if err != nil {
