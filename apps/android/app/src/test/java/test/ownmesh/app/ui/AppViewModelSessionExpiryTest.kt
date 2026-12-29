@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui
 
-import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import android.app.Application
 import android.graphics.Bitmap
 import android.os.ParcelFileDescriptor
@@ -9,6 +8,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.test.StandardTestDispatcher
+import kotlinx.coroutines.test.UnconfinedTestDispatcher
 import kotlinx.coroutines.test.resetMain
 import kotlinx.coroutines.test.setMain
 import kotlinx.serialization.json.Json
@@ -28,6 +29,7 @@ import org.junit.Before
 import org.junit.Test
 import org.junit.Rule
 import org.junit.rules.TemporaryFolder
+import test.ownmesh.app.RemoteOnlyContainer
 import test.ownmesh.app.data.secure.DesktopPasswordStore
 import test.ownmesh.app.data.secure.FileCipher
 import test.ownmesh.app.domain.AccessGrant
@@ -531,8 +533,13 @@ class AppViewModelSessionExpiryTest {
     @Test
     fun inventoryRefreshShortensOnlyAndNeverExtendsActiveSessionDeadlines() {
         val eng = engine()
-        val vm = OwnMeshViewModel(Application(), eng, fixtureTransport = true, frameSinkFactory = { FakeSink(dummyBitmap()) })
-        val now = Instant.now()
+        val timer = StandardTestDispatcher()
+        val now = Instant.parse("2026-12-25T12:00:00Z")
+        val vm = OwnMeshViewModel(
+            Application(), RemoteOnlyContainer(eng), startBackground = false, fixtureTransport = true,
+            frameSinkFactory = { FakeSink(dummyBitmap()) },
+            clock = { now.plusMillis(timer.scheduler.currentTime) }, expiryDispatcher = timer,
+        )
         val initialDeadline = now.plusSeconds(30)
         vm.seedInventoryForTest(inventoryState(inventoryExpires = initialDeadline, certNotAfter = now.plusSeconds(60)), verifiedAt = now)
 
@@ -561,18 +568,23 @@ class AppViewModelSessionExpiryTest {
         assertEquals(shorter, vm.activeRemoteDeadline)
         assertEquals(shorter, vm.activeFilesDeadline)
 
-        // Shortening to an imminent deadline triggers automatic cutoff of both remote and files.
-        val imminent = Instant.now().plusMillis(120)
-        vm.applyVerifiedInventory(inventoryState(inventoryExpires = imminent, certNotAfter = later, sequence = 5L), now = Instant.now())
+        // A millisecond wakeup can land just before the actual deadline. Both timers must keep waiting.
+        val imminent = now.plusMillis(120).plusNanos(500_000)
+        vm.applyVerifiedInventory(inventoryState(inventoryExpires = imminent, certNotAfter = later, sequence = 5L), now = now)
         assertEquals(imminent, vm.activeRemoteDeadline)
         assertEquals(imminent, vm.activeFilesDeadline)
+        timer.scheduler.advanceTimeBy(120)
+        timer.scheduler.runCurrent()
+        assertEquals(RemoteStage.WAITING_DESKTOP, vm.state.value.remote.stage)
+        assertEquals(1, vm.state.value.files.entries.size)
+        assertTrue(eng.handles.none { it.closed })
 
-        waitUntil("shortened deadline did not close both remote and files") {
-            vm.state.value.remote.stage == RemoteStage.ENDED &&
-                vm.state.value.files.entries.isEmpty() &&
-                eng.handles.size == 2 &&
-                eng.handles.all { it.closed }
-        }
+        timer.scheduler.advanceTimeBy(1)
+        timer.scheduler.runCurrent()
+        assertEquals(RemoteStage.ENDED, vm.state.value.remote.stage)
+        assertTrue(vm.state.value.files.entries.isEmpty())
+        assertEquals(2, eng.handles.size)
+        assertTrue(eng.handles.all { it.closed })
         assertEquals(RemoteError.LEASE_EXPIRED, vm.state.value.remote.error)
         assertEquals(RemoteError.LEASE_EXPIRED.noticeKey, vm.state.value.files.noticeKey)
     }

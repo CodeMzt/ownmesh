@@ -7,6 +7,7 @@ import android.os.ParcelFileDescriptor
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineDispatcher
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.coroutineScope
@@ -162,6 +163,7 @@ class OwnMeshViewModel internal constructor(
     private val desktopPasswords: DesktopPasswordStore? = if (startBackground) {
         DesktopPasswordStore(File(application.noBackupFilesDir, "desktop-passwords"), container.sshKeySigner::existingPublicKeySec1)
     } else null,
+    private val expiryDispatcher: CoroutineDispatcher = Dispatchers.Default,
 ) : AndroidViewModel(application) {
     constructor(application: Application) : this(
         application,
@@ -2585,6 +2587,16 @@ class OwnMeshViewModel internal constructor(
         else -> current
     }
 
+    private suspend fun awaitSessionDeadline(deadline: Instant) {
+        while (true) {
+            val now = clock()
+            if (!now.isBefore(deadline)) return
+            // A positive sub-millisecond remainder truncates to zero. Keep the timer armed
+            // until the same precise clock check used by session teardown sees expiry.
+            delay(Duration.between(now, deadline).toMillis().coerceIn(1L, 60_000L))
+        }
+    }
+
     private fun armRemoteDeadline(deadline: Instant?, token: Long) {
         var expiredImmediately = false
         synchronized(expiryLock) {
@@ -2596,12 +2608,8 @@ class OwnMeshViewModel internal constructor(
             if (!now.isBefore(deadline)) {
                 expiredImmediately = true
             } else {
-                remoteExpiryJob = viewModelScope.launch(Dispatchers.Default) {
-                    while (isActive) {
-                        val remainingMs = Duration.between(clock(), deadline).toMillis()
-                        if (remainingMs <= 0L) break
-                        delay(remainingMs.coerceAtMost(60_000L))
-                    }
+                remoteExpiryJob = viewModelScope.launch(expiryDispatcher) {
+                    awaitSessionDeadline(deadline)
                     if (isActive && remoteFence.isCurrent(token)) {
                         withContext(Dispatchers.Main.immediate) {
                             if (remoteFence.isCurrent(token)) expireRemoteSession()
@@ -2675,12 +2683,8 @@ class OwnMeshViewModel internal constructor(
                 if (!now.isBefore(deadline)) {
                     expiredImmediately = true
                 } else {
-                    filesExpiryJob = viewModelScope.launch(Dispatchers.Default) {
-                        while (isActive) {
-                            val remainingMs = Duration.between(clock(), deadline).toMillis()
-                            if (remainingMs <= 0L) break
-                            delay(remainingMs.coerceAtMost(60_000L))
-                        }
+                    filesExpiryJob = viewModelScope.launch(expiryDispatcher) {
+                        awaitSessionDeadline(deadline)
                         if (isActive && activeFilesToken == token) {
                             withContext(Dispatchers.Main.immediate) {
                                 // Recheck token and deadline atomically in closeFilesInternal.
