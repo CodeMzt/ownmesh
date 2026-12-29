@@ -103,7 +103,19 @@ func ParseHY2Traffic(data []byte) (map[string]ByteCounters, error) {
 		if err != nil {
 			return nil, fmt.Errorf("parse hy2 traffic: counter %q rx: %w", id, err)
 		}
-		out[id] = ByteCounters{Tx: rx, Rx: tx}
+		// HY2 accounts by connection identity. Keep the wire counters per
+		// canonical device even while two session generations overlap.
+		device, suffix, tagged := strings.Cut(id, "~")
+		if tagged {
+			if n, err := strconv.ParseUint(suffix, 10, 63); err != nil || n == 0 || device == "" {
+				return nil, errors.New("parse hy2 traffic: invalid session id")
+			}
+		}
+		total := out[device]
+		if rx > math.MaxUint64-total.Tx || tx > math.MaxUint64-total.Rx {
+			return nil, errors.New("parse hy2 traffic: counter overflow")
+		}
+		out[device] = ByteCounters{Tx: total.Tx + rx, Rx: total.Rx + tx}
 	}
 	return out, nil
 }

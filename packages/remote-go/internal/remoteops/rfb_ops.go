@@ -314,11 +314,18 @@ func (o *ops) quality(_ context.Context, call *transport.CallContext) (map[strin
 		}
 	}
 	st.stateMu.Lock()
+	previous := st.pacer.CurrentTier()
 	err := st.pacer.SetQuality(q)
 	tier := st.pacer.CurrentTier()
 	st.stateMu.Unlock()
 	if err != nil {
 		return nil, toTransportError(err)
+	}
+	if previous != tier {
+		select {
+		case st.paceChanged <- struct{}{}:
+		default: // The reader will use the latest tier on wake.
+		}
 	}
 	outFPS := fps
 	if q != rfb.QualityAuto {

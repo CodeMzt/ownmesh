@@ -37,6 +37,7 @@ ADMIN = {
         "overview",
         "list_devices",
         "get_device",
+        "get_host_agent_config",
         "get_inventory",
         "get_access",
         "capabilities",
@@ -86,6 +87,7 @@ RESULT = {
     "post_access_legacy": (m.SavedRule,),
     "list_devices": (m.Devices,),
     "get_device": (m.Device,),
+    "get_host_agent_config": (m.HostAgentConfig,),
     "_create_device": (m.Device,),
     "patch_device": (m.Device,),
     "delete_device": (m.RevokedDevice,),
@@ -211,6 +213,14 @@ def _describe(operation, route, method, auth):
                 _parameter("range", enum=["live", *RANGES], default="live"),
                 _parameter("source", enum=["all", *SOURCES], default="all"),
                 _parameter("device", minLength=1, maxLength=128),
+            ]
+        )
+    if name == "get_host_agent_config":
+        params.extend(
+            [
+                _parameter("platform", enum=["linux", "windows"]),
+                _parameter("files_root", required=True, minLength=1, maxLength=512),
+                _parameter("resolve_internal", enum=["1"]),
             ]
         )
     if name == "host_policy":

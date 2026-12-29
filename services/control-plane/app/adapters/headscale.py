@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import re
 import time
 from contextlib import asynccontextmanager
@@ -17,6 +18,10 @@ from app.errors import ProblemError
 from app.services.secrets import SecretStore
 
 MAX_RESPONSE = 2 * 1024 * 1024
+
+
+class _AuthRejected(Exception):
+    """Headscale rejected the control-plane credential."""
 
 
 class PreauthSubmission:
@@ -99,6 +104,7 @@ class HeadscaleClient:
         self._failures = 0
         self._open_until = 0.0
         self.status = "unknown" if self.config.base_url else "disabled"
+        self.last_error: str | None = None
 
     def _session(self) -> httpx.AsyncClient:
         return httpx.AsyncClient(
@@ -119,10 +125,16 @@ class HeadscaleClient:
             await self._client.aclose()
             self._client = None
 
+    @property
+    def circuit_retry_after_s(self) -> int:
+        return max(0, math.ceil(self._open_until - time.monotonic()))
+
     @asynccontextmanager
     async def _operation(self, *, write: bool = False):
-        if not self._key or time.monotonic() < self._open_until:
-            raise ProblemError("headscale_unavailable", retry_after_s=5)
+        delay = self.circuit_retry_after_s
+        if not self._key or delay:
+            raise ProblemError("headscale_unavailable", retry_after_s=delay or 5)
+        code = "headscale_unavailable"
         try:
             async with asyncio.timeout(min(2, self.config.timeout_s) if write else self.config.timeout_s):
                 if self._client is not None:
@@ -130,26 +142,35 @@ class HeadscaleClient:
                 else:
                     async with self._session() as client:
                         yield client
+        except _AuthRejected:
+            reason = "auth_rejected"
         except (TimeoutError, httpx.TimeoutException):
             code = "headscale_timeout"
+            reason = "timeout"
+        except httpx.NetworkError:
+            reason = "unreachable"
         except (httpx.HTTPError, ValueError, KeyError, TypeError, AttributeError, OverflowError, RecursionError):
             # Never reflect upstream content, bearer tokens or exception text.
-            code = "headscale_unavailable"
+            reason = "upstream"
         else:
             self._failures = 0
             self.status = "ok"
+            self.last_error = None
             return
         self.status = "degraded"
+        self.last_error = reason
         self._failures += 1
         if self._failures >= 3:
             self._open_until = time.monotonic() + self.config.circuit_open_s
-        raise ProblemError(code, retry_after_s=5)
+        raise ProblemError(code, retry_after_s=self.circuit_retry_after_s or 5)
 
     async def _request(self, client: httpx.AsyncClient, method: str, path: str, *, absent_ok=False, **kwargs) -> dict:
         retries = self.config.retries if method == "GET" else 0
         for attempt in range(retries + 1):
             try:
                 async with client.stream(method, "/api/v1/" + path, **kwargs) as response:
+                    if response.status_code in (401, 403):
+                        raise _AuthRejected
                     missing = response.status_code == 404 and absent_ok
                     if response.status_code == 409:
                         raise ProblemError("headscale_conflict")

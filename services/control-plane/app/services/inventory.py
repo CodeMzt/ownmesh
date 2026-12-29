@@ -10,9 +10,11 @@ from sqlalchemy import select, update
 from app.db import schema
 from app.domain.canonical import canonical_json
 from app.domain.trust import inventory_content_digest as _trust_inventory_content_digest
+from app.services.devices import grant_from_row, with_grant
 from app.services.store import append_audit, get_rev, iso, now_s
 
 INVENTORY_TTL_S = 900
+INVENTORY_RENEWAL_WINDOW_S = 60  # Four 15 s polls before the signed deadline.
 
 
 def inventory_etag(revision: int, sequence: int) -> str:
@@ -66,7 +68,7 @@ def build_inventory_payload(
     expires_at: int,
 ) -> dict[str, Any]:
     targets: list[dict[str, Any]] = []
-    rows = conn.execute(
+    query = (
         select(
             schema.devices,
             schema.targets.c.transport,
@@ -94,10 +96,9 @@ def build_inventory_payload(
             schema.targets.c.ssh_host_fingerprint.is_not(None),
         )
         .order_by(schema.devices.c.id)
-    ).all()
+    )
     seen: set[str] = set()
-    for row in rows:
-        m = row._mapping
+    for m in conn.execute(with_grant(query, subject["id"])).mappings():
         target_id = m["id"]
         if target_id in seen:
             continue
@@ -108,7 +109,10 @@ def build_inventory_payload(
             document = json.loads(m["descriptor_json"])
         except ValueError:
             continue
-        grant = _effective_grant(conn, subject["id"], target_id)
+        # Rechecking an address does not reissue the pinned certificate. Publishing
+        # the new address with the old certificate would invalidate every target.
+        if not isinstance(document, dict) or document.get("addresses") != addresses:
+            continue
         targets.append(
             {
                 "target_id": target_id,
@@ -121,7 +125,7 @@ def build_inventory_payload(
                     "signature": _b64(m["signature"]),
                     "kid": m["kid"],
                 },
-                "grant": grant,
+                "grant": grant_from_row(m),
             }
         )
         seen.add(target_id)
@@ -147,18 +151,6 @@ def _b64(data: bytes) -> str:
     return b64url_encode(bytes(data))
 
 
-def _effective_grant(conn, source_id: str, target_id: str) -> dict[str, Any]:
-    row = conn.execute(
-        select(schema.access_rules).where(
-            schema.access_rules.c.source_id == source_id, schema.access_rules.c.target_id == target_id
-        )
-    ).first()
-    if row is None:
-        return {"remote": "deny", "files": "deny", "clipboard": False}
-    m = row._mapping
-    return {"remote": m["remote"], "files": m["files"], "clipboard": bool(m["clipboard"])}
-
-
 def _state_row(conn, subject_id: str) -> dict[str, Any] | None:
     row = conn.execute(
         select(schema.subject_inventory_state).where(schema.subject_inventory_state.c.subject_device_id == subject_id)
@@ -180,6 +172,17 @@ def _envelope_from_doc(doc: dict[str, Any]) -> dict[str, Any]:
     return {"payload": json.loads(doc["document_json"]), "signatures": json.loads(doc["signatures_json"])}
 
 
+def _cached_response(
+    doc: dict[str, Any] | None, revision: int, now: int, if_none_match: str | None
+) -> dict[str, Any] | None:
+    if doc is None or int(doc["revision"]) != revision or int(doc["expires_at"]) <= now + INVENTORY_RENEWAL_WINDOW_S:
+        return None
+    etag = inventory_etag(revision, int(doc["sequence"]))
+    if _etag_matches(if_none_match, etag):
+        return {"status": 304, "etag": etag, "envelope": None}
+    return {"status": 200, "etag": etag, "envelope": _envelope_from_doc(doc)}
+
+
 def get_inventory(
     runtime,
     subject_device_id: str,
@@ -198,21 +201,17 @@ def get_inventory(
     with runtime.db.read() as conn:
         rev = get_rev(conn, "inventory_rev")
         doc = _latest_doc(conn, subject_device_id)
-        if doc is not None and int(doc["revision"]) == rev and int(doc["expires_at"]) > ts:
-            etag = inventory_etag(rev, int(doc["sequence"]))
-            if _etag_matches(if_none_match, etag):
-                return {"status": 304, "etag": etag, "envelope": None}
-            return {"status": 200, "etag": etag, "envelope": _envelope_from_doc(doc)}
+        cached = _cached_response(doc, rev, ts, if_none_match)
+        if cached is not None:
+            return cached
 
-    # Issue a new document in one durable write transaction.
+    # A concurrent poll may have renewed this subject since the read.
     with runtime.db.write() as conn:
         rev = get_rev(conn, "inventory_rev")
         doc = _latest_doc(conn, subject_device_id)
-        if doc is not None and int(doc["revision"]) == rev and int(doc["expires_at"]) > ts:
-            etag = inventory_etag(rev, int(doc["sequence"]))
-            if _etag_matches(if_none_match, etag):
-                return {"status": 304, "etag": etag, "envelope": None}
-            return {"status": 200, "etag": etag, "envelope": _envelope_from_doc(doc)}
+        cached = _cached_response(doc, rev, ts, if_none_match)
+        if cached is not None:
+            return cached
         subject_row = conn.execute(select(schema.devices).where(schema.devices.c.id == subject_device_id)).first()
         if subject_row is None:
             raise KeyError(subject_device_id)

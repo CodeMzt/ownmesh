@@ -448,6 +448,26 @@ def test_unknown_dynamic_messages_and_arguments_are_withheld(tmp_path, capsys):
         h.runtime.close()
 
 
+def test_headscale_job_failures_use_fixed_events(capsys):
+    configure_logging()
+    try:
+        jobs = stdlib_logging.getLogger("app.services.headscale_jobs")
+        jobs.warning("Headscale join check failed")
+        jobs.warning("Headscale presence refresh failed")
+        jobs.error("Headscale background work failed")
+        jobs.warning("Headscale presence refresh failed: %s", CANARIES["IP"])
+        entries, out, err = _json_lines(capsys)
+        _assert_no_canaries(out + err)
+        assert [(e["level"], e["event"], e["msg"]) for e in entries] == [
+            ("warning", "headscale_join_check_failed", "Headscale join check failed"),
+            ("warning", "headscale_presence_refresh_failed", "Headscale presence refresh failed"),
+            ("error", "headscale_background_work_failed", "Headscale background work failed"),
+            ("warning", "application_log", "application log message withheld"),
+        ]
+    finally:
+        reset_logging()
+
+
 def test_text_format(tmp_path, capsys):
     h = make_harness(
         tmp_path,

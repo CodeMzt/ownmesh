@@ -82,10 +82,8 @@ func (g *GOSTPluginServer) Authenticate(ctx context.Context, req *authproto.Auth
 		return reply, nil
 	}
 	record(OutcomeAllowed)
-	// The returned id is the canonical OwnMesh device id (for HY2 the same id
-	// is printed by the command helper); GOST logs/observer events use it.
 	logger.Info("gost auth allowed", "protocol", "socks", "device_id", d.DeviceID, "epoch", d.Epoch)
-	return &authproto.AuthenticateReply{Ok: true, Id: d.DeviceID}, nil
+	return &authproto.AuthenticateReply{Ok: true, Id: d.SessionID()}, nil
 }
 
 // NewGOSTGRPCServer creates a gRPC server with conservative message limits.

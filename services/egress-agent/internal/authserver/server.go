@@ -40,9 +40,19 @@ const (
 
 // Decision is the outcome of an authorization check.
 type Decision struct {
-	Allowed  bool
-	DeviceID string
-	Epoch    int64
+	Allowed    bool
+	DeviceID   string
+	Epoch      int64
+	Generation int64
+}
+
+// SessionID is local to the proxies. A delayed kick must not end a fresh
+// connection after a password rotation or a rapid disable/enable.
+func (d Decision) SessionID() string {
+	if d.Generation > 0 {
+		return fmt.Sprintf("%s~%d", d.DeviceID, d.Generation)
+	}
+	return d.DeviceID
 }
 
 // Authorizer verifies a proxy credential. It must fail closed.
@@ -83,7 +93,7 @@ func (c *ControlAuthorizer) Authorize(ctx context.Context, protocol, username, p
 		// Defensive: a malformed positive answer must not authorize.
 		return Decision{}, errors.New("auth: control allowed without device_id")
 	}
-	return Decision{Allowed: true, DeviceID: res.DeviceID, Epoch: res.Epoch}, nil
+	return Decision{Allowed: true, DeviceID: res.DeviceID, Epoch: res.Epoch, Generation: res.Generation}, nil
 }
 
 // Observer receives auth outcome counters. Implementations must be safe for
@@ -314,7 +324,7 @@ func (s *AuthHTTPServer) handle(pathProtocol string) http.HandlerFunc {
 		}
 		s.record(pathProtocol, OutcomeAllowed, start)
 		s.Logger.Info("auth allowed", "protocol", protocol, "device_id", res.d.DeviceID, "epoch", res.d.Epoch)
-		writeJSON(w, http.StatusOK, authResponseBody{OK: true, ID: res.d.DeviceID})
+		writeJSON(w, http.StatusOK, authResponseBody{OK: true, ID: res.d.SessionID()})
 	}
 }
 

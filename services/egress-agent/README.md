@@ -148,11 +148,15 @@ registration loop, renewal loop.
   `{"protocol":"hy2"|"socks5","username":...,"password":...}` (rebuilt request,
   no forwarded/caller headers, no cookies, timeout `auth_timeout_ms`, no
   redirects, proxy env ignored, response ≤ 64 KiB).
-* Response: `200 {"ok":true,"id":"<device_id>"}` only for control HTTP 200 with
+* Response `200 {"ok":true,"id":"<device_id>~<generation>"}` only for control HTTP 200 with
   `ok=true` and non-empty `device_id`; every other outcome (deny, 401/429/5xx,
   timeout, malformed, unreachable) is `200 {"ok":false}` (fail closed, no
   oracle). Malformed requests get `400/415` with `{"ok":false}`. All responses
   are `Cache-Control: no-store`.
+* The control plane supplies `X-OwnMesh-Egress-Generation` on successful
+  authentication. The local client ID includes this generation for targeted
+  cleanup. With an older control plane the ID remains the bare device ID.
+  Traffic samples aggregate Hysteria counters by the original device ID.
 * Hysteria auth string: `device_id:credential` (`docs/design/03` §3.2). The
   proxy helper splits at the first `:` and posts `/auth/hy2`.
 * Nothing is cached; each request asks control. Credentials and usernames are
@@ -173,8 +177,8 @@ service on `gost-auth.sock`:
 * Server requires peer UID `proxy_uid`, verifies `service == "ownmesh-socks5"`,
   validates credential lengths, calls the same fail-closed authorizer with
   protocol `socks5` and a 2 s deadline (a decision arriving after the deadline
-  never authorizes), returns `{ok, id: device_id}`; control/transport errors
-  are `ok=false` (no gRPC error/oracle).
+  never authorizes), and returns the same session ID as the Hysteria
+  helper. Control errors and transport failures return `ok=false`.
 
 ### 4.3 Registration (`POST /internal/v1/egress/register`)
 
@@ -297,7 +301,13 @@ retired best-effort on the next renewal loop start.
   the command helper); SOCKS keys are overlay client IPs because GOST labels
   metrics by `client` address (control resolves them via inventory).
   `503 {"error":"no_samples_yet"}` before the first complete tick.
-* All other paths `404`; non-GET/HEAD `405`.
+* `POST /kick` uses the same metrics bearer token. It accepts a JSON array
+  of up to 64 session IDs, including legacy bare device IDs. A successful
+  closure returns `200 {"ok":true}`. Hysteria sessions still draining return
+  `202` and are checked again on the next outbox tick. A proxy failure returns
+  `503` and cleanup retries with backoff. See the
+  [deployment notes](../../deploy/images/egress/README.md#upgrading-session-revocation).
+* Unknown paths return `404` for GET/HEAD. Unsupported methods return `405`.
 
 ### 4.6 Stats pipeline (lead decision 2026-12-14)
 
@@ -415,7 +425,7 @@ within `udp.bindRange`. Exhaustion of those attempts fails the association.
 The renderer rejects changes to this range or the advertised overlay IP.
 BIND is disabled. The Linux smoke test checked the assigned relay range and counted both directions.
 
-#### GOST UDP accounting patch
+#### GOST UDP accounting and session termination
 
 [GOST 3.3.3](https://github.com/go-gost/gost/blob/v3.3.3/go.mod) uses
 `github.com/go-gost/x v0.28.1`. Its
@@ -427,6 +437,14 @@ to the client side, after the SOCKS source-IP filter and before SOCKS decoding.
 Counters include SOCKS datagram framing. The patch preserves authentication,
 the filter, the address and port selection, and the wire protocol. Retain
 [the upstream MIT notice](patches/LICENSE.go-gost-x) in distributions.
+
+The [session patch](patches/go-gost-x-v0.28.1-session-kick.patch) adds a
+Basic-authenticated `POST /kick` to the existing loopback metrics listener.
+It closes the matching SOCKS control connections and waits for their
+handlers, including UDP relays, to finish. An authorization that completes
+late is checked against the affected generation before the client can send
+requests. See the [upgrade notes](../../deploy/images/egress/README.md#upgrading-session-revocation)
+for the order of deployment and Hysteria 2 behavior.
 
 For a reproducible local check, start in this directory with a clean
 GOST v3.3.3 checkout at `$GOST` and a separate writable copy of its pinned
@@ -441,8 +459,9 @@ patches="$PWD/patches"
   echo 'c7ab9011af4d77fde7b5a6e23caf8210f107f3ed524171f8150e9f999b90dc84  handler/socks/v5/udp.go' | sha256sum -c -
   git -c core.autocrlf=false apply "$patches/go-gost-x-v0.28.1-udp-metrics.patch"
   echo '98b424991940aec5a127a445e6f73e7c431c48ab12f2d6dd1465581c02c2de16  handler/socks/v5/udp.go' | sha256sum -c -
-  cp "$patches/testdata/ownmesh_udp_metrics_test.go" handler/socks/v5/
-  go test ./handler/socks/v5 -run '^TestOwnMeshUDPClientMetrics$' -count=1
+  git -c core.autocrlf=false apply "$patches/go-gost-x-v0.28.1-session-kick.patch"
+  cp "$patches/testdata/ownmesh_udp_metrics_test.go" "$patches/testdata/ownmesh_session_test.go" handler/socks/v5/
+  go test ./handler/socks/v5 -run '^TestOwnMesh' -count=1
 )
 (
   cd "$GOST"

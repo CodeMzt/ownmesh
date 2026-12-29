@@ -186,12 +186,7 @@ def record_login_failure(runtime, source_key: str, now: int, *, context: str, re
 
 
 def verify_admin_credentials(runtime, password: Any, code: Any, now: int) -> dict[str, Any]:
-    """Verify password (and TOTP when admin.totp exists).
-
-    On a legacy/weak verifier the Argon2id replacement is written atomically to
-    the auth-secrets volume before returning success. A write failure raises
-    503 ``verifier_upgrade_failed`` and the caller must not create a session.
-    """
+    """Read-only worker. Persist an upgrade only after rechecking the caller."""
 
     if not isinstance(password, str) or not password:
         return {"ok": False, "reason": "password_missing"}
@@ -220,18 +215,9 @@ def verify_admin_credentials(runtime, password: Any, code: Any, now: int) -> dic
         step = verify_totp_code(seed, code, now=now, last_step=last_step_read)
         if step is None:
             return {"ok": False, "reason": "totp"}
-    upgraded_hash: str | None = None
-    if upgraded is not None:
-        try:
-            runtime.secrets.write_verifier(upgraded)
-        except Exception as exc:  # noqa: BLE001
-            raise ProblemError(
-                "verifier_upgrade_failed", "could not persist the upgraded admin verifier; no session was created"
-            ) from exc
-        upgraded_hash = upgraded
     return {
         "ok": True,
-        "upgraded_hash": upgraded_hash,
+        "upgraded_hash": upgraded,
         "totp_step": step,
         "totp_last_step_read": last_step_read,
         "had_totp": totp_text is not None,
@@ -241,6 +227,12 @@ def verify_admin_credentials(runtime, password: Any, code: Any, now: int) -> dic
 def _apply_verifier_upgrade(conn, runtime, upgrade: dict[str, Any], now: int, *, exempt_session_id: str | None = None) -> None:
     if upgrade.get("upgraded_hash") is None:
         return
+    try:
+        runtime.secrets.write_verifier(upgrade["upgraded_hash"])
+    except Exception as exc:
+        raise ProblemError(
+            "verifier_upgrade_failed", "could not persist the upgraded admin verifier; no session was created"
+        ) from exc
     digest = runtime.secrets.file_sha256(runtime.secrets.verifier_path)
     set_setting(conn, "verifier_digest", digest, now)
     rev = bump_rev(conn, "verifier_rev", now)
@@ -590,18 +582,13 @@ def step_up_session(
     runtime,
     session: dict[str, Any],
     device: dict[str, Any],
-    password: Any,
-    code: Any,
+    upgrade: dict[str, Any],
     *,
     now: int,
     request_id: str = "",
 ) -> dict[str, Any]:
-    """Re-verify password+TOTP for an existing valid session; preserves id/token/cookie."""
+    """Apply a password+TOTP check to the current session, preserving id/token/cookie."""
 
-    retry_after = login_blocked(runtime, device["id"], now)
-    if retry_after is not None:
-        raise ProblemError("rate_limited", "too many failed login or step-up attempts", retry_after_s=retry_after)
-    upgrade = verify_admin_credentials(runtime, password, code, now)
     if not upgrade["ok"]:
         record_login_failure(runtime, device["id"], now, context="step-up", reason=upgrade["reason"])
         raise ProblemError("step_up_failed", "step-up authentication failed")
@@ -834,6 +821,55 @@ def login_with_proof(
     return created
 
 
+def _registration_login_id(conn, device_id: str, point: bytes, ssh_point: bytes | None) -> str | None:
+    """Classify a verified, Fresh registration under the same write lock as insertion.
+
+    An existing login may sign for a *new* SSH key on its own device. Never
+    re-activate retained revocations or replace a live SSH key. Recovery hints
+    describe only exact matches, never a device label or another device's keys.
+    """
+    k = schema.device_keys.c
+    login = conn.execute(
+        select(k.id, k.device_id, k.kind, k.revoked_at).where(k.public_point == point)
+    ).all()
+    duplicate = ProblemError("duplicate_key", "key is already registered or has been revoked")
+    if ssh_point is None:
+        if login:
+            raise duplicate
+        return None
+    # Both same-device active SSH keys and any past use of the proposed
+    # SSH point are relevant. Ambiguous legacy rows never authorize recovery.
+    ssh = conn.execute(
+        select(k.device_id, k.kind, k.public_point, k.revoked_at).where(
+            ((k.device_id == device_id) & (k.kind == "ssh_access") & k.revoked_at.is_(None))
+            | (k.public_point == ssh_point)
+        )
+    ).all()
+    if len(login) > 1 or len(ssh) > 1:
+        raise duplicate
+    if login and (login[0].device_id != device_id or login[0].kind != "admin_login"):
+        raise duplicate
+    if ssh and (ssh[0].device_id != device_id or ssh[0].kind != "ssh_access" or ssh[0].public_point != ssh_point):
+        raise duplicate
+    if not ssh:
+        if not login:
+            return None
+        if login[0].revoked_at is not None:
+            raise duplicate
+        return login[0].id
+
+    # A new challenge is required after a conflict. No row changes on this path.
+    if not login and ssh[0].revoked_at is None:
+        hint = "register-login-only"
+    elif login and login[0].revoked_at is not None:
+        hint = "renew-both-keys" if ssh[0].revoked_at is not None else "renew-login-key"
+    elif login and ssh[0].revoked_at is not None:
+        hint = "renew-ssh-key"
+    else:
+        raise duplicate
+    raise ProblemError("duplicate_key", "pairing needs review", extra={"recovery": hint})
+
+
 def register_trusted_key(
     runtime,
     device: dict[str, Any],
@@ -867,50 +903,32 @@ def register_trusted_key(
     if ssh_point == point:
         raise ProblemError("duplicate_key", "SSH and admin keys must be distinct")
     with runtime.db.write() as conn:
-        existing = conn.execute(
-            select(schema.device_keys.c.id).where(
-                (schema.device_keys.c.device_id == device["id"])
-                | (schema.device_keys.c.kind == "ssh_access"),
-                schema.device_keys.c.public_point == point,
-                schema.device_keys.c.revoked_at.is_(None),
-            )
-        ).first()
-        if existing is not None:
-            raise ProblemError("duplicate_key", "trusted key is already registered")
-        count = conn.execute(
-            select(schema.device_keys.c.id).where(
-                schema.device_keys.c.device_id == device["id"],
-                schema.device_keys.c.kind == "admin_login",
-                schema.device_keys.c.revoked_at.is_(None),
-            )
-        ).all()
-        if len(count) >= int(runtime.settings.security.max_trusted_keys):
-            raise ProblemError("key_limit_reached", "trusted key limit reached for this device")
-        key_id = "key_" + secrets.token_hex(8)
-        conn.execute(
-            schema.device_keys.insert().values(
-                id=key_id,
-                device_id=device["id"],
-                kind="admin_login",
-                public_point=point,
-                label=label,
-                created_at=now,
-                last_used_at=None,
-                revoked_at=None,
-            )
-        )
-        ssh_key_id: str | None = None
-        if ssh_point is not None:
-            existing_ssh = conn.execute(
+        key_id = _registration_login_id(conn, device["id"], point, ssh_point)
+        if key_id is None:
+            count = conn.execute(
                 select(schema.device_keys.c.id).where(
-                    ((schema.device_keys.c.device_id == device["id"])
-                     & (schema.device_keys.c.kind == "ssh_access"))
-                    | (schema.device_keys.c.public_point == ssh_point),
+                    schema.device_keys.c.device_id == device["id"],
+                    schema.device_keys.c.kind == "admin_login",
                     schema.device_keys.c.revoked_at.is_(None),
                 )
-            ).first()
-            if existing_ssh is not None:
-                raise ProblemError("duplicate_key", "SSH key is already registered")
+            ).all()
+            if len(count) >= int(runtime.settings.security.max_trusted_keys):
+                raise ProblemError("key_limit_reached", "trusted key limit reached for this device")
+            key_id = "key_" + secrets.token_hex(8)
+            conn.execute(
+                schema.device_keys.insert().values(
+                    id=key_id,
+                    device_id=device["id"],
+                    kind="admin_login",
+                    public_point=point,
+                    label=label,
+                    created_at=now,
+                    last_used_at=None,
+                    revoked_at=None,
+                )
+            )
+        ssh_key_id: str | None = None
+        if ssh_point is not None:
             ssh_key_id = "key_" + secrets.token_hex(8)
             conn.execute(
                 schema.device_keys.insert().values(

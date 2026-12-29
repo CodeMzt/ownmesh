@@ -33,11 +33,32 @@ func (UnavailableClipboard) Set(context.Context, []byte) error {
 // runs in the managed graphical user session. No caller-supplied command or
 // argument ever reaches the helper.
 type CommandClipboard struct {
-	Path    string
-	Timeout time.Duration
+	Path     string
+	Timeout  time.Duration
+	MaxBytes int
 }
 
-func (c *CommandClipboard) Get(ctx context.Context) ([]byte, error) {
+var errClipboardTooLarge = errors.New("clipboard helper output too large")
+
+// Stop the producer on the first excess byte, even if it never closes stdout.
+type clipboardOutput struct {
+	data   []byte
+	limit  int
+	excess bool
+	cancel context.CancelFunc
+}
+
+func (out *clipboardOutput) Write(p []byte) (int, error) {
+	if len(p) > out.limit-len(out.data) {
+		out.excess = true
+		out.cancel()
+		return 0, errClipboardTooLarge
+	}
+	out.data = append(out.data, p...)
+	return len(p), nil
+}
+
+func (c *CommandClipboard) run(ctx context.Context, op string, text []byte) ([]byte, error) {
 	if c.Path == "" {
 		return nil, errors.New("clipboard helper path is empty")
 	}
@@ -47,37 +68,36 @@ func (c *CommandClipboard) Get(ctx context.Context) ([]byte, error) {
 	}
 	rctx, cancel := context.WithTimeout(ctx, t)
 	defer cancel()
-	cmd := exec.CommandContext(rctx, c.Path, "--clipboard-stdio", "get")
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	out, err := cmd.Output()
+	cmd := exec.CommandContext(rctx, c.Path, "--clipboard-stdio", op)
+	// A background selection owner can inherit pipes. Leave stderr and set's
+	// stdout on os.DevNull, and bound the wait for any inherited data pipes.
+	cmd.WaitDelay = 250 * time.Millisecond
+	out := clipboardOutput{limit: c.MaxBytes, cancel: cancel}
+	if op == "get" {
+		if out.limit <= 0 || out.limit > 1<<20 {
+			out.limit = 1 << 20
+		}
+		cmd.Stdout = &out
+	} else {
+		cmd.Stdin = bytes.NewReader(text)
+	}
+	err := cmd.Run()
+	if out.excess {
+		return nil, errClipboardTooLarge
+	}
 	if err != nil {
-		return nil, errors.New("clipboard helper get failed")
+		return nil, errors.New("clipboard helper " + op + " failed")
 	}
-	if len(out) > 1<<20 {
-		return nil, errors.New("clipboard helper output too large")
-	}
-	return out, nil
+	return out.data, nil
+}
+
+func (c *CommandClipboard) Get(ctx context.Context) ([]byte, error) {
+	return c.run(ctx, "get", nil)
 }
 
 func (c *CommandClipboard) Set(ctx context.Context, text []byte) error {
-	if c.Path == "" {
-		return errors.New("clipboard helper path is empty")
-	}
-	t := c.Timeout
-	if t <= 0 {
-		t = 10 * time.Second
-	}
-	rctx, cancel := context.WithTimeout(ctx, t)
-	defer cancel()
-	cmd := exec.CommandContext(rctx, c.Path, "--clipboard-stdio", "set")
-	cmd.Stdin = bytes.NewReader(text)
-	var stderr bytes.Buffer
-	cmd.Stderr = &stderr
-	if err := cmd.Run(); err != nil {
-		return errors.New("clipboard helper set failed")
-	}
-	return nil
+	_, err := c.run(ctx, "set", text)
+	return err
 }
 
 // ClipboardOp implements ownmesh-clipboard-v1. It requires the caller to hold
@@ -86,6 +106,7 @@ func (c *CommandClipboard) Set(ctx context.Context, text []byte) error {
 type ClipboardOp struct {
 	Helper    ClipboardHelper
 	Authorize Authorize
+	Revoked   <-chan struct{}
 	MaxBytes  int
 	Timeout   time.Duration
 	Audit     *audit.Logger
@@ -147,12 +168,26 @@ func (c *ClipboardOp) Handle(data []byte) (map[string]any, *ErrObj) {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
+	if c.Revoked != nil {
+		go func() {
+			select {
+			case <-c.Revoked:
+				cancel()
+			case <-ctx.Done():
+			}
+		}()
+	}
 	switch req.Op {
 	case "get":
 		if req.Text != nil {
 			return nil, errObj("invalid_params", "clipboard get takes no text")
 		}
 		text, err := helper.Get(ctx)
+		if errors.Is(err, errClipboardTooLarge) {
+			pe := errObj("clipboard_too_large", "clipboard text exceeds %d bytes", max)
+			c.auditEvent("clipboard_denied", pe.Code, pe.Message)
+			return nil, pe
+		}
 		if err != nil {
 			c.auditEvent("clipboard_get_failed", "clipboard_unavailable", err.Error())
 			return nil, errObj("clipboard_unavailable", "clipboard get failed: %v", err)

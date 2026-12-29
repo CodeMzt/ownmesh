@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 import hashlib
+import threading
 
+import httpx
+import pytest
 from sqlalchemy import delete, select, update
 from support import (
     ADMIN_ORIGIN,
@@ -19,7 +23,7 @@ from support import (
 
 from app import app as app_module
 from app.db import schema
-from app.domain.crypto import compute_csrf
+from app.domain.crypto import b64url_decode, compute_csrf
 from app.domain.password import hash_password, legacy_scrypt_hash
 from app.services import auth as auth_service
 
@@ -368,18 +372,21 @@ def test_legacy_scrypt_upgrade_commit_failure_returns_503_without_session(tmp_pa
 # ---------------------------------------------------------------------------
 
 
-def _register_key(h: Harness, client, csrf: str, admin_public: str, sign, *, ssh: tuple[str, object] | None = None, label: str = "laptop", expect: int = 201):
+def _register_key(
+    h: Harness, client, csrf: str, admin_public: str, sign, *,
+    ssh: tuple[str, object] | None = None, label: str = "laptop", expect: int = 201, ipv4: str = "100.64.0.10",
+):
     body = {"purpose": "register"}
     if ssh is not None:
         body["sshPublic"] = ssh[0]
-    r = client.post("/api/v1/pairing/challenge", json=body, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/pairing/challenge", json=body, headers=h.admin_headers(csrf, ipv4=ipv4))
     assert r.status_code == 200, r.text
     challenge = r.json()
     signature = sign(challenge["message"])
     payload = {"purpose": "register", "nonce": challenge["nonce"], "public": admin_public, "signature": signature, "label": label}
     if ssh is not None:
         payload["sshPublic"] = ssh[0]
-    r = client.post("/api/v1/pairing", json=payload, headers=h.admin_headers(csrf))
+    r = client.post("/api/v1/pairing", json=payload, headers=h.admin_headers(csrf, ipv4=ipv4))
     assert r.status_code == expect, r.text
     return r, challenge
 
@@ -398,6 +405,83 @@ def test_pairing_rejects_shared_or_ambiguous_ssh_points_atomically(tmp_path):
     _register_key(h, client, csrf, second, sign2, ssh=(other, other_sign), expect=409)
     # Previous attempt must not leave behind an admin-only key.
     _register_key(h, client, csrf, second, sign2)
+
+
+def test_pairing_recovery_requires_matching_source_and_key_use(tmp_path):
+    h = make_harness(tmp_path)
+    client, login = h.login_admin_and_get_csrf()
+    admin, sign, _ = make_p256()
+    ssh, ssh_sign, _ = make_p256()
+    pair, _ = _register_key(h, client, login["csrf"], admin, sign, ssh=(ssh, ssh_sign))
+    old = pair.json()["ssh_key_id"]
+    assert client.delete(f"/api/v1/trusted-devices/{old}", headers=h.admin_headers(login["csrf"])).status_code == 204
+
+    other = "100.64.0.12"
+    h.seed_active_admin_source("phone-b", other)
+    csrf = h.admin_login(client=client, ipv4=other)["csrf"]
+    fresh, fresh_sign, _ = make_p256()
+    for pub, signer, remote in (
+        (fresh, fresh_sign, (ssh, ssh_sign)),  # another source's retired SSH key
+        (ssh, ssh_sign, None),                # changing its purpose to login
+        (admin, sign, None),                  # enrolling an existing login on a different source
+        (admin, sign, make_p256()[:2]),       # another source's login cannot repair this pair
+    ):
+        refused, _ = _register_key(h, client, csrf, pub, signer, ssh=remote, ipv4=other, expect=409)
+        assert refused.json()["code"] == "duplicate_key" and "recovery" not in refused.json()
+    assert not client.get("/api/v1/trusted-devices", headers=h.admin_headers(csrf, ipv4=other)).json()["keys"]
+
+
+def test_pairing_repairs_only_the_revoked_key(tmp_path):
+    h = make_harness(tmp_path)
+    client, login = h.login_admin_and_get_csrf()
+    csrf = login["csrf"]
+    headers = h.admin_headers(csrf)
+
+    def current():
+        return {key["kind"]: key["id"] for key in client.get("/api/v1/trusted-devices", headers=headers).json()["keys"]}
+
+    admin, sign, _ = make_p256()
+    ssh = make_p256()[:2]
+    first, _ = _register_key(h, client, csrf, admin, sign, ssh=ssh)
+    login_id, ssh_id = first.json()["id"], first.json()["ssh_key_id"]
+    records = client.get("/api/v1/trusted-devices", headers=headers).json()["keys"]
+    assert {key["id"]: key["public_point_sha256"] for key in records} == {
+        login_id: hashlib.sha256(b64url_decode(admin, expected_len=65)).hexdigest(),
+        ssh_id: hashlib.sha256(b64url_decode(ssh[0], expected_len=65)).hexdigest(),
+    }
+    assert all("public_point" not in key for key in records)
+    # A duplicate pair cannot replace a live key, even with an otherwise valid signature.
+    refused, _ = _register_key(h, client, csrf, admin, sign, ssh=make_p256()[:2], expect=409)
+    assert refused.json()["code"] == "duplicate_key" and "recovery" not in refused.json()
+    assert client.delete(f"/api/v1/trusted-devices/{ssh_id}", headers=headers).status_code == 204
+    old, _ = _register_key(h, client, csrf, admin, sign, ssh=ssh, expect=409)
+    assert old.json()["recovery"] == "renew-ssh-key"
+    assert current() == {"admin_login": login_id}
+
+    new_ssh = make_p256()[:2]
+    restored, _ = _register_key(h, client, csrf, admin, sign, ssh=new_ssh)
+    new_ssh_id = restored.json()["ssh_key_id"]
+    assert new_ssh_id != ssh_id and restored.json()["id"] == login_id
+    assert current() == {"admin_login": login_id, "ssh_access": new_ssh_id}
+    stale, _ = _register_key(h, client, csrf, admin, sign, ssh=ssh, expect=409)
+    assert "recovery" not in stale.json()
+
+    assert client.delete(f"/api/v1/trusted-devices/{login_id}", headers=headers).status_code == 204
+    old, _ = _register_key(h, client, csrf, admin, sign, ssh=new_ssh, expect=409)
+    assert old.json()["recovery"] == "renew-login-key"
+    _register_key(h, client, csrf, admin, sign, expect=409)
+    new_admin, new_sign, _ = make_p256()
+    resume, _ = _register_key(h, client, csrf, new_admin, new_sign, ssh=new_ssh, expect=409)
+    assert resume.json()["recovery"] == "register-login-only"
+    assert current() == {"ssh_access": new_ssh_id}
+    restored, _ = _register_key(h, client, csrf, new_admin, new_sign)
+    assert restored.json()["id"] != login_id and restored.json()["ssh_key_id"] is None
+    assert current() == {"admin_login": restored.json()["id"], "ssh_access": new_ssh_id}
+
+    for key_id in current().values():
+        assert client.delete(f"/api/v1/trusted-devices/{key_id}", headers=headers).status_code == 204
+    old, _ = _register_key(h, client, csrf, new_admin, new_sign, ssh=new_ssh, expect=409)
+    assert old.json()["recovery"] == "renew-both-keys" and not current()
 
 
 def test_trusted_key_register_login_step_up_and_revoke(tmp_path):
@@ -567,6 +651,84 @@ def test_trusted_key_limit_and_fresh_expiry(tmp_path):
 # ---------------------------------------------------------------------------
 # Login failure budgets / step-up 429
 # ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize("step_up", [False, True], ids=["login", "step-up"])
+def test_password_check_allows_revocation_and_rechecks_before_commit(tmp_path, monkeypatch, step_up):
+    h = make_harness(tmp_path)
+    h.seed_active_admin_source()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.admin.app), base_url=ADMIN_ORIGIN) as client:
+            path = "/api/v1/session"
+            initial = await client.post(path, headers={"X-Forwarded-For": "100.64.0.10"}, json={"password": ADMIN_PASSWORD})
+            headers = h.admin_headers(initial.json()["csrf"])
+            loop = asyncio.get_running_loop()
+            loop_thread = threading.get_ident()
+            checking = asyncio.Event()
+            resume = threading.Event()
+            verify = auth_service.verify_password
+
+            def pause_verification(*args):
+                loop.call_soon_threadsafe(checking.set)
+                if threading.get_ident() != loop_thread:
+                    assert resume.wait(5)
+                return verify(*args)
+
+            monkeypatch.setattr(auth_service, "verify_password", pause_verification)
+            endpoint = path + "/step-up" if step_up else path
+            pending = asyncio.create_task(client.post(endpoint, headers=headers, json={"password": ADMIN_PASSWORD}))
+            try:
+                await asyncio.wait_for(checking.wait(), 5)
+                assert not pending.done()
+                if step_up:
+                    revoked = await client.delete(path, headers=headers)
+                else:
+                    revoked = await client.post(
+                        "/api/v1/devices/phone-a/actions", headers=mutation_headers(headers), json={"action": "disable"}
+                    )
+                assert revoked.is_success
+            finally:
+                resume.set()
+            result = await pending
+            assert result.status_code == (401 if step_up else 403)
+            assert "set-cookie" not in result.headers
+            assert all(session["revoked_at"] is not None for session in _sessions(h))
+
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("cancel", [False, True], ids=["normal", "cancel-in-flight"])
+def test_overlapping_login_and_step_up_share_failure_budget(tmp_path, monkeypatch, cancel):
+    monkeypatch.setattr(app_module, "_now", lambda: 1767226050)
+    h = make_harness(tmp_path, overrides={"rate_limit": {"login_failures_per_source": 1}})
+    h.seed_active_admin_source()
+
+    async def run():
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=h.admin.app), base_url=ADMIN_ORIGIN) as client:
+            path = "/api/v1/session"
+            login = await client.post(path, headers={"X-Forwarded-For": "100.64.0.10"}, json={"password": ADMIN_PASSWORD})
+            headers = h.admin_headers(login.json()["csrf"])
+            if cancel:
+                loop = asyncio.get_running_loop()
+                verify = auth_service.verify_password
+
+                def cancel_during_check(*args):
+                    loop.call_soon_threadsafe(failed.cancel)
+                    return verify(*args)
+
+                monkeypatch.setattr(auth_service, "verify_password", cancel_during_check)
+            failed = asyncio.create_task(client.post(path, headers=headers, json={"password": "wrong"}))
+            retry = asyncio.create_task(client.post(path + "/step-up", headers=headers, json={"password": ADMIN_PASSWORD}))
+            if cancel:
+                with pytest.raises(asyncio.CancelledError):
+                    await failed
+            else:
+                assert (await failed).status_code == 401
+            blocked = await retry
+            assert blocked.status_code == 429 and int(blocked.headers["Retry-After"]) > 0
+
+    asyncio.run(run())
 
 
 def test_login_failure_budget_429_persists_across_restart(tmp_path, monkeypatch):

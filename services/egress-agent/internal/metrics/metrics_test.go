@@ -11,6 +11,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/netip"
 	"os"
 	"path/filepath"
@@ -377,5 +378,41 @@ func TestPprofRejectsNonLoopback(t *testing.T) {
 	}
 	if err := ServePprof(context.Background(), "100.64.0.5:6060", nil); err == nil {
 		t.Fatal("pprof on overlay must be rejected")
+	}
+}
+
+func TestKickRequiresMetricsTokenAndConfirmation(t *testing.T) {
+	var calls int
+	s := Server{cfg: ServerConfig{MetricsTokens: []string{"valid"}, Kick: func(ctx context.Context, ids []string) error {
+		if len(ids) != 1 || ids[0] != "dev_one~1" {
+			t.Fatal("invalid session passed through")
+		}
+		calls++
+		switch calls {
+		case 1:
+			return stats.ErrKickPending
+		case 2:
+			return errors.New("stats down")
+		default:
+			return nil
+		}
+	}}}
+	for _, tc := range []struct {
+		token, body string
+		want        int
+	}{
+		{"other", `["dev_one~1"]`, 401},
+		{"valid", `["*"]`, 400},
+		{"valid", `["dev_one~1"]`, 202},
+		{"valid", `["dev_one~1"]`, 503},
+		{"valid", `["dev_one~1"]`, 200},
+	} {
+		req := httptest.NewRequest("POST", "/kick", strings.NewReader(tc.body))
+		req.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		s.Handler().ServeHTTP(w, req)
+		if w.Code != tc.want {
+			t.Errorf("got %d, expected %d", w.Code, tc.want)
+		}
 	}
 }

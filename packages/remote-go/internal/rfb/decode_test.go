@@ -4,6 +4,7 @@ package rfb
 
 import (
 	"bytes"
+	"image"
 	"testing"
 )
 
@@ -151,6 +152,26 @@ func TestHextileDecoder(t *testing.T) {
 	expectPixel(t, fb, 19, 17, 0, 250, 0)
 }
 
+func TestHextileCarriesColoursAcrossTilesAndRows(t *testing.T) {
+	c, conn, _ := mustHandshake(t, Options{Policy: controlPolicy(true, false)})
+	var rect bytes.Buffer
+	rect.Write(rectHeader(0, 0, 18, 18, EncodingHextile))
+	rect.WriteByte(hexBackground | hexForeground | hexAnySubrect)
+	rect.Write(canonPixel(10, 20, 30))
+	rect.Write(canonPixel(90, 80, 70))
+	// First pixel, solid background, then another use of the same foreground.
+	rect.Write([]byte{1, 0, 0, 0, hexAnySubrect, 1, 0, 0, 0})
+	readUpdate(t, c, conn, fbUpdate(rect.Bytes()))
+	expectPixel(t, c.FrameBuffer(), 17, 1, 10, 20, 30)
+	expectPixel(t, c.FrameBuffer(), 0, 16, 90, 80, 70)
+	expectPixel(t, c.FrameBuffer(), 17, 17, 10, 20, 30)
+
+	// The remembered colours belong to this rectangle only.
+	conn.send(fbUpdate(append(rectHeader(0, 0, 1, 1, EncodingHextile), 0)))
+	_, err := c.ReadMessage()
+	expectCode(t, err, ErrProtocolError)
+}
+
 func TestHextileMalformedRejected(t *testing.T) {
 	c, conn, _ := mustHandshake(t, Options{Policy: controlPolicy(true, false)})
 	// Tile missing background colour: header with foreground+subrect but no background.
@@ -180,3 +201,62 @@ func TestHextileMalformedRejected(t *testing.T) {
 
 // canonicalPixel helper for tests.
 func CanonicalPixel(r, g, b byte) []byte { return []byte{b, g, r, 0} }
+
+func TestCopyRectOverlappingRows(t *testing.T) {
+	for _, shift := range [][2]int{{0, 1}, {0, -1}, {1, 1}, {-1, -1}} {
+		fb, err := NewFrameBuffer(6, 5)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for i := range fb.pixels {
+			fb.pixels[i] = byte(i)
+		}
+		want := bytes.Clone(fb.pixels)
+		sx, width := 1, 4
+		if shift[0] == 0 {
+			sx, width = 0, 6
+		}
+		x, y := sx+shift[0], 1+shift[1]
+		for row := 0; row < 3; row++ {
+			src, dst := ((1+row)*6+sx)*4, ((y+row)*6+x)*4
+			copy(want[dst:dst+width*4], fb.pixels[src:src+width*4])
+		}
+		if err := fb.CopyRect(x, y, width, 3, sx, 1); err != nil {
+			t.Fatal(err)
+		}
+		if !bytes.Equal(fb.pixels, want) {
+			t.Errorf("shift %v overwrote source rows", shift)
+		}
+	}
+}
+
+func TestRawFullRowsAndIncompleteUpdate(t *testing.T) {
+	c, conn, _ := mustHandshake(t, Options{Policy: controlPolicy(true, true)})
+	fb := c.FrameBuffer()
+	red := bytes.Repeat(canonPixel(255, 0, 0), fb.Width)
+	blue := bytes.Repeat(canonPixel(0, 0, 255), fb.Width)
+	readUpdate(t, c, conn, fbUpdate(rawRect(0, 1, fb.Width, 2, append(red, blue...))))
+	expectPixel(t, fb, fb.Width-1, 1, 255, 0, 0)
+	expectPixel(t, fb, 0, 2, 0, 0, 255)
+	conn.send(fbUpdate(rawRect(0, 0, fb.Width, 2, blue)))
+	ev, err := c.ReadMessage()
+	expectCode(t, err, ErrIO)
+	if ev != nil {
+		t.Fatal("published an incomplete update")
+	}
+}
+
+func TestUpdateDamageCoversDestinationsAndResetsOnResize(t *testing.T) {
+	c, conn, _ := mustHandshake(t, Options{Policy: controlPolicy(true, true)})
+	patch := rawRect(6, 8, 1, 1, []byte{0, 0, 255, 0})
+	move := copyRectMsg(10, 12, 2, 2, 0, 0)
+	ev := readUpdate(t, c, conn, fbUpdate(patch, move))
+	if ev.PixelRects != 2 || ev.Damage != image.Rect(6, 8, 12, 14) {
+		t.Fatalf("damage must cover both destinations, not the source: %+v", ev)
+	}
+	resize := rectHeader(0, 0, 48, 64, EncodingDesktopSize)
+	ev = readUpdate(t, c, conn, fbUpdate(patch, resize))
+	if !ev.Resized || ev.PixelRects != 0 || !ev.Damage.Empty() {
+		t.Fatalf("discarded old pixels must not publish a resize buffer: %+v", ev)
+	}
+}

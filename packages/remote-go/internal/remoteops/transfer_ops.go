@@ -18,45 +18,44 @@ import (
 )
 
 type transferState struct {
-	mu       sync.Mutex
-	targetID string
-	conn     io.ReadWriteCloser
-	client   *transfer.Client
+	binding   subsystemConnParams
+	conn      io.ReadWriteCloser
+	client    *transfer.Client
+	done      chan struct{}
+	closeOnce sync.Once
 }
 
 func (ts *transferState) close() {
-	ts.mu.Lock()
-	c := ts.client
-	conn := ts.conn
-	ts.client = nil
-	ts.conn = nil
-	ts.targetID = ""
-	ts.mu.Unlock()
-	if c != nil {
-		c.Close()
-	}
-	if conn != nil {
-		_ = conn.Close()
-	}
+	ts.closeOnce.Do(func() {
+		close(ts.done)
+		// Client.Close waits for the current RPC's mutex. Interrupt its
+		// network I/O first, including a write awaiting SSH window credit.
+		_ = ts.conn.Close()
+		ts.client.Close()
+	})
 }
 
+// Engine calls are serialized per session. Keep one immutable binding per
+// connection so a dropped stream's watcher cannot close its replacement.
 func (o *ops) getOrDialTransfer(ctx context.Context, sess *transport.Session, cp subsystemConnParams) (*transferState, *transfer.Client, *transport.Error) {
+	if sessClosed(sess) {
+		return nil, nil, &transport.Error{Code: transport.CodeHandleStale, Message: "transfer session closed"}
+	}
 	o.mu.Lock()
 	ts := o.transfers[sess]
+	o.mu.Unlock()
 	if ts != nil {
-		ts.mu.Lock()
-		existing := ts.client
-		boundTarget := ts.targetID
-		ts.mu.Unlock()
-		if existing != nil {
-			o.mu.Unlock()
-			if cp.TargetID != "" && boundTarget != "" && cp.TargetID != boundTarget {
-				return nil, nil, &transport.Error{Code: transfer.CodeUnauthorizedBinding, Message: "transfer session is bound to a different target_id"}
+		select {
+		case <-ts.done: // A failed RPC dropped the connection. Never replay it.
+		default:
+			if (cp.TargetID != "" && cp.TargetID != ts.binding.TargetID) ||
+				(cp.Host != "" && cp.Host != ts.binding.Host) ||
+				(cp.SSHHostFingerprint != "" && cp.SSHHostFingerprint != ts.binding.SSHHostFingerprint) {
+				return nil, nil, &transport.Error{Code: transfer.CodeUnauthorizedBinding, Message: "transfer session is bound to a different host"}
 			}
-			return ts, existing, nil
+			return ts, ts.client, nil
 		}
 	}
-	o.mu.Unlock()
 
 	if cp.TargetID == "" {
 		return nil, nil, invalidParam("target_id is required")
@@ -65,40 +64,25 @@ func (o *ops) getOrDialTransfer(ctx context.Context, sess *transport.Session, cp
 	if derr != nil {
 		return nil, nil, derr
 	}
-	client := transfer.NewClient(conn)
-
-	o.mu.Lock()
 	if sessClosed(sess) {
-		o.mu.Unlock()
-		client.Close()
 		_ = conn.Close()
 		return nil, nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
 	}
-	ts = o.transfers[sess]
-	if ts == nil {
-		ts = &transferState{}
-		o.transfers[sess] = ts
-	}
-	ts.mu.Lock()
-	if ts.client != nil {
-		existing := ts.client
-		boundTarget := ts.targetID
-		ts.mu.Unlock()
-		o.mu.Unlock()
-		client.Close()
-		_ = conn.Close()
-		if cp.TargetID != "" && boundTarget != "" && cp.TargetID != boundTarget {
-			return nil, nil, &transport.Error{Code: transfer.CodeUnauthorizedBinding, Message: "transfer session is bound to a different target_id"}
-		}
-		return ts, existing, nil
-	}
-	ts.targetID = cp.TargetID
-	ts.conn = conn
-	ts.client = client
-	ts.mu.Unlock()
+	ts = &transferState{binding: cp, conn: conn, client: transfer.NewClient(conn), done: make(chan struct{})}
+	o.mu.Lock()
+	o.transfers[sess] = ts
 	o.mu.Unlock()
 	o.installSessionCloseHook(sess)
-	return ts, client, nil
+	// Close and Destroy signal Done before taking the engine call lock.
+	// The normal close hook runs too late to interrupt an in-flight RPC.
+	go func() {
+		select {
+		case <-sess.Done():
+			ts.close()
+		case <-ts.done:
+		}
+	}()
+	return ts, ts.client, nil
 }
 
 func maybeDropTransfer(ts *transferState, err error) {

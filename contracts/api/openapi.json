@@ -2118,6 +2118,106 @@
         "title": "History",
         "type": "object"
       },
+      "HostAgentConfig": {
+        "additionalProperties": false,
+        "description": "Strict `services/host-agent` config. Public pins only, no secrets.",
+        "properties": {
+          "files_root": {
+            "maxLength": 512,
+            "minLength": 1,
+            "title": "Files Root",
+            "type": "string"
+          },
+          "host_key_path": {
+            "title": "Host Key Path",
+            "type": "string"
+          },
+          "initial_pins": {
+            "$ref": "#/components/schemas/HostAgentPins"
+          },
+          "internal_address": {
+            "format": "ipv4",
+            "title": "Internal Address",
+            "type": "string"
+          },
+          "internal_origin": {
+            "title": "Internal Origin",
+            "type": "string"
+          },
+          "listen": {
+            "title": "Listen",
+            "type": "string"
+          },
+          "max_policy_ttl": {
+            "pattern": "^([6-9][0-9]|[12][0-9]{2}|300)s$",
+            "title": "Max Policy Ttl",
+            "type": "string"
+          },
+          "policy_keys_file": {
+            "title": "Policy Keys File",
+            "type": "string"
+          },
+          "state_dir": {
+            "title": "State Dir",
+            "type": "string"
+          },
+          "target_id": {
+            "pattern": "^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$",
+            "title": "Target Id",
+            "type": "string"
+          },
+          "target_name": {
+            "pattern": "^[a-z0-9][a-z0-9-]{1,31}$",
+            "title": "Target Name",
+            "type": "string"
+          },
+          "vnc_backend": {
+            "const": "tcp://127.0.0.1:5900",
+            "title": "Vnc Backend",
+            "type": "string"
+          }
+        },
+        "required": [
+          "listen",
+          "host_key_path",
+          "state_dir",
+          "policy_keys_file",
+          "internal_origin",
+          "target_id",
+          "target_name",
+          "vnc_backend",
+          "files_root",
+          "initial_pins"
+        ],
+        "title": "HostAgentConfig",
+        "type": "object"
+      },
+      "HostAgentPins": {
+        "additionalProperties": false,
+        "properties": {
+          "host_policy_keys": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapHostPolicyKey"
+            },
+            "minItems": 1,
+            "title": "Host Policy Keys",
+            "type": "array"
+          },
+          "password_ticket_keys": {
+            "items": {
+              "$ref": "#/components/schemas/BootstrapPasswordTicketKey"
+            },
+            "title": "Password Ticket Keys",
+            "type": "array"
+          }
+        },
+        "required": [
+          "host_policy_keys",
+          "password_ticket_keys"
+        ],
+        "title": "HostAgentPins",
+        "type": "object"
+      },
       "Invalidate": {
         "additionalProperties": false,
         "properties": {
@@ -4494,6 +4594,19 @@
               }
             ],
             "title": "Last Used At"
+          },
+          "public_point_sha256": {
+            "anyOf": [
+              {
+                "pattern": "^[0-9a-f]{64}$",
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "default": null,
+            "title": "Public Point Sha256"
           }
         },
         "required": [
@@ -5609,6 +5722,86 @@
           }
         },
         "x-ownmesh-auth": "action-dependent",
+        "x-ownmesh-coverage": "modeled"
+      }
+    },
+    "/api/v1/devices/{device}/host-agent-config": {
+      "get": {
+        "operationId": "get_api_v1_devices_device_host_agent_config",
+        "parameters": [
+          {
+            "in": "path",
+            "name": "device",
+            "required": true,
+            "schema": {
+              "title": "Device",
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "platform",
+            "required": false,
+            "schema": {
+              "enum": [
+                "linux",
+                "windows"
+              ],
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "files_root",
+            "required": true,
+            "schema": {
+              "maxLength": 512,
+              "minLength": 1,
+              "type": "string"
+            }
+          },
+          {
+            "in": "query",
+            "name": "resolve_internal",
+            "required": false,
+            "schema": {
+              "enum": [
+                "1"
+              ],
+              "type": "string"
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HostAgentConfig"
+                }
+              }
+            },
+            "description": "Success",
+            "headers": {
+              "Cache-Control": {
+                "schema": {
+                  "const": "no-store",
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "default": {
+            "$ref": "#/components/responses/Problem"
+          }
+        },
+        "security": [
+          {
+            "Session": []
+          }
+        ],
+        "summary": "Get Host Agent Config",
+        "x-ownmesh-auth": "session",
         "x-ownmesh-coverage": "modeled"
       }
     },

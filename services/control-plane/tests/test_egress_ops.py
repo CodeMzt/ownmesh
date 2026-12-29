@@ -323,6 +323,54 @@ def test_active_egress_with_empty_hy2_host_fails_closed(tmp_path):
     assert "server: null" not in r.text
 
 
+def test_transport_change_updates_device_and_subscription_without_losing_preference(tmp_path):
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": "exit.example.test"}})
+    client, csrf = _admin(h)
+    infra = _setup_infra(h, client, csrf)
+    assert _register(h, infra, transport="both")[0].status_code == 200
+    _, pin = make_egress_cert([CTL_IP], h.now)
+    assert h.egress.post(
+        "/internal/v1/egress/tls", json={"action": "stage", "spki_sha256": pin}, headers=_egress_headers(h)
+    ).status_code == 200
+    dev = h.seed_device("laptop", platform="windows", ipv4=XFF_TARGET)
+    path = "/api/v1/devices/" + dev["id"]
+    assert _action(h, client, csrf, dev["id"], "set-egress", egress_pref="mesh-socks").status_code == 200
+    bundle = _action(h, client, csrf, dev["id"], "rotate-token").json()["bundle"]
+    profile = "/sub/" + bundle["token"]
+    first = h.portal.get(profile, headers={"X-OwnMesh-Bootstrap": bundle["bootstrap_id"]})
+    assert first.json()["egress"]["type"] == "mesh-socks"
+    previous = client.get(path)
+    assert previous.json()["can_change_egress"]
+    _, proxy_token, _ = _proxy_active(h, client, csrf)
+    listing = client.get("/api/v1/devices")
+
+    # A stale client must see the new capability even though no device was edited.
+    assert _register(h, infra, transport="hy2")[0].status_code == 200
+    current = client.get(path, headers={"If-None-Match": previous.headers["etag"]})
+    assert current.status_code == 200 and not current.json()["can_change_egress"]
+    assert current.json()["egress_pref"] == "hy2"
+    changed = client.get("/api/v1/devices", headers={"If-None-Match": listing.headers["etag"]})
+    row = next(d for d in changed.json()["devices"] if d["id"] == dev["id"])
+    assert not row["can_change_egress"] and row["egress_pref"] == "hy2"
+    sub = h.portal.get(profile, headers={"If-None-Match": first.headers["etag"]})
+    assert sub.status_code == 200 and sub.json()["egress"]["type"] == "hy2"
+    rejected = _action(h, client, csrf, dev["id"], "set-egress", egress_pref="mesh-socks")
+    assert rejected.status_code == 409 and rejected.json()["code"] == "device_state_invalid"
+    patch = client.patch(path, json={"egress_pref": "mesh-socks", "display_title": "Stale"}, headers=h.admin_headers(csrf))
+    assert patch.status_code == 409 and patch.json()["code"] == "device_state_invalid"
+    assert client.get(path, headers={"If-None-Match": current.headers["etag"]}).status_code == 304
+    assert h.portal.get(profile, headers={"If-None-Match": sub.headers["etag"]}).status_code == 304
+
+    # The temporary fallback did not replace the user's choice.
+    assert _register(h, infra, transport="both")[0].status_code == 200
+    assert h.portal.get(profile).json()["egress"]["type"] == "mesh-socks"
+    assert client.get(path).json()["can_change_egress"]
+    assert _register(h, infra, transport="socks5")[0].status_code == 200
+    assert _action(h, client, csrf, dev["id"], "set-egress", egress_pref="hy2").status_code == 409
+    proxy = h.portal.get("/sub/" + proxy_token)
+    assert "egress_available: false" in proxy.text and "password:" not in proxy.text and "pins: []" in proxy.text
+
+
 def test_generic_final_profile_mesh_socks_uses_overlay_endpoint_and_credentials(tmp_path):
     h = make_harness(tmp_path, overrides={"egress": {
         "enabled": True, "hy2_host": "egress.example.test", "hy2_port": 443, "socks_port": 21080,
@@ -478,6 +526,69 @@ def test_egress_register_validation_and_one_time_join_token(tmp_path):
 # ---------------------------------------------------------------------------
 # Egress auth
 # ---------------------------------------------------------------------------
+
+
+def test_egress_kick_retry_cannot_revoke_new_login(tmp_path, monkeypatch):
+    import asyncio
+
+    from app.adapters.egress_metrics import FakeEgressMetricsAdapter
+    from app.services import traffic
+    from app.services.traffic_transport import MetricsError
+
+    h = make_harness(tmp_path, overrides={"egress": {"enabled": True, "hy2_host": "egress.example.test"}})
+    client, csrf = _admin(h)
+    def no_write():
+        raise AssertionError("idle outbox acquired the SQLite writer")
+
+    with monkeypatch.context() as m:
+        m.setattr(h.db, "write", no_write)
+        asyncio.run(traffic.dispatch_kicks(h.runtime))
+    assert _register(h, _setup_infra(h, client, csrf))[0].status_code == 200
+    with monkeypatch.context() as m:
+        m.setattr(h.db, "write", no_write)
+        asyncio.run(traffic.dispatch_kicks(h.runtime))
+    dev, _, _ = _proxy_active(h, client, csrf)
+    did = dev["id"]
+    adapter = FakeEgressMetricsAdapter()
+    h.runtime.egress_metrics = adapter
+
+    def auth(epoch):
+        cred = derive_egress_credential(h.runtime.master_key(), did, epoch)
+        resp = h.egress.post("/internal/v1/egress/auth", headers=_egress_headers(h), json={
+            "username": did, "password": cred, "protocol": "hy2",
+        })
+        return resp.headers.get("X-OwnMesh-Egress-Generation")
+
+    assert auth(1) == "1"
+    assert _action(h, client, csrf, did, "rotate-credential").status_code == 200
+    assert auth(1) is None and auth(2) == "2"
+    assert _action(h, client, csrf, did, "disable").status_code == 200
+    assert auth(2) is None
+    assert _action(h, client, csrf, did, "enable").status_code == 200
+    assert auth(2) == "3"  # same password, new session identity
+    now = h.now + 5
+    monkeypatch.setattr(traffic, "now_s", lambda: now)
+
+    async def pending(*args):
+        raise MetricsError("kick_pending")
+
+    def states():
+        with h.db.read() as conn:
+            jobs = schema.outbox_jobs.c
+            return conn.execute(select(jobs.state, jobs.next_attempt_at).where(
+                jobs.device_id == did, jobs.kind == "egress_kick",
+            )).all()
+
+    with monkeypatch.context() as m:
+        m.setattr(adapter, "kick", pending)
+        asyncio.run(traffic.dispatch_kicks(h.runtime))
+        assert states() == [("pending", now + 1)] * 2
+    now += 1
+    asyncio.run(traffic.dispatch_kicks(h.runtime))
+    assert states() == [("done", None)] * 2
+    assert len(adapter.kicks) == 1
+    assert set(json.loads(adapter.kicks[0])) == {did, f"{did}~1", f"{did}~2"}
+    assert auth(2) == "3"
 
 
 def test_egress_auth_credentials_rotation_disable_and_quarantine(tmp_path):

@@ -125,7 +125,7 @@ func New(opts Options) (*Agent, error) {
 	clipHelper := opts.Clipboard
 	if clipHelper == nil {
 		if cfg.ClipboardHelper != "" {
-			clipHelper = &execops.CommandClipboard{Path: cfg.ClipboardHelper, Timeout: 10 * time.Second}
+			clipHelper = &execops.CommandClipboard{Path: cfg.ClipboardHelper, Timeout: 10 * time.Second, MaxBytes: cfg.MaxClipboardBytes}
 		} else {
 			clipHelper = execops.UnavailableClipboard{}
 		}
@@ -315,16 +315,30 @@ func (c *idleConn) Read(p []byte) (int, error) {
 func (a *Agent) handleConn(raw net.Conn) {
 	remote := raw.RemoteAddr().String()
 	sessID := a.newSessionID()
-	_ = raw.SetDeadline(time.Now().Add(a.cfg.Handshake))
+	deadline := time.Now().Add(a.cfg.Handshake)
+	_ = raw.SetDeadline(deadline)
+	cfg := *a.serverConfig
+	if a.cfg.HandshakeTimeout == "" {
+		// Only completed key exchange and service negotiation earn a second
+		// budget. Dribbling bytes or repeating auth cannot renew it. An
+		// explicit handshake_timeout remains a hard end-to-end limit.
+		cfg.PreAuthConnCallback = func(ssh.ServerPreAuthConn) {
+			if now := time.Now(); now.Before(deadline) {
+				_ = raw.SetDeadline(now.Add(a.cfg.Handshake))
+			}
+		}
+	}
 	active := &atomic.Bool{}
 	ic := &idleConn{Conn: raw, idle: a.cfg.Idle, active: active}
-	sshConn, chans, reqs, err := ssh.NewServerConn(ic, a.serverConfig)
+	sshConn, chans, reqs, err := ssh.NewServerConn(ic, &cfg)
 	if err != nil {
 		a.audit.Log(audit.Event{Event: "auth_failure", Code: "auth_failed", Session: sessID, Reason: sanitizeReason(err), RemoteAddr: remote})
 		_ = raw.Close()
 		return
 	}
-	_ = raw.SetDeadline(time.Time{})
+	// The SSH reader may already be blocked waiting for the first channel.
+	_ = raw.SetReadDeadline(time.Now().Add(a.cfg.Idle))
+	_ = raw.SetWriteDeadline(time.Time{})
 	active.Store(true)
 	lifetime := time.AfterFunc(a.cfg.SessionMax, func() {
 		a.audit.Log(audit.Event{Event: "session_timeout", Code: "max_session_duration", Session: sessID, RemoteAddr: remote})
@@ -357,6 +371,12 @@ func (a *Agent) handleConn(raw net.Conn) {
 
 func (a *Agent) handleGlobalRequests(reqs <-chan *ssh.Request, sessID, principal string) {
 	for req := range reqs {
+		// An empty keepalive requests no capability. Keep replying false
+		// for compatibility, without reporting ordinary idle checks as forwarding.
+		if req.Type == "keepalive@openssh.com" && req.WantReply && len(req.Payload) == 0 {
+			_ = req.Reply(false, nil)
+			continue
+		}
 		a.audit.Log(audit.Event{Event: "forwarding_denied", Code: "global_request_denied", Principal: principal, Session: sessID, Reason: "unsupported_global_request"})
 		if req.WantReply {
 			_ = req.Reply(false, nil)

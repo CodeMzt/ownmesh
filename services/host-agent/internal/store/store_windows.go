@@ -343,6 +343,44 @@ func validateDirectoryOwner(owner *windows.SID) error {
 	return fmt.Errorf("%w: %s", errDirectoryOwnerUntrusted, owner.String())
 }
 
+// HasPrivateDACL checks existing desktop state before reading its binding.
+// Never take ownership of, or silently repurpose, another directory.
+func HasPrivateDACL(path string) bool {
+	if rejectReparsePath(path) != nil {
+		return false
+	}
+	h, err := openDirectoryNoReparse(path, windows.READ_CONTROL)
+	if err != nil {
+		return false
+	}
+	defer windows.CloseHandle(h)
+	ownerSD, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.OWNER_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	owner, _, err := ownerSD.Owner()
+	if err != nil || validateDirectoryOwner(owner) != nil {
+		return false
+	}
+	actual, err := windows.GetSecurityInfo(h, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION)
+	if err != nil {
+		return false
+	}
+	control, _, err := actual.Control()
+	if err != nil || control&windows.SE_DACL_PROTECTED == 0 {
+		return false
+	}
+	want, err := restrictedSecurityDescriptor(true)
+	if err != nil {
+		return false
+	}
+	// The OS can add auto-inheritance metadata to a protected ACL. Compare
+	// the entries only, after verifying protection above.
+	_, entries, ok := strings.Cut(actual.String(), "(")
+	_, expected, valid := strings.Cut(want.String(), "(")
+	return ok && valid && entries == expected
+}
+
 func tightenDirDACL(dir string) error {
 	if err := rejectReparsePath(dir); err != nil {
 		return err

@@ -32,6 +32,7 @@ import (
 	"ownmesh/services/host-agent/internal/audit"
 	"ownmesh/services/host-agent/internal/canonjson"
 	"ownmesh/services/host-agent/internal/config"
+	"ownmesh/services/host-agent/internal/execops"
 	"ownmesh/services/host-agent/internal/identity"
 	"ownmesh/services/host-agent/internal/policy"
 )
@@ -205,10 +206,13 @@ type harness struct {
 var noncePattern = regexp.MustCompile(`^[0-9a-f]{32}$`)
 
 type harnessOptions struct {
+	configure        func(*config.Config)
 	policyTTL        time.Duration
 	pollInterval     time.Duration
 	watchdog         time.Duration
 	suspendInclusive bool
+	// clipboard replaces the in-memory fake (for example with a real helper).
+	clipboard execops.ClipboardHelper
 }
 
 func newHarness(t *testing.T, opts *vncOpts) *harness {
@@ -305,6 +309,9 @@ func newHarnessWithOptions(t *testing.T, opts *vncOpts, backend string, ho harne
 	if err := cfg.Finalize(); err != nil {
 		t.Fatalf("config: %v", err)
 	}
+	if ho.configure != nil {
+		ho.configure(cfg)
+	}
 	h.cfg = cfg
 	hk, _ := policy.ParseKeyBinding(h.hpKey.obj, policy.PurposeHostPolicy)
 	tk, _ := policy.ParseKeyBinding(h.ptKey.obj, policy.PurposePasswordTicket)
@@ -322,8 +329,12 @@ func newHarnessWithOptions(t *testing.T, opts *vncOpts, backend string, ho harne
 		t.Fatalf("policy manager: %v", err)
 	}
 	h.manager = pm
+	var clipboardHelper execops.ClipboardHelper = h.clipboard
+	if ho.clipboard != nil {
+		clipboardHelper = ho.clipboard
+	}
 	ag, err := agent.New(agent.Options{
-		Config: cfg, HostKey: hostKey, Manager: pm, Audit: h.audit, Clipboard: h.clipboard, Rotator: h.rotator, Now: h.now,
+		Config: cfg, HostKey: hostKey, Manager: pm, Audit: h.audit, Clipboard: clipboardHelper, Rotator: h.rotator, Now: h.now,
 	})
 	if err != nil {
 		t.Fatalf("agent: %v", err)

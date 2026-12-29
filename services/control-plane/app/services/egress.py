@@ -16,9 +16,77 @@ from sqlalchemy import select, update
 from app.db import schema
 from app.domain.crypto import B64URL43_RE, b64url_decode, b64url_encode, derive_egress_credential
 from app.errors import ProblemError
-from app.services.bundles import egress_state
 from app.services.ops import active_freeze
 from app.services.store import append_audit, bump_rev, get_rev, now_s
+
+
+def egress_state(conn) -> dict[str, Any]:
+    row = conn.execute(select(schema.egress_registration).where(schema.egress_registration.c.id == 1)).first()
+    if row is None:
+        return {
+            "phase": "pending",
+            "node_id": None,
+            "addresses": [],
+            "metrics_port": None,
+            "metrics_url": None,
+            "spki_sha256": None,
+            "pin_set": [],
+            "transport": None,
+            "registered_at": None,
+        }
+    m = row._mapping
+    try:
+        addresses = json.loads(m["addresses_json"])
+    except ValueError:
+        addresses = []
+    try:
+        pin_set = json.loads(m["pin_set_json"])
+    except ValueError:
+        pin_set = []
+    pins: list[str] = []
+    for item in pin_set:
+        if isinstance(item, str):
+            pins.append(item)
+        elif isinstance(item, dict) and isinstance(item.get("spki_sha256"), str):
+            pins.append(item["spki_sha256"])
+    # Never export the separate metrics trust anchor to a proxy profile,
+    # including when loading a stale or manually edited registration.
+    pins = [p for p in pins if p != m["metrics_spki_sha256"]] if m["metrics_spki_sha256"] else []
+    return {
+        "phase": m["phase"],
+        "node_id": m["node_id"],
+        "addresses": addresses,
+        "metrics_port": m["metrics_port"],
+        "metrics_url": m["metrics_url"],
+        "spki_sha256": m["spki_sha256"] if m["spki_sha256"] in pins else None,
+        "pin_set": pins,
+        "transport": m["transport"],
+        "registered_at": m["registered_at"],
+    }
+
+
+def egress_ready(settings, registration: dict[str, Any]) -> bool:
+    return settings.egress.enabled and registration["phase"] in ("active", "degraded") and bool(registration["pin_set"])
+
+
+def egress_preferences(settings, registration: dict[str, Any]) -> tuple[str, ...]:
+    """Usable profile choices, in default order. Never infer a missing transport."""
+    if not egress_ready(settings, registration) or not registration["spki_sha256"] or not registration["addresses"]:
+        return ()
+    transport = registration["transport"]
+    choices = []
+    if transport in ("hy2", "both") and settings.egress.hy2_host:
+        choices.append("hy2")
+    if transport in ("socks5", "both"):
+        choices.append("mesh-socks")
+    return tuple(choices)
+
+
+def effective_preference(device, choices: tuple[str, ...]) -> str:
+    # A temporary fallback must not replace the stored choice when a transport returns.
+    pref = device.get("egress_pref") or "hy2"
+    return choices[0] if choices and pref not in choices else pref
+
 
 # ---------------------------------------------------------------------------
 # Egress credential authentication (POST /internal/v1/egress/auth)
@@ -46,14 +114,13 @@ def egress_auth(runtime, body: Any, *, now: int | None = None) -> dict[str, Any]
     if len(username) > 128 or len(password) > 256:
         return deny
     with runtime.db.read() as conn:
-        device = conn.execute(select(schema.devices).where(schema.devices.c.id == username)).first()
-        if device is None or device._mapping["status"] != "active":
-            return deny
+        devices, creds, settings = schema.devices, schema.egress_credentials, schema.settings
+        # One snapshot: never associate a retired password with a new session.
         cred = conn.execute(
-            select(schema.egress_credentials).where(
-                schema.egress_credentials.c.device_id == username,
-                schema.egress_credentials.c.status == "active",
-            )
+            select(creds.c.epoch, settings.c.value)
+            .select_from(devices.join(creds, creds.c.device_id == devices.c.id))
+            .outerjoin(settings, settings.c.key == f"egress_session:{username}")
+            .where(devices.c.id == username, devices.c.status == "active", creds.c.status == "active")
         ).first()
     if cred is None:
         return deny
@@ -64,7 +131,7 @@ def egress_auth(runtime, body: Any, *, now: int | None = None) -> dict[str, Any]
         return deny
     if not hmac.compare_digest(expected.encode("ascii"), password.encode("utf-8")):
         return deny
-    return {"ok": True, "device_id": username, "epoch": epoch}
+    return {"ok": True, "device_id": username, "epoch": epoch, "generation": cred.value or "1"}
 
 
 # ---------------------------------------------------------------------------

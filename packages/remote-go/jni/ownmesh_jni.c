@@ -44,6 +44,100 @@ JNIEXPORT jint JNICALL JNI_OnLoad(JavaVM *vm, void *reserved) {
 	return JNI_VERSION_1_6;
 }
 
+/* Go may invoke a callback from a thread the JVM did not create. */
+static JNIEnv *callback_env(JavaVM *vm, int *attached) {
+	JNIEnv *env = NULL;
+	*attached = 0;
+	if (!vm) return NULL;
+	jint state = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
+	if (state == JNI_EDETACHED) {
+#ifdef __ANDROID__
+		if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return NULL;
+#else
+		if ((*vm)->AttachCurrentThread(vm, (void **)&env, NULL) != JNI_OK) return NULL;
+#endif
+		*attached = 1;
+	} else if (state != JNI_OK) {
+		return NULL;
+	}
+	return env;
+}
+
+#ifdef OWNMESH_ANDROID_SSH
+/* One app-scoped, context-free callback. Never replace it mid-handshake, and
+ * never take the session registry lock while signing on a Go worker thread. */
+static pthread_mutex_t ssh_key_mu = PTHREAD_MUTEX_INITIALIZER;
+static jobject ssh_key = NULL;
+static jmethodID ssh_public = NULL, ssh_sign = NULL;
+
+JNIEXPORT jboolean JNICALL
+Java_dev_ownmesh_remote_NativeEngine_nativeBindSshKey(JNIEnv *env, jclass cls, jobject key) {
+	(void)cls;
+	if (key == NULL) return JNI_FALSE;
+	jclass type = (*env)->GetObjectClass(env, key);
+	if (type == NULL) return JNI_FALSE;
+	jmethodID pub = (*env)->GetMethodID(env, type, "existingPublicKeySec1", "()[B");
+	if (pub == NULL) return JNI_FALSE;
+	jmethodID sign = (*env)->GetMethodID(env, type, "signSha256P1363", "([B)[B");
+	if (sign == NULL) return JNI_FALSE;
+	pthread_mutex_lock(&ssh_key_mu);
+	if (!ssh_key) {
+		ssh_key = (*env)->NewGlobalRef(env, key);
+		ssh_public = pub;
+		ssh_sign = sign;
+	}
+	jboolean ok = ssh_key && (*env)->IsSameObject(env, ssh_key, key);
+	pthread_mutex_unlock(&ssh_key_mu);
+	return ok;
+}
+
+static int call_ssh_key(const uint8_t *digest, uint8_t *out) {
+	int attached, ok = 0;
+	JavaVM *vm = g_vm;
+	JNIEnv *env = callback_env(vm, &attached);
+	if (env == NULL) return 0;
+	if ((*env)->PushLocalFrame(env, 4) != JNI_OK) {
+		(*env)->ExceptionClear(env);
+		goto done;
+	}
+	pthread_mutex_lock(&ssh_key_mu);
+	jobject key = ssh_key ? (*env)->NewLocalRef(env, ssh_key) : NULL;
+	jmethodID method = digest ? ssh_sign : ssh_public;
+	pthread_mutex_unlock(&ssh_key_mu);
+	if (key == NULL) goto cleanup;
+	jbyteArray result;
+	if (digest) {
+		jbyteArray input = (*env)->NewByteArray(env, 32);
+		if (input == NULL) goto cleanup;
+		(*env)->SetByteArrayRegion(env, input, 0, 32, (const jbyte *)digest);
+		if ((*env)->ExceptionCheck(env)) goto cleanup;
+		result = (*env)->CallObjectMethod(env, key, method, input);
+	} else {
+		result = (*env)->CallObjectMethod(env, key, method);
+	}
+	if ((*env)->ExceptionCheck(env) || result == NULL) goto cleanup;
+	jsize size = digest ? 64 : 65;
+	if ((*env)->GetArrayLength(env, result) != size) goto cleanup;
+	(*env)->GetByteArrayRegion(env, result, 0, size, (jbyte *)out);
+	ok = !(*env)->ExceptionCheck(env);
+cleanup:
+	/* Fail closed without exposing Java exception text to Go or the UI. */
+	if ((*env)->ExceptionCheck(env)) (*env)->ExceptionClear(env);
+	(*env)->PopLocalFrame(env, NULL);
+done:
+	if (attached) (*vm)->DetachCurrentThread(vm);
+	return ok;
+}
+
+int ownmesh_android_ssh_public_key(uint8_t out[65]) {
+	return call_ssh_key(NULL, out);
+}
+
+int ownmesh_android_ssh_sign_sha256(const uint8_t digest[32], uint8_t out[64]) {
+	return call_ssh_key(digest, out);
+}
+#endif
+
 /* Registry entries are keyed by the complete, generation-checked Go handle.
  * A callback snapshots a local JNI reference under the mutex. Replacing or
  * closing the session can release its global reference even during a callback.
@@ -73,6 +167,12 @@ JNIEXPORT void JNICALL JNI_OnUnload(JavaVM *vm, void *reserved) {
 	(void)reserved;
 	JNIEnv *env = NULL;
 	if ((*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6) != JNI_OK) return;
+#ifdef OWNMESH_ANDROID_SSH
+	pthread_mutex_lock(&ssh_key_mu);
+	if (ssh_key) (*env)->DeleteGlobalRef(env, ssh_key);
+	ssh_key = NULL;
+	pthread_mutex_unlock(&ssh_key_mu);
+#endif
 	pthread_mutex_lock(&slots_mu);
 	for (size_t i = 0; i < MESH_MAX_SESSIONS; ++i) clear_slot(env, &slots[i]);
 	pthread_mutex_unlock(&slots_mu);
@@ -304,19 +404,9 @@ Java_dev_ownmesh_remote_NativeEngine_nativeCallPfd(JNIEnv *env, jclass cls,
 static void jni_event_cb(uint64_t id, const char *event_json, void *userdata) {
 	(void)userdata;
 	JavaVM *vm = g_vm;
-	JNIEnv *env = NULL;
-	int attached = 0;
-	jint state = (*vm)->GetEnv(vm, (void **)&env, JNI_VERSION_1_6);
-	if (state == JNI_EDETACHED) {
-#ifdef __ANDROID__
-		if ((*vm)->AttachCurrentThread(vm, &env, NULL) != JNI_OK) return;
-#else
-		if ((*vm)->AttachCurrentThread(vm, (void **)&env, NULL) != JNI_OK) return;
-#endif
-		attached = 1;
-	} else if (state != JNI_OK || env == NULL) {
-		return;
-	}
+	int attached;
+	JNIEnv *env = callback_env(vm, &attached);
+	if (env == NULL) return;
 	if ((*env)->PushLocalFrame(env, 8) == JNI_OK) {
 		pthread_mutex_lock(&slots_mu);
 		callback_slot *slot = lookup_slot(id);

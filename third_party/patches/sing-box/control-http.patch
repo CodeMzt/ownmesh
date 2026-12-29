@@ -1,0 +1,10 @@
+--- a/protocol/tailscale/endpoint.go
++++ b/protocol/tailscale/endpoint.go
+@@ -218,5 +218,7 @@
+ 			DNS: &dnsConfigurtor{},
+ 			HTTPClient: &http.Client{
++				Timeout: C.TCPTimeout,
+ 				Transport: &http.Transport{
++					TLSHandshakeTimeout: 10 * time.Second,
+ 					ForceAttemptHTTP2: true,
+ 					DialContext: func(ctx context.Context, network, address string) (net.Conn, error) {

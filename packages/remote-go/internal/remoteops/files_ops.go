@@ -16,6 +16,7 @@ import (
 const (
 	subsystemSFTP     = "sftp"
 	subsystemTransfer = "ownmesh-transfer"
+	fileDialTimeout   = 20 * time.Second
 )
 
 type subsystemConnParams struct {
@@ -61,12 +62,10 @@ func parseSubsystemConnKey(p *subsystemConnParams, key string, raw any) (bool, *
 }
 
 func (o *ops) dialSubsystem(ctx context.Context, sess *transport.Session, p subsystemConnParams, subsystem string) (io.ReadWriteCloser, *transport.Error) {
-	timeout := o.deps.HandshakeTimeout
-	if timeout <= 0 {
-		timeout = DefaultHandshakeTimeout
-	}
-	deadline := time.Now().Add(timeout)
-	dctx, cancel := context.WithDeadline(ctx, deadline)
+	// TCP, SSH authentication and subsystem open each enforce their own
+	// stall limit. Don't abort an active channel open at the TCP deadline.
+	dctx, cancel := context.WithTimeout(ctx, fileDialTimeout)
+	deadline, _ := dctx.Deadline()
 	defer cancel()
 	if sessClosed(sess) {
 		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed before dial"}
@@ -92,7 +91,7 @@ func (o *ops) dialSubsystem(ctx context.Context, sess *transport.Session, p subs
 			Port:               p.Port,
 			TargetID:           p.TargetID,
 			HostKeyFingerprint: p.SSHHostFingerprint,
-			Timeout:            time.Until(deadline),
+			Timeout:            o.deps.HandshakeTimeout,
 		}, subsystem)
 		resCh <- dialResult{conn: c, err: err}
 	}()
@@ -132,6 +131,9 @@ func (o *ops) dialSubsystem(ctx context.Context, sess *transport.Session, p subs
 			if sessClosed(sess) {
 				return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
 			}
+			if r.err == context.DeadlineExceeded || !time.Now().Before(deadline) {
+				return nil, handshakeTimeoutError()
+			}
 			return nil, toTransportError(r.err)
 		}
 		if r.conn == nil {
@@ -142,6 +144,123 @@ func (o *ops) dialSubsystem(ctx context.Context, sess *transport.Session, p subs
 			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
 		}
 		return r.conn, nil
+	}
+}
+
+type directoryStream struct {
+	binding subsystemConnParams
+	io.ReadWriteCloser
+	progress chan struct{}
+	client   *files.SFTPClient
+	idle     *time.Timer
+}
+
+// The reader may be making progress for many round trips on large folders.
+// Coalesce notifications so the packet reader never waits on the watchdog.
+func (d *directoryStream) Read(p []byte) (int, error) {
+	n, err := d.ReadWriteCloser.Read(p)
+	if n > 0 {
+		select {
+		case d.progress <- struct{}{}:
+		default:
+		}
+	}
+	return n, err
+}
+
+func (d *directoryStream) closeIdle() {
+	if d.idle.Stop() {
+		_ = d.Close()
+	}
+}
+
+// Engine serializes calls for a handle. Only idle streams are in the map.
+// Never share a stream across handles or reuse a previous directory listing.
+func (o *ops) listDirectory(ctx context.Context, sess *transport.Session, p subsystemConnParams, path string) ([]files.DirEntry, error) {
+	o.mu.Lock()
+	d := o.directories[sess]
+	delete(o.directories, sess)
+	o.mu.Unlock()
+	if d != nil {
+		if d.binding != p {
+			d.closeIdle()
+			d = nil
+		} else if !d.idle.Stop() {
+			d = nil // expiry already owns the connection
+		}
+	}
+
+	ctx, cancel := context.WithTimeout(ctx, time.Minute)
+	defer cancel()
+	for {
+		reused := d != nil
+		if !reused {
+			c, err := o.dialSubsystem(ctx, sess, p, subsystemSFTP)
+			if err != nil {
+				return nil, err
+			}
+			d = &directoryStream{binding: p, ReadWriteCloser: c, progress: make(chan struct{}, 1)}
+			d.client = files.NewSFTPClient(d)
+		}
+		entries, err := d.read(ctx, sess.Done(), path, o.deps.HandshakeTimeout)
+		if err == nil {
+			d.idle = time.AfterFunc(time.Minute, func() { _ = d.Close() })
+			o.mu.Lock()
+			o.directories[sess] = d
+			o.mu.Unlock()
+			o.installSessionCloseHook(sess)
+			return entries, nil
+		}
+		_ = d.Close()
+		// One fresh attempt if an idle transport disappeared. Never retry
+		// authorization, protocol, or path errors, or any write operation.
+		if !reused || err != files.ErrSFTPStream || sessClosed(sess) || ctx.Err() != nil {
+			return nil, err
+		}
+		d = nil
+	}
+}
+
+func (d *directoryStream) read(ctx context.Context, closed <-chan struct{}, path string, stall time.Duration) ([]files.DirEntry, error) {
+	// Close signals Done before waiting for the engine call lock. Returning
+	// hands the connection back to listDirectory, which closes it to unblock I/O.
+	type result struct {
+		entries []files.DirEntry
+		err     error
+	}
+	// A successful previous request may have completed with a coalesced
+	// notification still queued. Only count bytes from this listing.
+	select {
+	case <-d.progress:
+	default:
+	}
+	received := false
+	done := make(chan result, 1)
+	go func() {
+		entries, err := d.client.ReadDir(path)
+		done <- result{entries, err}
+	}()
+	timer := time.NewTimer(stall)
+	defer timer.Stop()
+	for {
+		select {
+		case <-closed:
+			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "directory session closed"}
+		case <-ctx.Done():
+			return nil, &transport.Error{Code: files.CodeSFTPIOError, Message: "directory read timeout"}
+		case <-timer.C:
+			// A half-open idle stream looks writable, but never replies.
+			// Use the same single reconnect as EOF, only before any reply.
+			if !received {
+				return nil, files.ErrSFTPStream
+			}
+			return nil, &transport.Error{Code: files.CodeSFTPIOError, Message: "directory read stalled"}
+		case <-d.progress:
+			received = true
+			timer.Reset(stall)
+		case r := <-done:
+			return r.entries, r.err
+		}
 	}
 }
 
@@ -180,13 +299,7 @@ func (o *ops) filesList(ctx context.Context, call *transport.CallContext) (map[s
 		normalized = relPath
 	}
 
-	conn, derr := o.dialSubsystem(ctx, call.Session, connParams, subsystemSFTP)
-	if derr != nil {
-		return nil, derr
-	}
-	defer conn.Close()
-
-	ents, err := files.NewSFTPClient(conn).ReadDir(normalized)
+	ents, err := o.listDirectory(ctx, call.Session, connParams, normalized)
 	if err != nil {
 		return nil, toTransportError(err)
 	}

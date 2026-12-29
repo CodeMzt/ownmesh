@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import ipaddress
 import secrets
+from collections.abc import Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
-from sqlalchemy import delete, select, update
+from sqlalchemy import Select, delete, select, update
 
 from app.adapters.headscale import HeadscaleClient, PreauthSubmission, user_for_device
 from app.db import schema
@@ -21,6 +22,7 @@ from app.domain.crypto import (
 )
 from app.errors import ProblemError
 from app.services.bundles import issue_bundle, supersede_open_bundles
+from app.services.egress import effective_preference, egress_preferences, egress_state
 from app.services.store import (
     ENROLL_INTENT_NOT_BEFORE_S,
     activate_egress_credential,
@@ -80,7 +82,7 @@ def get_device_row(conn, ref: str) -> dict[str, Any] | None:
     return dict(row._mapping) if row is not None else None
 
 
-def source_eligible(device: dict[str, Any]) -> bool:
+def source_eligible(device: Mapping[str, Any]) -> bool:
     return device["status"] == "active" and device["kind"] in TARGET_KINDS
 
 
@@ -96,26 +98,68 @@ def target_eligible(conn, device: dict[str, Any]) -> bool:
     return bool(trow and trow.get("ssh_host_fingerprint"))
 
 
+def with_grant(query: Select, source_id: str) -> Select:
+    # Keep the source restriction in ON: an absent rule is a denial, not a missing device.
+    rules = schema.access_rules.c
+    return query.add_columns(rules.remote, rules.files, rules.clipboard).outerjoin_from(
+        schema.devices, schema.access_rules, (schema.devices.c.id == rules.target_id) & (rules.source_id == source_id)
+    )
+
+
+def grant_from_row(row: Mapping[str, Any] | None) -> dict[str, Any]:
+    if row is None or row["remote"] is None:
+        return {"remote": "deny", "files": "deny", "clipboard": False}
+    return {"remote": row["remote"], "files": row["files"], "clipboard": bool(row["clipboard"])}
+
+
 def effective_grant(conn, source_id: str, target_id: str) -> dict[str, Any]:
     row = conn.execute(
         select(schema.access_rules).where(
             schema.access_rules.c.source_id == source_id, schema.access_rules.c.target_id == target_id
         )
-    ).first()
-    if row is None:
-        return {"remote": "deny", "files": "deny", "clipboard": False}
-    m = row._mapping
-    return {"remote": m["remote"], "files": m["files"], "clipboard": bool(m["clipboard"])}
+    ).mappings().first()
+    return grant_from_row(row)
+
+
+def _exit_choices(runtime, conn) -> tuple[str, ...]:
+    return egress_preferences(runtime.settings, egress_state(conn)) if runtime.settings.egress.enabled else ()
+
+
+def list_devices(runtime, conn, caller_id: str) -> list[dict[str, Any]]:
+    targets = schema.targets.c
+    query = (
+        select(schema.devices, targets.transport, targets.ssh_host_fingerprint, targets.certificate_revision)
+        .outerjoin(schema.targets, schema.devices.c.id == targets.device_id)
+        .where(schema.devices.c.status != "revoked")
+        .order_by(schema.devices.c.display_order, schema.devices.c.id)
+    )
+    choices = _exit_choices(runtime, conn)
+    result = []
+    for row in conn.execute(with_grant(query, caller_id)).mappings():
+        device = dict(row)
+        access = grant_from_row(row) if caller_id != device["id"] else None
+        target = row if row["transport"] is not None else None
+        result.append(_device_json(device, target, access, runtime.device_online(device), choices))
+    return result
 
 
 def device_to_json(
+    runtime,
     conn,
     device: dict[str, Any],
     *,
     caller_id: str | None = None,
     online: bool = False,
 ) -> dict[str, Any]:
-    trow = target_row(conn, device["id"])
+    access = effective_grant(conn, caller_id, device["id"]) if caller_id and caller_id != device["id"] else None
+    return _device_json(device, target_row(conn, device["id"]), access, online, _exit_choices(runtime, conn))
+
+
+def _device_json(
+    device: dict[str, Any], trow: Mapping[str, Any] | None, access: dict[str, Any] | None, online: bool,
+    choices: tuple[str, ...],
+) -> dict[str, Any]:
+    eligible = device["kind"] in TARGET_KINDS and device["status"] == "active"
     addresses = [a for a in (device.get("ipv4"), device.get("ipv6")) if a]
     out: dict[str, Any] = {
         "id": device["id"],
@@ -133,16 +177,16 @@ def device_to_json(
         "ipv4": device.get("ipv4"),
         "ipv6": device.get("ipv6"),
         "address_conflict": device.get("address_conflict"),
-        "egress_pref": device.get("egress_pref") or "hy2",
+        "egress_pref": effective_preference(device, choices if eligible else ()),
         "online": bool(online),
         "last_seen": None,
         "egress": None,
         "egress_usage": None,
         "manageable": device["kind"] in ("client", "target"),
         "source_eligible": source_eligible(device),
-        "target_eligible": target_eligible(conn, device),
-        "can_change_egress": device["kind"] != "proxy_only" and device["status"] == "active",
-        "access": effective_grant(conn, caller_id, device["id"]) if caller_id and caller_id != device["id"] else None,
+        "target_eligible": source_eligible(device) and bool(trow and trow["ssh_host_fingerprint"]),
+        "can_change_egress": eligible and len(choices) > 1,
+        "access": access,
         "created_at": iso(int(device["created_at"])),
         "updated_at": iso(int(device["updated_at"])),
         "disabled_at": iso(int(device["disabled_at"])) if device.get("disabled_at") else None,
@@ -266,7 +310,7 @@ def create_device(runtime, conn, payload: dict[str, Any], now: int, request_id: 
     _audit(conn, "device-create", device_id, detail={"name": name, "kind": kind}, request_id=request_id, now=now)
     row = get_device_row(conn, device_id)
     assert row is not None
-    return device_to_json(conn, row)
+    return device_to_json(runtime, conn, row)
 
 
 def patch_device(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
@@ -296,18 +340,18 @@ def patch_device(runtime, conn, device: dict[str, Any], payload: dict[str, Any],
     _audit(conn, "device-update", device["id"], detail={"fields": sorted(values)}, request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return device_to_json(conn, row, online=runtime.device_online(row))
+    return device_to_json(runtime, conn, row, online=runtime.device_online(row))
 
 
 def _validate_egress_pref(runtime, conn, device: dict[str, Any], pref: Any) -> None:
     if pref not in ("hy2", "mesh-socks"):
         raise ProblemError("validation_failed", "egress_pref must be hy2 or mesh-socks")
-    if device["kind"] == "proxy_only":
-        raise ProblemError("device_state_invalid", "proxy_only devices do not select an egress preference")
+    if device["kind"] not in TARGET_KINDS:
+        raise ProblemError("device_state_invalid", "only overlay clients and targets select an egress preference")
     if device["status"] != "active":
         raise ProblemError("device_state_invalid", "set-egress requires an active device")
-    if runtime.egress_phase() not in ("active", "degraded"):
-        raise ProblemError("device_state_invalid", "egress is not registered yet (phase pending)")
+    if pref not in _exit_choices(runtime, conn):
+        raise ProblemError("device_state_invalid", "requested egress transport is not available")
 
 
 # ---------------------------------------------------------------------------
@@ -822,7 +866,7 @@ def action_enroll(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     assert row is not None
     return {
         "ok": True,
-        "device": device_to_json(conn, row),
+        "device": device_to_json(runtime, conn, row),
         "bundle": issued["bundle"],
         "locator": issued["locator"],
         "fingerprint": issued["fingerprint"],
@@ -854,7 +898,7 @@ def action_rotate_token(runtime, conn, device: dict[str, Any], payload: dict[str
     assert row is not None
     return {
         "ok": True,
-        "device": device_to_json(conn, row),
+        "device": device_to_json(runtime, conn, row),
         "bundle": issued["bundle"],
         "locator": issued["locator"],
         "fingerprint": issued["fingerprint"],
@@ -887,7 +931,7 @@ def action_rotate_credential(runtime, conn, device: dict[str, Any], payload: dic
     assert row is not None
     return {
         "ok": True,
-        "device": device_to_json(conn, row),
+        "device": device_to_json(runtime, conn, row),
         "credential_epoch": new_epoch,
         "subscription_rev": subscription_rev,
     }
@@ -914,7 +958,7 @@ def action_disable(runtime, conn, device: dict[str, Any], payload: dict[str, Any
     _audit(conn, "disable", device["id"], request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return {"ok": True, "device": device_to_json(conn, row)}
+    return {"ok": True, "device": device_to_json(runtime, conn, row)}
 
 
 def action_enable(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
@@ -957,7 +1001,7 @@ def action_enable(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     _audit(conn, "enable", device["id"], detail={"kind": device["kind"]}, request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return {"ok": True, "device": device_to_json(conn, row)}
+    return {"ok": True, "device": device_to_json(runtime, conn, row)}
 
 
 def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str,
@@ -1039,7 +1083,7 @@ def action_reset_enrollment(runtime, conn, device: dict[str, Any], payload: dict
     )
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return {"ok": True, "device": device_to_json(conn, row)}
+    return {"ok": True, "device": device_to_json(runtime, conn, row)}
 
 
 def action_revoke(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
@@ -1099,7 +1143,7 @@ def action_revoke(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     _audit(conn, "revoke", device["id"], request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    out = device_to_json(conn, row)
+    out = device_to_json(runtime, conn, row)
     out["cleanup_pending"] = True
     return {"ok": True, "device": out, "cleanup_pending": True}
 
@@ -1111,7 +1155,7 @@ def action_recheck(runtime, conn, device: dict[str, Any], payload: dict[str, Any
     assert row is not None
     return {
         "ok": True,
-        "device": device_to_json(conn, row),
+        "device": device_to_json(runtime, conn, row),
         "changed": changed,
         "observed": {
             "status": row["status"],
@@ -1135,7 +1179,7 @@ def action_rename(runtime, conn, device: dict[str, Any], payload: dict[str, Any]
     _audit(conn, "rename", device["id"], detail={"display_title": title}, request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return {"ok": True, "device": device_to_json(conn, row)}
+    return {"ok": True, "device": device_to_json(runtime, conn, row)}
 
 
 def action_set_egress(runtime, conn, device: dict[str, Any], payload: dict[str, Any], now: int, request_id: str) -> dict[str, Any]:
@@ -1152,7 +1196,7 @@ def action_set_egress(runtime, conn, device: dict[str, Any], payload: dict[str, 
     _audit(conn, "set-egress", device["id"], detail={"egress_pref": payload["egress_pref"]}, request_id=request_id, now=now)
     row = get_device_row(conn, device["id"])
     assert row is not None
-    return {"ok": True, "device": device_to_json(conn, row)}
+    return {"ok": True, "device": device_to_json(runtime, conn, row)}
 
 
 ACTION_HANDLERS = {

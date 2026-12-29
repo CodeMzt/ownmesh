@@ -37,7 +37,7 @@ from app.domain.canonical import canonical_bytes  # noqa: E402
 from app.domain.crypto import iso_ts_to_epoch  # noqa: E402
 from app.domain.trust import inventory_content_digest, verify_bootstrap_bundle, verify_inventory  # noqa: E402
 from app.services.auth import SESSION_COOKIE  # noqa: E402
-from app.services.inventory import INVENTORY_TTL_S  # noqa: E402
+from app.services.inventory import INVENTORY_RENEWAL_WINDOW_S, INVENTORY_TTL_S  # noqa: E402
 from app.services.store import get_rev  # noqa: E402
 
 if not __debug__:
@@ -254,7 +254,7 @@ def _poll_subject(
 
     if response.status_code == 304:
         assert conditional and subject.etag is not None and subject.expires_at is not None
-        assert request_started < subject.expires_at, f"{subject.label} returned 304 for expired document at request start"
+        assert subject.expires_at - request_started > INVENTORY_RENEWAL_WINDOW_S, f"{subject.label} missed renewal"
         assert response.content == b"" and response.headers.get("etag") == subject.etag
         assert "set-cookie" not in response.headers
         subject.responses_304 += 1
@@ -277,6 +277,7 @@ def _poll_subject(
         assert sequence > previous["sequence"] and revision >= previous["revision"]
         if revision == previous["revision"]:
             assert inventory_content_digest(payload) == subject.digest
+            assert subject.expires_at is not None and 0 < subject.expires_at - issued_at <= INVENTORY_RENEWAL_WINDOW_S
 
     verdict = verify_inventory(envelope, subject.trust_state, subject_device_id=subject.device_id, now=completed_now)
     assert verdict["accepted"], f"{subject.label} inventory verification failed: reason={verdict.get('reason')}"
@@ -438,8 +439,9 @@ def run_inventory_continuity(
     poll_interval_s: int = POLL_INTERVAL_S, clock_mode: str = "simulated",
 ) -> dict[str, Any]:
     assert coverage_s >= COVERAGE_S and coverage_s > 2 * INVENTORY_TTL_S and poll_interval_s > 0
-    assert INVENTORY_TTL_S == 900 and 1 + coverage_s // INVENTORY_TTL_S <= MAX_SEQUENCES_60MIN
-    max_sequences = 1 + coverage_s // INVENTORY_TTL_S
+    assert INVENTORY_TTL_S == 900 and INVENTORY_RENEWAL_WINDOW_S == 60
+    max_sequences = 1 + coverage_s // (INVENTORY_TTL_S - INVENTORY_RENEWAL_WINDOW_S)
+    assert max_sequences <= MAX_SEQUENCES_60MIN
     wall_started = time.monotonic()
     h = make_harness(tmp_path)
     clients: list[Any] = []

@@ -329,6 +329,9 @@ def test_device_actions(harness, documents):
     headers = h.admin_headers(h.admin_login()["csrf"])
     infra = _setup_infra(h, None, None)
     assert _register(h, infra, transport="both")[0].status_code == 200
+    _, proxy_pin = make_egress_cert([infra["ip"]], h.now)
+    body = {"action": "stage", "spki_sha256": proxy_pin}
+    _check(documents["egress"], h.egress.post("/internal/v1/egress/tls", headers=_egress_headers(h), json=body))
     tower = h.seed_device("tower", ipv4="100.64.0.21")
     h.runtime.fake_headscale.register_node(tower["id"], "100.64.0.21")
 

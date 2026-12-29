@@ -1,0 +1,166 @@
+--- a/handler/socks/v5/handler.go
++++ b/handler/socks/v5/handler.go
+@@ -39,3 +39,3 @@
+ type socks5Handler struct {
+-	selector        gosocks5.Selector
++	selector        *serverSelector
+ 	md              metadata
+@@ -186,3 +186,9 @@
+
+-	sc := gosocks5.ServerConn(conn, h.selector)
++	ctx, cancel := context.WithCancel(ctx)
++	defer cancel()
++	tracked := &clientSession{conn: conn, cancel: cancel, done: make(chan struct{})}
++	defer tracked.finish()
++	selector := *h.selector
++	selector.session = tracked
++	sc := gosocks5.ServerConn(conn, &selector)
+ 	req, err := gosocks5.ReadRequest(sc)
+--- a/handler/socks/v5/selector.go
++++ b/handler/socks/v5/selector.go
+@@ -15,2 +15,3 @@
+ type serverSelector struct {
++	session       *clientSession
+ 	service       string
+@@ -91,3 +92,11 @@
+ 			ctx := xctx.ContextWithSrcAddr(context.Background(), conn.RemoteAddr())
++			// Track the handshake as well: a revocation can arrive between
++			// the control-plane decision and the SOCKS request itself.
++			if s.session != nil {
++				s.session.begin(req.Username)
++			}
+ 			id, ok = s.Authenticator.Authenticate(ctx, req.Username, req.Password, auth.WithService(s.service))
++			if s.session != nil {
++				s.session.authenticated(id)
++			}
+ 			if !ok {
+--- /dev/null
++++ b/handler/socks/v5/session.go
+@@ -0,0 +1,85 @@
++package v5
++
++import (
++	"context"
++	"net"
++	"strings"
++	"sync"
++)
++
++// Only SOCKS control connections are registered. Closing one also ends
++// its UDP association. Never infer device identity from a source address.
++type clientSession struct {
++	conn      net.Conn
++	cancel    context.CancelFunc
++	done      chan struct{}
++	login, id string
++	kicked    map[string]bool
++}
++
++var clients = struct {
++	sync.Mutex
++	active map[*clientSession]bool
++}{active: make(map[*clientSession]bool)}
++
++func (s *clientSession) begin(login string) {
++	clients.Lock()
++	s.login = login
++	clients.active[s] = true
++	clients.Unlock()
++}
++
++func (s *clientSession) authenticated(id string) {
++	clients.Lock()
++	s.id = id
++	kicked := s.kicked[id]
++	clients.Unlock()
++	if kicked {
++		s.cancel()
++		s.conn.Close()
++	}
++}
++
++func (s *clientSession) finish() {
++	clients.Lock()
++	delete(clients.active, s)
++	clients.Unlock()
++	close(s.done)
++}
++
++// Kick invalidates in-flight authorizations and waits for every matching
++// handler (including the UDP relay) to release its resources before ACK.
++func Kick(ctx context.Context, ids []string) bool {
++	targets, logins := make(map[string]bool), make(map[string]bool)
++	for _, id := range ids {
++		login, _, _ := strings.Cut(id, "~")
++		targets[id], logins[login] = true, true
++	}
++	var closeList []*clientSession
++	clients.Lock()
++	for s := range clients.active {
++		if s.id == "" && logins[s.login] {
++			if s.kicked == nil {
++				s.kicked = make(map[string]bool)
++			}
++			for id := range targets {
++				s.kicked[id] = true
++			}
++		} else if targets[s.id] {
++			closeList = append(closeList, s)
++		}
++	}
++	clients.Unlock()
++	for _, s := range closeList {
++		s.cancel()
++		s.conn.Close()
++	}
++	for _, s := range closeList {
++		select {
++		case <-s.done:
++		case <-ctx.Done():
++			return false
++		}
++	}
++	return true
++}
+--- a/metrics/service/service.go
++++ b/metrics/service/service.go
+@@ -4,2 +4,4 @@
+ 	"context"
++	"encoding/json"
++	"io"
+ 	"net"
+@@ -7,2 +9,3 @@
+ 	"sync"
++	"time"
+
+@@ -13,2 +16,3 @@
+
++	socks "github.com/go-gost/x/handler/socks/v5"
+ 	xmetrics "github.com/go-gost/x/metrics"
+@@ -74,2 +78,26 @@
+ 	mux := http.NewServeMux()
++	mux.HandleFunc("POST /kick", func(w http.ResponseWriter, r *http.Request) {
++		u, p, ok := r.BasicAuth()
++		if !ok || options.auther == nil {
++			w.WriteHeader(http.StatusUnauthorized)
++			return
++		}
++		if _, ok := options.auther.Authenticate(r.Context(), u, p, auth.WithService("@metrics")); !ok {
++			w.WriteHeader(http.StatusUnauthorized)
++			return
++		}
++		body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
++		var ids []string
++		if err != nil || json.Unmarshal(body, &ids) != nil || len(ids) == 0 || len(ids) > 64 {
++			w.WriteHeader(http.StatusBadRequest)
++			return
++		}
++		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
++		defer cancel()
++		if !socks.Kick(ctx, ids) {
++			w.WriteHeader(http.StatusServiceUnavailable)
++			return
++		}
++		w.WriteHeader(http.StatusNoContent)
++	})
+ 	mux.Handle(options.path, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

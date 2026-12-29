@@ -44,6 +44,7 @@ const (
 	CodeHostKeyMismatch         = "host_key_mismatch"
 	CodeHostKeyAlgoDisallowed   = "host_key_algorithm_disallowed"
 	CodeSSHDialFailed           = "ssh_dial_failed"
+	CodeHandshakeTimeout        = "handshake_timeout"
 	CodeSSHHandshakeFailed      = "ssh_handshake_failed"
 	CodeSSHAuthFailed           = "ssh_auth_failed"
 	CodeUnsupportedKeyAlgorithm = "unsupported_key_algorithm"

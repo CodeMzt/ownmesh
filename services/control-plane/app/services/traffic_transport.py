@@ -52,7 +52,7 @@ def verify_peer(der: bytes, endpoint: Endpoint) -> None:
         raise MetricsError("tls_certificate") from None
 
 
-async def _response(reader, http: h11.Connection) -> bytes:
+async def _response(reader, http: h11.Connection, *, kicking: bool = False) -> bytes:
     body = bytearray()
     while True:
         event = http.next_event()
@@ -60,6 +60,8 @@ async def _response(reader, http: h11.Connection) -> bytes:
             http.receive_data(await reader.read(16384))
         elif isinstance(event, h11.Response):
             headers = dict(event.headers)
+            if kicking and event.status_code == 202:
+                raise MetricsError("kick_pending")
             if event.status_code != 200:
                 raise MetricsError("metrics_http")
             if headers.get(b"content-type", b"").split(b";", 1)[0].strip().lower() != b"application/json":
@@ -78,7 +80,7 @@ async def _response(reader, http: h11.Connection) -> bytes:
             raise MetricsError("metrics_protocol")
 
 
-async def fetch(endpoint: Endpoint, token: str, timeout: float) -> bytes:
+async def fetch(endpoint: Endpoint, token: str, timeout: float, *, kick: bytes | None = None) -> bytes:
     if not token or not B64URL43_RE.fullmatch(token):
         raise MetricsError("metrics_credentials")
     # Only literal, previously adopted IPs are accepted. No resolver, proxy,
@@ -105,10 +107,15 @@ async def fetch(endpoint: Endpoint, token: str, timeout: float) -> bytes:
                     ("Accept-Encoding", "identity"),
                     ("Connection", "close"),
                 ]
-                writer.write(http.send(h11.Request(method="GET", target="/traffic", headers=headers)))
+                if kick is None:
+                    writer.write(http.send(h11.Request(method="GET", target="/traffic", headers=headers)))
+                else:
+                    headers.extend([("Content-Type", "application/json"), ("Content-Length", str(len(kick)))])
+                    writer.write(http.send(h11.Request(method="POST", target="/kick", headers=headers)))
+                    writer.write(http.send(h11.Data(data=kick)))
                 writer.write(http.send(h11.EndOfMessage()))
                 await writer.drain()
-                return await _response(reader, http)
+                return await _response(reader, http, kicking=kick is not None)
             finally:
                 writer.close()
     except TimeoutError:

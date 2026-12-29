@@ -21,17 +21,18 @@ var (
 // rectangle, including across multiple FramebufferUpdate messages. A reset
 // flag in the control byte closes the stream and discards its state.
 type tightZlibStream struct {
-	mu      sync.Mutex
-	cond    *sync.Cond
-	input   []byte
-	out     []byte
-	limit   int
-	err     error
-	ended   bool
-	closed  bool
-	waiting bool
-	active  bool
-	done    chan struct{}
+	mu       sync.Mutex
+	cond     *sync.Cond
+	input    []byte
+	out      []byte // only palette filters need the inflated bytes
+	produced int
+	limit    int
+	err      error
+	ended    bool
+	closed   bool
+	waiting  bool
+	active   bool
+	done     chan struct{}
 }
 
 func newTightZlibStream() *tightZlibStream {
@@ -121,14 +122,17 @@ func (s *tightZlibStream) appendOutput(b []byte) bool {
 	if s.closed {
 		return false
 	}
-	if s.limit > 0 && len(s.out)+len(b) > s.limit {
+	if s.limit > 0 && s.produced+len(b) > s.limit {
 		if s.err == nil {
 			s.err = errTightTooLarge
 		}
 		s.cond.Broadcast()
 		return false
 	}
-	s.out = append(s.out, b...)
+	s.produced += len(b)
+	if s.out != nil {
+		s.out = append(s.out, b...)
+	}
 	s.cond.Broadcast()
 	return true
 }
@@ -147,11 +151,11 @@ func (s *tightZlibStream) setDecoderResult(err error) {
 	s.cond.Broadcast()
 }
 
-// decodeChunk feeds one compressed Tight data chunk and returns exactly
-// expected bytes. It does not wait for data that the server has not sent: if
+// decodeChunk checks the exact inflated length of one Tight data chunk,
+// retaining pixels only for palette validation. If
 // the decoder consumes the chunk and still needs input, the rectangle is
 // rejected as truncated instead of blocking the relay.
-func (s *tightZlibStream) decodeChunk(chunk []byte, expected int) ([]byte, error) {
+func (s *tightZlibStream) decodeChunk(chunk []byte, expected int, keepPixels bool) ([]byte, error) {
 	if expected < 0 {
 		return nil, errTightTooShort
 	}
@@ -166,12 +170,15 @@ func (s *tightZlibStream) decodeChunk(chunk []byte, expected int) ([]byte, error
 	if s.ended {
 		return nil, errTightStreamEnded
 	}
-	if len(s.out) != 0 {
+	if s.produced != 0 {
 		return nil, errTightOutputPending
+	}
+	if keepPixels {
+		s.out = []byte{}
 	}
 	s.limit = expected + 1
 	s.waiting = false
-	s.input = append(s.input, chunk...)
+	s.input = chunk
 	s.cond.Broadcast()
 	if !s.active {
 		s.launchLocked()
@@ -183,13 +190,15 @@ func (s *tightZlibStream) decodeChunk(chunk []byte, expected int) ([]byte, error
 		if s.err != nil {
 			return nil, s.err
 		}
-		if len(s.out) > expected {
+		if s.produced > expected {
 			return nil, errTightTooLarge
 		}
 		if s.waiting || s.ended {
-			if len(s.out) == expected {
+			if s.produced == expected {
 				out := s.out
+				s.input = nil
 				s.out = nil
+				s.produced = 0
 				s.limit = 0
 				s.waiting = false
 				return out, nil

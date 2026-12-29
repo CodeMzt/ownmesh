@@ -14,7 +14,6 @@
   "max_policy_ttl": "120s",
   "wall_skew": "5m",
   "max_connections": 8,
-  "handshake_timeout": "10s",
   "idle_timeout": "3m",
   "max_session_duration": "8h",
   "max_transfer_bytes": 68719476736,

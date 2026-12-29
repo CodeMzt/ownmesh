@@ -59,6 +59,7 @@ func newClient(t *testing.T, base string, opts ...func(*Options)) *Client {
 func TestAuthSuccessAndDeny(t *testing.T) {
 	srv, recs, mu := newMockControl(t, func(w http.ResponseWriter, r *http.Request, body map[string]any) {
 		if body["protocol"] == "hy2" && body["password"] == "good" {
+			w.Header().Set("X-OwnMesh-Egress-Generation", "5")
 			_ = json.NewEncoder(w).Encode(map[string]any{"ok": true, "device_id": "dev-1", "epoch": 3})
 			return
 		}
@@ -66,7 +67,7 @@ func TestAuthSuccessAndDeny(t *testing.T) {
 	})
 	c := newClient(t, srv.URL)
 	res, err := c.Auth(context.Background(), "hy2", "dev-1", "good")
-	if err != nil || !res.OK || res.DeviceID != "dev-1" || res.Epoch != 3 {
+	if err != nil || !res.OK || res.DeviceID != "dev-1" || res.Epoch != 3 || res.Generation != 5 {
 		t.Fatalf("unexpected allow result: %+v err=%v", res, err)
 	}
 	res, err = c.Auth(context.Background(), "socks5", "dev-1", "bad")

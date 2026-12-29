@@ -165,6 +165,7 @@ class Sessions(Wire):
 
 class TrustedKey(Wire):
     id: str
+    public_point_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     device: str
     device_id: str
     kind: str
@@ -576,6 +577,29 @@ class Discovery(Wire):
     contract_version: str
     min_client_version: str
     updated_at: Timestamp
+
+
+class HostAgentPins(Wire):
+    host_policy_keys: list[HostKey] = Field(min_length=1)
+    password_ticket_keys: list[TicketKey]
+
+
+@with_config(ConfigDict(extra="forbid", strict=True))
+class HostAgentConfig(TypedDict):
+    """Strict `services/host-agent` config. Public pins only, no secrets."""
+
+    listen: str
+    host_key_path: str
+    state_dir: str
+    policy_keys_file: str
+    internal_origin: str
+    internal_address: NotRequired[Annotated[str, Field(json_schema_extra={"format": "ipv4"})]]
+    max_policy_ttl: NotRequired[Annotated[str, Field(pattern=r"^([6-9][0-9]|[12][0-9]{2}|300)s$")]]
+    target_id: Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$")]
+    target_name: Annotated[str, Field(pattern=DEVICE_NAME_RE.pattern)]
+    vnc_backend: Literal["tcp://127.0.0.1:5900"]
+    files_root: Annotated[str, Field(min_length=1, max_length=512)]
+    initial_pins: HostAgentPins
 
 
 class RestoreStatus(Wire):

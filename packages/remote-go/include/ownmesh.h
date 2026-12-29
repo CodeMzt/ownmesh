@@ -88,6 +88,25 @@ char *mesh_verify_bundle(const uint8_t *bundle, size_t bundle_len,
                          int64_t now_ms);
 
 /*
+ * HarmonyOS-only signed inventory verification (compiled only with build tag
+ * ownmesh_huks and cgo). Both input buffers are borrowed and need no NUL
+ * terminator. size is 1..1048576, state_size is 1..262144, and now_ms is an
+ * explicit Unix clock in milliseconds (1..253402300799999).
+ *
+ * state is a strict Go TrustState JSON object with required fields
+ * subject_device_id, content_digest (string or null), highest_revision,
+ * highest_sequence, and keys (optional target_certs, last_payload_sha256).
+ * Returns a heap JSON string (free with mesh_free), never NULL:
+ *   success: {"ok":true,"code":"ok","payload":"<json>"}
+ *     where <json> encodes {"state":{...},"targets":[...],"revision":N,
+ *     "sequence":M,"expires_at":"YYYY-MM-DDTHH:MM:SSZ"}.
+ *   failure: {"ok":false,"code":"<stable_code>"} (no untrusted plaintext).
+ */
+char *mesh_verify_inventory(const uint8_t *raw, size_t size,
+                            const uint8_t *state, size_t state_size,
+                            int64_t now_ms);
+
+/*
  * Opens a session.
  * request_json: {"v":1,"op":"open","params":{...}} (max 64 KiB).
  * fd: borrowed caller fd or -1. When >= 0 the engine duplicates, validates

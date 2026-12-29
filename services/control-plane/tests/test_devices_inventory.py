@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import pytest
-from sqlalchemy import select, update
+from sqlalchemy import event, select, update
 from support import Harness, make_harness, mutation_headers
 
 from app.db import schema
@@ -16,7 +16,7 @@ from app.services.keys import (
     promote_authority,
     transition_authority,
 )
-from app.services.store import bump_rev, get_rev, iso, verify_audit_chain
+from app.services.store import SigningUnavailable, bump_rev, get_rev, iso, verify_audit_chain
 
 XFF_A = "100.64.0.10"
 XFF_B = "100.64.0.11"
@@ -371,6 +371,64 @@ def test_target_certificates_revision_monotonic_and_rotation(tmp_path):
 # ---------------------------------------------------------------------------
 
 
+def test_device_and_access_views_read_each_callers_grants_without_per_device_queries(tmp_path):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    other = h.fresh_uds_client("admin.example.test")
+    h.admin_login(client=other, ipv4=XFF_B)
+    _setup_target(h, client, csrf)
+    headers = h.admin_headers(csrf)
+    for source, remote in (("phone-a", "control"), ("phone-b", "view")):
+        r = client.put(f"/api/v1/access/rules/{source}/work-pc", json={"remote": remote, "files": "read"}, headers=headers)
+        assert r.status_code == 200
+    _setup_target(h, client, csrf, name="other-pc", ipv4="100.64.0.21")
+    allowed = {"remote": "control", "files": "read", "clipboard": True}
+    assert client.put("/api/v1/access/rules/phone-b/other-pc", json=allowed, headers=headers).status_code == 200
+    denied = {"remote": "deny", "files": "deny", "clipboard": False}
+
+    def count_selects(_conn, _cursor, sql, *_):
+        if sql.lstrip().upper().startswith("SELECT"):
+            selects.append(sql)
+
+    def read_views(reader, ip, expected):
+        selects.clear()
+        auth = {"X-Forwarded-For": ip}
+        devices = reader.get("/api/v1/devices", headers=auth).json()["devices"]
+        inventory = reader.get("/api/v1/inventory", headers=auth).json()["payload"]["targets"]
+        matrix = reader.get("/api/v1/access", headers=auth).json()
+        capabilities = reader.get("/api/v1/capabilities", headers=auth).json()
+        for field in ("sources", "targets", "rules"):
+            assert capabilities[field] == matrix[field]
+        assert capabilities["effective"] == {name: grant for name, grant in expected.items() if grant["remote"] != "deny"}
+        rows = {row["name"]: row for row in devices}
+        assert len(rows) == len(devices)
+        assert {row["name"]: row["grant"] for row in inventory} == expected
+        for name, grant in expected.items():
+            assert rows[name]["target_eligible"] and rows[name]["access"] == grant
+        return len(selects)
+
+    selects = []
+    engines = (h.db._read_engine, h.db._write_engine)
+    for engine in engines:
+        event.listen(engine, "before_cursor_execute", count_selects)
+    try:
+        count = read_views(client, XFF_A, {"work-pc": allowed, "other-pc": denied})
+        _setup_target(h, client, csrf, name="new-pc", ipv4="100.64.0.22")
+        view = {"remote": "view", "files": "read", "clipboard": False}
+        files_only = {**denied, "files": "read"}
+        assert client.put("/api/v1/access/rules/phone-b/new-pc", json=files_only, headers=headers).status_code == 200
+        assert read_views(other, XFF_B, {"work-pc": view, "other-pc": allowed, "new-pc": files_only}) == count
+        previous = other.get("/api/v1/capabilities").headers["etag"]
+        assert _action(h, client, csrf, "other-pc", "disable").status_code == 200
+        changed = other.get("/api/v1/capabilities", headers={"If-None-Match": previous})
+        assert changed.status_code == 200 and changed.json()["effective"] == {"work-pc": view}
+        assert all(rule["target"] != "other-pc" for rule in changed.json()["rules"])
+    finally:
+        for engine in engines:
+            event.remove(engine, "before_cursor_execute", count_selects)
+        h.runtime.close()
+
+
 def test_inventory_per_subject_cache_304_and_isolation(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
@@ -419,7 +477,7 @@ def test_inventory_per_subject_cache_304_and_isolation(tmp_path):
     assert len(_rows(h, schema.inventory_documents)) == docs_before
     assert len(_rows(h, schema.audit_log, schema.audit_log.c.action == "inventory-issue")) == audit_before
     assert len(h.runtime.hub.events) == hub_before
-    # 304 only while cached, unexpired and same revision; a stale If-None-Match gets the cached 200.
+    # 304 only before the renewal window at the same revision. A stale ETag gets the cached 200.
     r = client.get("/api/v1/inventory", headers={"X-Forwarded-For": XFF_A, "If-None-Match": etag_a1})
     assert r.status_code == 304 and r.content == b"" and r.headers["etag"] == etag_a1
     r = client.get("/api/v1/inventory", headers={"X-Forwarded-For": XFF_A, "If-None-Match": '"rev-0-seq-0"'})
@@ -809,6 +867,45 @@ def test_authority_transition_gates_time_certificates_and_atomic_failure(tmp_pat
     assert rev3 == before_next_fail[1] + 1
 
 
+@pytest.mark.parametrize("action", ["recheck", "enable"])
+def test_changed_address_omits_only_stale_target_until_reissued(tmp_path, action):
+    h = make_harness(tmp_path)
+    client, csrf = _admin(h)
+    other = h.fresh_uds_client("admin.example.test")
+    h.admin_login(client=other, ipv4=XFF_B)
+    changed = _setup_target(h, client, csrf)
+    _setup_target(h, client, csrf, "file-pc", "100.64.0.21")
+    read = {"remote": "deny", "files": "read", "clipboard": False}
+    assert client.put("/api/v1/access/rules/phone-a/file-pc", headers=h.admin_headers(csrf), json=read).status_code == 200
+    path = "/api/v1/inventory"
+    before = client.get(path)
+    payload = before.json()["payload"]
+    state = _trust_state_from(payload["authority_keys"])
+    initial = verify_inventory(before.json(), state, subject_device_id=payload["subject_device_id"])
+    assert initial["accepted"]
+
+    if action == "enable":
+        assert _action(h, client, csrf, changed["id"], "disable").status_code == 200
+    h.runtime.fake_headscale.register_node(changed["id"], "100.64.0.29")
+    assert _action(h, client, csrf, changed["id"], action).status_code == 200
+    moved = client.get(path, headers={"If-None-Match": before.headers["etag"]})
+    assert moved.status_code == 200 and moved.headers["etag"] != before.headers["etag"]
+    checked = verify_inventory(moved.json(), initial["trust_state"], subject_device_id=payload["subject_device_id"])
+    assert checked["accepted"], checked
+    assert [(t["name"], t["grant"]) for t in moved.json()["payload"]["targets"]] == [("file-pc", read)]
+    targets = other.get(path).json()["payload"]["targets"]
+    assert [(t["name"], t["grant"]["files"]) for t in targets] == [("file-pc", "deny")]
+
+    issued = _action(h, client, csrf, changed["id"], "issue-certificate")
+    assert issued.status_code == 200 and issued.json()["certificate"]["revision"] == 2
+    restored = client.get(path, headers={"If-None-Match": moved.headers["etag"]})
+    assert restored.status_code == 200 and restored.headers["etag"] != moved.headers["etag"]
+    assert verify_inventory(restored.json(), checked["trust_state"], subject_device_id=payload["subject_device_id"])["accepted"]
+    assert {t["name"]: t["addresses"] for t in restored.json()["payload"]["targets"]} == {
+        "file-pc": ["100.64.0.21"], "work-pc": ["100.64.0.29"],
+    }
+
+
 def test_inventory_omits_expired_or_not_yet_valid_target_certificates(tmp_path):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
@@ -975,24 +1072,31 @@ def test_client_verify_inventory_accepts_legal_forward_jumps(tmp_path):
 # ---------------------------------------------------------------------------
 
 
-def test_inventory_service_expiry_refresh_keeps_digest_and_does_not_touch_others(tmp_path):
+@pytest.mark.parametrize("elapsed", [840, 901], ids=["renewal-window", "expired"])
+def test_inventory_service_expiry_refresh_keeps_digest_and_does_not_touch_others(tmp_path, elapsed):
     h = make_harness(tmp_path)
     client, csrf = _admin(h)
     _setup_target(h, client, csrf)
     subject_a = _rows(h, schema.devices, schema.devices.c.name == "phone-a")[0]["id"]
     subject_b = _rows(h, schema.devices, schema.devices.c.name == "phone-b")[0]["id"]
-    first = inventory_service.get_inventory(h.runtime, subject_a, now=h.now)
+    start = h.now
+    first = inventory_service.get_inventory(h.runtime, subject_a, now=start)
     assert first["status"] == 200 and first["envelope"]["payload"]["sequence"] == 1
     digest1 = inventory_content_digest(first["envelope"]["payload"])
-    # 15 minutes later the document has expired: refresh at the same revision.
-    later = h.now + 901
-    refreshed = inventory_service.get_inventory(h.runtime, subject_a, now=later)
+    if elapsed == 840:
+        cached = inventory_service.get_inventory(h.runtime, subject_a, if_none_match=first["etag"], now=start + 839)
+        assert cached == {"status": 304, "etag": first["etag"], "envelope": None}
+    later = start + elapsed
+    refreshed = inventory_service.get_inventory(h.runtime, subject_a, if_none_match=first["etag"], now=later)
     assert refreshed["status"] == 200
     env2 = refreshed["envelope"]
     assert env2["payload"]["sequence"] == 2 and env2["payload"]["revision"] == first["envelope"]["payload"]["revision"]
     assert inventory_content_digest(env2["payload"]) == digest1
     assert refreshed["etag"] == f'"rev-{env2["payload"]["revision"]}-seq-2"'
-    # 304 with the fresh ETag while within its 15 minute window.
+    assert iso_ts_to_epoch(env2["payload"]["expires"]) == later + 900
+    # A missed 200 is recoverable with the old ETag, without another issuance.
+    retry = inventory_service.get_inventory(h.runtime, subject_a, if_none_match=first["etag"], now=later + 1)
+    assert retry == refreshed
     cached = inventory_service.get_inventory(h.runtime, subject_a, if_none_match=refreshed["etag"], now=later + 10)
     assert cached["status"] == 304
     # Subject B was never issued a document and has no state row.
@@ -1011,3 +1115,41 @@ def test_inventory_service_expiry_refresh_keeps_digest_and_does_not_touch_others
     r2 = verify_inventory(env2, r1["trust_state"], subject_device_id=subject_a, now=iso_ts_to_epoch(env2["payload"]["issued_at"]))
     assert r1["accepted"] and r2["accepted"], (r1, r2)
     assert r1["content_digest"] == r2["content_digest"]
+    if elapsed == 840:
+        # The old signature is still in time but its sequence is no longer current.
+        replay = verify_inventory(first["envelope"], r2["trust_state"], subject_device_id=subject_a, now=later)
+        assert not replay["accepted"] and replay["reason"] == "sequence_rollback"
+
+
+def test_inventory_renewal_respects_authority_rotation(tmp_path, monkeypatch):
+    h = make_harness(tmp_path)
+    subject = h.seed_active_admin_source()["id"]
+    start = h.now
+    first = inventory_service.get_inventory(h.runtime, subject, now=start)
+    successor = announce_next_authority(h.db, h.runtime.secrets, now=start + 840)
+    announced = inventory_service.get_inventory(h.runtime, subject, now=start + 840, if_none_match=first["etag"])
+    assert announced["envelope"]["payload"]["revision"] > first["envelope"]["payload"]["revision"]
+    assert [s["kid"] for s in announced["envelope"]["signatures"]] == ["ta_a1"]
+
+    # Promotion invalidates even a just-issued document. Both authorities must sign every renewal.
+    promote_authority(h.db, h.runtime.secrets, successor, now=start + 841)
+    overlap = inventory_service.get_inventory(h.runtime, subject, now=start + 841, if_none_match=announced["etag"])
+    assert overlap["envelope"]["payload"]["revision"] > announced["envelope"]["payload"]["revision"]
+    load_key = h.runtime.keys.private_key
+
+    def missing_retiring_key(self, purpose, kid):
+        if kid == "ta_a1":
+            raise SigningUnavailable("test retiring signer offline")
+        return load_key(purpose, kid)
+
+    with monkeypatch.context() as patch:
+        patch.setattr(type(h.runtime.keys), "private_key", missing_retiring_key)
+        with pytest.raises(SigningUnavailable):
+            inventory_service.get_inventory(h.runtime, subject, now=start + 1681, if_none_match=overlap["etag"])
+
+    # A failed renewal cannot fall back to a partial signature set or consume a sequence.
+    renewed = inventory_service.get_inventory(h.runtime, subject, now=start + 1681)
+    assert renewed["envelope"]["payload"]["sequence"] == overlap["envelope"]["payload"]["sequence"] + 1
+    assert inventory_content_digest(renewed["envelope"]["payload"]) == inventory_content_digest(overlap["envelope"]["payload"])
+    for response in (overlap, renewed):
+        assert {s["kid"] for s in response["envelope"]["signatures"]} == {"ta_a1", successor}

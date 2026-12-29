@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import inspect
+import json
 from collections.abc import Awaitable, Callable
 from typing import Protocol, runtime_checkable
 
@@ -14,6 +15,9 @@ from app.services.traffic_transport import Endpoint, MetricsError
 class EgressMetricsAdapter(Protocol):
     async def fetch(self, endpoint: Endpoint, token: str, timeout: float) -> bytes:
         """Fetch one bounded traffic metrics packet for an authenticated endpoint."""
+
+    async def kick(self, endpoint: Endpoint, token: str, timeout: float, body: bytes) -> None:
+        """Close only the supplied device session generations."""
 
 
 MetricsHandler = Callable[[Endpoint, str, float], bytes | Awaitable[bytes]]
@@ -31,6 +35,15 @@ class HttpEgressMetricsAdapter:
     async def fetch(self, endpoint: Endpoint, token: str, timeout: float) -> bytes:
         return await traffic_transport.fetch(endpoint, token, timeout)
 
+    async def kick(self, endpoint: Endpoint, token: str, timeout: float, body: bytes) -> None:
+        reply = await traffic_transport.fetch(endpoint, token, timeout, kick=body)
+        try:
+            data = json.loads(reply)
+        except ValueError:
+            raise MetricsError("kick_unconfirmed") from None
+        if not isinstance(data, dict) or data.get("ok") is not True:
+            raise MetricsError("kick_unconfirmed")
+
 
 class FakeEgressMetricsAdapter:
     """In-memory test adapter; never performs network I/O."""
@@ -38,6 +51,10 @@ class FakeEgressMetricsAdapter:
     def __init__(self, handler: MetricsHandler | None = None) -> None:
         self._handler = handler
         self.calls: list[tuple[Endpoint, float]] = []
+        self.kicks: list[bytes] = []
+
+    async def kick(self, endpoint: Endpoint, token: str, timeout: float, body: bytes) -> None:
+        self.kicks.append(body)
 
     async def fetch(self, endpoint: Endpoint, token: str, timeout: float) -> bytes:
         self.calls.append((endpoint, timeout))

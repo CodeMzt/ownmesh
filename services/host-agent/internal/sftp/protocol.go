@@ -1,6 +1,6 @@
 // Package sftp implements a minimal, path-confined, read-only SFTP v3
 // subsystem server on top of pathsafe.Root. Only REALPATH, STAT/LSTAT,
-// OPENDIR/READDIR, OPEN(read-only)/READ/FSTAT/CLOSE are supported.
+// OPENDIR/READDIR, negotiated LISTDIR, OPEN(read-only)/READ/FSTAT/CLOSE are supported.
 // All mutations (including writes, mkdir, remove, rename, setstat, symlink)
 // are rejected; host-side mutations use ownmesh-transfer or ownmesh-fileop-v1.
 package sftp
@@ -38,6 +38,10 @@ const (
 	fxpData   = 103
 	fxpName   = 104
 	fxpAttrs  = 105
+
+	fxpExtended      = 200
+	fxpExtendedReply = 201
+	listdir          = "listdir@ownmesh.test"
 )
 
 const (

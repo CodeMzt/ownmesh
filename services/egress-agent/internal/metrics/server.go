@@ -15,6 +15,7 @@ import (
 	"net/http"
 	"net/http/pprof"
 	"net/netip"
+	"regexp"
 	"strings"
 	"sync"
 	"time"
@@ -98,11 +99,12 @@ func TokenAuthorized(header string, tokens []string) bool {
 type ServerConfig struct {
 	// Bind is the validated ip:port (adopted overlay address or, in tests,
 	// loopback). It is re-validated here so a wildcard bind can never happen.
-	Bind          string
-	CertFile      string
-	KeyFile       string
-	MetricsTokens []string
-	Registry      *Registry
+	Bind            string
+	CertFile        string
+	KeyFile         string
+	MetricsTokens   []string
+	Kick            func(context.Context, []string) error
+	Registry        *Registry
 	Logger          *logx.Logger
 	Version         string
 	Now             func() time.Time
@@ -226,6 +228,10 @@ func (s *Server) Handler() http.Handler {
 	})
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("X-Content-Type-Options", "nosniff")
+		if r.URL.Path == "/kick" {
+			s.handleKick(w, r)
+			return
+		}
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed")
@@ -233,6 +239,45 @@ func (s *Server) Handler() http.Handler {
 		}
 		mux.ServeHTTP(w, r)
 	})
+}
+
+var sessionID = regexp.MustCompile("^dev_[a-zA-Z0-9_-]{1,96}(~[1-9][0-9]{0,18})?$")
+
+func (s *Server) handleKick(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Cache-Control", "no-store")
+	if r.Method != http.MethodPost {
+		w.Header().Set("Allow", "POST")
+		writeJSONError(w, http.StatusMethodNotAllowed, "method_not_allowed")
+		return
+	}
+	if !s.requireMetricsToken(w, r) {
+		return
+	}
+	var ids []string
+	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 8192))
+	if err != nil || json.Unmarshal(body, &ids) != nil || len(ids) == 0 || len(ids) > 64 {
+		writeJSONError(w, http.StatusBadRequest, "invalid_kick")
+		return
+	}
+	for _, id := range ids {
+		if !sessionID.MatchString(id) {
+			writeJSONError(w, http.StatusBadRequest, "invalid_kick")
+			return
+		}
+	}
+	if s.cfg.Kick == nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "kick_unavailable")
+		return
+	}
+	if err := s.cfg.Kick(r.Context(), ids); errors.Is(err, stats.ErrKickPending) {
+		writeJSONError(w, http.StatusAccepted, "kick_pending")
+		return
+	} else if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "kick_unconfirmed")
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	_, _ = io.WriteString(w, "{\"ok\":true}")
 }
 
 func (s *Server) requireMetricsToken(w http.ResponseWriter, r *http.Request) bool {

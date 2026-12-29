@@ -520,11 +520,22 @@ func (e *Engine) SetCallback(handle uint64, cb Callback) []byte {
 // PublishFrame atomically publishes an RGBA frame snapshot and notifies the
 // session callback outside locks.
 func (e *Engine) PublishFrame(handle uint64, w, h int, rgba []byte, dirty []Rect) (uint64, error) {
+	return e.publishFrame(handle, w, h, rgba, dirty, false)
+}
+
+// PublishUpdate is for a single ordered RFB decoder. Its region covers all
+// writes since the previous publication. An empty slice advances the sequence
+// without changing pixels. Other publishers use PublishFrame.
+func (e *Engine) PublishUpdate(handle uint64, w, h int, rgba []byte, dirty []Rect) (uint64, error) {
+	return e.publishFrame(handle, w, h, rgba, dirty, true)
+}
+
+func (e *Engine) publishFrame(handle uint64, w, h int, rgba []byte, dirty []Rect, incremental bool) (uint64, error) {
 	s, lerr := e.lookup(handle)
 	if lerr != nil {
 		return 0, lerr
 	}
-	seq, perr := s.frames.Publish(w, h, rgba, dirty)
+	seq, perr := s.frames.publish(w, h, rgba, dirty, incremental)
 	if perr != nil {
 		return 0, perr
 	}

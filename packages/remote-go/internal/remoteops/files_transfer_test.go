@@ -78,6 +78,7 @@ func serveLoopbackSFTP(conn net.Conn) {
 			out = writeU32(out, 3)
 			_ = writePkt(out)
 		case 11: // FXP_OPENDIR
+			sent = false
 			off := 0
 			id := readU32(payload, &off)
 			var out []byte
@@ -359,6 +360,240 @@ func (b *mapFDBorrower) Borrow(rawFD int) (transport.BorrowedFD, error) {
 	return fd, nil
 }
 
+func TestFilesDialDeadlineIsReportedAsTimeout(t *testing.T) {
+	h := newHarness(t, nil, Deps{
+		DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+			return nil, context.DeadlineExceeded
+		},
+	})
+	defer h.engine.Destroy()
+	env := callOp(t, h.engine, h.handle, "files.list", map[string]any{"target_id": "dev_1", "path": ""}, nil)
+	if env["code"] != "handshake_timeout" {
+		t.Fatalf("files.list timeout reported as %v", env["code"])
+	}
+}
+
+func TestDirectorySessionKeepsTimeForChannelAfterSSH(t *testing.T) {
+	h := newHarness(t, nil, Deps{
+		DialSubsystem: func(ctx context.Context, p DialParams, subsystem string) (io.ReadWriteCloser, error) {
+			end, bounded := ctx.Deadline()
+			// Finishing SSH near its deadline must leave time for channel open.
+			if !bounded || p.Timeout != DefaultHandshakeTimeout || time.Until(end) <= p.Timeout {
+				t.Errorf("per-phase timeout %v, total remaining %v", p.Timeout, time.Until(end))
+			}
+			client, server := net.Pipe()
+			go serveLoopbackSFTP(server)
+			return client, nil
+		},
+	})
+	defer h.engine.Destroy()
+	if env := callOp(t, h.engine, h.handle, "files.list", map[string]any{"target_id": "dev_1", "path": ""}, nil); env["ok"] != true {
+		t.Fatal(env["code"])
+	}
+}
+
+func TestDirectorySessionReusesOnlyItsOwnConnection(t *testing.T) {
+	var peers []net.Conn
+	h := newHarness(t, nil, Deps{
+		DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+			client, server := net.Pipe()
+			peers = append(peers, server)
+			go serveLoopbackSFTP(server)
+			return client, nil
+		},
+	})
+	defer h.engine.Destroy()
+	list := func(path, fp string) {
+		env := callOp(t, h.engine, h.handle, "files.list", map[string]any{
+			"target_id": "dev_1", "path": path, "ssh_host_fingerprint": fp,
+		}, nil)
+		if env["ok"] != true || len(env["result"].(map[string]any)["entries"].([]any)) != 1 {
+			t.Fatal("directory read failed")
+		}
+	}
+	list("", "one")
+	list("Documents", "one")
+	list("", "one")
+	t.Logf("three directory reads, %d SSH dials", len(peers))
+	if len(peers) != 1 {
+		t.Fatal("redialed for a directory change")
+	}
+	list("", "two")
+	if len(peers) != 2 {
+		t.Fatal("reused a stream across host key change")
+	}
+	_ = peers[1].Close()
+	list("", "two")
+	if len(peers) != 3 {
+		t.Fatal("did not recover from a dropped idle connection")
+	}
+	h.engine.Close(h.handle)
+	for _, p := range peers {
+		if err := p.SetWriteDeadline(time.Now().Add(time.Second)); err == nil {
+			if _, err := p.Write([]byte{0}); err != io.ErrClosedPipe {
+				t.Fatalf("directory stream still open: %v", err)
+			}
+		}
+	}
+}
+
+// Only the first directory exchange completes. On the way back the
+// socket still accepts writes but the peer's response never reaches us.
+type silentDirectory struct {
+	net.Conn
+	mute chan struct{}
+}
+
+func (s silentDirectory) Read(p []byte) (int, error) {
+	select {
+	case <-s.mute:
+		_, err := io.Copy(io.Discard, s.Conn)
+		if err == nil {
+			err = io.EOF
+		}
+		return 0, err
+	default:
+		return s.Conn.Read(p)
+	}
+}
+
+func TestDirectoryReturnReplacesSilentIdleConnection(t *testing.T) {
+	mute := make(chan struct{})
+	dials := 0
+	h := newHarness(t, nil, Deps{HandshakeTimeout: 200 * time.Millisecond, DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+		c, s := net.Pipe()
+		go serveLoopbackSFTP(s)
+		dials++
+		if dials == 1 {
+			return silentDirectory{c, mute}, nil
+		}
+		return c, nil
+	}})
+	defer h.engine.Destroy()
+	for i, path := range []string{"Photos", ""} {
+		if i == 1 {
+			close(mute)
+		}
+		env := callOp(t, h.engine, h.handle, "files.list", map[string]any{"target_id": "dev_1", "path": path}, nil)
+		if env["ok"] != true {
+			t.Fatalf("directory %q failed: %v", path, env["code"])
+		}
+	}
+	if dials != 2 {
+		t.Fatalf("got %d dials, want two", dials)
+	}
+}
+
+type pacedDirectory struct{ net.Conn }
+
+func (c pacedDirectory) Read(p []byte) (int, error) {
+	time.Sleep(40 * time.Millisecond)
+	return c.Conn.Read(p)
+}
+
+func TestDirectorySessionBoundsSilenceNotProgress(t *testing.T) {
+	const stall = 250 * time.Millisecond
+	for _, progress := range []bool{true, false} {
+		client, server := net.Pipe()
+		h := newHarness(t, nil, Deps{HandshakeTimeout: stall, DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+			if progress {
+				go serveLoopbackSFTP(server)
+			}
+			return pacedDirectory{client}, nil
+		}})
+		start := time.Now()
+		env := callOp(t, h.engine, h.handle, "files.list", map[string]any{"target_id": "dev_1", "path": ""}, nil)
+		server.Close()
+		h.engine.Destroy()
+		if progress && (env["ok"] != true || time.Since(start) < stall) {
+			t.Fatal("interrupted a progressing listing")
+		}
+		if !progress && env["code"] != files.CodeSFTPIOError {
+			t.Fatal("stalled request did not time out")
+		}
+	}
+}
+
+func TestDirectorySessionCloseInterruptsStalledRead(t *testing.T) {
+	client, server := net.Pipe()
+	defer server.Close()
+	h := newHarness(t, nil, Deps{
+		DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+			return client, nil
+		},
+	})
+	defer h.engine.Destroy()
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		h.engine.Call(h.handle, []byte(`{"v":1,"op":"files.list","params":{"target_id":"dev_1","path":""}}`), nil)
+	}()
+	server.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(server, make([]byte, 9)); err != nil {
+		t.Fatal(err)
+	}
+	closed := make(chan struct{})
+	go func() { h.engine.Close(h.handle); close(closed) }()
+	select {
+	case <-closed:
+	case <-time.After(time.Second):
+		server.Close()
+		<-closed
+		t.Error("closing files waited on an unresponsive host")
+	}
+	<-done
+}
+
+func TestTransferCancellationInterruptsStalledIO(t *testing.T) {
+	for _, tc := range []struct {
+		name, request string
+	}{
+		{"close-blocked-write", `{"v":1,"op":"transfer.upload.begin","params":{"target_id":"dev_1","dest_name":"up.bin","size":10,"source_mtime_ns":1}}`},
+		{"destroy-blocked-read", `{"v":1,"op":"transfer.download.begin","params":{"target_id":"dev_1","path":"down.bin"}}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			client, server := net.Pipe()
+			h := newHarness(t, nil, Deps{
+				DialSubsystem: func(context.Context, DialParams, string) (io.ReadWriteCloser, error) {
+					return client, nil
+				},
+			})
+			defer h.engine.Destroy()
+			defer server.Close()
+			done := make(chan []byte, 1)
+			go func() { done <- h.engine.Call(h.handle, []byte(tc.request), nil) }()
+			_ = server.SetReadDeadline(time.Now().Add(2 * time.Second))
+			destroy := tc.name == "destroy-blocked-read"
+			if destroy {
+				if _, err := transfer.ReadFrame(server); err != nil {
+					t.Fatal(err)
+				}
+			} else if _, err := io.ReadFull(server, make([]byte, 1)); err != nil {
+				t.Fatal(err)
+			}
+			closed := make(chan struct{})
+			go func() {
+				defer close(closed)
+				if destroy {
+					h.engine.Destroy()
+				} else {
+					h.engine.Close(h.handle)
+				}
+			}()
+			select {
+			case <-closed:
+			case <-time.After(time.Second):
+				_ = server.Close()
+				<-closed
+				t.Error("cancellation waited for the remote peer")
+			}
+			if !bytes.Contains(<-done, []byte(`"ok":false`)) {
+				t.Error("interrupted transfer reported success")
+			}
+		})
+	}
+}
+
 func TestFilesListAndTransferOpsOverSubsystemDialer(t *testing.T) {
 	var storeMu sync.Mutex
 	remoteStore := map[string][]byte{}
@@ -433,6 +668,7 @@ func TestFilesListAndTransferOpsOverSubsystemDialer(t *testing.T) {
 
 	env = callOp(t, e, h, "transfer.upload.begin", map[string]any{
 		"target_id": "dev_1", "dest_rel_dir": "", "dest_name": "up.bin",
+		"host": "100.64.0.2", "ssh_host_fingerprint": "first",
 		"size": len(uploadData), "source_mtime_ns": 999,
 	}, nil)
 	if env["ok"] != true {
@@ -440,9 +676,11 @@ func TestFilesListAndTransferOpsOverSubsystemDialer(t *testing.T) {
 	}
 	tid := env["result"].(map[string]any)["transfer_id"].(string)
 
-	// Cross-target binding rejected on same session.
-	if env := callOp(t, e, h, "transfer.upload.status", map[string]any{"target_id": "dev_other", "transfer_id": tid}, nil); env["code"] != transfer.CodeUnauthorizedBinding {
-		t.Fatalf("cross-target check = %+v", env)
+	// A continuation may omit connection parameters, never change them.
+	for key, value := range map[string]string{"target_id": "dev_other", "host": "100.64.0.3", "ssh_host_fingerprint": "second"} {
+		if env := callOp(t, e, h, "transfer.upload.status", map[string]any{key: value, "transfer_id": tid}, nil); env["code"] != transfer.CodeUnauthorizedBinding {
+			t.Errorf("changed %s was not rejected", key)
+		}
 	}
 
 	upFD := 10

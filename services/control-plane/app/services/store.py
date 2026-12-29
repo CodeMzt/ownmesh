@@ -205,6 +205,17 @@ def enqueue_outbox(
 ) -> str:
     ts = now_s() if now is None else now
     due = ts if not_before is None else not_before
+    if kind == "egress_kick" and device_id:
+        # A disable/enable pair intentionally preserves the password epoch.
+        # Rotate the proxy session identity in this transaction, so a delayed
+        # kick can only close the pre-change connections of this device.
+        key = f"egress_session:{device_id}"
+        generation = get_setting(conn, key, 1)
+        if payload and payload.get("reason") == "revoked":
+            delete_setting(conn, key)  # terminal, no future authentication
+        else:
+            set_setting(conn, key, generation + 1, ts)
+        payload = {**(payload or {}), "generation": generation}
     job_id = "job_" + uuid.uuid4().hex
     conn.execute(
         schema.outbox_jobs.insert().values(

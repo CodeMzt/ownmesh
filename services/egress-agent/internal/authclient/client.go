@@ -20,6 +20,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -36,15 +37,15 @@ const (
 // Options configures a Client. BaseURL must already be validated
 // (config.ValidateControlBaseURL).
 type Options struct {
-	BaseURL          string
-	ServiceToken     string
-	AuthTimeout      time.Duration
-	RequestTimeout   time.Duration
-	CAFile           string
-	ServerName       string
-	UserAgent        string
-	RetryMin         time.Duration
-	RetryMax         time.Duration
+	BaseURL        string
+	ServiceToken   string
+	AuthTimeout    time.Duration
+	RequestTimeout time.Duration
+	CAFile         string
+	ServerName     string
+	UserAgent      string
+	RetryMin       time.Duration
+	RetryMax       time.Duration
 	// DialContext overrides the dialer (tests: map internal.<domain> to a
 	// local listener). The production dialer has no proxy and bounded
 	// keep-alive settings.
@@ -163,10 +164,11 @@ type AuthRequest struct {
 
 // AuthResult is the bounded control-plane authorization decision.
 type AuthResult struct {
-	OK       bool   `json:"ok"`
-	DeviceID string `json:"device_id"`
-	Epoch    int64  `json:"epoch"`
-	Quota    any    `json:"quota,omitempty"`
+	OK         bool   `json:"ok"`
+	DeviceID   string `json:"device_id"`
+	Epoch      int64  `json:"epoch"`
+	Generation int64  `json:"-"`
+	Quota      any    `json:"quota,omitempty"`
 }
 
 // Auth calls the egress auth endpoint. A 200 response with ok=false is a
@@ -312,6 +314,16 @@ func (c *Client) postJSON(ctx context.Context, path string, body any, out any, t
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if err := dec.Decode(out); err != nil {
 		return fmt.Errorf("%w: %v", ErrMalformedResponse, err)
+	}
+	if result, ok := out.(*AuthResult); ok && result.OK {
+		// Legacy control planes do not tag their proxy sessions.
+		if raw := resp.Header.Get("X-OwnMesh-Egress-Generation"); raw != "" {
+			n, err := strconv.ParseInt(raw, 10, 64)
+			if err != nil || n < 1 {
+				return ErrMalformedResponse
+			}
+			result.Generation = n
+		}
 	}
 	// Reject trailing garbage after the first JSON value.
 	if dec.More() {

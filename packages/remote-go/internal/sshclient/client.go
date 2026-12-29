@@ -7,6 +7,7 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/base64"
+	"errors"
 	"net"
 	"strconv"
 	"strings"
@@ -225,6 +226,27 @@ func DialLoopbackTest(ctx context.Context, cfg DialConfig, loopbackAddr string) 
 	return dialTo(ctx, &cfg, algorithms, net.JoinHostPort(host, strconv.Itoa(port)))
 }
 
+// Allow time to establish a replacement without demanding an entire
+// second idle interval after TCP setup has already used part of the budget.
+func minRetryBudget(idle time.Duration) time.Duration { return min(2*time.Second, idle/2) }
+
+// A VPN may still be establishing the upstream connection. Give the first
+// socket the full deadline. Retry once only on an early network timeout,
+// before SSH starts and without extending the original budget.
+func dialTCP(ctx context.Context, addr string, timeout time.Duration, dial func(context.Context, string, string) (net.Conn, error)) (net.Conn, error) {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
+	defer cancel()
+	conn, err := dial(ctx, "tcp", addr)
+	if err == nil || ctx.Err() != nil || errors.Is(err, context.DeadlineExceeded) {
+		return conn, err
+	}
+	deadline, _ := ctx.Deadline()
+	if e, ok := err.(net.Error); ok && e.Timeout() && time.Until(deadline) >= minRetryBudget(timeout) {
+		return dial(ctx, "tcp", addr)
+	}
+	return conn, err
+}
+
 // dialTo performs the loopback/testable connection to an explicit TCP address
 // with already-validated algorithms. Dial is the only exported entry point and
 // restricts the address to <verified target>:22380; package tests use dialTo
@@ -236,16 +258,90 @@ func dialTo(ctx context.Context, cfg *DialConfig, algorithms []string, addr stri
 	if cfg.Timeout == 0 {
 		cfg.Timeout = 8 * time.Second
 	}
-	dialer := &net.Dialer{Timeout: cfg.Timeout}
-	conn, derr := dialer.DialContext(ctx, "tcp", addr)
-	if derr != nil {
-		return nil, fail(CodeSSHDialFailed, "cannot connect to host agent")
+	dialer := net.Dialer{Timeout: cfg.Timeout}
+	attempts := 0
+	dial := func(ctx context.Context, network, address string) (net.Conn, error) {
+		attempts++
+		return dialer.DialContext(ctx, network, address)
 	}
-	if deadline, ok := ctx.Deadline(); ok {
-		_ = conn.SetDeadline(deadline)
-	} else {
-		_ = conn.SetDeadline(time.Now().Add(cfg.Timeout))
+	raw, err := dialTCP(ctx, addr, cfg.Timeout, dial)
+	for {
+		if err != nil {
+			if e, ok := err.(net.Error); ok && e.Timeout() {
+				return nil, fail(CodeHandshakeTimeout, "host agent dial timed out")
+			}
+			return nil, fail(CodeSSHDialFailed, "cannot connect to host agent")
+		}
+		// The caller caps the whole operation. A single round-trip budget
+		// should not also cap a multi-round-trip SSH handshake.
+		end, bounded := ctx.Deadline()
+		if !bounded {
+			end = time.Now().Add(cfg.Timeout)
+		}
+		conn := &greetingConn{Conn: raw, stall: cfg.Timeout, end: end}
+		// Reserve at least half the remaining caller budget for the
+		// exchange after the banner. A second silent socket must not
+		// consume the time needed for authentication and channel open.
+		banner := cfg.Timeout
+		if bounded {
+			banner = min(banner, time.Until(end)/2)
+		}
+		conn.arm(banner)
+		client, err := authenticate(ctx, cfg, algorithms, addr, conn)
+		received := conn.finish(err == nil)
+		// The local VPN can accept TCP before the peer is reachable. Only
+		// replace a silent socket, before any server input or authentication.
+		// TCP's early retry and this one share a single replacement.
+		if err == nil || attempts != 1 || !bounded || ctx.Err() != nil || time.Until(end) < minRetryBudget(cfg.Timeout) ||
+			received || CodeOf(err) != CodeHandshakeTimeout {
+			return client, err
+		}
+		raw, err = dial(ctx, "tcp", addr)
 	}
+}
+
+type greetingConn struct {
+	net.Conn
+	mu       sync.Mutex
+	stall    time.Duration
+	end      time.Time
+	received bool
+}
+
+func (c *greetingConn) arm(idle time.Duration) {
+	deadline := time.Now().Add(idle)
+	if c.end.Before(deadline) {
+		deadline = c.end
+	}
+	_ = c.SetDeadline(deadline)
+}
+
+func (c *greetingConn) Read(p []byte) (int, error) {
+	n, err := c.Conn.Read(p)
+	if n > 0 {
+		c.mu.Lock()
+		if c.stall > 0 {
+			c.received = true
+			c.arm(c.stall)
+		}
+		c.mu.Unlock()
+	}
+	return n, err
+}
+
+// NewClientConn starts its reader before returning. A concurrent final
+// read must never reinstall a deadline on the authenticated connection.
+func (c *greetingConn) finish(ok bool) bool {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	c.stall = 0
+	if ok {
+		_ = c.SetDeadline(time.Time{})
+	}
+	return c.received
+}
+
+func authenticate(ctx context.Context, cfg *DialConfig, algorithms []string, addr string, conn net.Conn) (*Client, error) {
 	var hostKeyErr error
 	sshCfg := &ssh.ClientConfig{
 		User:              cfg.User,
@@ -254,7 +350,14 @@ func dialTo(ctx context.Context, cfg *DialConfig, algorithms []string, addr stri
 		HostKeyAlgorithms: algorithms,
 		Timeout:           cfg.Timeout,
 	}
+	// NewClientConn has no context. Interrupt a pending handshake on cancellation,
+	// then detach this hook before handing the authenticated socket to the caller.
+	stopClose := context.AfterFunc(ctx, func() { _ = conn.Close() })
 	sshConn, chans, reqs, herr := ssh.NewClientConn(conn, addr, sshCfg)
+	if !stopClose() || ctx.Err() != nil {
+		_ = conn.Close()
+		return nil, fail(CodeSSHHandshakeFailed, "SSH handshake cancelled")
+	}
 	if herr != nil {
 		_ = conn.Close()
 		if hostKeyErr != nil {
@@ -263,13 +366,23 @@ func dialTo(ctx context.Context, cfg *DialConfig, algorithms []string, addr stri
 			}
 			return nil, fail(CodeHostKeyMismatch, "host key verification failed")
 		}
+		var netErr net.Error
+		if errors.As(herr, &netErr) && netErr.Timeout() {
+			return nil, fail(CodeHandshakeTimeout, "host agent handshake timed out")
+		}
 		if strings.Contains(herr.Error(), "unable to authenticate") || strings.Contains(herr.Error(), "no supported methods remain") {
 			return nil, fail(CodeSSHAuthFailed, "publickey authentication was rejected by the host agent")
 		}
 		return nil, fail(CodeSSHHandshakeFailed, "SSH handshake failed")
 	}
-	_ = conn.SetDeadline(time.Time{})
 	return &Client{inner: ssh.NewClient(sshConn, chans, reqs), cfg: *cfg}, nil
+}
+
+// KeepAlive checks the existing authenticated connection. A negative SSH
+// request reply is also proof of life. The owner bounds the call via Close.
+func (c *Client) KeepAlive() error {
+	_, _, err := c.inner.SendRequest("keepalive@openssh.com", true, nil)
+	return err
 }
 
 // Close closes the SSH connection and all its channels.

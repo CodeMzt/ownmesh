@@ -17,7 +17,7 @@ into the same shared object. VPN, platform UI and host-agent code live separatel
 | `internal/vnc` | Desktop credential derivation (03 §6.2: PBKDF2-HMAC-SHA256 600,000, 6 bytes → 8 base64url chars; 8 printable ASCII passthrough) and VncAuth DES challenge-response (`crypto/des`, VNC key bit reversal) |
 | `internal/rfb` | RFB 3.8 client core: handshake, engine-terminated VncAuth, canonical `SetPixelFormat`, allowlisted `SetEncodings`, Raw/CopyRect/Hextile/Tight decoders, pixel conversion, DesktopSize/ExtendedDesktopSize, Fence, clipboard gating, extended text clipboard, request pacing |
 | `internal/transfer` | `ownmesh-transfer` v1 framed binary RPC client (begin/resume/write/commit/abort/status), upload/resume helpers with chunk/offset/hash validation |
-| `internal/files` | Path policy, AES-256-GCM journal locator cipher, strict journal schema, root registry interface, `needs_reselect` logic, atomic journal store/GC/quarantine, client-local and host temp naming boundaries |
+| `internal/files` | Read-only SFTP v3 directory listing with optional batch compression, path policy, AES-256-GCM journal locator cipher, strict journal schema, root registry interface, `needs_reselect` logic, atomic journal store/GC/quarantine, client-local and host temp naming boundaries |
 | `internal/keystore` | Platform keystore interfaces (`SSHKey` P-256 signing callback, `CredentialVault`, `AEADKeyProvider`) |
 | `internal/sshclient` | `x/crypto/ssh` client with keystore-backed P-256 signing, pinned host-key verification, publickey-only auth, allowlisted subsystems/fixed exec; real loopback SSH tests |
 | `internal/transport` | Engine core behind C ABI/JNI: versioned JSON envelopes, max-4 handle+generation sessions, frame snapshot polling/copy, callbacks, panic recovery, borrowed-fd duplication (`F_DUPFD_CLOEXEC` / `DuplicateHandle`) |
@@ -152,6 +152,28 @@ into the same shared object. VPN, platform UI and host-agent code live separatel
   exec, direct-tcpip/forwarding, agent/X11 requests are not exposed and are
   rejected by the loopback server fixture.
 
+The SSH idle timer restarts when the server sends handshake data. The caller's
+overall deadline still applies. After authentication a static desktop can
+stay open while its peer answers a single outstanding SSH probe. The first
+frame must still arrive within its own deadline. Directory reads reuse one
+idle SFTP channel per session and binding. If the reused channel breaks or
+stays silent before the first reply, that read can restart once. After a
+partial reply only a broken stream allows the restart. A write or a
+rejected request never takes this path.
+
+When VERSION advertises `listdir@ownmesh.test` with value `1`, mobile
+clients request a listing by path in one SFTP v3 EXTENDED request. The
+first request sends the extension name and a nonempty relative path
+(`.` for root). A continuation sends the name, an empty path and the
+previous cursor. Each field is an SFTP string. EXTENDED_REPLY contains
+the request ID, cursor string, one codec byte (0 plain, 1 zlib) and the NAME
+body starting with its entry count. Each page is independently decodable.
+An empty cursor marks the final page. STATUS EOF may finish a listing
+ending on a page boundary. The server checks authorization per request
+and releases the directory at completion or disconnect. Packet and entry
+limits apply after decompression. Without that exact capability pair the
+client uses standard OPENDIR, READDIR and CLOSE.
+
 ### C ABI / JNI core (`internal/transport`, `pkg/remote`, `cabi`, `jni`)
 - Versioned request envelope `{"v":1,"op":...,"params":{...}}`; result always
   carries `ok`, stable `code`, optional `result`; max request 64 KiB; max 4
@@ -159,6 +181,13 @@ into the same shared object. VPN, platform UI and host-agent code live separatel
   destroyed fail closed; handler panics recovered into `internal_error`.
 - Built-in ops: `ping`, `version`, `fd.hash`, `notify`; adapters register
   further ops through `RegisterOp`.
+- Mobile clients with a saved desktop password call `rfb.prepare` on a fresh
+  handle with the `rfb.open` SSH parameters and no password. This authenticates
+  the pinned host and opens its RFB subsystem. Only after success and a fresh
+  grant check may the client read the matching credential. Within eight seconds
+  call `rfb.open` once on that handle with the same parameters and the password.
+  An endpoint or grant change, close or timeout discards the connection.
+  Manual entry can still use `rfb.open` directly.
 - Frame snapshots: whole-frame atomic publish, `poll(since_sequence)` metadata
   with dirty rects, `copy(sequence, buffer)` bounded copy, `buffer_too_small`
   reports required size.
@@ -207,8 +236,9 @@ Other verification:
 
 - Real mobile VPN integration: sing-box/`libbox`/`singbox_harmony`, Android `VpnService`, HarmonyOS VPN extension, profile fetch/validation, subscription refresh — separate native/app work.
 - Platform SSH signer adapters for HUKS, Android Keystore and desktop vaults.
-- A host agent: `services/host-agent` is a separate service; this module provides shared trust/path/journal/transfer-client logic and the client side of `ownmesh-transfer`. Integration tests against the real host agent are not present.
-- SFTP browse/read client, fixed `file-op` mutation RPCs, desktop password-rotation helper exec, clipboard-stdio helper protocol, and host-side RFB policy guard: host-agent/platform responsibilities; only path policy, ticket verification, and client-side RFB/clipboard gating are implemented here.
+- The SFTP server, mutation handlers, desktop password-rotation helper and
+  host-side RFB policy live in `services/host-agent`. The mobile directory
+  client in `internal/files` reads listings. File uploads use `ownmesh-transfer`.
 - RFB Tight filters 3/4 have no defined wire decoding in the Tight spec and fail closed (`unsupported_tight_filter`); Tight JPEG/PNG are rejected by policy.
 - Interop tests against real TightVNC/TigerVNC servers and real devices/emulators (synthetic TightVNC/TigerVNC-style frames are tested instead).
 - G2/G3 cross-language runners (Rust/Kotlin/ArkTS/TS) for new vectors; this module consumes the existing contracts vectors.

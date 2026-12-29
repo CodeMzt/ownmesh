@@ -9,6 +9,7 @@ from urllib.parse import urlsplit
 from app.config import valid_profile_host, valid_profile_resolver
 from app.domain.crypto import B64URL43_RE, DEVICE_ID_RE, b64url_decode, b64url_encode
 from app.errors import ProblemError
+from app.services.egress import effective_preference, egress_preferences, egress_ready
 
 LAN = ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "fc00::/7")
 RESERVED = (
@@ -60,18 +61,17 @@ def _pins(egress):
 
 def _exit_outbounds(settings, device, egress, credential, network):
     options = settings.egress
-    if not options.enabled or egress["phase"] == "pending" or not egress["pin_set"]:
+    if not egress_ready(settings, egress):
         return []
-    _require(egress["phase"] in ("active", "degraded"))
-    transport = egress["transport"]
-    _require(transport in ("hy2", "socks5", "both"))
+    choices = egress_preferences(settings, egress)
+    _require(bool(choices))
     pins = _pins(egress)
     did = device["id"]
     _require(credential and B64URL43_RE.fullmatch(credential))
     server = _adopted(egress["addresses"][0], network)
     _require(server != device["ipv4"])
     result = []
-    if transport in ("hy2", "both") and options.hy2_host:
+    if "hy2" in choices:
         host = options.hy2_host
         _require(valid_profile_host(host) and host not in (
             urlsplit(settings.server.public_origin).hostname, urlsplit(settings.server.internal_origin).hostname
@@ -81,17 +81,14 @@ def _exit_outbounds(settings, device, egress, credential, network):
             "password": f"{did}:{credential}", "domain_resolver": "bootstrap-dns",
             "tls": {"enabled": True, "server_name": host, "certificate_public_key_sha256": pins},
         })
-    if transport in ("socks5", "both"):
+    if "mesh-socks" in choices:
         # The SOCKS handshake and credentials must never leave via direct.
         result.append({
             "type": "socks", "tag": "egress-socks", "version": "5", "server": server,
             "server_port": options.socks_port, "username": did, "password": credential, "detour": "overlay",
         })
-    if result:
-        tags = [o["tag"] for o in result]
-        default = "egress-socks" if device["egress_pref"] == "mesh-socks" else "egress-hy2"
-        result.append({"type": "selector", "tag": "egress", "outbounds": tags,
-                       "default": default if default in tags else tags[0]})
+    default = "egress-socks" if effective_preference(device, choices) == "mesh-socks" else "egress-hy2"
+    result.append({"type": "selector", "tag": "egress", "outbounds": [o["tag"] for o in result], "default": default})
     return result
 
 

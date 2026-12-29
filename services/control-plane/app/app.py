@@ -15,10 +15,11 @@ from urllib.parse import urlsplit
 from fastapi import FastAPI, Request, Response
 from fastapi.exceptions import RequestValidationError
 from sqlalchemy import delete, func, select, update
+from starlette.concurrency import run_in_threadpool
 from starlette.exceptions import HTTPException as StarletteHTTPException
 
 from app import __version__
-from app.adapters.headscale import PreauthSubmission
+from app.adapters.headscale import HeadscaleClient, PreauthSubmission
 from app.db import schema
 from app.db.migrate import head_revision
 from app.domain.canonical import canonical_bytes
@@ -41,6 +42,7 @@ from app.services import (
     bundles,
     devices,
     egress,
+    host_agent_config,
     hostpolicy,
     inventory,
     ops,
@@ -101,8 +103,8 @@ def _if_match_ok(if_match: str | None, etag: str) -> bool:
     return False
 
 
-def _api_etag(domain_rev: int, data: Any) -> str:
-    digest = hashlib.sha256(canonical_bytes(data)).hexdigest()[:16]
+def _api_etag(domain_rev: int, body: bytes) -> str:
+    digest = hashlib.sha256(body).hexdigest()[:16]
     return f'"{domain_rev}-{digest}"'
 
 
@@ -114,15 +116,18 @@ def _json_ok(
     headers: dict[str, str] | None = None,
     cache: str = "no-store",
     etag: str | None = None,
-    if_none_match: str | None = None,
+    revision: int | None = None,
 ) -> Response:
     body = canonical_bytes(data)
     hdrs = {"Cache-Control": cache}
     if headers:
         hdrs.update(headers)
+    # Conditional reads hash the exact response. Writes and replays supply their own ETag.
+    if revision is not None:
+        etag = _api_etag(revision, body)
     if etag is not None:
         hdrs["ETag"] = etag
-        if if_none_match is not None and _etag_matches(if_none_match, etag):
+        if revision is not None and _etag_matches(request.headers.get("if-none-match"), etag):
             return Response(status_code=304, headers=hdrs)
     return Response(content=body, status_code=status, media_type="application/json", headers=hdrs)
 
@@ -591,6 +596,56 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             auth.record_session_activity(runtime, ctx, ts)
         return _json_ok(request, _session_payload(runtime, ctx, ts), cache="no-store")
 
+    async def _password_session(request: Request, device: dict, body: dict, *, step_up: bool) -> dict:
+        # One memory-hard check at a time. Include the failure budget in that
+        # interval so queued attempts see their predecessor's committed result.
+        async with runtime.password_checks:
+            ts = _now()
+            retry = auth.login_blocked(runtime, device["id"], ts)
+            if retry is not None:
+                raise ProblemError("rate_limited", "too many failed login or step-up attempts", retry_after_s=retry)
+            # Cancellation cannot stop an in-progress hash. Keep its slot until
+            # the worker returns, including if the caller is cancelled again.
+            check = asyncio.create_task(
+                run_in_threadpool(auth.verify_admin_credentials, runtime, body.get("password"), body.get("code"), ts)
+            )
+            cancelled = None
+            while not check.done():
+                try:
+                    await asyncio.shield(check)
+                except asyncio.CancelledError as exc:
+                    cancelled = exc
+            upgrade = check.result()
+
+            # Device, session and maintenance state may change during verification.
+            ts = _now()
+            if cancelled is not None:
+                # Charge a failed attempt even when the caller abandoned its reply.
+                if not upgrade["ok"] and not runtime.is_quarantined() and not ops.active_freeze(runtime, ts):
+                    context = "step-up" if step_up else "login"
+                    auth.record_login_failure(runtime, device["id"], ts, context=context, reason=upgrade["reason"])
+                raise cancelled
+            if runtime.is_quarantined():
+                raise ProblemError("restore_quarantined")
+            if ops.active_freeze(runtime, ts):
+                raise ProblemError("maintenance_in_progress", retry_after_s=5)
+            if step_up:
+                ctx = _require_auth(request, runtime, write=True, now=ts, activity=False)
+                return auth.step_up_session(runtime, ctx["session"], ctx["device"], upgrade, now=ts, request_id=_rid(request))
+
+            ip = _source_ip(request)
+            current = auth.resolve_source_device(runtime, ip)
+            if current is None or current["id"] != device["id"]:
+                raise ProblemError("source_not_enrolled", "source address is not an enrolled active device")
+            if not upgrade["ok"]:
+                auth.record_login_failure(runtime, device["id"], ts, context="login", reason=upgrade["reason"])
+                raise ProblemError("invalid_credentials", "invalid credentials")
+            try:
+                return auth.create_password_session(runtime, current, upgrade, source_addr=ip, now=ts, request_id=_rid(request))
+            except auth.TotpRace:
+                auth.record_login_failure(runtime, device["id"], ts, context="login", reason="totp_replay")
+                raise ProblemError("invalid_credentials", "invalid credentials") from None
+
     @app.post("/api/v1/session")
     async def post_session(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
@@ -635,20 +690,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             fresh = False
             fresh_until = None
         else:
-            retry = auth.login_blocked(runtime, src["id"], ts)
-            if retry is not None:
-                raise ProblemError("rate_limited", "too many failed login attempts", retry_after_s=retry)
-            upgrade = auth.verify_admin_credentials(runtime, body.get("password"), body.get("code"), ts)
-            if not upgrade["ok"]:
-                auth.record_login_failure(runtime, src["id"], ts, context="login", reason=upgrade["reason"])
-                raise ProblemError("invalid_credentials", "invalid credentials")
-            try:
-                created = auth.create_password_session(
-                    runtime, src, upgrade, source_addr=ip, now=ts, request_id=rid
-                )
-            except auth.TotpRace:
-                auth.record_login_failure(runtime, src["id"], ts, context="login", reason="totp_replay")
-                raise ProblemError("invalid_credentials", "invalid credentials") from None
+            created = await _password_session(request, src, body, step_up=False)
             fresh = True
             fresh_until = iso(int(created["fresh_until"])) if created["fresh_until"] is not None else None
         result = {
@@ -666,7 +708,6 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     async def post_step_up(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
         ts = _now()
-        rid = _rid(request)
         token = request.cookies.get(SESSION_COOKIE)
         ctx = auth.bound_session(runtime, token, _source_ip(request), ts, _rid(request))
         if ctx is None:
@@ -677,15 +718,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         extra = set(body) - {"password", "code"}
         if extra:
             raise ProblemError("invalid_request", f"unknown fields: {sorted(extra)}")
-        result = auth.step_up_session(
-            runtime,
-            ctx["session"],
-            ctx["device"],
-            body.get("password"),
-            body.get("code"),
-            now=ts,
-            request_id=rid,
-        )
+        result = await _password_session(request, ctx["device"], body, step_up=True)
         return _json_ok(request, {"fresh": True, "fresh_until": result["fresh_until"]}, cache="no-store")
 
     @app.delete("/api/v1/session")
@@ -797,6 +830,9 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                     "device": ctx["device"]["name"],
                     "device_id": m["device_id"],
                     "kind": m["kind"],
+                    # A device can have more than one browser and a native app
+                    # with the same label. Match a local signer without exporting the key.
+                    "public_point_sha256": hashlib.sha256(m["public_point"]).hexdigest(),
                     "label": m["label"],
                     "created_at": iso(int(m["created_at"])),
                     "last_used_at": iso(int(m["last_used_at"])) if m["last_used_at"] is not None else None,
@@ -813,8 +849,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         data = _trusted_keys_response(runtime, ctx)
         with runtime.db.read() as conn:
             rev = get_rev(conn, "policy_rev")
-        etag = _api_etag(rev, data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+        return _json_ok(request, data, cache="private, no-cache", revision=rev)
 
     @app.delete("/api/v1/trusted-devices/{key_id}")
     @app.delete("/api/v1/pairing/{key_id}")
@@ -975,7 +1010,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             ).all():
                 counts[row[0]] = counts.get(row[0], 0) + 1
             inv_rev = get_rev(conn, "inventory_rev")
-            eg = bundles.egress_state(conn)
+            eg = egress.egress_state(conn)
             audit_rows = conn.execute(
                 select(schema.audit_log).order_by(schema.audit_log.c.seq.desc()).limit(10)
             ).all()
@@ -1023,21 +1058,10 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         ctx = _require_auth(request, runtime, now=ts)
         with runtime.db.read() as conn:
-            rows = conn.execute(
-                select(schema.devices)
-                .where(schema.devices.c.status != "revoked")
-                .order_by(schema.devices.c.display_order, schema.devices.c.id)
-            ).all()
-            listed = []
-            for row in rows:
-                device = dict(row._mapping)
-                listed.append(devices.device_to_json(
-                    conn, device, caller_id=ctx["device"]["id"], online=runtime.device_online(device)
-                ))
+            listed = devices.list_devices(runtime, conn, ctx["device"]["id"])
             inv_rev = get_rev(conn, "inventory_rev")
         data = {"devices": listed, "inventory": {"revision": inv_rev, "stale": False}, "activity": []}
-        etag = _api_etag(inv_rev, data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+        return _json_ok(request, data, cache="private, no-cache", revision=inv_rev)
 
     async def _create_device(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
@@ -1051,7 +1075,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             if receipt := operation.claim(conn):
                 return _replayed(request, receipt)
             created = devices.create_device(runtime, conn, body, ts, _rid(request))
-            etag = _api_etag(get_rev(conn, "policy_rev"), created)
+            etag = _api_etag(get_rev(conn, "policy_rev"), canonical_bytes(created))
             operation.complete(conn, created, status=201, etag=etag)
         return _json_ok(
             request,
@@ -1065,8 +1089,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     app.add_api_route("/api/v1/devices", _create_device, methods=["POST"])
 
     def _device_etag(runtime: Runtime, conn, device: dict[str, Any], caller_id: str) -> str:
-        data = devices.device_to_json(conn, device, caller_id=caller_id, online=runtime.device_online(device))
-        return _api_etag(get_rev(conn, "policy_rev"), data)
+        data = devices.device_to_json(runtime, conn, device, caller_id=caller_id, online=runtime.device_online(device))
+        return _api_etag(get_rev(conn, "policy_rev"), canonical_bytes(data))
 
     @app.get("/api/v1/devices/{device}")
     async def get_device(device: str, request: Request) -> Response:
@@ -1077,9 +1101,30 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             row = devices.get_device_row(conn, device)
             if row is None:
                 raise ProblemError("not_found", "device not found")
-            data = devices.device_to_json(conn, row, caller_id=ctx["device"]["id"], online=runtime.device_online(row))
-            etag = _api_etag(get_rev(conn, "policy_rev"), data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+            data = devices.device_to_json(runtime, conn, row, caller_id=ctx["device"]["id"], online=runtime.device_online(row))
+            rev = get_rev(conn, "policy_rev")
+        return _json_ok(request, data, cache="private, no-cache", revision=rev)
+
+    @app.get("/api/v1/devices/{device}/host-agent-config")
+    async def get_host_agent_config(device: str, request: Request) -> Response:
+        runtime: Runtime = request.app.state.runtime
+        ts = _now()
+        _require_auth(request, runtime, now=ts)
+        params = request.query_params
+        if set(params) - {"platform", "files_root", "resolve_internal"} or len(params.multi_items()) != len(params):
+            raise ProblemError("invalid_request", "unknown or repeated host config parameter")
+        if params.get("resolve_internal") not in (None, "1"):
+            raise ProblemError("invalid_request", "resolve_internal must be 1 when provided")
+        with runtime.db.read() as conn:
+            row = devices.get_device_row(conn, device)
+            if row is None:
+                raise ProblemError("not_found", "device not found")
+            data = host_agent_config.render(
+                runtime, conn, row, platform=params.get("platform"), files_root=params.get("files_root"),
+                resolve_internal="resolve_internal" in params,
+            )
+        # Carries a host folder path; keep it out of shared caches.
+        return _json_ok(request, data, cache="no-store")
 
     @app.patch("/api/v1/devices/{device}")
     async def patch_device(device: str, request: Request) -> Response:
@@ -1252,35 +1297,38 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     # Access control
     # =====================================================================
 
-    def _access_matrix(runtime: Runtime, conn) -> dict[str, Any]:
-        device_rows = [dict(r._mapping) for r in conn.execute(select(schema.devices)).all()]
-        by_id = {d["id"]: d for d in device_rows}
-        sources = [devices.device_to_json(conn, d, online=runtime.device_online(d)) for d in device_rows if devices.source_eligible(d)]
-        targets = [devices.device_to_json(conn, d, online=runtime.device_online(d)) for d in device_rows if devices.target_eligible(conn, d)]
-        rule_rows = conn.execute(select(schema.access_rules).order_by(schema.access_rules.c.source_id, schema.access_rules.c.target_id)).all()
+    def _access_matrix(conn) -> dict[str, Any]:
+        # Only identity and eligibility affect the matrix and its If-Match digest.
+        dev, target = schema.devices.c, schema.targets.c
+        query = select(dev.id, dev.name, dev.kind, dev.status, target.ssh_host_fingerprint).outerjoin(
+            schema.targets, dev.id == target.device_id
+        )
+        sources, targets = {}, {}
+        for row in conn.execute(query).mappings():
+            if not devices.source_eligible(row):
+                continue
+            ref = {"id": row["id"], "name": row["name"], "kind": row["kind"]}
+            sources[row["id"]] = ref
+            if row["ssh_host_fingerprint"]:
+                targets[row["id"]] = ref
+
+        access = schema.access_rules.c
+        query = select(access.source_id, access.target_id, access.remote, access.files, access.clipboard).order_by(
+            access.source_id, access.target_id
+        )
         rules = []
-        for row in rule_rows:
-            m = row._mapping
-            src = by_id.get(m["source_id"])
-            tgt = by_id.get(m["target_id"])
-            if src is None or tgt is None:
-                continue
-            if not devices.source_eligible(src) or not devices.target_eligible(conn, tgt):
-                continue
-            rules.append(
-                {
-                    "source": src["name"],
-                    "target": tgt["name"],
-                    "source_id": src["id"],
-                    "target_id": tgt["id"],
-                    "remote": m["remote"],
-                    "files": m["files"],
-                    "clipboard": bool(m["clipboard"]),
-                }
-            )
+        for rule in conn.execute(query).mappings():
+            src = sources.get(rule["source_id"])
+            tgt = targets.get(rule["target_id"])
+            if src is not None and tgt is not None:
+                rules.append({
+                    "source": src["name"], "target": tgt["name"],
+                    "source_id": src["id"], "target_id": tgt["id"],
+                    **devices.grant_from_row(rule),
+                })
         return {
-            "sources": [{"id": s["id"], "name": s["name"], "kind": s["kind"]} for s in sources],
-            "targets": [{"id": t["id"], "name": t["name"], "kind": t["kind"]} for t in targets],
+            "sources": list(sources.values()),
+            "targets": list(targets.values()),
             "rules": rules,
             "policy_revision": get_rev(conn, "policy_rev"),
         }
@@ -1291,9 +1339,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         _require_auth(request, runtime, now=ts)
         with runtime.db.read() as conn:
-            data = _access_matrix(runtime, conn)
-        etag = _api_etag(data["policy_revision"], data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+            data = _access_matrix(conn)
+        return _json_ok(request, data, cache="private, no-cache", revision=data["policy_revision"])
 
     def _validate_grant_payload(payload: dict[str, Any]) -> tuple[str, str, bool]:
         extra = set(payload) - {"source", "target", "remote", "files", "clipboard"}
@@ -1335,8 +1382,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 raise ProblemError("permission_denied", "target is not an active pinned target")
             if_match = request.headers.get("if-match") if request.method in ("PUT", "POST") else None
             if if_match is not None:
-                matrix = _access_matrix(runtime, conn)
-                current_etag = _api_etag(matrix["policy_revision"], matrix)
+                matrix = _access_matrix(conn)
+                current_etag = _api_etag(matrix["policy_revision"], canonical_bytes(matrix))
                 if not _if_match_ok(if_match, current_etag):
                     raise ProblemError("precondition_failed", "If-Match is stale; re-read the access matrix")
             existing = conn.execute(
@@ -1461,17 +1508,13 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         ts = _now()
         ctx = _require_auth(request, runtime, now=ts)
         with runtime.db.read() as conn:
-            matrix = _access_matrix(runtime, conn)
+            matrix = _access_matrix(conn)
             caller = ctx["device"]
-            effective: dict[str, Any] = {}
-            for tgt in matrix["targets"]:
-                if tgt["id"] == caller["id"]:
-                    continue
-                if not devices.source_eligible(caller):
-                    break
-                grant = devices.effective_grant(conn, caller["id"], tgt["id"])
-                if grant["remote"] != "deny":
-                    effective[tgt["name"]] = grant
+            effective = {
+                rule["target"]: devices.grant_from_row(rule)
+                for rule in matrix["rules"]
+                if rule["source_id"] == caller["id"] and rule["remote"] != "deny"
+            } if devices.source_eligible(caller) else {}
             data = {
                 "sources": matrix["sources"],
                 "targets": matrix["targets"],
@@ -1487,8 +1530,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
                 "limits": {"max_targets": 64, "max_sessions": runtime.settings.security.max_sessions},
                 "protocol_versions": {"ownmesh_transfer": "v1", "ownmesh_rfb": "v1"},
             }
-        etag = _api_etag(matrix["policy_revision"], data)
-        return _json_ok(request, data, cache="private, no-cache", etag=etag, if_none_match=request.headers.get("if-none-match"))
+        return _json_ok(request, data, cache="private, no-cache", revision=matrix["policy_revision"])
 
     # =====================================================================
     # Desktop password authorize
@@ -1539,15 +1581,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
     @app.get("/api/v1/well-known/mesh")
     async def well_known(request: Request) -> Response:
         runtime: Runtime = request.app.state.runtime
-        data = _well_known(runtime)
-        etag = _api_etag(1, data)
-        return _json_ok(
-            request,
-            data,
-            cache="public, max-age=300",
-            etag=etag,
-            if_none_match=request.headers.get("if-none-match"),
-        )
+        return _json_ok(request, _well_known(runtime), cache="public, max-age=300", revision=1)
 
     @app.get("/api/v1/bootstrap/{bootstrap_id}")
     async def bootstrap_lookup(bootstrap_id: str, request: Request) -> Response:
@@ -1702,7 +1736,11 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             raise ProblemError("rate_limited", "egress auth is rate limited", retry_after_s=retry)
         body = await _read_json(request, runtime)
         result = egress.egress_auth(runtime, body, now=ts)
-        return _json_ok(request, result, cache="no-store")
+        generation = result.pop("generation", None)
+        response = _json_ok(request, result, cache="no-store")
+        if generation is not None:
+            response.headers["X-OwnMesh-Egress-Generation"] = generation
+        return response
 
     @app.post("/internal/v1/egress/register")
     async def egress_register(request: Request) -> Response:
@@ -1738,7 +1776,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         try:
             with runtime.db.read() as conn:
                 inv_rev = get_rev(conn, "inventory_rev")
-                eg = bundles.egress_state(conn)
+                eg = egress.egress_state(conn)
                 active_keys = conn.execute(
                     select(schema.signing_keys.c.kid).where(schema.signing_keys.c.status == "active")
                 ).all()
@@ -1752,6 +1790,8 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
             ok = False
             deps["database"] = "error"
         deps["headscale"] = runtime.headscale.status
+        if isinstance(runtime.headscale, HeadscaleClient) and runtime.headscale.last_error:
+            deps["headscale_error"] = runtime.headscale.last_error
         quarantined = runtime.is_quarantined()
         if quarantined:
             restore = ops.restore_status(runtime.db, env_override=runtime.restore_env)
@@ -1796,7 +1836,7 @@ def create_app(runtime: Runtime, listener: str = "uds") -> FastAPI:
         try:
             with runtime.db.read() as conn:
                 revs = get_revisions(conn)
-                eg = bundles.egress_state(conn)
+                eg = egress.egress_state(conn)
                 counts = {s: 0 for s in ("pending", "active", "disabled", "revoked")}
                 for row in conn.execute(select(schema.devices.c.status)).all():
                     counts[row[0]] = counts.get(row[0], 0) + 1

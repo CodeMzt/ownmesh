@@ -31,6 +31,8 @@ async def control_lifespan(app):
             asyncio.create_task(traffic.collect_forever(runtime, publish), name="traffic-collector"),
             asyncio.create_task(reaper.run_forever(runtime), name="retention-reaper"),
         ]
+        if runtime.settings.egress.enabled:
+            workers.append(asyncio.create_task(traffic.kick_forever(runtime), name="egress-kick"))
         try:
             yield
         finally:

@@ -5,6 +5,7 @@ package rfb
 import (
 	"bufio"
 	"encoding/binary"
+	"image"
 	"io"
 	"sync"
 
@@ -72,6 +73,7 @@ type Event struct {
 	Kind                EventKind
 	Rects               int
 	PixelRects          int
+	Damage              image.Rectangle // union of decoded destinations since the last resize
 	Resized             bool
 	Width               int
 	Height              int
@@ -506,10 +508,6 @@ func (c *Client) ReadMessage() (*Event, error) {
 		// True-colour canonical format is fixed; colour maps are rejected.
 		return nil, fail(ErrUnexpectedColourMap, "SetColourMapEntries is rejected after true-colour selection")
 	case ServerMsgBell:
-		var pad [1]byte
-		if err := c.readFull(pad[:]); err != nil {
-			return nil, err
-		}
 		return &Event{Kind: EventBell}, nil
 	case ServerMsgServerCutText:
 		return c.readServerCutText()
@@ -547,18 +545,14 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 		w := int(binary.BigEndian.Uint16(rh[4:6]))
 		h := int(binary.BigEndian.Uint16(rh[6:8]))
 		enc := int32(binary.BigEndian.Uint32(rh[8:12]))
+		before := ev.PixelRects
 		switch enc {
 		case EncodingRaw:
 			if err := c.fb.checkRect(x, y, w, h); err != nil {
 				return nil, err
 			}
-			n := w * h * 4
-			if n > 0 {
-				raw := make([]byte, n)
-				if err := c.readFullB(raw, bg); err != nil {
-					return nil, err
-				}
-				if err := c.fb.BlitCanonical(x, y, w, h, raw); err != nil {
+			if w > 0 && h > 0 {
+				if err := c.readRawPixels(x, y, w, h, bg); err != nil {
 					return nil, err
 				}
 				ev.PixelRects++
@@ -600,7 +594,10 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 				return nil, err
 			}
 			if resized {
+				// Pixels from the old geometry were discarded by Resize.
 				ev.Resized = true
+				ev.PixelRects = 0
+				ev.Damage = image.Rectangle{}
 			}
 			ev.Width, ev.Height = c.fb.Width, c.fb.Height
 		case EncodingExtendedDesktopSize:
@@ -642,7 +639,10 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 				return nil, err
 			}
 			if resized {
+				// Pixels from the old geometry were discarded by Resize.
 				ev.Resized = true
+				ev.PixelRects = 0
+				ev.Damage = image.Rectangle{}
 			}
 			ev.Width, ev.Height = c.fb.Width, c.fb.Height
 			ev.Screens = screens
@@ -650,6 +650,9 @@ func (c *Client) readFramebufferUpdate() (*Event, error) {
 			// Covers Continuous Updates (-313), Tight JPEG/PNG subencodings,
 			// ZRLE/TRLE, LastRect and any other un-offered encoding.
 			return nil, fail(ErrUnsupportedEncoding, "server selected an encoding that was not offered")
+		}
+		if ev.PixelRects > before {
+			ev.Damage = ev.Damage.Union(image.Rect(x, y, x+w, y+h))
 		}
 	}
 	c.stateMu.Lock()

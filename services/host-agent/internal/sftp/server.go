@@ -1,12 +1,14 @@
 package sftp
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"errors"
 	"fmt"
 	"io"
 	"os"
-	"strings"
+	"slices"
 	"time"
 
 	"ownmesh/services/host-agent/internal/audit"
@@ -31,11 +33,9 @@ type Server struct {
 }
 
 type fileHandle struct {
-	kind    byte // 'f' file, 'd' directory
-	file    *os.File
-	info    os.FileInfo
-	entries []dirEntry
-	pos     int
+	kind  byte // 'f' file, 'd' v3 directory, 'l' LISTDIR continuation
+	file  *os.File
+	first bool // include . and .. in the first directory reply
 }
 
 type dirEntry struct {
@@ -62,6 +62,8 @@ func (s *Server) Serve(r io.Reader, w io.Writer) error {
 	var vw payloadWriter
 	vw.byte(fxpVersion)
 	vw.u32(3)
+	vw.str(listdir)
+	vw.str("1")
 	if err := writePacket(w, vw.buf); err != nil {
 		return err
 	}
@@ -143,9 +145,34 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		}
 		return encodeAttrsPacket(id, info), false
 
-	case fxpOpendir:
+	case fxpOpendir, fxpExtended:
+		if typ == fxpExtended {
+			name, err := rd.str()
+			if err != nil {
+				return encodeStatus(id, statusBadMessage, "bad extension"), false
+			}
+			if name != listdir {
+				return encodeStatus(id, statusOpUnsupported, "unsupported extension"), false
+			}
+		}
 		path, err := rd.str()
 		if err != nil {
+			return encodeStatus(id, statusBadMessage, "bad path"), false
+		}
+		// The first request names a path (root is "."). Only a continuation
+		// sends an empty path and the previous page's opaque cursor.
+		if typ == fxpExtended && path == "" {
+			h, err := rd.str()
+			if err != nil || len(rd.rest()) != 0 {
+				return encodeStatus(id, statusBadMessage, "bad cursor"), false
+			}
+			fh := s.handles[h]
+			if fh == nil || fh.kind != 'l' {
+				return encodeStatus(id, statusFailure, "invalid directory cursor"), false
+			}
+			return s.listPage(id, fh, h), false
+		}
+		if typ == fxpExtended && len(rd.rest()) != 0 {
 			return encodeStatus(id, statusBadMessage, "bad path"), false
 		}
 		rel, ok := s.normalizePath(path, true)
@@ -157,29 +184,10 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		if oerr != nil {
 			return encodeStatus(id, statusFromErr(oerr), "cannot open directory"), false
 		}
-		ents, rerr := f.ReadDir(-1)
-		_ = f.Close()
-		if rerr != nil {
-			return encodeStatus(id, statusFailure, "read directory failed"), false
+		if typ == fxpExtended {
+			return s.listPage(id, &fileHandle{kind: 'l', file: f, first: true}, ""), false
 		}
-		rootInfo := s.rootInfo()
-		list := make([]dirEntry, 0, len(ents)+2)
-		list = append(list, dirEntry{name: ".", info: rootInfo}, dirEntry{name: "..", info: rootInfo})
-		for _, ent := range ents {
-			name := ent.Name()
-			if !pathsafe.ValidEntryName(name) {
-				continue
-			}
-			info, ierr := ent.Info()
-			if ierr != nil || info.Mode()&os.ModeSymlink != 0 {
-				continue
-			}
-			if !info.IsDir() && !info.Mode().IsRegular() {
-				continue
-			}
-			list = append(list, dirEntry{name: name, info: info})
-		}
-		h := s.newHandle(&fileHandle{kind: 'd', entries: list})
+		h := s.newHandle(&fileHandle{kind: 'd', file: f, first: true})
 		return encodeHandle(id, h), false
 
 	case fxpReaddir:
@@ -191,16 +199,8 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		if fh == nil || fh.kind != 'd' {
 			return encodeStatus(id, statusFailure, "invalid directory handle"), false
 		}
-		if fh.pos >= len(fh.entries) {
-			return encodeStatus(id, statusEOF, "end of directory"), false
-		}
-		end := fh.pos + 64
-		if end > len(fh.entries) {
-			end = len(fh.entries)
-		}
-		batch := fh.entries[fh.pos:end]
-		fh.pos = end
-		return encodeName(id, batch), false
+		packet, _ := s.readDirectory(id, fh)
+		return packet, false
 
 	case fxpOpen:
 		path, err := rd.str()
@@ -221,11 +221,11 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 			s.deny("path_invalid", "open")
 			return encodeStatus(id, statusPermissionDenied, "invalid path"), false
 		}
-		f, info, oerr := s.Root.OpenRead(rel)
+		f, _, oerr := s.Root.OpenRead(rel)
 		if oerr != nil {
 			return encodeStatus(id, statusFromErr(oerr), "cannot open file"), false
 		}
-		h := s.newHandle(&fileHandle{kind: 'f', file: f, info: info})
+		h := s.newHandle(&fileHandle{kind: 'f', file: f})
 		return encodeHandle(id, h), false
 
 	case fxpRead:
@@ -281,11 +281,9 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		if fh == nil {
 			return encodeStatus(id, statusFailure, "invalid handle"), false
 		}
-		info := fh.info
-		if fh.kind == 'f' {
-			if st, serr := fh.file.Stat(); serr == nil {
-				info = st
-			}
+		info, serr := fh.file.Stat()
+		if serr != nil {
+			return encodeStatus(id, statusFromErr(serr), "stat failed"), false
 		}
 		return encodeAttrsPacket(id, info), false
 
@@ -310,6 +308,98 @@ func (s *Server) handleRequest(typ byte, id uint32, rd *payloadReader) (resp []b
 		s.deny("unsupported_packet", fmt.Sprintf("unknown request type %d", typ))
 		return encodeStatus(id, statusOpUnsupported, "unsupported operation"), false
 	}
+}
+
+// Only a partial listing needs a live cursor. EOF, errors and the final
+// non-empty page all release the directory here; disconnects use closeAll.
+func (s *Server) listPage(id uint32, fh *fileHandle, cursor string) []byte {
+	packet, more := s.readDirectory(id, fh)
+	if !more {
+		_ = fh.file.Close()
+		delete(s.handles, cursor)
+		cursor = ""
+	} else if cursor == "" {
+		cursor = s.newHandle(fh)
+	}
+	if packet[0] != fxpName {
+		return packet
+	}
+	return directoryReply(packet, cursor)
+}
+
+// Bound a page by the worst-case entry size and report whether more reads
+// are needed. Never consume a name that would not fit in this packet.
+func (s *Server) readDirectory(id uint32, fh *fileHandle) (packet []byte, more bool) {
+	const page = 256
+	const maxEntry = nameOverhead + 2*pathsafe.MaxSegmentBytes
+	const maxHeader = 4 + 16 + 1 // cursor string and codec
+	const batch = 2048           // bound metadata work before the next authorization check
+	const maxScan = 100_000      // entirely filtered pages cannot be reported as EOF
+	size := 9                    // NAME, request id and count
+	var list []dirEntry
+	if fh.first {
+		info := s.rootInfo()
+		list = append(list, dirEntry{".", info}, dirEntry{"..", info})
+		size += nameBytes(".") + nameBytes("..")
+		fh.first = false
+	}
+	for scanned := 0; ; {
+		limit := (maxPacketBytes - size - maxHeader) / maxEntry
+		if limit == 0 || scanned >= batch && len(list) > 0 {
+			return encodeName(id, list), true
+		}
+		if scanned >= maxScan {
+			return encodeStatus(id, statusFailure, "directory scan limit exceeded"), false
+		}
+		if scanned < batch {
+			limit = min(limit, batch-scanned)
+		}
+		ents, err := fh.file.ReadDir(min(page, limit, maxScan-scanned))
+		if err != nil && !errors.Is(err, io.EOF) {
+			return encodeStatus(id, statusFailure, "read directory failed"), false
+		}
+		if len(ents) == 0 {
+			if len(list) > 0 {
+				return encodeName(id, list), false
+			}
+			return encodeStatus(id, statusEOF, "end of directory"), false
+		}
+		scanned += len(ents)
+		list = slices.Grow(list, len(ents))
+		for _, ent := range ents {
+			if !pathsafe.ValidEntryName(ent.Name()) {
+				continue
+			}
+			info, e := ent.Info()
+			if e == nil && info.Mode()&os.ModeSymlink == 0 && (info.IsDir() || info.Mode().IsRegular()) {
+				list = append(list, dirEntry{ent.Name(), info})
+				size += nameBytes(ent.Name())
+			}
+		}
+	}
+}
+
+// Empty cursor ends the listing. Only the NAME body is compressed.
+func directoryReply(packet []byte, cursor string) []byte {
+	body := packet[5:]
+	codec := byte(0)
+	if len(body) >= 4*1024 {
+		var compressed bytes.Buffer
+		zw, _ := zlib.NewWriterLevel(&compressed, zlib.BestSpeed)
+		_, _ = zw.Write(body)
+		_ = zw.Close()
+		if compressed.Len() < len(body) {
+			codec = 1
+			body = compressed.Bytes()
+		}
+	}
+	w := payloadWriter{buf: make([]byte, 0, 10+len(cursor)+len(body))}
+	w.byte(fxpExtendedReply)
+	w.raw(packet[1:5])
+	w.str(cursor)
+	w.byte(codec)
+	w.raw(body)
+	return w.buf
 }
 
 func (s *Server) normalizePath(path string, allowRoot bool) (string, bool) {
@@ -403,29 +493,34 @@ func encodeAttrsPacket(id uint32, info os.FileInfo) []byte {
 	var w payloadWriter
 	w.byte(fxpAttrs)
 	w.u32(id)
-	w.raw(encodeAttrs(info))
+	w.attrs(info)
 	return w.buf
 }
 
+const nameOverhead = 32 // two v3 string lengths and 24 bytes of attributes
+
+func nameBytes(name string) int { return nameOverhead + 2*len(name) }
+
 func encodeName(id uint32, entries []dirEntry) []byte {
-	var w payloadWriter
+	size := 9
+	for _, e := range entries {
+		size += nameBytes(e.name)
+	}
+	w := payloadWriter{buf: make([]byte, 0, size)}
 	w.byte(fxpName)
 	w.u32(id)
 	w.u32(uint32(len(entries)))
 	for _, e := range entries {
 		w.str(e.name)
-		w.str(longName(e.name, e.info))
-		w.raw(encodeAttrs(e.info))
+		w.str(e.name) // v3 longname is display-only; metadata lives in attrs.
+		w.attrs(e.info)
 	}
 	return w.buf
 }
 
-func encodeAttrs(info os.FileInfo) []byte {
-	var w payloadWriter
-	w.u32(attrSize | attrUIDGID | attrPermissions | attrACModTime)
+func (w *payloadWriter) attrs(info os.FileInfo) {
+	w.u32(attrSize | attrPermissions | attrACModTime)
 	w.u64(uint64(info.Size()))
-	w.u32(0)
-	w.u32(0)
 	perm := uint32(info.Mode().Perm())
 	if info.IsDir() {
 		perm |= 0o040000
@@ -439,38 +534,31 @@ func encodeAttrs(info os.FileInfo) []byte {
 	}
 	w.u32(uint32(mt))
 	w.u32(uint32(mt))
-	return w.buf
-}
-
-func longName(name string, info os.FileInfo) string {
-	mode := info.Mode().Perm()
-	prefix := "-"
-	if info.IsDir() {
-		prefix = "d"
-	}
-	var b strings.Builder
-	b.WriteString(prefix)
-	bits := []struct {
-		bit os.FileMode
-		ch  byte
-	}{{0o400, 'r'}, {0o200, 'w'}, {0o100, 'x'}, {0o040, 'r'}, {0o020, 'w'}, {0o010, 'x'}, {0o004, 'r'}, {0o002, 'w'}, {0o001, 'x'}}
-	for _, x := range bits {
-		if mode&x.bit != 0 {
-			b.WriteByte(x.ch)
-		} else {
-			b.WriteByte('-')
-		}
-	}
-	fmt.Fprintf(&b, " 1 ownmesh ownmesh %d Jan  1 00:00 %s", info.Size(), name)
-	return b.String()
 }
 
 func writePacket(w io.Writer, payload []byte) error {
-	var hdr [4]byte
-	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
-	if _, err := w.Write(hdr[:]); err != nil {
+	write := func(b []byte) error {
+		n, err := w.Write(b)
+		if err == nil && n != len(b) {
+			return io.ErrShortWrite
+		}
 		return err
 	}
-	_, err := w.Write(payload)
-	return err
+	var hdr [4]byte
+	binary.BigEndian.PutUint32(hdr[:], uint32(len(payload)))
+	if err := write(hdr[:]); err != nil {
+		return err
+	}
+	// SSH exposes complete channel packets to the reader. Keep one SFTP
+	// NAME response but make progress visible during a slow directory read.
+	if len(payload) > 0 && (payload[0] == fxpName || payload[0] == fxpExtendedReply) {
+		const chunk = 4 * 1024
+		for len(payload) > chunk {
+			if err := write(payload[:chunk]); err != nil {
+				return err
+			}
+			payload = payload[chunk:]
+		}
+	}
+	return write(payload)
 }

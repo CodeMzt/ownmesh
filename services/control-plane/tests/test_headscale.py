@@ -5,7 +5,9 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import httpx
 import pytest
@@ -300,6 +302,42 @@ def test_enroll_consume_recheck_revoke_and_dispatch(tmp_path):
     assert asyncio.run(dispatch_headscale(h.runtime))
     assert not gateway.nodes
     assert not asyncio.run(dispatch_headscale(h.runtime))
+
+
+def test_open_circuit_defers_headscale_cleanup_without_consuming_retries(tmp_path, monkeypatch):
+    h, gateway, action = real_harness(tmp_path)
+    bundle = action("enroll").json()["bundle"]
+    h.portal.get("/sub/" + bundle["token"], headers={"X-OwnMesh-Bootstrap": bundle["bootstrap_id"]})
+    gateway.nodes = [NODE]
+    assert action("recheck").json()["device"]["status"] == "active"
+
+    clock = 100.0
+    monkeypatch.setattr("app.adapters.headscale.time", SimpleNamespace(monotonic=lambda: clock, time=time.time))
+    gateway.down = True
+    for _ in range(3):
+        failed = action("recheck")
+        assert failed.status_code == 503
+    gateway.down = False
+    gateway.calls.clear()
+    delay = h.settings.headscale.circuit_open_s
+    assert int(failed.headers["Retry-After"]) == delay
+    clock += 1.25
+    assert int(action("recheck").headers["Retry-After"]) == delay - 1
+    assert action("revoke", confirmation="phone").json()["device"]["status"] == "revoked"
+    assert not asyncio.run(dispatch_headscale(h.runtime))
+    jobs = schema.outbox_jobs
+    query = select(jobs).where(jobs.c.kind == "headscale_delete_node")
+    with h.db.read() as conn:
+        job = conn.execute(query).one()
+        assert job.state == "pending" and job.attempts == 0
+    assert not gateway.calls
+
+    clock = 100.0 + delay
+    assert asyncio.run(dispatch_headscale(h.runtime, now=job.next_attempt_at + delay))
+    assert gateway.calls == [("GET", "node/23"), ("DELETE", "node/23")]
+    with h.db.read() as conn:
+        job = conn.execute(query).one()
+        assert job.state == "done" and job.attempts == 1
 
 
 def test_ambiguous_preauth_commit_is_compensated_after_freeze(tmp_path):

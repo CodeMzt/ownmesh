@@ -2,6 +2,30 @@
 
 package rfb
 
+// readRawPixels reads a validated rectangle into the decoder's private
+// framebuffer. Only a complete update is published to the separate FrameStore.
+func (c *Client) readRawPixels(x, y, w, h int, bg *updateBudget) error {
+	stride := c.fb.Width * 4
+	start := y*stride + x*4
+	size := w * 4
+	if w == c.fb.Width {
+		size *= h
+		h = 1
+	}
+	for range h {
+		row := c.fb.pixels[start : start+size]
+		if err := c.readFullB(row, bg); err != nil {
+			return err
+		}
+		// Canonical little-endian [B,G,R,X] to opaque RGBA.
+		for i := 0; i < len(row); i += 4 {
+			row[i], row[i+2], row[i+3] = row[i+2], row[i], 255
+		}
+		start += stride
+	}
+	return nil
+}
+
 // readCanonicalPixelRGB reads one 4-byte canonical little-endian pixel
 // [B,G,R,unused] and returns RGB.
 func (c *Client) readCanonicalPixelRGB(bg *updateBudget) (r, g, b byte, err error) {
@@ -27,6 +51,10 @@ func (c *Client) decodeHextile(x, y, w, h int, bg *updateBudget) error {
 	if err := c.fb.checkRect(x, y, w, h); err != nil {
 		return err
 	}
+	var tile [16 * 16 * 4]byte
+	// Colours persist in tile order within one rectangle, including row wraps.
+	var bgR, bgG, bgB, fgR, fgG, fgB byte
+	hasBG, hasFG := false, false
 	for ty := y; ty < y+h; ty += 16 {
 		th := 16
 		if ty+th > y+h {
@@ -42,8 +70,9 @@ func (c *Client) decodeHextile(x, y, w, h int, bg *updateBudget) error {
 				return err
 			}
 			if hdr&hexRaw != 0 {
+				hasBG, hasFG = false, false
 				n := tw * th * 4
-				raw := make([]byte, n)
+				raw := tile[:n]
 				if err := c.readFullB(raw, bg); err != nil {
 					return err
 				}
@@ -52,9 +81,6 @@ func (c *Client) decodeHextile(x, y, w, h int, bg *updateBudget) error {
 				}
 				continue
 			}
-			var bgR, bgG, bgB byte
-			var fgR, fgG, fgB byte
-			hasBG, hasFG := false, false
 			if hdr&hexBackground != 0 {
 				bgR, bgG, bgB, err = c.readCanonicalPixelRGB(bg)
 				if err != nil {
@@ -74,6 +100,9 @@ func (c *Client) decodeHextile(x, y, w, h int, bg *updateBudget) error {
 			}
 			if err := c.fb.FillRect(tx, ty, tw, th, bgR, bgG, bgB); err != nil {
 				return err
+			}
+			if hdr&hexColoured != 0 {
+				hasFG = false
 			}
 			if hdr&hexAnySubrect == 0 {
 				continue

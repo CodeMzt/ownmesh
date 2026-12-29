@@ -57,8 +57,8 @@ def _policy(h: Harness, *, source_ip: str = XFF_TARGET, nonce: str | None = None
     return r, n
 
 
-def _register_admin_and_ssh(h: Harness, client, csrf: str, ssh_pub: str | None = None):
-    admin_pub, sign, _ = make_p256()
+def _register_admin_and_ssh(h: Harness, client, csrf: str, ssh_pub: str | None = None, *, login=None):
+    admin_pub, sign = login or make_p256()[:2]
     if ssh_pub is None:
         ssh_pub, _, _ = make_p256()
     r = client.post("/api/v1/pairing/challenge", json={"purpose": "register", "sshPublic": ssh_pub}, headers=h.admin_headers(csrf))
@@ -132,6 +132,17 @@ def test_files_only_remote_only_and_withdrawal(tmp_path):
     revoked = _policy(h)[0].json()["payload"]
     assert revoked["grants"] == revoked["peers"] == []
     assert revoked["policy_revision"] > payload["policy_revision"]
+
+    # Pair again from the same source. The host must receive exactly the new key
+    # and the original directional grant, without claiming additional permissions.
+    _, _, replacement = _register_admin_and_ssh(
+        h, client, ctx["csrf"], login=(ctx["admin_pub"], ctx["sign"])
+    )
+    repaired = _policy(h)[0].json()["payload"]
+    assert repaired["policy_revision"] == revoked["policy_revision"] + 1
+    restored, = repaired["grants"]
+    assert restored["public_key"] == replacement != ctx["ssh_pub"]
+    assert (restored["remote"], restored["files"], restored["clipboard"]) == ("view", "deny", False)
 
 
 def test_ambiguous_or_invalid_historical_points_cannot_grant_access(tmp_path):

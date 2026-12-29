@@ -42,7 +42,7 @@ func getEngine() *remote.Engine {
 	defer engineMu.Unlock()
 	if engine == nil {
 		engine = remote.NewEngine()
-		if err := remote.RegisterRemoteOps(engine, remote.RFBDeps{}); err != nil {
+		if err := remote.RegisterRemoteOps(engine, defaultRFBDeps()); err != nil {
 			panic("register remote ops: " + err.Error())
 		}
 	}

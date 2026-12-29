@@ -212,7 +212,16 @@ def test_mobile_egress_pins_selection_and_derived_credentials(tmp_path):
     for proto in ("hy2", "socks5"):
         assert egress.egress_auth(h.runtime, {**auth, "protocol": proto})["ok"]
     action("set-egress", egress_pref="mesh-socks")
-    assert _fetch(h, bundle).json()["outbounds"][-1]["default"] == "egress-socks"
+    socks_profile = _fetch(h, bundle)
+    assert socks_profile.json()["outbounds"][-1]["default"] == "egress-socks"
+    with h.db.write() as conn:
+        conn.execute(update(schema.egress_registration).values(transport="hy2"))
+    changed = _fetch(h, bundle, **{"If-None-Match": socks_profile.headers["etag"]})
+    assert changed.status_code == 200
+    assert changed.json()["outbounds"][-1]["outbounds"] == ["egress-hy2"]
+    assert changed.json()["outbounds"][-1]["default"] == "egress-hy2"
+    with h.db.write() as conn:
+        conn.execute(update(schema.egress_registration).values(transport="both"))
     action("rotate-credential")
     assert not egress.egress_auth(h.runtime, {**auth, "protocol": "hy2"})["ok"]
     rotated = _fetch(h, bundle)

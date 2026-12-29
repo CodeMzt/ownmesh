@@ -16,7 +16,55 @@ import (
 
 	"github.com/pkg/sftp"
 	"golang.org/x/crypto/ssh"
+
+	"ownmesh/services/host-agent/internal/config"
 )
+
+func TestSSHHandshakeProgress(t *testing.T) {
+	const budget = 500 * time.Millisecond
+	const hop = 320 * time.Millisecond
+	for _, tc := range []struct {
+		name                        string
+		explicit                    bool
+		keyExchange, authentication time.Duration
+		wantConnected               bool
+	}{
+		{"progress across both phases", false, hop, hop, true},
+		{"explicit limit covers both phases", true, hop, hop, false},
+		{"stalled key exchange", false, 2 * hop, 0, false},
+		{"stalled authentication", false, 0, 2 * hop, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			h := newHarnessWithOptions(t, nil, "", harnessOptions{
+				configure: func(c *config.Config) {
+					// Scale down both modes without changing their relative budgets.
+					c.Handshake, c.HandshakeTimeout = budget, ""
+					if tc.explicit {
+						c.HandshakeTimeout = budget.String()
+					}
+				},
+			})
+			h.fetch()
+			client := h.clientConfig(h.devA)
+			verify := client.HostKeyCallback
+			client.HostKeyCallback = func(host string, addr net.Addr, key ssh.PublicKey) error {
+				time.Sleep(tc.keyExchange)
+				return verify(host, addr, key)
+			}
+			client.Auth = []ssh.AuthMethod{ssh.PublicKeysCallback(func() ([]ssh.Signer, error) {
+				time.Sleep(tc.authentication)
+				return []ssh.Signer{h.devA.signer}, nil
+			})}
+			conn, err := h.dialConfig(client)
+			if err == nil {
+				defer conn.Close()
+			}
+			if (err == nil) != tc.wantConnected {
+				t.Fatalf("want connected=%v, got %v", tc.wantConnected, err)
+			}
+		})
+	}
+}
 
 func TestSSHSurfaceAuthAndChannelPolicy(t *testing.T) {
 	h := newHarness(t, nil)
@@ -75,6 +123,12 @@ func TestSSHSurfaceAuthAndChannelPolicy(t *testing.T) {
 		t.Fatalf("channel type denial not audited")
 	}
 
+	if ok, _, err := client.SendRequest("keepalive@openssh.com", true, nil); err != nil || ok {
+		t.Fatalf("idle check: ok=%v, err=%v", ok, err)
+	}
+	if h.audit.HasMatch("forwarding_denied", "global_request_denied") {
+		t.Fatal("empty keepalive was reported as a forwarding attempt")
+	}
 	// Global tcpip-forward / streamlocal-forward requests are rejected.
 	for _, reqType := range []string{"tcpip-forward", "streamlocal-forward@openssh.com", "cancel-tcpip-forward"} {
 		ok, _, err := client.SendRequest(reqType, true, ssh.Marshal(&struct {

@@ -134,6 +134,78 @@ def _metrics_token(runtime):
     return token
 
 
+def _pending_kicks(runtime):
+    # Only the UDS app owns this worker. Never take a SQLite write lock on
+    # an idle tick or hold a read snapshot while waiting for the proxy.
+    jobs = schema.outbox_jobs
+    ts = now_s()
+    with runtime.db.read() as conn:
+        batch = conn.execute(
+            select(jobs.c.id, jobs.c.device_id, jobs.c.payload_json, jobs.c.attempts, jobs.c.created_at)
+            .where(jobs.c.state == "pending", jobs.c.kind == "egress_kick", jobs.c.next_attempt_at <= ts)
+            .order_by(jobs.c.next_attempt_at, jobs.c.id).limit(32)
+        ).all()
+        row = _registration(runtime, conn, ts) if batch else None
+    return row, batch
+
+
+def _finish_kicks(runtime, row, batch, error):
+    ts = now_s()
+    jobs = schema.outbox_jobs
+    with runtime.db.write() as conn:
+        current = _registration(runtime, conn, ts)
+        if current is None or _endpoint(runtime, current) != _endpoint(runtime, row):
+            return
+        for job in batch:
+            # HY2's command auth can finish after /online was read. Kick
+            # immediately, then confirm once outside the 3 s helper timeout.
+            verify_at = job.created_at + 4
+            retry_at = verify_at if ts < verify_at else None
+            if error:
+                retry_at = ts + (1 if error == "kick_pending" else min(300, 2 ** min(job.attempts + 1, 9)))
+            conn.execute(
+                update(jobs).where(jobs.c.id == job.id, jobs.c.state == "pending", jobs.c.attempts == job.attempts)
+                .values(
+                    attempts=job.attempts + 1, updated_at=ts, state="pending" if retry_at else "done",
+                    next_attempt_at=retry_at, last_error=error,
+                )
+            )
+
+
+async def dispatch_kicks(runtime) -> None:
+    row, batch = await asyncio.to_thread(_pending_kicks, runtime)
+    if row is None:
+        return
+    # Old jobs and pre-upgrade connections have a bare device id. No new
+    # auth uses it. An unacknowledged batch can safely be replayed as-is.
+    ids = set()
+    for job in batch:
+        ids.add(job.device_id)
+        generation = json.loads(job.payload_json).get("generation")
+        if generation:
+            ids.add(f"{job.device_id}~{generation}")
+    error = None
+    try:
+        endpoint = _endpoint(runtime, row)
+        token = await asyncio.to_thread(_metrics_token, runtime)
+        await runtime.egress_metrics.kick(
+            endpoint, token, min(3.5, runtime.settings.egress.timeout_s), json.dumps(sorted(ids)).encode()
+        )
+    except (MetricsError, SecretsError, OSError, UnicodeError) as exc:
+        error = "kick_pending" if isinstance(exc, MetricsError) and str(exc) == "kick_pending" else "kick_unconfirmed"
+    await asyncio.to_thread(_finish_kicks, runtime, row, batch, error)
+
+
+async def kick_forever(runtime) -> None:
+    # Independent of sampling and Headscale health, design 02 outbox cadence.
+    while True:
+        try:
+            await dispatch_kicks(runtime)
+        except Exception:
+            logger.error("Egress session cleanup failed")
+        await asyncio.sleep(1)
+
+
 async def poll_once(runtime) -> int | None:
     """No network activity while disabled, pending, frozen or quarantined."""
     row = await asyncio.to_thread(_poll_target, runtime)

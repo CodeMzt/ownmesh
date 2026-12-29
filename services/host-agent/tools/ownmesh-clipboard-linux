@@ -1,0 +1,24 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-3.0-or-later
+# Run as the graphical session owner. Never pass clipboard data in argv.
+set -eu
+[ "$#" -eq 2 ] && [ "$1" = "--clipboard-stdio" ] || exit 2
+case "$2" in get|set) ;; *) exit 2 ;; esac
+uid=$(/usr/bin/id -u) || exit 1
+[ "$uid" -ne 0 ] || exit 1
+
+# A clipboard owner can outlive this request. Keep its descriptors off the
+# agent's output pipes. Only a get operation writes text to stdout.
+exec 2>/dev/null
+if [ -n "${WAYLAND_DISPLAY:-}" ] && [ -x /usr/bin/wl-copy ] && [ -x /usr/bin/wl-paste ]; then
+    case "$2" in
+        get) exec /usr/bin/wl-paste --no-newline --type text </dev/null ;;
+        set) exec /usr/bin/wl-copy --type 'text/plain;charset=utf-8' >/dev/null ;;
+    esac
+elif [ -n "${DISPLAY:-}" ] && [ -x /usr/bin/xclip ]; then
+    case "$2" in
+        get) exec /usr/bin/xclip -selection clipboard -target UTF8_STRING -out </dev/null ;;
+        set) exec /usr/bin/xclip -selection clipboard -target UTF8_STRING -in >/dev/null ;;
+    esac
+fi
+exit 1

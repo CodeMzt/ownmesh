@@ -72,10 +72,20 @@ func parseECDSASignature(sig []byte) (*big.Int, *big.Int, error) {
 	return r, s, nil
 }
 
-// KeySigner adapts a keystore.SSHKey signing callback to ssh.Signer. The
-// keystore produces the raw ECDSA signature over the SHA-256 digest; KeySigner
-// validates it and converts it to the SSH signature blob
-// (ecdsa-sha2-nistp256 + mpint r + mpint s).
+// MessageSigner is an optional interface that a keystore.SSHKey may implement
+// when its backing keystore hashes the raw RFC 4252 signing input internally
+// (for example, OpenHarmony HUKS configured with OH_HUKS_DIGEST_SHA256). When
+// implemented, KeySigner.Sign calls SignMessage with data directly so the input
+// is never double-hashed; all other keys continue using SignSHA256.
+type MessageSigner interface {
+	SignMessage(ctx context.Context, data []byte) ([]byte, error)
+}
+
+// KeySigner adapts a keystore.SSHKey signing callback to ssh.Signer. By default
+// it passes the SHA-256 digest of the RFC 4252 signing input to SignSHA256; if
+// the key also implements MessageSigner, it passes the raw signing input to
+// SignMessage instead. KeySigner validates the returned ECDSA signature and
+// converts it to the SSH signature blob (ecdsa-sha2-nistp256 + mpint r + mpint s).
 type KeySigner struct {
 	key keystore.SSHKey
 	pub ssh.PublicKey
@@ -107,11 +117,20 @@ func NewKeySigner(ctx context.Context, key keystore.SSHKey) (*KeySigner, error) 
 // PublicKey implements ssh.Signer.
 func (s *KeySigner) PublicKey() ssh.PublicKey { return s.pub }
 
-// Sign implements ssh.Signer. data is the RFC 4252 signing input; the
-// SHA-256 digest is passed to the keystore callback.
+// Sign implements ssh.Signer. data is the RFC 4252 signing input. If the
+// underlying key implements MessageSigner, data is forwarded as-is so the
+// keystore hashes it once; otherwise its SHA-256 digest is passed to SignSHA256.
 func (s *KeySigner) Sign(_ io.Reader, data []byte) (*ssh.Signature, error) {
-	digest := sha256.Sum256(data)
-	raw, err := s.key.SignSHA256(s.ctx, digest)
+	var (
+		raw []byte
+		err error
+	)
+	if ms, ok := s.key.(MessageSigner); ok {
+		raw, err = ms.SignMessage(s.ctx, data)
+	} else {
+		digest := sha256.Sum256(data)
+		raw, err = s.key.SignSHA256(s.ctx, digest)
+	}
 	if err != nil {
 		return nil, fail(CodeSignFailed, "keystore signing callback failed")
 	}

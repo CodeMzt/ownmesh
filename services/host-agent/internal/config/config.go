@@ -4,6 +4,7 @@ package config
 import (
 	"fmt"
 	"net"
+	"net/netip"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -38,6 +39,7 @@ type Config struct {
 	StateDir        string      `json:"state_dir"`
 	PolicyKeysFile  string      `json:"policy_keys_file,omitempty"`
 	InternalOrigin  string      `json:"internal_origin"`
+	InternalAddress *netip.Addr `json:"internal_address,omitempty"`
 	TargetID        string      `json:"target_id"`
 	TargetName      string      `json:"target_name"`
 	AuditFile       string      `json:"audit_file,omitempty"`
@@ -181,6 +183,11 @@ func (c *Config) Finalize() error {
 	u, err := url.Parse(c.InternalOrigin)
 	if err != nil || u.Host == "" || (u.Scheme != "https" && u.Scheme != "http") || u.RawQuery != "" || u.Fragment != "" || u.User != nil {
 		return fmt.Errorf("config: internal_origin must be an http(s) origin without query, fragment, or userinfo")
+	}
+	if ip := c.InternalAddress; ip != nil {
+		if u.Scheme != "https" || !ip.IsValid() || ip.Zone() != "" || ip.IsUnspecified() || ip.IsMulticast() {
+			return fmt.Errorf("config: internal_address requires an IP address without a port or zone and an HTTPS internal_origin")
+		}
 	}
 	if u.Scheme == "http" && !c.AllowInsecureTarget {
 		// Plain http is only permitted for loopback test/dev usage or with

@@ -1,7 +1,6 @@
 # OwnMesh host agent (`services/host-agent`)
 
-Shared Go host agent for managed Windows/Linux hosts (M0.5 fixture-level core
-implementation). It embeds a `golang.org/x/crypto/ssh` server on the host's
+Shared Go host agent for managed Windows/Linux computers. It embeds a `golang.org/x/crypto/ssh` server on the host's
 overlay address, verifies signed host-policy leases under persisted
 pre-existing key pins, and exposes only allowlisted channels:
 
@@ -14,10 +13,18 @@ pre-existing key pins, and exposes only allowlisted channels:
 No shell, arbitrary exec, password/keyboard-interactive auth, agent/X11
 forwarding, remote/Unix forwarding, or generic `direct-tcpip` exists.
 
-Everything in this directory was created for this task; other repository
-directories were not modified.
+## Start with the downloaded host package
+
+See the [Windows and Linux installation guide / 安装指南](INSTALL.md).
+The host package includes this guide as `README.md`.
 
 ## Build, run, test
+
+To produce both unsigned amd64 packages, run
+`python services/host-agent/tools/package_host.py --out <directory>` from the
+repository root with Go and Python installed. Add `--platform windows` or
+`--platform linux` for just one. The output includes `SHA256SUMS`. The packages
+exclude configuration, state, credentials and VNC software.
 
 ```powershell
 cd services\host-agent
@@ -36,6 +43,8 @@ CLI flags:
 
 - `-config <host-agent.json>` — required
 - `-check-config` — validate the configuration and exit
+- `-clipboard` — use the clipboard helper beside the executable. An explicit
+  `clipboard_helper` path in an existing config takes precedence.
 - `-print-fingerprint` — load/create the host key, print
   `host_key_fingerprint_sha256=<64 hex of SHA-256(SSH wire public key blob)>`
   and the OpenSSH-style `SHA256:<base64>` fingerprint, then exit.
@@ -44,8 +53,8 @@ CLI flags:
 
 On startup the agent generates its Ed25519 host key if missing (OpenSSH PEM,
 file `0600`, directory `0700`), loads or initializes `policy-keys.json`,
-fetches its first host-policy lease, prints the fingerprint and starts
-listening. `SIGINT`/`SIGTERM` triggers a clean shutdown.
+starts listening and requests its first host-policy lease. Access stays
+closed until the lease is verified. `SIGINT`/`SIGTERM` triggers a clean shutdown.
 
 ## Configuration (`host-agent.example.json`)
 
@@ -61,6 +70,7 @@ syntax (`15s`, `3m`, `8h`).
 | `state_dir` | required | Agent state directory (`0700`); holds `transfers/` |
 | `policy_keys_file` | Linux `/var/lib/ownmesh/host-agent/policy-keys.json`; Windows `%ProgramData%\OwnMesh\host-agent\policy-keys.json` | persisted pin state override |
 | `internal_origin` | required | control-plane origin; `https` required except loopback `http` or explicit `allow_insecure_internal_origin` (tests only) |
+| `internal_address` | system DNS | Optional control node IP from the console. Only the HTTPS policy connection dials this address. The port, TLS name and Host come from `internal_origin`. |
 | `target_id`, `target_name` | required | immutable target id/name that the signed policy must match |
 | `vnc_backend` | required | `tcp://host:port` or `unix:///abs/path` local VNC backend |
 | `files_root` | required | managed account root (absolute after resolution; created if missing) |
@@ -72,7 +82,7 @@ syntax (`15s`, `3m`, `8h`).
 | `max_policy_ttl` | `120s` | maximum accepted signed duration, `<= 300s` |
 | `wall_skew` | `5m` | wall-clock tolerance for `issued_at` future / payload expiry |
 | `max_connections` | `8` | concurrent SSH connections |
-| `handshake_timeout` | `10s` | SSH handshake deadline |
+| `handshake_timeout` | Omitted | Allow 10 seconds for SSH key exchange and service negotiation, then up to 10 seconds for authentication. An explicit value caps both phases combined. |
 | `idle_timeout` | `3m` | SSH read idle deadline after handshake |
 | `max_session_duration` | `8h` | maximum SSH connection lifetime |
 | `max_transfer_bytes` | `64 GiB` | maximum upload/copy size |
@@ -125,6 +135,12 @@ the real pinned keys from enrollment. The fixed contract vector keys
 `policy.Manager` performs `GET <internal_origin>/internal/v1/host-policy?nonce=<32 lowercase hex>`
 with a fresh CSPRNG nonce per fetch. HTTP client, wall clock, monotonic clock,
 nonce generator, and audit logger are injectable.
+
+The host package uses a direct client restricted to this origin, with no proxy
+or redirects. The console requests `resolve_internal=1` to include the control
+node address from the bootstrap DNS rules when available. Legacy exports and
+`meshctl host-agent init-config` rely on system resolution of the internal name.
+Update the agent before using a new config because older agents reject unknown fields.
 
 Verification (`policy.VerifyHostPolicy`):
 
@@ -197,7 +213,8 @@ Lease (`policy.Manager`):
 - Channel types other than `session` are rejected (`direct-tcpip`,
   `forwarded-tcpip`, `x11`, `auth-agent@openssh.com`, …). Global requests
   (`tcpip-forward`, `streamlocal-forward@openssh.com`, …) are answered
-  `false` and audited.
+  `false` and audited. Empty `keepalive@openssh.com` checks requesting a
+  reply receive the same negative reply without a forwarding alert.
 - Session channel requests: `subsystem` accepts only `sftp`,
   `ownmesh-transfer`, `ownmesh-rfb`; `exec` accepts only the exact commands
   `ownmesh-fileop-v1`, `ownmesh-clipboard-v1`, `ownmesh-rotate-v1`; `shell`
@@ -218,7 +235,7 @@ Lease (`policy.Manager`):
 
 Read-only SFTP v3 server implemented directly over the SSH channel (no
 stock `sftp-server`): `INIT/VERSION`, `REALPATH` (returns `.` for the root),
-`STAT`/`LSTAT`, `OPENDIR`/`READDIR` (64 entries per packet), `OPEN` with
+`STAT`/`LSTAT`, `OPENDIR`/`READDIR` (up to 256 KiB per reply), `OPEN` with
 `READ` flags only, `READ` (≤ 128 KiB), `FSTAT`, `CLOSE`.
 
 - All client paths must be relative, normalized, slash-separated, valid UTF-8,
@@ -392,6 +409,21 @@ unavailable. With `clipboard_helper` configured, the fixed helper path is
 executed with fixed arguments `--clipboard-stdio get` / `--clipboard-stdio set`
 (text on stdin) in the managed desktop session — no caller-supplied arguments.
 
+The optional `-clipboard` flag uses `ownmesh-clipboard-linux` or
+`ownmesh-clipboard.exe` in the agent's own directory. An explicit
+`clipboard_helper` in JSON already enables that helper. Remove it and omit
+the flag to disable clipboard access.
+
+- Linux uses the current non-root desktop user's Wayland or X11 session.
+  The helper invokes the installed tools under `/usr/bin`.
+- Windows uses the interactive user's text clipboard. The helper refuses
+  service session 0. To start at logon, register a per-user scheduled task
+  with **Run only when user is logged on** and restart on failure.
+
+To test in an isolated Windows desktop, set `OWNMESH_TEST_WINDOWS_CLIPBOARD=1`
+and run `go test ./internal/execops -run TestWindowsClipboardHelper`.
+This opt-in test replaces the current clipboard text.
+
 ### `ownmesh-rotate-v1` (requires `remote=control`)
 
 `{"op":"challenge"}` → `{challenge:<64 hex>, expires_in:300, target_id}` (at
@@ -543,12 +575,11 @@ Be aware of these before treating this as production-complete:
   `max_transfer_bytes`; there is no trash retention/cleanup policy beyond
   listing/restoring; the trash directory and metadata are protected only by
   OS file modes (`0700`/`0600`).
-- **Clipboard/rotation helpers:** the real OS clipboard helper and VNC
-  password-change helper binaries are not part of this module; without
-  `clipboard_helper`/`rotate_helper` configured these execs return stable
-  errors (`clipboard_unavailable`/`rotate_failed`). The `CommandClipboard`
-  argument protocol (`--clipboard-stdio get|set`) is defined here and is not
-  validated against an existing helper. New-credential derivation from a
+- **Clipboard/rotation helpers:** the Linux clipboard script and the Windows
+  `ownmesh-clipboard` helper are optional. VNC password-change helpers are not
+  included on either platform.
+  Without `clipboard_helper`/`rotate_helper` configured these execs return
+  stable errors (`clipboard_unavailable`/`rotate_failed`). New-credential derivation from a
   passphrase is not performed by the host agent (the caller supplies the 8
   bytes). Outstanding rotation challenges and used-ticket digests are
   memory-only and reset on restart (fail-safe: old tickets no longer match

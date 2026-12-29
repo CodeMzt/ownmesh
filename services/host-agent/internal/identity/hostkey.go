@@ -26,9 +26,8 @@ type HostKey struct {
 	Generated bool
 }
 
-// LoadOrCreate loads the Ed25519 host key from path or generates a new one
-// (0600, Atomic write) on first start.
-func LoadOrCreate(path string) (*HostKey, error) {
+// Load never replaces a missing identity on an initialized desktop.
+func Load(path string) (*HostKey, error) {
 	if path == "" {
 		return nil, errors.New("identity: host key path is empty")
 	}
@@ -44,8 +43,15 @@ func LoadOrCreate(path string) (*HostKey, error) {
 			Path:    path,
 		}, nil
 	}
+	return nil, fmt.Errorf("identity: read host key: %w", err)
+}
+
+// LoadOrCreate loads the Ed25519 host key from path or generates a new one
+// (0600, Atomic write) on first start.
+func LoadOrCreate(path string) (*HostKey, error) {
+	key, err := Load(path)
 	if !errors.Is(err, os.ErrNotExist) {
-		return nil, fmt.Errorf("identity: read host key: %w", err)
+		return key, err
 	}
 	pub, priv, err := ed25519.GenerateKey(rand.Reader)
 	if err != nil {

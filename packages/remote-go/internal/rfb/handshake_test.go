@@ -355,7 +355,7 @@ func TestHandshakeRejections(t *testing.T) {
 		}
 		// The stream must be positioned exactly after the discarded title: the
 		// next message (Bell) must parse cleanly.
-		conn.send([]byte{ServerMsgBell, 0})
+		conn.send([]byte{ServerMsgBell})
 		ev, err := c.ReadMessage()
 		if err != nil || ev.Kind != EventBell {
 			t.Fatalf("stream desync after title discard: %v %+v", err, ev)

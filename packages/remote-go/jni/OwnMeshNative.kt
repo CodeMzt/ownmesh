@@ -11,6 +11,12 @@ import android.os.ParcelFileDescriptor
 import java.io.Closeable
 import java.nio.ByteBuffer
 
+/** Called on Go workers. Neither method may generate or export a private key. */
+interface SshKeyCallback {
+    fun existingPublicKeySec1(): ByteArray
+    fun signSha256P1363(digest: ByteArray): ByteArray
+}
+
 /** JNI entry points exported by libmeshremote.so (package dev.ownmesh.remote). */
 object NativeEngine {
     init {
@@ -18,6 +24,8 @@ object NativeEngine {
     }
 
     @JvmStatic external fun nativeVerifyEd25519(key: ByteArray, message: ByteArray, signature: ByteArray): Int
+    /** Exported only by the SSH-enabled library. */
+    @JvmStatic external fun nativeBindSshKey(key: SshKeyCallback): Boolean
     @JvmStatic external fun nativeVersion(): String
     @JvmStatic external fun nativeOpen(requestJson: String, fd: Int, resultHolder: Array<String?>): Long
     @JvmStatic external fun nativeCall(handle: Long, requestJson: String, fd: Int): String

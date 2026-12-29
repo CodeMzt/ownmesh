@@ -22,8 +22,10 @@ type sshConn struct {
 
 func (c *sshConn) Read(p []byte) (int, error)  { return c.sess.Read(p) }
 func (c *sshConn) Write(p []byte) (int, error) { return c.sess.Write(p) }
+func (c *sshConn) keepAlive() error            { return c.client.KeepAlive() }
 func (c *sshConn) Close() error {
-	_ = c.sess.Close()
+	// Each dial owns its SSH connection. Do not wait for a channel close
+	// packet to flush over a dead connection before interrupting I/O.
 	return c.client.Close()
 }
 
@@ -62,13 +64,18 @@ func (d *sshDialer) dialSubsystem(ctx context.Context, p DialParams, subsystem s
 	if !sshclient.IsAllowedSubsystem(subsystem) {
 		return nil, &sshclient.Error{Code: sshclient.CodeSubsystemNotAllowed, Message: "subsystem is not in the host-agent allowlist"}
 	}
-	signer, err := sshclient.NewKeySigner(ctx, d.key)
-	if err != nil {
-		return nil, err
+	if ctx == nil {
+		ctx = context.Background()
 	}
 	timeout := p.Timeout
 	if timeout <= 0 {
 		timeout = d.timeout
+	}
+	// sshclient bounds TCP and key exchange independently. The caller
+	// owns the absolute deadline for all phases, including the subsystem.
+	signer, err := sshclient.NewKeySigner(ctx, d.key)
+	if err != nil {
+		return nil, err
 	}
 	dialFn := d.dialFn
 	if dialFn == nil {
@@ -86,7 +93,17 @@ func (d *sshDialer) dialSubsystem(ctx context.Context, p DialParams, subsystem s
 	if derr != nil {
 		return nil, derr
 	}
+	// The TCP deadline is cleared after SSH authentication. A peer can still
+	// stall in channel open or in the subsystem reply. Only the dial context
+	// owns this hook; the returned session outlives it.
+	openCtx, stopOpen := context.WithTimeout(ctx, timeout)
+	defer stopOpen()
+	stopClose := context.AfterFunc(openCtx, func() { _ = client.Close() })
 	sess, oerr := client.OpenSubsystem(subsystem)
+	if !stopClose() || openCtx.Err() != nil {
+		_ = client.Close()
+		return nil, openCtx.Err()
+	}
 	if oerr != nil {
 		_ = client.Close()
 		return nil, oerr

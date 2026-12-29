@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import os
 import secrets
 import time
@@ -122,6 +123,7 @@ class Runtime:
     restore_env: bool = False
     started_at: int = field(default_factory=now_s)
     startup_freeze_cleared: bool = False
+    password_checks: asyncio.Lock = field(default_factory=asyncio.Lock)
     enrolling: set[str] = field(default_factory=set)
     cleaning_headscale: set[str] = field(default_factory=set)
     egress_metrics: EgressMetricsAdapter = field(default_factory=HttpEgressMetricsAdapter)

@@ -115,20 +115,22 @@ func (d *fakeDialer) callCount() int {
 }
 
 type fakeServerConfig struct {
-	credential    []byte
-	rejectAuth    bool
-	w, h          int
-	firstUpdate   []byte
-	updates       [][]byte // optional ordered replies for requests 1..len(updates)
-	beforeUpdate  func(reqNum int)
-	emptyReplies  bool
-	holdOpen      bool
-	malicious     bool
-	clock         *fakeClock
-	requestTimes  []time.Time
-	requestInc    []bool
-	requestMu     sync.Mutex
-	configChecked bool
+	beforeFirstRequest func()
+	handshakeDelay     time.Duration
+	credential         []byte
+	rejectAuth         bool
+	w, h               int
+	firstUpdate        []byte
+	updates            [][]byte // optional ordered replies for requests 1..len(updates)
+	beforeUpdate       func(reqNum int)
+	emptyReplies       bool
+	holdOpen           bool
+	malicious          bool
+	clock              *fakeClock
+	requestTimes       []time.Time
+	requestInc         []bool
+	requestMu          sync.Mutex
+	configChecked      bool
 }
 
 func (c *fakeServerConfig) recordRequest(now time.Time, incremental bool) int {
@@ -179,6 +181,7 @@ func serveFakeRFB(t *testing.T, conn net.Conn, cfg *fakeServerConfig) {
 	if err := readFull(ver[:]); err != nil || string(ver[:]) != rfb.ProtocolVersionString {
 		return
 	}
+	time.Sleep(cfg.handshakeDelay)
 	if _, err := conn.Write([]byte{2, rfb.SecurityTypeNone, rfb.SecurityTypeVncAuth}); err != nil {
 		return
 	}
@@ -190,6 +193,7 @@ func serveFakeRFB(t *testing.T, conn net.Conn, cfg *fakeServerConfig) {
 	for i := range challenge {
 		challenge[i] = byte(i * 0x11)
 	}
+	time.Sleep(cfg.handshakeDelay)
 	if _, err := conn.Write(challenge); err != nil {
 		return
 	}
@@ -211,6 +215,7 @@ func serveFakeRFB(t *testing.T, conn net.Conn, cfg *fakeServerConfig) {
 		_, _ = conn.Write(fail[:])
 		return
 	}
+	time.Sleep(cfg.handshakeDelay)
 	if _, err := conn.Write([]byte{0, 0, 0, 0}); err != nil {
 		return
 	}
@@ -252,6 +257,9 @@ func serveFakeRFB(t *testing.T, conn net.Conn, cfg *fakeServerConfig) {
 		return
 	}
 	cfg.configChecked = seHdr[0] == rfb.ClientMsgSetEncodings && count == 7
+	if cfg.beforeFirstRequest != nil {
+		cfg.beforeFirstRequest()
+	}
 	for {
 		var typ [1]byte
 		if err := readFull(typ[:]); err != nil {
@@ -466,6 +474,69 @@ func (h *testHarness) sessionState() *rfbSession {
 	return nil
 }
 
+func (h *testHarness) prepare() []byte {
+	p := baseOpenParams()
+	delete(p, "desktop_password")
+	req, _ := json.Marshal(map[string]any{"v": 1, "op": "rfb.prepare", "params": p})
+	return h.engine.Call(h.handle, req, nil)
+}
+
+func TestPreparedStreamAllowsProgressAcrossVNCHandshake(t *testing.T) {
+	h := newHarness(t, &fakeServerConfig{handshakeDelay: 200 * time.Millisecond}, Deps{HandshakeTimeout: 500 * time.Millisecond})
+	defer h.engine.Destroy()
+	if !envelopeOK(h.prepare()) {
+		t.Fatal("prepare failed")
+	}
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatalf("RFB handshake with progress: %s", envelopeCode(raw))
+	}
+	waitEvent(t, h.events, "first_frame")
+	if h.dialer.callCount() != 1 {
+		t.Fatal("repeated a successful authentication")
+	}
+}
+
+func TestPreparedStreamOpensOnVerifiedConnection(t *testing.T) {
+	h := newHarness(t, nil, Deps{})
+	defer h.engine.Destroy()
+	if !envelopeOK(h.prepare()) || h.dialer.callCount() != 1 {
+		t.Fatal("preparation must complete SSH without a desktop password")
+	}
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatalf("open after prepare: %s", raw)
+	}
+	waitEvent(t, h.events, "first_frame")
+	if h.dialer.callCount() != 1 || envelopeOK(h.open(t, nil)) {
+		t.Fatal("expected one connection and one open")
+	}
+}
+
+func TestPreparedStreamRejectsTargetChangeAndCannotBeReused(t *testing.T) {
+	h := newHarness(t, nil, Deps{})
+	defer h.engine.Destroy()
+	if !envelopeOK(h.prepare()) {
+		t.Fatal("prepare failed")
+	}
+	if envelopeOK(h.open(t, map[string]any{"ssh_host_fingerprint": "replacement"})) ||
+		envelopeOK(h.open(t, nil)) || h.dialer.callCount() != 1 {
+		t.Fatal("changed binding must discard the stream without redial")
+	}
+}
+
+func TestPreparedStreamClosesWithHandle(t *testing.T) {
+	h := newHarness(t, nil, Deps{})
+	defer h.engine.Destroy()
+	if !envelopeOK(h.prepare()) {
+		t.Fatal("prepare failed")
+	}
+	h.engine.Close(h.handle)
+	h.ops.mu.Lock()
+	defer h.ops.mu.Unlock()
+	if len(h.ops.prepared) != 0 {
+		t.Fatal("closed handle retained the prepared connection")
+	}
+}
+
 func TestRFBOpenSuccessFirstFrameAndCloseIdempotent(t *testing.T) {
 	cfg := &fakeServerConfig{emptyReplies: true}
 	h := newHarness(t, cfg, Deps{})
@@ -633,6 +704,50 @@ func TestRFBOpenDestroyReclaimsReader(t *testing.T) {
 	case <-done:
 	case <-time.After(2 * time.Second):
 		t.Fatal("reader goroutine did not exit after Engine.Destroy")
+	}
+}
+
+type updateNotifyConn struct {
+	net.Conn
+	writing chan struct{}
+}
+
+func (c *updateNotifyConn) Write(p []byte) (int, error) {
+	if len(p) == 10 && p[0] == rfb.ClientMsgFramebufferUpdateRequest {
+		close(c.writing)
+	}
+	return c.Conn.Write(p)
+}
+
+func TestCancelWhileFirstUpdateWriteIsBlocked(t *testing.T) {
+	stalled, release := make(chan struct{}), make(chan struct{})
+	client, server := net.Pipe()
+	cfg := &fakeServerConfig{beforeFirstRequest: func() { <-release }}
+	h := newHarness(t, cfg, Deps{Dialer: &fakeDialer{fn: func(context.Context, DialParams) (io.ReadWriteCloser, error) {
+		go serveFakeRFB(t, server, cfg)
+		return &updateNotifyConn{client, stalled}, nil
+	}}})
+	defer h.engine.Destroy()
+	defer close(release)
+	opened := make(chan []byte, 1)
+	go func() { opened <- h.engine.Call(h.handle, rfbOpenRequest(baseOpenParams()), nil) }()
+	select {
+	case <-stalled:
+	case <-time.After(2 * time.Second):
+		t.Fatal("RFB handshake stalled before test")
+	}
+	closed := make(chan []byte, 1)
+	go func() { closed <- h.engine.Close(h.handle) }()
+	select {
+	case result := <-closed:
+		if !envelopeOK(result) {
+			t.Fatal("close failed")
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("Close waited behind the first frame request")
+	}
+	if raw := <-opened; envelopeCode(raw) != transport.CodeHandleStale {
+		t.Fatalf("cancelled open: %s", envelopeCode(raw))
 	}
 }
 
@@ -1091,5 +1206,160 @@ func TestRFBSkipsResizeOnlyUpdateAfterFirstFrame(t *testing.T) {
 	}
 	if !bytes.Equal(dst, fixtureRGBA(newW, newH)) {
 		t.Fatalf("resized frame pixels mismatch (pixel0=%v)", dst[:4])
+	}
+}
+
+// The reader must publish complete snapshots even when a consumer misses a
+// small update. Empty replies retain their sequence semantics.
+func TestIncrementalFrameAfterSkippedUpdate(t *testing.T) {
+	left := rawFrameMessage(2, 2)
+	right := rawFrameMessage(2, 2)
+	binary.BigEndian.PutUint16(right[4:6], testW-2)
+	left[16] = 44
+	right[16] = 79
+	h := newHarness(t, &fakeServerConfig{updates: [][]byte{rawFrameMessage(testW, testH), left, right, emptyUpdate()}}, Deps{})
+	defer h.engine.Destroy()
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatal("open failed")
+	}
+	first := waitEvent(t, h.events, "first_frame")
+	waitEvent(t, h.events, "frame")
+	waitEvent(t, h.events, "frame")
+	last := waitEvent(t, h.events, "frame")
+	meta, err := h.engine.PollFrame(h.handle, first.Sequence)
+	if err != nil || meta.Sequence != last.Sequence || len(meta.Dirty) != 1 || meta.Dirty[0] != (transport.Rect{W: testW, H: testH}) {
+		t.Fatalf("skipped updates must invalidate the whole frame: %+v", meta)
+	}
+	want := fixtureRGBA(testW, testH)
+	for _, rect := range [][]byte{left, right} {
+		x := int(binary.BigEndian.Uint16(rect[4:6]))
+		for i := 0; i < 4; i++ {
+			pos := 16 + i*4
+			idx := ((i/2)*testW + x + i%2) * 4
+			copy(want[idx:], []byte{rect[pos+2], rect[pos+1], rect[pos], 255})
+		}
+	}
+	got := make([]byte, len(want))
+	if _, err := h.engine.CopyFrame(h.handle, last.Sequence, got); err != nil || !bytes.Equal(got, want) {
+		t.Fatal("lost incremental pixels")
+	}
+}
+
+func BenchmarkBalancedPacingWait(b *testing.B) {
+	clock := realClock{}
+	p, err := rfb.NewPacing(clock, rfb.QualityBalanced)
+	if err != nil {
+		b.Fatal(err)
+	}
+	s := newRFBSession(0, nil, nil, clock, nil, nil, p, rfb.Policy{}, testW, testH)
+	defer s.close()
+	p.MarkRequest()
+	s.waitPacing()
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		p.MarkRequest()
+		if !s.waitPacing() || !p.Due() {
+			b.Fatal("early request")
+		}
+	}
+}
+
+func TestRFBIncompleteFirstFrameSignalsLostTransport(t *testing.T) {
+	h := newHarness(t, &fakeServerConfig{holdOpen: true}, Deps{})
+	defer h.engine.Destroy()
+	if raw := h.open(t, nil); !envelopeOK(raw) {
+		t.Fatalf("open failed: %s", raw)
+	}
+	st := h.sessionState()
+	// Force a stalled connection without waiting for the production timer.
+	_ = st.conn.Close()
+	for _, name := range []string{"error", "closed"} {
+		if ev := waitEvent(t, h.events, name); ev.Code != "transport_lost" {
+			t.Fatalf("%s: %s", name, ev.Code)
+		}
+	}
+}
+
+type idleDesktop struct {
+	net.Conn
+	checks chan struct{}
+}
+
+func (c *idleDesktop) keepAlive() error {
+	c.checks <- struct{}{}
+	_, err := c.Conn.Read(make([]byte, 1))
+	return err
+}
+
+func TestDisplayWatchKeepsStaticDesktopUntilProbeIsUnanswered(t *testing.T) {
+	c, server := net.Pipe()
+	defer server.Close()
+	peer := &idleDesktop{c, make(chan struct{}, 2)}
+	stream := newDisplayStream(peer)
+	defer stream.Close()
+	stream.receivedPixels.Store(true)
+	go stream.watch(100*time.Millisecond, 150*time.Millisecond)
+	// First probe answers. No pixels change. Then the peer stops responding.
+	_ = server.SetWriteDeadline(time.Now().Add(2 * time.Second))
+	if _, err := server.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-stream.done:
+		if len(peer.checks) != 2 {
+			t.Fatalf("got %d probes", len(peer.checks))
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("stalled keepalive did not release the stream")
+	}
+}
+
+func TestFirstFrameSilenceChecksPeerBeforeDisconnect(t *testing.T) {
+	c, server := net.Pipe()
+	defer server.Close()
+	peer := &idleDesktop{c, make(chan struct{}, 4)}
+	stream := newDisplayStream(peer)
+	defer stream.Close()
+	go stream.watch(120*time.Millisecond, 450*time.Millisecond)
+	_ = server.SetWriteDeadline(time.Now().Add(time.Second))
+	for {
+		if _, err := server.Write([]byte{1}); err != nil {
+			break
+		}
+	}
+	select {
+	case <-stream.done:
+		if len(peer.checks) == 0 {
+			t.Fatal("closed without checking the authenticated peer")
+		}
+	default:
+		t.Fatal("SSH replies cannot substitute for the first frame")
+	}
+}
+
+func TestFirstFrameWatchFollowsBytesButBoundsEndlessProgress(t *testing.T) {
+	c, server := net.Pipe()
+	defer server.Close()
+	stream := newDisplayStream(c)
+	defer stream.Close()
+	go stream.watch(200*time.Millisecond, 600*time.Millisecond)
+	go func() {
+		for {
+			if _, err := server.Write([]byte{1}); err != nil {
+				return
+			}
+			time.Sleep(40 * time.Millisecond)
+		}
+	}()
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	started := time.Now()
+	for {
+		if _, err := stream.Read(make([]byte, 1)); err != nil {
+			break
+		}
+	}
+	if elapsed := time.Since(started); elapsed < 500*time.Millisecond || elapsed > 1800*time.Millisecond {
+		t.Fatalf("unexpected first frame cutoff %v", elapsed)
 	}
 }

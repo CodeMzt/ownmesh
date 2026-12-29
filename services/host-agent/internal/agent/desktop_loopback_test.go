@@ -8,11 +8,17 @@ import (
 	"net"
 	"os"
 	"testing"
+	"time"
+
+	"ownmesh/services/host-agent/internal/execops"
 )
+
+const desktopLoopbackClipboardEnv = "OWNMESH_DESKTOP_LOOPBACK_CLIPBOARD_HELPER"
 
 // TestDesktopLoopbackPeer is the child process of the opt-in Rust integration
 // test. The production SSH listener, lease verifier, RFB guard and SFTP server
-// use isolated loopback fixtures. No system VNC, clipboard or user files.
+// use isolated loopback fixtures. No system VNC or user files; the system
+// clipboard is used only through an explicitly named helper.
 func TestDesktopLoopbackPeer(t *testing.T) {
 	if os.Getenv("OWNMESH_DESKTOP_LOOPBACK") != "1" {
 		t.Skip("requires desktop loopback test driver")
@@ -36,7 +42,13 @@ func TestDesktopLoopbackPeer(t *testing.T) {
 		fixture = &f
 		backend = f.backend
 	}
-	h := newHarnessWithBackend(t, &opts, backend)
+	ho := harnessOptions{policyTTL: 120 * time.Second, pollInterval: 200 * time.Millisecond, suspendInclusive: true}
+	// Opt-in only: the Rust driver names a freshly built helper that touches
+	// the interactive desktop clipboard. Without it the fake stays in memory.
+	if helper := os.Getenv(desktopLoopbackClipboardEnv); helper != "" {
+		ho.clipboard = &execops.CommandClipboard{Path: helper, Timeout: 10 * time.Second, MaxBytes: 65536}
+	}
+	h := newHarnessWithOptions(t, &opts, backend, ho)
 	if fixture != nil && os.Getenv(desktopLoopbackMotionEnv) == "1" {
 		startControlledScreenUpdates(t, h.trace, *fixture)
 	}
@@ -71,6 +83,14 @@ func TestDesktopLoopbackPeer(t *testing.T) {
 			h.updateGrant(source, func(g *grant) {
 				g.Files, g.Remote = "deny", "control"
 			})
+			h.fetch()
+		case "clipboard":
+			h.updateGrant(source, func(g *grant) {
+				g.Files, g.Remote, g.Clipboard = "deny", "control", true
+			})
+			h.fetch()
+		case "clipboard-off":
+			h.updateGrant(source, func(g *grant) { g.Clipboard = false })
 			h.fetch()
 		case "frame":
 			if h.vnc == nil {

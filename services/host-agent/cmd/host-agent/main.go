@@ -23,25 +23,42 @@ import (
 
 func main() {
 	configPath := flag.String("config", "", "path to host-agent JSON configuration")
+	desktop := flag.Bool("desktop", false, "use a console download with private desktop-user state")
 	printFP := flag.Bool("print-fingerprint", false, "load/create the host key, print its SHA-256 fingerprint, and exit")
 	checkOnly := flag.Bool("check-config", false, "validate configuration and exit")
+	clipboard := flag.Bool("clipboard", false, "enable the clipboard helper installed alongside host-agent")
 	flag.Parse()
 	if *configPath == "" {
-		fmt.Fprintln(os.Stderr, "usage: host-agent -config <host-agent.json> [-print-fingerprint|-check-config]")
+		fmt.Fprintln(os.Stderr, "usage: host-agent -config <host-agent.json> [-desktop] [-clipboard] [-print-fingerprint|-check-config]")
 		os.Exit(2)
 	}
-	cfg, err := config.Load(*configPath)
+	load := config.Load
+	if *desktop {
+		load = loadDesktop
+	}
+	cfg, err := load(*configPath)
 	if err != nil {
 		log.Fatalf("config: %v", err)
 	}
+	exe, err := os.Executable()
+	if err != nil {
+		log.Fatalf("locate host-agent: %v", err)
+	}
+	if err := prepareHost(cfg, *configPath, exe, *clipboard); err != nil {
+		log.Fatalf("config: %v", err)
+	}
 	if *checkOnly {
-		fmt.Printf("config ok: target_id=%s listen=%s policy_keys_file=%s\n", cfg.TargetID, cfg.Listen, cfg.PolicyKeysFile)
+		fmt.Printf("config ok: target_id=%s listen=%s policy_keys_file=%s clipboard_helper=%t\n", cfg.TargetID, cfg.Listen, cfg.PolicyKeysFile, cfg.ClipboardHelper != "")
 		return
 	}
-	if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
+	var hostKey *identity.HostKey
+	if *desktop {
+		hostKey, err = desktopIdentity(cfg)
+	} else if err := os.MkdirAll(cfg.StateDir, 0o700); err != nil {
 		log.Fatalf("state_dir: %v", err)
+	} else {
+		hostKey, err = identity.LoadOrCreate(cfg.HostKeyPath)
 	}
-	hostKey, err := identity.LoadOrCreate(cfg.HostKeyPath)
 	if err != nil {
 		log.Fatalf("host key: %v", err)
 	}
@@ -51,6 +68,9 @@ func main() {
 		return
 	}
 
+	if *desktop && !confirmDesktop(cfg, hostKey, os.Stdin, os.Stdout) {
+		return
+	}
 	al, err := openAudit(cfg)
 	if err != nil {
 		log.Fatalf("audit: %v", err)
@@ -69,10 +89,14 @@ func main() {
 	if err != nil {
 		log.Fatalf("policy key state: %v", err)
 	}
+	client, err := policy.NewOriginClient(cfg.InternalOrigin, cfg.InternalAddress)
+	if err != nil {
+		log.Fatalf("policy client: %v", err)
+	}
 	pm, err := policy.NewManager(policy.ManagerConfig{
 		Origin: cfg.InternalOrigin, TargetID: cfg.TargetID, TargetName: cfg.TargetName,
 		MaxTTL: cfg.PolicyTTL, Skew: cfg.Skew, PollInterval: cfg.Poll, HTTPTimeout: cfg.PolicyHTTPDeadline,
-		MaxBodyBytes: cfg.MaxPolicyBodyBytes, Audit: al,
+		MaxBodyBytes: cfg.MaxPolicyBodyBytes, Audit: al, Client: client,
 	}, store)
 	if err != nil {
 		log.Fatalf("policy manager: %v", err)
@@ -81,12 +105,16 @@ func main() {
 	if err != nil {
 		log.Fatalf("agent: %v", err)
 	}
-	ln, err := net.Listen("tcp", cfg.Listen)
-	if err != nil {
-		log.Fatalf("listen %s: %v", cfg.Listen, err)
-	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
+	ln, err := listenOnMesh(ctx, cfg.Listen, net.Listen, 2*time.Minute)
+	if err != nil {
+		_ = ag.Close()
+		if ctx.Err() != nil {
+			return
+		}
+		log.Fatalf("listen %s: %v", cfg.Listen, err)
+	}
 
 	al.Log(audit.Event{
 		Event: "server_start", Code: "ok", Detail: fmt.Sprintf("listen=%s clock=%s suspend_inclusive=%t host_key_sha256=%s host_key_generated=%t", ln.Addr(), pm.ClockName(), pm.SuspendInclusive(), hostKey.FingerprintHex(), hostKey.Generated),

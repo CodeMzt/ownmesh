@@ -33,16 +33,21 @@ type FrameMeta struct {
 // identified by sequence, so partial/dirty publication cannot expose a torn
 // frame.
 type FrameStore struct {
-	mu     sync.RWMutex
-	seq    uint64
-	width  int
-	height int
-	pixels []byte
-	dirty  []Rect
+	mu          sync.RWMutex
+	seq         uint64
+	width       int
+	height      int
+	pixels      []byte
+	dirty       []Rect
+	incremental bool
 }
 
 // Publish validates and atomically replaces the frame snapshot.
 func (f *FrameStore) Publish(w, h int, rgba []byte, dirty []Rect) (uint64, error) {
+	return f.publish(w, h, rgba, dirty, false)
+}
+
+func (f *FrameStore) publish(w, h int, rgba []byte, dirty []Rect, incremental bool) (uint64, error) {
 	if w < MinFrameDimension || h < MinFrameDimension || w > MaxFrameDimension || h > MaxFrameDimension {
 		return 0, fail(CodeFrameInvalid, "frame dimensions out of range")
 	}
@@ -52,19 +57,45 @@ func (f *FrameStore) Publish(w, h int, rgba []byte, dirty []Rect) (uint64, error
 	if len(rgba) != w*h*4 {
 		return 0, fail(CodeFrameInvalid, "RGBA buffer length must be width*height*4")
 	}
-	cleanDirty := make([]Rect, 0, len(dirty))
 	for _, r := range dirty {
-		if r.W < 0 || r.H < 0 || r.X < 0 || r.Y < 0 || r.X+r.W > w || r.Y+r.H > h {
+		if r.W < 0 || r.H < 0 || r.X < 0 || r.Y < 0 || r.X > w-r.W || r.Y > h-r.H {
 			return 0, fail(CodeFrameInvalid, "dirty rectangle outside frame")
 		}
-		cleanDirty = append(cleanDirty, r)
 	}
-	pix := append([]byte(nil), rgba...)
+
+	// Readers copy under RLock and never retain this storage. Reuse it while
+	// the frame size is stable and release oversized buffers on resize.
 	f.mu.Lock()
+	if len(f.pixels) != len(rgba) {
+		f.pixels = make([]byte, len(rgba))
+	}
+	// Only the decoder knows which pixels changed. Copy the bounding box
+	// under the same lock as the sequence update, never a list of overlapping
+	// regions. First frames and changes of shape always replace every pixel.
+	f.incremental = incremental
+	switch {
+	case !incremental || len(dirty) > 1:
+		copy(f.pixels, rgba)
+	case w != f.width || h != f.height:
+		copy(f.pixels, rgba)
+		dirty = []Rect{{W: w, H: h}}
+	case len(dirty) == 1:
+		r := dirty[0]
+		start := (r.Y*w + r.X) * 4
+		if r.W == w {
+			end := start + r.H*w*4
+			copy(f.pixels[start:end], rgba[start:end])
+		} else {
+			for range r.H {
+				end := start + r.W*4
+				copy(f.pixels[start:end], rgba[start:end])
+				start += w * 4
+			}
+		}
+	}
+	f.dirty = append(f.dirty[:0], dirty...)
 	f.seq++
 	f.width, f.height = w, h
-	f.pixels = pix
-	f.dirty = cleanDirty
 	seq := f.seq
 	f.mu.Unlock()
 	return seq, nil
@@ -80,7 +111,12 @@ func (f *FrameStore) Poll(sinceSequence uint64) FrameMeta {
 		return meta
 	}
 	meta.Pending = true
-	meta.Dirty = append([]Rect(nil), f.dirty...)
+	if f.incremental && sinceSequence != f.seq-1 {
+		// A slow reader may have missed earlier changes outside this region.
+		meta.Dirty = []Rect{{W: f.width, H: f.height}}
+	} else {
+		meta.Dirty = append([]Rect(nil), f.dirty...)
+	}
 	return meta
 }
 

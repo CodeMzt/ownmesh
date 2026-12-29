@@ -313,10 +313,7 @@ func (a *App) ensureRuntimeDirs() error {
 	return nil
 }
 
-func (a *App) newSampler() (*stats.Sampler, error) {
-	timeout := time.Duration(a.cfg.Stats.PollTimeoutMS) * time.Millisecond
-	hy2 := stats.NewHY2Poller(a.cfg.Stats.HY2PollURL, a.statsAuth.HY2.Secret, timeout)
-	gost := stats.NewGOSTPoller(a.cfg.Stats.GOSTPollURL, a.statsAuth.GOST.Username, a.statsAuth.GOST.Password, timeout)
+func (a *App) newSampler(hy2 *stats.HY2Poller, gost *stats.GOSTPoller) (*stats.Sampler, error) {
 	gen := a.Generation
 	if gen == "" {
 		gen = stats.GenerationFor(readBootID(), a.statsAuth.HY2.Secret, a.statsAuth.GOST.Password)
@@ -477,7 +474,10 @@ func (a *App) Run(ctx context.Context) error {
 	defer cancel()
 
 	// Sampler.
-	sampler, err := a.newSampler()
+	timeout := time.Duration(a.cfg.Stats.PollTimeoutMS) * time.Millisecond
+	hy2 := stats.NewHY2Poller(a.cfg.Stats.HY2PollURL, a.statsAuth.HY2.Secret, timeout)
+	gost := stats.NewGOSTPoller(a.cfg.Stats.GOSTPollURL, a.statsAuth.GOST.Username, a.statsAuth.GOST.Password, timeout)
+	sampler, err := a.newSampler(hy2, gost)
 	if err != nil {
 		return err
 	}
@@ -485,10 +485,13 @@ func (a *App) Run(ctx context.Context) error {
 
 	// Metrics/health HTTPS server.
 	metricsSrv, err := metrics.NewServer(metrics.ServerConfig{
-		Bind:            a.cfg.MetricsBindAddr(),
-		CertFile:        a.metricsPaths.Cert,
-		KeyFile:         a.metricsPaths.Key,
-		MetricsTokens:   a.metricsTokens,
+		Bind:          a.cfg.MetricsBindAddr(),
+		CertFile:      a.metricsPaths.Cert,
+		KeyFile:       a.metricsPaths.Key,
+		MetricsTokens: a.metricsTokens,
+		Kick: func(ctx context.Context, ids []string) error {
+			return stats.Kick(ctx, ids, hy2, gost)
+		},
 		Registry:        a.registry,
 		Logger:          a.log,
 		Version:         a.version,

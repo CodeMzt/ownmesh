@@ -5,9 +5,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -335,5 +337,54 @@ func TestAuxPushWireProtocol(t *testing.T) {
 	big := strings.Repeat("a", MaxPushLineBytes+10) + "\n"
 	if _, err := ReadPushLines(strings.NewReader(big), store); err == nil {
 		t.Fatal("oversized push line must be rejected")
+	}
+}
+
+func TestKickTracksOnlyOnlineGenerationAndWaitsForDrain(t *testing.T) {
+	var posts atomic.Int32
+	var online atomic.Bool
+	online.Store(true)
+	api := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/online":
+			if online.Load() {
+				io.WriteString(w, `{"dev_a~1":2,"dev_a~2":1,"dev_b~1":1}`)
+			} else {
+				io.WriteString(w, `{"dev_a~2":1,"dev_b~1":1}`)
+			}
+		case "/kick":
+			if r.Method != "POST" || r.Header.Get("Authorization") != "secret" {
+				t.Error("missing HY2 kick authentication")
+			}
+			body, _ := io.ReadAll(r.Body)
+			if string(body) != `["dev_a~1"]` {
+				t.Errorf("wrong clients %s", body)
+			}
+			posts.Add(1)
+		default:
+			t.Errorf("unexpected path %q", r.URL.Path)
+		}
+	}))
+	defer api.Close()
+	poller := NewHY2Poller(api.URL+"/traffic", "secret", time.Second)
+	kick := func() error {
+		return Kick(context.Background(), []string{"dev_a", "dev_a~1"}, poller, nil)
+	}
+	if !errors.Is(kick(), ErrKickPending) || !errors.Is(kick(), ErrKickPending) {
+		t.Fatal("a command response alone must not confirm disconnect")
+	}
+	unavailable := httptest.NewServer(http.NotFoundHandler()) // pre-upgrade GOST has no /kick
+	defer unavailable.Close()
+	gost := NewGOSTPoller(unavailable.URL+"/metrics", "probe", "unused", time.Second)
+	if err := Kick(context.Background(), []string{"dev_a~1"}, poller, gost); err == nil || errors.Is(err, ErrKickPending) {
+		t.Fatalf("GOST failure hidden by normal HY2 drain: %v", err)
+	}
+	online.Store(false)
+	if kick() != nil || posts.Load() != 3 {
+		t.Fatalf("drained target was kicked again, posts=%d", posts.Load())
+	}
+	counters, err := ParseHY2Traffic([]byte(`{"dev_a":{"tx":3,"rx":4},"dev_a~1":{"tx":5,"rx":6},"dev_a~2":{"tx":7,"rx":8}}`))
+	if err != nil || len(counters) != 1 || counters["dev_a"] != (ByteCounters{Rx: 15, Tx: 18}) {
+		t.Fatalf("generation counters %v: %v", counters, err)
 	}
 }

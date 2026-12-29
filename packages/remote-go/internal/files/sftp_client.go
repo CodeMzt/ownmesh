@@ -3,6 +3,8 @@
 package files
 
 import (
+	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"io"
 	"sort"
@@ -20,9 +22,13 @@ const (
 	fxpOpendir = 11
 	fxpReaddir = 12
 
-	fxpStatus = 101
-	fxpHandle = 102
-	fxpName   = 104
+	fxpStatus        = 101
+	fxpHandle        = 102
+	fxpName          = 104
+	fxpExtended      = 200
+	fxpExtendedReply = 201
+
+	listdir = "listdir@ownmesh.test"
 
 	sftpStatusOK               = 0
 	sftpStatusEOF              = 1
@@ -57,6 +63,9 @@ const (
 	CodeSFTPIOError          = "io_error"
 )
 
+// ErrSFTPStream distinguishes a lost channel from an explicit server failure.
+var ErrSFTPStream = fail(CodeSFTPIOError, "SFTP stream interrupted")
+
 // DirEntry is one validated directory entry returned by SFTP ReadDir.
 type DirEntry struct {
 	Name        string `json:"name"`
@@ -67,11 +76,12 @@ type DirEntry struct {
 }
 
 // SFTPClient is a minimal read-only SFTP v3 client supporting only ReadDir
-// (FXP_INIT/FXP_VERSION, FXP_OPENDIR, FXP_READDIR, FXP_CLOSE).
+// (LISTDIR when negotiated, OPENDIR/READDIR/CLOSE otherwise).
 type SFTPClient struct {
-	rw     io.ReadWriter
-	inited bool
-	nextID uint32
+	rw      io.ReadWriter
+	inited  bool
+	nextID  uint32
+	listDir bool
 }
 
 // NewSFTPClient wraps an SFTP subsystem stream without sending any bytes until
@@ -105,6 +115,18 @@ func (c *SFTPClient) init() error {
 	if ver != sftpVersion {
 		return fail(CodeSFTPUnsupported, "unsupported SFTP version")
 	}
+	var listDir bool
+	for r.off < len(r.b) {
+		name, nameErr := r.str()
+		value, valueErr := r.str()
+		if nameErr != nil || valueErr != nil {
+			return fail(CodeSFTPProtocolError, "invalid FXP_VERSION extension")
+		}
+		if name == listdir && value == "1" {
+			listDir = true
+		}
+	}
+	c.listDir = listDir
 	c.inited = true
 	return nil
 }
@@ -122,7 +144,7 @@ func (c *SFTPClient) allocID() uint32 {
 // root). Traversal segments, backslashes, control characters, `.ssh`,
 // `.ownmesh-part-*` and `.ownmesh-trash*` are rejected before contacting the
 // server, and filtered defensively from server responses.
-func (c *SFTPClient) ReadDir(relPath string) ([]DirEntry, error) {
+func (c *SFTPClient) ReadDir(relPath string) (entries []DirEntry, err error) {
 	wirePath := "."
 	if relPath != "" && relPath != "." {
 		if err := ValidateRelativePath(relPath); err != nil {
@@ -136,42 +158,61 @@ func (c *SFTPClient) ReadDir(relPath string) ([]DirEntry, error) {
 	if err := c.init(); err != nil {
 		return nil, err
 	}
-	openID := c.allocID()
-	var openReq sftpWriter
-	openReq.byte(fxpOpendir)
-	openReq.u32(openID)
-	openReq.str(wirePath)
-	if err := c.writePacket(openReq.buf); err != nil {
-		return nil, err
+	var handle string
+	if !c.listDir {
+		openID := c.allocID()
+		var openReq sftpWriter
+		openReq.byte(fxpOpendir)
+		openReq.u32(openID)
+		openReq.str(wirePath)
+		if err := c.writePacket(openReq.buf); err != nil {
+			return nil, err
+		}
+		typ, payload, err := c.readPacket()
+		if err != nil {
+			return nil, err
+		}
+		rd := sftpReader{b: payload}
+		respID, err := rd.u32()
+		if err != nil || respID != openID {
+			return nil, fail(CodeSFTPProtocolError, "SFTP opendir response id mismatch")
+		}
+		if typ == fxpStatus {
+			return nil, c.parseStatusError(&rd)
+		}
+		if typ != fxpHandle {
+			return nil, fail(CodeSFTPProtocolError, "expected FXP_HANDLE from opendir")
+		}
+		handle, err = rd.str()
+		if err != nil || handle == "" {
+			return nil, fail(CodeSFTPProtocolError, "invalid SFTP directory handle")
+		}
+		defer func() {
+			if closeErr := c.closeHandle(handle); err == nil && closeErr != nil {
+				entries, err = nil, closeErr
+			}
+		}()
 	}
-	typ, payload, err := c.readPacket()
-	if err != nil {
-		return nil, err
-	}
-	rd := sftpReader{b: payload}
-	respID, err := rd.u32()
-	if err != nil || respID != openID {
-		return nil, fail(CodeSFTPProtocolError, "SFTP opendir response id mismatch")
-	}
-	if typ == fxpStatus {
-		return nil, c.parseStatusError(&rd)
-	}
-	if typ != fxpHandle {
-		return nil, fail(CodeSFTPProtocolError, "expected FXP_HANDLE from opendir")
-	}
-	handle, err := rd.str()
-	if err != nil || handle == "" {
-		return nil, fail(CodeSFTPProtocolError, "invalid SFTP directory handle")
-	}
-	defer c.closeHandle(handle)
 
 	out := make([]DirEntry, 0)
 	for {
 		reqID := c.allocID()
 		var req sftpWriter
-		req.byte(fxpReaddir)
-		req.u32(reqID)
-		req.str(handle)
+		if c.listDir {
+			req.byte(fxpExtended)
+			req.u32(reqID)
+			req.str(listdir)
+			if handle == "" {
+				req.str(wirePath)
+			} else {
+				req.str("")
+				req.str(handle)
+			}
+		} else {
+			req.byte(fxpReaddir)
+			req.u32(reqID)
+			req.str(handle)
+		}
 		if err := c.writePacket(req.buf); err != nil {
 			return nil, err
 		}
@@ -194,11 +235,21 @@ func (c *SFTPClient) ReadDir(relPath string) ([]DirEntry, error) {
 			}
 			return nil, sftpErrorFromStatus(code)
 		}
-		if typ != fxpName {
-			return nil, fail(CodeSFTPProtocolError, "expected FXP_NAME from readdir")
+		if c.listDir && typ == fxpExtendedReply {
+			handle, err = rd.str()
+			if err != nil {
+				return nil, fail(CodeSFTPProtocolError, "invalid directory cursor")
+			}
+			body, err := decodeNameBody(rd.b[rd.off:])
+			if err != nil {
+				return nil, err
+			}
+			rd = sftpReader{b: body}
+		} else if c.listDir || typ != fxpName {
+			return nil, fail(CodeSFTPProtocolError, "unexpected SFTP readdir reply")
 		}
 		count, err := rd.u32()
-		if err != nil || count > sftpMaxBatchEntries {
+		if err != nil || count > sftpMaxBatchEntries || (c.listDir && handle != "" && count == 0) {
 			return nil, fail(CodeSFTPProtocolError, "invalid FXP_NAME entry count")
 		}
 		for i := uint32(0); i < count; i++ {
@@ -221,6 +272,12 @@ func (c *SFTPClient) ReadDir(relPath string) ([]DirEntry, error) {
 			}
 			out = append(out, entry)
 		}
+		if rd.off != len(rd.b) {
+			return nil, fail(CodeSFTPProtocolError, "trailing bytes in FXP_NAME")
+		}
+		if c.listDir && handle == "" {
+			break // server closed the directory with the final page
+		}
 	}
 	sort.Slice(out, func(i, j int) bool {
 		if out[i].IsDirectory != out[j].IsDirectory {
@@ -229,6 +286,32 @@ func (c *SFTPClient) ReadDir(relPath string) ([]DirEntry, error) {
 		return out[i].Name < out[j].Name
 	})
 	return out, nil
+}
+
+// The extension replaces only the NAME body. Keep the original packet budget
+// (type + request ID + body), and read through EOF to verify the zlib checksum.
+func decodeNameBody(packet []byte) ([]byte, error) {
+	const limit = sftpMaxPacketBytes - 5
+	if len(packet) == 0 {
+		return nil, fail(CodeSFTPProtocolError, "missing readdir codec")
+	}
+	switch packet[0] {
+	case 0:
+		// readPacket already bounded the entire uncompressed reply.
+		return packet[1:], nil
+	case 1:
+		// bytes.Reader implements io.ByteReader, so zlib leaves trailing data visible.
+		src := bytes.NewReader(packet[1:])
+		zr, err := zlib.NewReader(src)
+		if err == nil {
+			body, readErr := io.ReadAll(io.LimitReader(zr, limit+1))
+			closeErr := zr.Close()
+			if readErr == nil && closeErr == nil && len(body) <= limit && src.Len() == 0 {
+				return body, nil
+			}
+		}
+	}
+	return nil, fail(CodeSFTPProtocolError, "invalid encoded readdir reply")
 }
 
 func shouldExposeDirEntry(name string) bool {
@@ -318,17 +401,32 @@ func parseSFTPAttrs(rd *sftpReader, name string) (DirEntry, bool, error) {
 	}, keep, nil
 }
 
-func (c *SFTPClient) closeHandle(handle string) {
+func (c *SFTPClient) closeHandle(handle string) error {
 	id := c.allocID()
 	var w sftpWriter
 	w.byte(fxpClose)
 	w.u32(id)
 	w.str(handle)
 	if err := c.writePacket(w.buf); err != nil {
-		return
+		return err
 	}
-	// Best-effort read of FXP_STATUS reply for FXP_CLOSE.
-	_, _, _ = c.readPacket()
+	typ, payload, err := c.readPacket()
+	if err != nil {
+		return err
+	}
+	rd := sftpReader{b: payload}
+	respID, err := rd.u32()
+	if typ != fxpStatus || err != nil || respID != id {
+		return fail(CodeSFTPProtocolError, "invalid SFTP close reply")
+	}
+	code, _, err := parseSFTPStatus(&rd)
+	if err != nil {
+		return err
+	}
+	if code != sftpStatusOK {
+		return sftpErrorFromStatus(code)
+	}
+	return nil
 }
 
 func parseSFTPStatus(rd *sftpReader) (uint32, string, error) {
@@ -386,7 +484,7 @@ func (c *SFTPClient) writePacket(payload []byte) error {
 func (c *SFTPClient) readPacket() (byte, []byte, error) {
 	var hdr [4]byte
 	if _, err := io.ReadFull(c.rw, hdr[:]); err != nil {
-		return 0, nil, fail(CodeSFTPIOError, "short SFTP packet header")
+		return 0, nil, ErrSFTPStream
 	}
 	n := binary.BigEndian.Uint32(hdr[:])
 	if n < 1 || n > sftpMaxPacketBytes {
@@ -394,7 +492,7 @@ func (c *SFTPClient) readPacket() (byte, []byte, error) {
 	}
 	buf := make([]byte, n)
 	if _, err := io.ReadFull(c.rw, buf); err != nil {
-		return 0, nil, fail(CodeSFTPIOError, "short SFTP packet payload")
+		return 0, nil, ErrSFTPStream
 	}
 	return buf[0], buf[1:], nil
 }
@@ -403,10 +501,10 @@ func sftpWriteAll(w io.Writer, b []byte) error {
 	for len(b) > 0 {
 		n, err := w.Write(b)
 		if err != nil {
-			return fail(CodeSFTPIOError, "SFTP write failed")
+			return ErrSFTPStream
 		}
 		if n <= 0 {
-			return fail(CodeSFTPIOError, "SFTP short write")
+			return ErrSFTPStream
 		}
 		b = b[n:]
 	}

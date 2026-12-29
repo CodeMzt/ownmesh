@@ -120,6 +120,11 @@ class KeyService:
         rows.sort(key=lambda r: (order.get(r["status"], 9), r["kid"]))
         return [_key_obj(r, with_status=False) for r in rows]
 
+    def active_key_objects(self, conn: Connection, purpose: str) -> list[dict[str, Any]]:
+        """Active key objects without signer status, used as host-agent first-boot pins."""
+
+        return [_key_obj(r, with_status=False) for r in self.rows(conn, purpose, ("active",))]
+
     def active_row(self, conn: Connection, purpose: str) -> dict[str, Any] | None:
         rows = self.rows(conn, purpose, ("active",))
         return rows[0] if rows else None

@@ -13,6 +13,10 @@ import (
 
 type transferState struct{}
 
+type directoryStream struct{}
+
+func (*directoryStream) closeIdle() {}
+
 func (*transferState) close() {}
 
 func extraErrorCode(error) *transport.Error { return nil }

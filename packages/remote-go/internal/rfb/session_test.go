@@ -781,13 +781,10 @@ func TestSyntheticTightVNCSession(t *testing.T) {
 	if err != nil || ev.Kind != EventServerCutText || ev.ClipboardText != "clip" {
 		t.Fatalf("cut text: %+v %v", ev, err)
 	}
-	conn.send([]byte{ServerMsgBell, 0})
-	ev, err = c.ReadMessage()
-	if err != nil || ev.Kind != EventBell {
-		t.Fatalf("bell: %+v %v", ev, err)
-	}
 	// Incremental Hextile update reusing the same client session.
 	var inc bytes.Buffer
+	// The host forwards Bell as a single byte immediately before the next frame.
+	inc.WriteByte(ServerMsgBell)
 	inc.WriteByte(ServerMsgFramebufferUpdate)
 	inc.WriteByte(0)
 	inc.Write(u16b(1))
@@ -799,6 +796,10 @@ func TestSyntheticTightVNCSession(t *testing.T) {
 	inc.WriteByte(0x22) // x=2,y=2
 	inc.WriteByte(0x21) // width=3, height=2
 	conn.send(inc.Bytes())
+	ev, err = c.ReadMessage()
+	if err != nil || ev.Kind != EventBell {
+		t.Fatalf("bell: %+v %v", ev, err)
+	}
 	if err := c.RequestUpdate(true); err != nil {
 		t.Fatal(err)
 	}

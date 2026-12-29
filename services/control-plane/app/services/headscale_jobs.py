@@ -60,7 +60,8 @@ async def dispatch_headscale(runtime, *, now: int | None = None) -> bool:
     """Process one due job. Interrupted operations remain pending and idempotent."""
     if not isinstance(runtime.headscale, HeadscaleClient) or not runtime.settings.headscale.base_url:
         return False
-    if runtime.is_quarantined() or active_freeze(runtime):
+    # A local circuit rejection must not count as a failed upstream cleanup.
+    if runtime.headscale.circuit_retry_after_s or runtime.is_quarantined() or active_freeze(runtime):
         return False
     jobs = schema.outbox_jobs
     current = now_s() if now is None else now
@@ -174,8 +175,8 @@ async def reconcile_join(runtime, after: str = "") -> str:
                 current = conn.execute(_joining_clients(now).where(did == device_id)).mappings().first()
                 if current == snapshot:
                     devices.reconcile_device(runtime, conn, snapshot, now, **prepared)
-    except ProblemError as exc:
-        logger.warning("Headscale join check failed: %s", exc.code)
+    except ProblemError:
+        logger.warning("Headscale join check failed")
     return device_id
 
 
@@ -187,8 +188,8 @@ async def refresh_presence(runtime) -> bool:
         return False
     try:
         nodes = await runtime.headscale.list_nodes()
-    except ProblemError as exc:
-        logger.warning("Headscale presence refresh failed: %s", exc.code)
+    except ProblemError:
+        logger.warning("Headscale presence refresh failed")
         return False
     runtime.update_node_presence(nodes)
     return True

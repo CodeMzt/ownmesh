@@ -62,6 +62,46 @@ def test_list_nodes_filters_expired_and_rejects_duplicates(tmp_path):
     h.runtime.close()
 
 
+@pytest.mark.parametrize(
+    ("failure", "reason"),
+    [(401, "auth_rejected"), (403, "auth_rejected"), (httpx.ReadTimeout, "timeout"),
+     (httpx.ConnectError, "unreachable"), (503, "upstream")],
+)
+def test_ops_reports_presence_failure_without_probing_or_failing_readiness(tmp_path, failure, reason):
+    _write_key(tmp_path)
+    h = make_harness(tmp_path, overrides=REAL)
+    recovered = False
+    calls = 0
+
+    def handler(request):
+        nonlocal calls
+        calls += 1
+        assert request.url.path == "/api/v1/node"
+        if recovered:
+            return httpx.Response(200, json={"nodes": []})
+        if isinstance(failure, int):
+            return httpx.Response(failure, text="private-upstream-detail")
+        raise failure("private-upstream-detail")
+
+    try:
+        h.runtime.headscale = HeadscaleClient(h.settings, transport=httpx.MockTransport(handler))
+        assert not asyncio.run(refresh_presence(h.runtime))
+        attempts = calls
+        assert h.ops.get("/healthz").status_code == 200
+        ready = h.ops.get("/readyz")
+        assert ready.status_code == 200 and calls == attempts
+        deps = ready.json()["dependencies"]
+        assert deps["headscale"] == "degraded" and deps["headscale_error"] == reason
+        assert "private-upstream-detail" not in ready.text
+
+        recovered = True
+        assert asyncio.run(refresh_presence(h.runtime))
+        deps = h.ops.get("/readyz").json()["dependencies"]
+        assert deps["headscale"] == "ok" and "headscale_error" not in deps
+    finally:
+        h.runtime.close()
+
+
 def test_devices_api_uses_presence_snapshot_without_per_request_io(tmp_path):
     _write_key(tmp_path)
     h = make_harness(tmp_path, overrides=REAL)

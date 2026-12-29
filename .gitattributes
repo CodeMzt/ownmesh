@@ -14,6 +14,10 @@
 *.hap binary
 
 *.sh text eol=lf
+# A unified patch prefixes unchanged Go lines with a single space.
+third_party/patches/**/*.patch text eol=lf whitespace=-space-before-tab
+services/host-agent/tools/start-ownmesh text eol=lf
+deploy/scripts/ownmesh text eol=lf
 *.service text eol=lf
 *.py text eol=lf
 *.go text eol=lf

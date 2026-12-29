@@ -19,6 +19,7 @@ import (
 	"net"
 	"strings"
 	"sync"
+	"syscall"
 	"testing"
 	"time"
 
@@ -308,6 +309,185 @@ func testDial(t *testing.T, srv *testSSHServer, signer *KeySigner, algorithms []
 	return dialTo(context.Background(), &cfg, algorithms, srv.addr())
 }
 
+func TestSlowTCPConnectKeepsFirstSocket(t *testing.T) {
+	// Model a three-second VPN connect without sleeping. A shorter per-attempt
+	// deadline would abandon the first socket before it can complete.
+	start := time.Now()
+	ctx, cancel := context.WithDeadline(context.Background(), start.Add(7*time.Second))
+	defer cancel()
+	first, peer := net.Pipe()
+	defer first.Close()
+	defer peer.Close()
+	attempts := 0
+	conn, err := dialTCP(ctx, "127.0.0.1:22380", 8*time.Second,
+		func(attempt context.Context, _, _ string) (net.Conn, error) {
+			attempts++
+			deadline, ok := attempt.Deadline()
+			if !ok || deadline.Before(start.Add(3*time.Second)) {
+				return nil, &net.OpError{Op: "dial", Net: "tcp", Err: context.DeadlineExceeded}
+			}
+			return first, nil
+		})
+	if err != nil || conn != first || attempts != 1 {
+		t.Fatalf("slow connect: error=%v, attempts=%d, want one successful dial", err, attempts)
+	}
+}
+
+func TestTCPRetrySharesDeadline(t *testing.T) {
+	timeout := &net.OpError{Op: "dial", Net: "tcp", Err: syscall.ETIMEDOUT}
+	for _, tc := range []struct {
+		name     string
+		budget   time.Duration
+		failure  error
+		cancel   bool
+		attempts int
+	}{
+		{"one retry on early OS timeout", 7 * time.Second, timeout, false, 2},
+		{"no retry on context deadline", 7 * time.Second, &net.OpError{Op: "dial", Err: context.DeadlineExceeded}, false, 1},
+		{"short deadline stays intact", time.Second, timeout, false, 1},
+		{"no retry after cancellation", 7 * time.Second, timeout, true, 1},
+		{"no retry on refusal", 7 * time.Second, &net.OpError{Op: "dial", Err: errors.New("refused")}, false, 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(context.Background(), tc.budget)
+			defer cancel()
+			end, _ := ctx.Deadline()
+			attempts := 0
+			_, err := dialTCP(ctx, "127.0.0.1:22380", 8*time.Second,
+				func(attempt context.Context, network, addr string) (net.Conn, error) {
+					attempts++
+					if network != "tcp" || addr != "127.0.0.1:22380" {
+						t.Fatalf("dial changed endpoint: %s %s", network, addr)
+					}
+					deadline, ok := attempt.Deadline()
+					if !ok || !deadline.Equal(end) {
+						t.Fatal("dial did not preserve the caller's deadline")
+					}
+					if tc.cancel {
+						cancel()
+					}
+					return nil, tc.failure
+				})
+			if err != tc.failure || attempts != tc.attempts {
+				t.Fatalf("got err=%v, attempts=%d; want %v, %d", err, attempts, tc.failure, tc.attempts)
+			}
+		})
+	}
+}
+
+// A local VPN can accept TCP while the route to the peer is still warming up.
+// Exercise the real client and a real second handshake, without a second login.
+func TestUnansweredVPNConnectionReplacedWithinCallerDeadline(t *testing.T) {
+	hostKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signer := newTestSigner(t, newFakeSSHKey(t))
+	srv := startTestSSHServer(t, hostKey, []ssh.PublicKey{signer.PublicKey()})
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		first, err := ln.Accept()
+		if err != nil {
+			return
+		}
+		defer first.Close()
+		second, err := ln.Accept()
+		if err == nil {
+			srv.handleConn(second)
+		}
+	}()
+	cfg := DialConfig{Host: "127.0.0.1", User: "dev_phone_a", Signer: signer,
+		Timeout: 300 * time.Millisecond, HostKeyFingerprint: srv.fingerprint()}
+	// rfb.prepare allows exactly two idle intervals, including TCP setup.
+	ctx, cancel := context.WithTimeout(context.Background(), 2*cfg.Timeout)
+	defer cancel()
+	client, err := DialLoopbackTest(ctx, cfg, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("no response from first socket: %v", err)
+	}
+	defer client.Close()
+	if err := client.KeepAlive(); err != nil {
+		t.Fatal(err)
+	}
+}
+
+type pacedHandshake struct{ net.Conn }
+
+func (c pacedHandshake) Write(p []byte) (int, error) {
+	// Every reply arrives well inside the idle budget, but the full
+	// exchange takes longer than a single round trip.
+	time.Sleep(120 * time.Millisecond)
+	return c.Conn.Write(p)
+}
+
+func TestSSHProgressUsesCallerBudget(t *testing.T) {
+	hostKey, _ := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	signer := newTestSigner(t, newFakeSSHKey(t))
+	srv := startTestSSHServer(t, hostKey, []ssh.PublicKey{signer.PublicKey()})
+	ln, err := net.Listen("tcp4", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	go func() {
+		if c, err := ln.Accept(); err == nil {
+			srv.handleConn(pacedHandshake{c})
+		}
+	}()
+	cfg := DialConfig{Host: "127.0.0.1", User: "dev_phone_a", Signer: signer,
+		Timeout: 450 * time.Millisecond, HostKeyFingerprint: srv.fingerprint()}
+	ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
+	defer cancel()
+	client, err := DialLoopbackTest(ctx, cfg, ln.Addr().String())
+	if err != nil {
+		t.Fatalf("SSH was answering: %v", err)
+	}
+	defer client.Close()
+	time.Sleep(cfg.Timeout)
+	if err := client.KeepAlive(); err != nil {
+		t.Fatalf("handshake deadline leaked to active session: %v", err)
+	}
+}
+
+func TestCancelDuringSSHHandshake(t *testing.T) {
+	// Accept TCP and read the version, but never reply. Cancellation must
+	// release the caller immediately, without waiting for the SSH deadline.
+	ln, err := net.ListenTCP("tcp4", &net.TCPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer ln.Close()
+	signer := newTestSigner(t, newFakeSSHKey(t))
+	cfg := DialConfig{Host: "127.0.0.1", User: "dev_phone_a", Signer: signer, HostKeyFingerprint: ssh.FingerprintSHA256(signer.PublicKey())}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	done := make(chan error, 1)
+	go func() {
+		_, err := DialLoopbackTest(ctx, cfg, ln.Addr().String())
+		done <- err
+	}()
+	_ = ln.SetDeadline(time.Now().Add(2 * time.Second))
+	c, err := ln.Accept()
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer c.Close()
+	_ = c.SetReadDeadline(time.Now().Add(2 * time.Second))
+	if _, err := io.ReadFull(c, make([]byte, 4)); err != nil {
+		t.Fatal(err)
+	}
+	cancel()
+	select {
+	case err := <-done:
+		if CodeOf(err) != CodeSSHHandshakeFailed {
+			t.Fatalf("unexpected handshake result: %v", err)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("cancel did not interrupt the SSH handshake")
+	}
+}
+
 func TestPublicKeyAndSignatureConversion(t *testing.T) {
 	key := newFakeSSHKey(t)
 	sec1, _ := key.PublicKeySEC1(context.Background())
@@ -531,7 +711,7 @@ func TestPinnedHostKeyFingerprintFormatsAndValidation(t *testing.T) {
 	srv := startTestSSHServer(t, edPriv, []ssh.PublicKey{signerKey.PublicKey()})
 
 	sum := sha256.Sum256(srv.hostSigner.PublicKey().Marshal())
-	paddedFP := "SHA256:" + base64.StdEncoding.EncodeToString(sum[:])     // FingerprintPolicy()
+	paddedFP := "SHA256:" + base64.StdEncoding.EncodeToString(sum[:])      // FingerprintPolicy()
 	unpaddedFP := "SHA256:" + base64.RawStdEncoding.EncodeToString(sum[:]) // FingerprintOpenSSH()
 	if !strings.HasSuffix(paddedFP, "=") || strings.HasSuffix(unpaddedFP, "=") {
 		t.Fatalf("unexpected fingerprint padding: padded=%q unpadded=%q", paddedFP, unpaddedFP)

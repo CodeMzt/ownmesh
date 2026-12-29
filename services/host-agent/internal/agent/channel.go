@@ -77,7 +77,7 @@ func (a *Agent) handleSessionChannel(ch ssh.Channel, reqs <-chan *ssh.Request, s
 			if err := req.Reply(true, nil); err != nil {
 				return
 			}
-			a.runSubsystem(ch, sessID, principal, pub, name)
+			a.runSubsystem(ch, reqs, sessID, principal, pub, name)
 			return
 
 		case "exec":
@@ -127,7 +127,7 @@ func (a *Agent) newHandle(kind string, lease *policy.Lease, grant *policy.Grant,
 	return h
 }
 
-func (a *Agent) runSubsystem(ch ssh.Channel, sessID, principal, pub, name string) {
+func (a *Agent) runSubsystem(ch ssh.Channel, reqs <-chan *ssh.Request, sessID, principal, pub, name string) {
 	lease, grant, ok := a.currentGrant(pub, principal)
 	if !ok || !capabilityAllowed(name, grant) {
 		a.audit.Log(audit.Event{Event: "channel_denied", Code: "capability_denied", Principal: principal, Session: sessID, Reason: name})
@@ -187,11 +187,33 @@ func (a *Agent) runSubsystem(ch ssh.Channel, sessID, principal, pub, name string
 		srv.SetWriteAuthorizer(authWrite)
 		srv.Serve()
 	case KindRFB:
+		// The request stream closes with the SSH channel or transport, even
+		// when the RFB handshake is blocked reading the local backend and
+		// cannot observe EOF on ch. Never steal bytes from the RFB stream.
+		clientClosed, stop := make(chan struct{}), make(chan struct{})
+		defer close(stop)
+		go func() {
+			for {
+				select {
+				case <-stop:
+					return
+				case req, ok := <-reqs:
+					if !ok {
+						close(clientClosed)
+						return
+					}
+					if req.WantReply {
+						_ = req.Reply(false, nil)
+					}
+				}
+			}
+		}()
 		cfg := rfb.Config{
 			Backend: a.cfg.VNCBackend, DialTimeout: 10 * time.Second, Audit: a.audit,
 			TargetID: a.cfg.TargetID, Principal: principal, Session: sessID, Channel: h.ID,
 			Initial:      rfb.Access{Remote: grant.Remote, Clipboard: grant.Clipboard, Revision: lease.PolicyRevision},
 			Revoked:      h.Done(),
+			ClientClosed: clientClosed,
 			RevokeReason: h.RevokeReason,
 			MaxClipboard: a.cfg.MaxClipboardBytes,
 		}
@@ -266,6 +288,7 @@ func (a *Agent) runExec(ch ssh.Channel, sessID, principal, pub, cmd string) {
 			op := *a.clipboard
 			op.Principal = principal
 			op.Authorize = authorize
+			op.Revoked = h.Done()
 			result, pe = op.Handle(data)
 		case KindRotate:
 			result, pe = a.rotate.Handle(principal, authorize, data)

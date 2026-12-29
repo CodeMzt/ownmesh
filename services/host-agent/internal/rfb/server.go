@@ -1,6 +1,7 @@
 package rfb
 
 import (
+	"bufio"
 	"encoding/binary"
 	"io"
 )
@@ -9,6 +10,9 @@ import (
 // bounds and clipboard gating, before relaying to the client.
 func (g *guard) serverLoop() error {
 	defer g.closeTightStreams()
+	// SSH sends each Write as channel data. Combine small fields, stream
+	// large payloads, and never wait for another message to flush a reply.
+	g.toClient = bufio.NewWriterSize(g.client, 16*1024)
 	for {
 		if _, v := g.checkAccess(); v != nil {
 			return v
@@ -25,7 +29,7 @@ func (g *guard) serverLoop() error {
 		case SrvSetColourMap:
 			return viol("unsupported_message", "server SetColourMapEntries is rejected in true-colour mode")
 		case SrvBell:
-			if err := writeAll(g.client, []byte{SrvBell}); err != nil {
+			if err := writeAll(g.toClient, []byte{SrvBell}); err != nil {
 				return g.ioViolation(err, "forward bell")
 			}
 		case SrvServerCutText:
@@ -43,6 +47,9 @@ func (g *guard) serverLoop() error {
 		default:
 			return viol("unsupported_message", "unknown or unsupported server message type %d", typ)
 		}
+		if err := g.toClient.Flush(); err != nil {
+			return g.ioViolation(err, "forward server message")
+		}
 	}
 }
 
@@ -53,14 +60,14 @@ func (g *guard) copyServerToClient(n int64) *violation {
 	if n < 0 {
 		return viol("protocol_error", "negative copy length")
 	}
-	if _, err := io.CopyN(g.client, g.brS, n); err != nil {
+	if _, err := io.CopyN(g.toClient, g.brS, n); err != nil {
 		return g.ioViolation(err, "relay server payload")
 	}
 	return nil
 }
 
 func (g *guard) forwardServerBytes(b []byte, where string) *violation {
-	if err := writeAll(g.client, b); err != nil {
+	if err := writeAll(g.toClient, b); err != nil {
 		return g.ioViolation(err, where)
 	}
 	return nil
@@ -88,6 +95,13 @@ func (g *guard) handleFramebufferUpdate() *violation {
 	}
 	var updateBytes int64
 	for i := 0; i < numRects; i++ {
+		// Release what is ready before waiting on a slow backend. The
+		// format snapshot above applies even if the client switches meanwhile.
+		if g.brS.Buffered() < 12 {
+			if err := g.toClient.Flush(); err != nil {
+				return g.ioViolation(err, "forward partial framebuffer update")
+			}
+		}
 		rect, v := g.readServer(12, "rectangle header")
 		if v != nil {
 			return v

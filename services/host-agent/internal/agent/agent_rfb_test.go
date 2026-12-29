@@ -62,6 +62,63 @@ func waitEvent(t *testing.T, h *harness, event, code, principal string) bool {
 	return false
 }
 
+func TestRFBTransportLossReleasesBackend(t *testing.T) {
+	for _, phase := range []string{"waiting_for_banner", "after_frame", "half_close_unread_frame"} {
+		t.Run(phase, func(t *testing.T) {
+			opts := defaultVNCOpts()
+			opts.width, opts.height = 1024, 768
+			if phase == "waiting_for_banner" {
+				// A single-viewer backend can accept TCP but delay its greeting.
+				opts.version = ""
+			}
+			h := newHarness(t, &opts)
+			h.fetch()
+			client := h.dial(h.devA)
+			ch, err := openSubsystem(client, "ownmesh-rfb")
+			if err != nil {
+				t.Fatal(err)
+			}
+			select {
+			case <-h.vnc.accepted:
+			case <-time.After(3 * time.Second):
+				t.Fatal("backend did not accept the connection")
+			}
+			if phase != "waiting_for_banner" {
+				rc := newRFBConn(t, ch)
+				if err := rc.handshake(opts.password); err != nil {
+					t.Fatal(err)
+				}
+				frame := rawRectUpdate(0, 0, 1, 1, 0, make([]byte, 4))
+				h.vnc.send <- frame
+				if got, err := rc.readFullTO(len(frame), 3*time.Second); err != nil || !bytes.Equal(got, frame) {
+					t.Fatalf("frame not received: %v", err)
+				}
+				if phase == "half_close_unread_frame" {
+					// Exceed the SSH channel window, then send EOF while the
+					// next frame is in flight without consuming its payload.
+					h.vnc.send <- rawRectUpdate(0, 0, 1024, 768, 0, make([]byte, 1024*768*4))
+					if _, err := rc.readFullTO(16, 3*time.Second); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			if phase == "half_close_unread_frame" {
+				if err := ch.CloseWrite(); err != nil {
+					t.Fatal(err)
+				}
+			} else {
+				// Drop the SSH transport without first closing the channel.
+				_ = client.Close()
+			}
+			select {
+			case <-h.vnc.lastDone:
+			case <-time.After(2 * time.Second):
+				t.Fatal("VNC socket still open after SSH transport loss")
+			}
+		})
+	}
+}
+
 func TestRFBThroughSSHGuard(t *testing.T) {
 	h := newHarness(t, nil)
 	h.fetch()

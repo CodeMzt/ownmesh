@@ -159,7 +159,7 @@ func (g *guard) parseTightPixels(consumed int64, streamID int, kind string, expe
 		return consumed, v
 	}
 	consumed += int64(compLen)
-	data, err := g.tightStream(streamID).decodeChunk(comp, int(expected))
+	data, err := g.tightStream(streamID).decodeChunk(comp, int(expected), validate != nil)
 	if err != nil {
 		return consumed, tightDecodeViolation(kind, err)
 	}

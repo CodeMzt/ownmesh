@@ -4,6 +4,7 @@ package files
 
 import (
 	"bytes"
+	"compress/zlib"
 	"encoding/binary"
 	"io"
 	"net"
@@ -20,10 +21,12 @@ type fakeSFTPEntry struct {
 }
 
 type fakeSFTPServer struct {
-	version uint32
-	batches [][]fakeSFTPEntry
-	errCode uint32 // non-zero returns status on opendir
-	badID   bool
+	version    uint32
+	batches    [][]fakeSFTPEntry
+	errCode    uint32 // non-zero returns status on opendir
+	badID      bool
+	extensions []byte
+	nameReply  func([]byte) []byte
 
 	sawInit    bool
 	sawOpendir []string
@@ -74,6 +77,7 @@ func startFakeSFTP(t *testing.T, srv *fakeSFTPServer) net.Conn {
 				var w sftpWriter
 				w.byte(fxpVersion)
 				w.u32(srv.version)
+				w.buf = append(w.buf, srv.extensions...)
 				if err := writePkt(w.buf); err != nil {
 					return
 				}
@@ -100,11 +104,32 @@ func startFakeSFTP(t *testing.T, srv *fakeSFTPServer) net.Conn {
 				if err := writePkt(w.buf); err != nil {
 					return
 				}
-			case fxpReaddir:
+			case fxpReaddir, fxpExtended:
 				srv.sawReaddir++
 				rd := sftpReader{b: payload}
 				id, _ := rd.u32()
-				_, _ = rd.str()
+				if typ == fxpExtended {
+					name, err := rd.str()
+					if err != nil || name != "listdir@ownmesh.test" {
+						return
+					}
+					path, err := rd.str()
+					if err != nil || (batchIdx == 0) != (path != "") {
+						return
+					}
+					if path == "" {
+						if cursor, err := rd.str(); err != nil || cursor != "next" {
+							return
+						}
+					} else {
+						srv.sawOpendir = append(srv.sawOpendir, path)
+					}
+				} else if handle, err := rd.str(); err != nil || handle != "h1" {
+					return
+				}
+				if rd.off != len(payload) {
+					return
+				}
 				var w sftpWriter
 				if batchIdx >= len(srv.batches) {
 					w.byte(fxpStatus)
@@ -142,6 +167,9 @@ func startFakeSFTP(t *testing.T, srv *fakeSFTPServer) net.Conn {
 							}
 						}
 					}
+					if srv.nameReply != nil {
+						w.buf = srv.nameReply(w.buf)
+					}
 				}
 				if err := writePkt(w.buf); err != nil {
 					return
@@ -167,6 +195,110 @@ func startFakeSFTP(t *testing.T, srv *fakeSFTPServer) net.Conn {
 	}()
 	t.Cleanup(func() { _ = client.Close() })
 	return client
+}
+
+func readdirExtensions(version string) []byte {
+	var w sftpWriter
+	w.str("unrelated@example.test")
+	w.str("1")
+	w.str("listdir@ownmesh.test")
+	w.str(version)
+	return w.buf
+}
+
+func compressNames(body []byte) []byte {
+	var buf bytes.Buffer
+	zw := zlib.NewWriter(&buf)
+	_, _ = zw.Write(body)
+	_ = zw.Close()
+	return buf.Bytes()
+}
+
+func TestSFTPReadDirNegotiatedBatches(t *testing.T) {
+	for _, version := range []string{"1", "2"} {
+		t.Run("version-"+version, func(t *testing.T) {
+			srv := &fakeSFTPServer{extensions: readdirExtensions(version), batches: [][]fakeSFTPEntry{
+				{{name: "照片.jpg", size: 99, mtime: 42}, {name: ".ssh"}, {name: "x/y"}, {name: "link", mode: sftpModeSymlink}},
+				{{name: "Docs", mode: sftpModeDir}},
+			}}
+			ops := []byte{fxpInit, fxpOpendir, fxpReaddir, fxpReaddir, fxpReaddir, fxpClose}
+			if version == "1" {
+				ops = []byte{fxpInit, fxpExtended, fxpExtended}
+				srv.nameReply = func(name []byte) []byte {
+					h := sftpWriter{buf: append([]byte{fxpExtendedReply}, name[1:5]...)}
+					if srv.sawReaddir == 1 {
+						h.str("next")
+						return append(append(h.buf, 1), compressNames(name[5:])...)
+					}
+					h.str("")
+					return append(append(h.buf, 0), name[5:]...)
+				}
+			}
+			got, err := NewSFTPClient(startFakeSFTP(t, srv)).ReadDir("Photos")
+			want := []DirEntry{
+				{Name: "Docs", Kind: "dir", IsDirectory: true},
+				{Name: "照片.jpg", Kind: "file", Size: 99, Mtime: 42},
+			}
+			if err != nil || !reflect.DeepEqual(got, want) {
+				t.Fatalf("entries = %+v, err = %v", got, err)
+			}
+			if !bytes.Equal(srv.gotOps, ops) || !reflect.DeepEqual(srv.sawOpendir, []string{"Photos"}) {
+				t.Fatalf("unexpected operations %v", srv.gotOps)
+			}
+		})
+	}
+}
+
+func TestSFTPReadDirRejectsMalformedBatches(t *testing.T) {
+	// A compressed body exactly fills the v3 packet budget after type and ID.
+	raw := make([]byte, sftpMaxPacketBytes-5)
+	if decoded, err := decodeNameBody(append([]byte{1}, compressNames(raw)...)); err != nil || len(decoded) != len(raw) {
+		t.Fatalf("maximum body: %d bytes, %v", len(decoded), err)
+	}
+	oversized := append([]byte{1}, compressNames(append(raw, 0))...)
+	if _, err := decodeNameBody(oversized); CodeOf(err) != CodeSFTPProtocolError {
+		t.Fatalf("oversized body reached NAME parser: %v", err)
+	}
+	encoded := compressNames([]byte{0, 0, 0, 0})
+	for _, tc := range []struct {
+		name  string
+		reply []byte
+	}{
+		{"missing codec", nil},
+		{"truncated cursor", []byte{0, 0, 0, 2, 'x'}},
+		{"bad codec", []byte{2, 0, 0, 0, 0}},
+		{"truncated", append([]byte{1}, encoded[:len(encoded)-1]...)},
+		{"trailing zlib", append(append([]byte{1}, encoded...), 0)},
+		{"trailing names", append([]byte{1}, compressNames([]byte{0, 0, 0, 0, 0})...)},
+		{"oversized", oversized},
+		{"bad count", []byte{0, 0xff, 0xff, 0xff, 0xff}},
+		{"bad id", []byte{0, 0, 0, 0, 0}},
+		{"not negotiated", []byte{0, 0, 0, 0, 0}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := &fakeSFTPServer{
+				extensions: readdirExtensions("1"),
+				batches:    [][]fakeSFTPEntry{{{name: "ignored"}}},
+				nameReply: func(name []byte) []byte {
+					h := append([]byte{fxpExtendedReply}, name[1:5]...)
+					if tc.name == "bad id" {
+						h[4]++
+					}
+					if tc.name != "truncated cursor" {
+						h = append(h, 0, 0, 0, 0)
+					}
+					return append(h, tc.reply...)
+				},
+			}
+			if tc.name == "not negotiated" {
+				srv.extensions = nil
+			}
+			_, err := NewSFTPClient(startFakeSFTP(t, srv)).ReadDir(".")
+			if CodeOf(err) != CodeSFTPProtocolError || (srv.sawClose == 1) != (tc.name == "not negotiated") {
+				t.Fatalf("invalid reply: %v, close count %d", err, srv.sawClose)
+			}
+		})
+	}
 }
 
 func TestSFTPReadDirMultiBatchAndFiltering(t *testing.T) {

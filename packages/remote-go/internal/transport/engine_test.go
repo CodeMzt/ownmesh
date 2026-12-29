@@ -783,3 +783,78 @@ func TestEngineConcurrentCallsAndDestroy(t *testing.T) {
 	}
 	e2.Destroy()
 }
+
+func TestFrameStoreSnapshotReuse(t *testing.T) {
+	var f FrameStore
+	src := make([]byte, 32*16*4)
+	rects := []Rect{{W: 32, H: 16}}
+	first, err := f.Publish(32, 16, src, rects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for i := range src {
+		src[i] = 0xff
+	}
+	second, err := f.Publish(32, 16, src, rects)
+	if err != nil {
+		t.Fatal(err)
+	}
+	clear(src)
+	rects[0].W = 0
+	dst := make([]byte, len(src))
+	if _, err := f.Copy(first, dst); CodeOf(err) != CodeFrameUnavailable {
+		t.Fatal("stale frame was available")
+	}
+	if _, err := f.Copy(second, dst); err != nil || !bytes.Equal(dst, bytes.Repeat([]byte{255}, len(dst))) {
+		t.Fatal("new snapshot changed with caller data")
+	}
+	if meta := f.Poll(first); len(meta.Dirty) != 1 || meta.Dirty[0].W != 32 {
+		t.Fatal("dirty rectangles aliased caller")
+	}
+	small, err := f.Publish(1, 1, src[:4], nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n, err := f.Copy(small, dst); err != nil || n != 4 || !bytes.Equal(dst[:4], src[:4]) {
+		t.Fatal("incorrect resized frame")
+	}
+}
+
+// A renderer racing a publish may miss a sequence, but must never see a
+// mixture of two frames or retain the mutable backing array.
+func TestFrameStoreConcurrentCopy(t *testing.T) {
+	var f FrameStore
+	const n = 64 * 64 * 4
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		pixels := make([]byte, n)
+		for i := 1; i <= 64; i++ {
+			for j := range pixels {
+				pixels[j] = byte(i)
+			}
+			if _, err := f.Publish(64, 64, pixels, nil); err != nil {
+				t.Error(err)
+				return
+			}
+		}
+	}()
+	dst := make([]byte, n)
+	for {
+		meta := f.Poll(0)
+		if meta.Pending {
+			_, err := f.Copy(meta.Sequence, dst)
+			if err != nil && CodeOf(err) != CodeFrameUnavailable {
+				t.Fatal(err)
+			}
+			if err == nil && !bytes.Equal(dst, bytes.Repeat([]byte{byte(meta.Sequence)}, n)) {
+				t.Fatal("torn frame")
+			}
+		}
+		select {
+		case <-done:
+			return
+		default:
+		}
+	}
+}

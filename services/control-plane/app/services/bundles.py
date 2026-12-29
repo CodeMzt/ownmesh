@@ -31,6 +31,7 @@ from app.domain.crypto import (
 from app.domain.trust import verify_bootstrap_bundle
 from app.errors import ProblemError
 from app.services import mobile_profile
+from app.services.egress import effective_preference, egress_preferences, egress_ready, egress_state
 from app.services.store import (
     append_audit,
     bump_rev,
@@ -113,55 +114,6 @@ def dns_rules(runtime, conn) -> list[dict[str, str]]:
             if not is_ip and host not in names:
                 names.append(host)
     return [{"name": name, "address": address} for name in sorted(names)]
-
-
-def egress_state(conn) -> dict[str, Any]:
-    row = conn.execute(select(schema.egress_registration).where(schema.egress_registration.c.id == 1)).first()
-    if row is None:
-        return {
-            "phase": "pending",
-            "node_id": None,
-            "addresses": [],
-            "metrics_port": None,
-            "metrics_url": None,
-            "spki_sha256": None,
-            "pin_set": [],
-            "transport": None,
-            "registered_at": None,
-        }
-    m = row._mapping
-    try:
-        addresses = json.loads(m["addresses_json"])
-    except ValueError:
-        addresses = []
-    try:
-        pin_set = json.loads(m["pin_set_json"])
-    except ValueError:
-        pin_set = []
-    pins: list[str] = []
-    for item in pin_set:
-        if isinstance(item, str):
-            pins.append(item)
-        elif isinstance(item, dict) and isinstance(item.get("spki_sha256"), str):
-            pins.append(item["spki_sha256"])
-    # Never export the separate metrics trust anchor to a proxy profile,
-    # including when loading a stale or manually edited registration.
-    pins = [p for p in pins if p != m["metrics_spki_sha256"]] if m["metrics_spki_sha256"] else []
-    return {
-        "phase": m["phase"],
-        "node_id": m["node_id"],
-        "addresses": addresses,
-        "metrics_port": m["metrics_port"],
-        "metrics_url": m["metrics_url"],
-        "spki_sha256": m["spki_sha256"] if m["spki_sha256"] in pins else None,
-        "pin_set": pins,
-        "transport": m["transport"],
-        "registered_at": m["registered_at"],
-    }
-
-
-def egress_available(egress: dict[str, Any]) -> bool:
-    return egress["phase"] in ("active", "degraded") and bool(egress["pin_set"])
 
 
 # ---------------------------------------------------------------------------
@@ -558,13 +510,16 @@ def render_final_profile(
         addresses.append(device["ipv4"])
     if device.get("ipv6"):
         addresses.append(device["ipv6"])
-    available = egress_available(egress)
+    choices = egress_preferences(runtime.settings, egress)
+    available = egress_ready(runtime.settings, egress)
+    if available and not choices:
+        raise ProblemError("subscription_template_unavailable")
     pins = list(egress["pin_set"]) if available else []
     routes = list(runtime.settings.mesh.cidrs)
     outbounds: list[dict[str, Any]] = [{"type": "direct", "tag": "direct"}]
     egress_obj: dict[str, Any] | None = None
     if available:
-        pref = device.get("egress_pref") or "hy2"
+        pref = effective_preference(device, choices)
         server, port = _egress_endpoint(runtime, egress, pref)
         cred = _profile_egress_credential(runtime, conn, device)
         routes = routes + ["0.0.0.0/0", "::/0"]
@@ -641,9 +596,12 @@ def render_proxy_yaml(
     egress: dict[str, Any],
     rules: list[dict[str, str]],
 ) -> str:
-    available = egress_available(egress)
+    # A proxy-only subscriber has no overlay route to the SOCKS endpoint.
+    available = "hy2" in egress_preferences(runtime.settings, egress)
+    if egress_ready(runtime.settings, egress) and egress["transport"] != "socks5" and not available:
+        raise ProblemError("subscription_template_unavailable")
     pins = list(egress["pin_set"]) if available else []
-    pref = device.get("egress_pref") or "hy2"
+    pref = "hy2"
     server, port = _egress_endpoint(runtime, egress, pref) if available else (None, None)
     lines: list[str] = [
         "# OwnMesh proxy-only subscription profile v1",
@@ -700,7 +658,7 @@ def render_profile(
         return text.encode("utf-8"), "application/yaml; charset=utf-8"
     if mobile_profile.applies(device):
         credential = None
-        if device["status"] == "active" and runtime.settings.egress.enabled and egress_available(egress):
+        if device["status"] == "active" and egress_ready(runtime.settings, egress):
             active = _profile_egress_credential(runtime, conn, device)
             if active:
                 credential = active[1]

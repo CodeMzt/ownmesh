@@ -36,6 +36,7 @@ type Config struct {
 	// Revoked is closed by the session registry when the lease expires or the
 	// channel is revoked. RevokeReason reports the code/reason to audit.
 	Revoked      <-chan struct{}
+	ClientClosed <-chan struct{} // SSH channel/transport closed independently of policy
 	RevokeReason func() string
 	MaxClipboard int
 }
@@ -57,6 +58,7 @@ type guard struct {
 	backend      net.Conn
 	brC          *bufio.Reader
 	brS          *bufio.Reader
+	toClient     *bufio.Writer // owned by serverLoop after the handshake
 	fbW, fbH     int
 	srvPF        pixelFormat
 	maxClipboard int
@@ -137,7 +139,7 @@ func (g *guard) run() {
 
 	// Revocation/lease-expiry watcher closes both sides immediately, which
 	// unblocks handshake or relay reads before any further I/O.
-	if g.cfg.Revoked != nil {
+	if g.cfg.Revoked != nil || g.cfg.ClientClosed != nil {
 		go func() {
 			select {
 			case <-g.cfg.Revoked:
@@ -148,6 +150,8 @@ func (g *guard) run() {
 					}
 				}
 				g.closeWith(code, "policy revoked or lease expired")
+			case <-g.cfg.ClientClosed:
+				g.closeWith("closed", "SSH channel closed")
 			case <-g.done:
 			}
 		}()
@@ -159,7 +163,9 @@ func (g *guard) run() {
 	if v := g.handshake(); v != nil {
 		g.recordClose(v.code, v.reason)
 		g.closeSides()
-		g.emit("rfb_violation", g.code(), g.why())
+		if g.code() != "closed" {
+			g.emit("rfb_violation", g.code(), g.why())
+		}
 		g.emit("rfb_close", g.code(), g.why())
 		return
 	}
@@ -176,13 +182,15 @@ func (g *guard) run() {
 	first := <-results
 	if v, ok := first.err.(*violation); ok {
 		g.recordClose(v.code, v.reason)
-		g.emit("rfb_violation", v.code, v.reason)
 	} else {
 		code, why := describeIO(first.err)
 		g.recordClose(code, why)
 	}
 	// Closing both sides unblocks the other direction.
 	g.closeSides()
+	if v, ok := first.err.(*violation); ok && g.code() != "closed" {
+		g.emit("rfb_violation", v.code, v.reason)
+	}
 	<-results
 
 	g.emit("rfb_close", g.code(), g.why())

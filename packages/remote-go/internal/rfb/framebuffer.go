@@ -72,14 +72,15 @@ func (f *FrameBuffer) FillRect(x, y, w, h int, r, g, b byte) error {
 	if w == 0 || h == 0 {
 		return nil
 	}
-	row := make([]byte, w*4)
+	start := (y*f.Width + x) * 4
+	row := f.pixels[start : start+w*4]
 	for i := 0; i < w; i++ {
 		row[i*4] = r
 		row[i*4+1] = g
 		row[i*4+2] = b
 		row[i*4+3] = 255
 	}
-	for yy := y; yy < y+h; yy++ {
+	for yy := y + 1; yy < y+h; yy++ {
 		copy(f.pixels[(yy*f.Width+x)*4:], row)
 	}
 	return nil
@@ -143,12 +144,23 @@ func (f *FrameBuffer) CopyRect(x, y, w, h, srcX, srcY int) error {
 	if w == 0 || h == 0 || (x == srcX && y == srcY) {
 		return nil
 	}
-	tmp := make([]byte, w*h*4)
-	for yy := 0; yy < h; yy++ {
-		copy(tmp[yy*w*4:(yy+1)*w*4], f.pixels[((srcY+yy)*f.Width+srcX)*4:((srcY+yy)*f.Width+srcX+w)*4])
+	// copy handles overlapping bytes within a row. Walk bottom-up when
+	// moving down so each source row is read before it can be overwritten.
+	stride, size := f.Width*4, w*4
+	src, dst := srcY*stride+srcX*4, y*stride+x*4
+	if w == f.Width {
+		copy(f.pixels[dst:dst+h*size], f.pixels[src:src+h*size])
+		return nil
 	}
-	for yy := 0; yy < h; yy++ {
-		copy(f.pixels[((y+yy)*f.Width+x)*4:((y+yy)*f.Width+x+w)*4], tmp[yy*w*4:(yy+1)*w*4])
+	if y > srcY {
+		src += (h - 1) * stride
+		dst += (h - 1) * stride
+		stride = -stride
+	}
+	for range h {
+		copy(f.pixels[dst:dst+size], f.pixels[src:src+size])
+		src += stride
+		dst += stride
 	}
 	return nil
 }

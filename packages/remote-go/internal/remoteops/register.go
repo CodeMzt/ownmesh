@@ -52,7 +52,7 @@ type Dialer interface {
 }
 
 // Deps are the platform dependencies for remote operations. Zero values get
-// safe defaults: real clock, engine.PublishFrame, default SSH dialers
+// safe defaults: real clock, engine.PublishUpdate, default SSH dialers
 // (requiring SSHKey under !ownmesh_no_ssh, reporting not_configured under
 // ownmesh_no_ssh), and 8 s handshake timeout.
 type Deps struct {
@@ -66,11 +66,13 @@ type Deps struct {
 }
 
 type ops struct {
-	engine    *transport.Engine
-	deps      Deps
-	mu        sync.Mutex
-	sessions  map[*transport.Session]*rfbSession
-	transfers map[*transport.Session]*transferState
+	engine      *transport.Engine
+	deps        Deps
+	mu          sync.Mutex
+	sessions    map[*transport.Session]*rfbSession
+	prepared    map[*transport.Session]*preparedStream
+	directories map[*transport.Session]*directoryStream
+	transfers   map[*transport.Session]*transferState
 }
 
 // Register installs the RFB, files.list, and transfer.* operations on e.
@@ -86,7 +88,7 @@ func newOps(e *transport.Engine, d Deps) *ops {
 		d.Clock = realClock{}
 	}
 	if d.Publish == nil {
-		d.Publish = e.PublishFrame
+		d.Publish = e.PublishUpdate
 	}
 	if d.HandshakeTimeout <= 0 {
 		d.HandshakeTimeout = DefaultHandshakeTimeout
@@ -98,10 +100,12 @@ func newOps(e *transport.Engine, d Deps) *ops {
 		d.DialSubsystem = newDefaultSubsystemDialer(d.SSHKey, d.HandshakeTimeout)
 	}
 	return &ops{
-		engine:    e,
-		deps:      d,
-		sessions:  make(map[*transport.Session]*rfbSession),
-		transfers: make(map[*transport.Session]*transferState),
+		engine:      e,
+		deps:        d,
+		sessions:    make(map[*transport.Session]*rfbSession),
+		prepared:    make(map[*transport.Session]*preparedStream),
+		directories: make(map[*transport.Session]*directoryStream),
+		transfers:   make(map[*transport.Session]*transferState),
 	}
 }
 
@@ -113,6 +117,7 @@ func registerWith(o *ops) error {
 		name string
 		fn   transport.OpHandler
 	}{
+		{"rfb.prepare", o.prepare},
 		{"rfb.open", o.open},
 		{"rfb.close", o.close},
 		{"rfb.pointer", o.pointer},
@@ -202,7 +207,7 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams, 
 	if !time.Now().Before(deadline) {
 		return nil, handshakeTimeoutError()
 	}
-	dialTimeout := time.Until(deadline)
+	dialTimeout := min(time.Until(deadline), o.deps.HandshakeTimeout)
 	if dialTimeout <= 0 {
 		return nil, handshakeTimeoutError()
 	}
@@ -268,7 +273,7 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams, 
 			if sessClosed(sess) {
 				return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during dial"}
 			}
-			if !time.Now().Before(deadline) {
+			if r.err == context.DeadlineExceeded || !time.Now().Before(deadline) {
 				return nil, handshakeTimeoutError()
 			}
 			return nil, toTransportError(r.err)
@@ -290,65 +295,45 @@ func (o *ops) dial(ctx context.Context, sess *transport.Session, p *openParams, 
 	}
 }
 
-func handshakeWithTimeout(sess *transport.Session, conn io.Closer, client *rfb.Client, timeout time.Duration) (*rfb.ServerInit, *transport.Error) {
-	if timeout <= 0 {
-		timeout = DefaultHandshakeTimeout
-	}
-	var mu sync.Mutex
-	done := false
-	timedOut := false
-	cancelled := false
+func handshakeWithTimeout(sess *transport.Session, stream *displayStream, client *rfb.Client, idle time.Duration, limit time.Time) (*rfb.ServerInit, *transport.Error) {
 	stop := make(chan struct{})
-	closerDone := make(chan struct{})
-	timer := time.NewTimer(timeout)
+	done := make(chan struct{})
+	expired := false
 	go func() {
-		defer close(closerDone)
+		defer close(done)
+		timer := time.NewTimer(min(idle, time.Until(limit)))
 		defer timer.Stop()
-		select {
-		case <-stop:
-		case <-timer.C:
-			mu.Lock()
-			if !done {
-				done = true
-				timedOut = true
-				_ = conn.Close()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-sess.Done():
+				_ = stream.Close()
+				return
+			case <-timer.C:
+				// A relayed VNC handshake takes several round trips. Only
+				// bytes actually received can extend the idle window.
+				if wait := min(stream.idleRemaining(idle), time.Until(limit)); wait > 0 {
+					timer.Reset(wait)
+					continue
+				}
+				expired = true
+				_ = stream.Close()
+				return
 			}
-			mu.Unlock()
-		case <-sess.Done():
-			mu.Lock()
-			if !done {
-				done = true
-				cancelled = true
-				_ = conn.Close()
-			}
-			mu.Unlock()
 		}
 	}()
 	init, err := client.Handshake()
-	mu.Lock()
-	if !done {
-		done = true
-		close(stop)
+	close(stop)
+	<-done
+	if sessClosed(sess) {
+		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during handshake"}
 	}
-	wasTimedOut, wasCancelled := timedOut, cancelled
-	mu.Unlock()
-	<-closerDone
-	if err != nil {
-		if wasTimedOut {
-			return nil, handshakeTimeoutError()
-		}
-		if wasCancelled || sessClosed(sess) {
-			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during handshake"}
-		}
-		return nil, toTransportError(err)
-	}
-	if wasTimedOut {
-		_ = conn.Close()
+	if expired || !time.Now().Before(limit) {
 		return nil, handshakeTimeoutError()
 	}
-	if wasCancelled || sessClosed(sess) {
-		_ = conn.Close()
-		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during handshake"}
+	if err != nil {
+		return nil, toTransportError(err)
 	}
 	return init, nil
 }
@@ -363,18 +348,31 @@ func sessClosed(sess *transport.Session) bool {
 }
 
 func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string]any, error) {
+	// A prepared handle already used its single ClaimOpen. Taking its stream
+	// transfers exclusive ownership to this call, even on validation failure.
+	var ready *preparedStream
 	if !call.Session.ClaimOpen() {
-		return nil, &transport.Error{Code: transport.CodeInvalidRequest, Message: "session is already open"}
+		ready = o.takePrepared(call.Session)
+		if ready == nil {
+			return nil, &transport.Error{Code: transport.CodeInvalidRequest, Message: "session is already open"}
+		}
+		defer ready.close()
 	}
 	p, perr := parseOpenParams(call.Params)
 	if perr != nil {
 		return nil, perr
 	}
-	timeout := o.deps.HandshakeTimeout
-	if timeout <= 0 {
-		timeout = DefaultHandshakeTimeout
+	if ready != nil {
+		expected := *p
+		expected.DesktopPassword = ""
+		if expected != ready.params {
+			return nil, invalidParam("prepared SSH endpoint or permissions changed")
+		}
+		if !time.Now().Before(ready.until) {
+			return nil, handshakeTimeoutError()
+		}
 	}
-	deadline := time.Now().Add(timeout)
+	deadline := time.Now().Add(o.deps.HandshakeTimeout)
 	openCtx, cancelOpen := context.WithDeadline(ctx, deadline)
 	defer cancelOpen()
 	if sessClosed(call.Session) {
@@ -400,9 +398,15 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 	credCopy := append([]byte(nil), cred...)
 	defer zeroBytes(credCopy)
 
-	conn, derr := o.dial(openCtx, call.Session, p, deadline)
-	if derr != nil {
-		return nil, derr
+	var conn io.ReadWriteCloser
+	if ready != nil {
+		conn, ready.conn = ready.conn, nil
+	} else {
+		var derr *transport.Error
+		conn, derr = o.dial(openCtx, call.Session, p, deadline)
+		if derr != nil {
+			return nil, derr
+		}
 	}
 	remaining := time.Until(deadline)
 	if remaining <= 0 {
@@ -417,10 +421,18 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		Policy:              policy,
 		EnableTextExtension: p.Clipboard,
 	}
-	client := rfb.NewClient(conn, opts)
-	init, herr := handshakeWithTimeout(call.Session, conn, client, remaining)
+	stream := newDisplayStream(conn)
+	client := rfb.NewClient(stream, opts)
+	limit := deadline
+	if ready != nil {
+		limit = limit.Add(o.deps.HandshakeTimeout)
+	}
+	if end, ok := ctx.Deadline(); ok && end.Before(limit) {
+		limit = end
+	}
+	init, herr := handshakeWithTimeout(call.Session, stream, client, remaining, limit)
 	if herr != nil {
-		_ = conn.Close()
+		_ = stream.Close()
 		_ = client.Close()
 		return nil, herr
 	}
@@ -437,11 +449,22 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		_ = client.Close()
 		return nil, toTransportError(err)
 	}
-	st := newRFBSession(call.Session.Handle(), o.engine, o.deps.Publish, o.deps.Clock, conn, client, pacer, policy, init.Width, init.Height)
+	st := newRFBSession(call.Session.Handle(), o.engine, o.deps.Publish, o.deps.Clock, stream, client, pacer, policy, init.Width, init.Height)
 	o.mu.Lock()
 	o.sessions[call.Session] = st
 	o.mu.Unlock()
 	o.installSessionCloseHook(call.Session)
+	// A frame request or input write can hold callMu while blocked in
+	// the transport. Engine.Close signals Done before taking that lock.
+	// Interrupt I/O here, even if an idle SSH probe is also outstanding.
+	go func(cancel <-chan struct{}) {
+		select {
+		case <-cancel:
+			st.close()
+		case <-stream.done:
+		}
+	}(call.Session.Done())
+	go stream.watch(10*time.Second, 30*time.Second)
 	// Send the first non-incremental FramebufferUpdateRequest before returning.
 	rerr := st.client.RequestUpdate(false)
 	if rerr == nil {
@@ -449,17 +472,14 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 		st.pacer.MarkRequest()
 		st.stateMu.Unlock()
 	}
-	if rerr != nil {
+	if rerr != nil || sessClosed(call.Session) {
 		o.removeSession(call.Session)
 		st.close()
 		_ = client.Close()
+		if sessClosed(call.Session) {
+			return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during open"}
+		}
 		return nil, toTransportError(rerr)
-	}
-	if sessClosed(call.Session) {
-		o.removeSession(call.Session)
-		st.close()
-		_ = client.Close()
-		return nil, &transport.Error{Code: transport.CodeHandleStale, Message: "session closed during open"}
 	}
 	resp := map[string]any{
 		"opened": true,
@@ -473,12 +493,18 @@ func (o *ops) open(ctx context.Context, call *transport.CallContext) (map[string
 
 func (o *ops) installSessionCloseHook(sess *transport.Session) {
 	sess.SetOnClose(func() {
+		o.takePrepared(sess).close()
 		o.mu.Lock()
 		st := o.sessions[sess]
 		delete(o.sessions, sess)
 		ts := o.transfers[sess]
 		delete(o.transfers, sess)
+		dir := o.directories[sess]
+		delete(o.directories, sess)
 		o.mu.Unlock()
+		if dir != nil {
+			dir.closeIdle()
+		}
 		if st != nil {
 			st.close()
 		}
@@ -502,6 +528,7 @@ func (o *ops) removeSession(sess *transport.Session) {
 }
 
 func (o *ops) close(_ context.Context, call *transport.CallContext) (map[string]any, error) {
+	o.takePrepared(call.Session).close()
 	if st := o.session(call.Session); st != nil {
 		st.close()
 	}

@@ -53,10 +53,15 @@ func writeConfig(t *testing.T, dir string, m map[string]any) string {
 
 func TestLoadDefaultsAndPathResolution(t *testing.T) {
 	dir := t.TempDir()
-	cfgPath := writeConfig(t, dir, validConfigMap(dir))
+	m := validConfigMap(dir)
+	m["internal_address"] = "100.64.0.2"
+	cfgPath := writeConfig(t, dir, m)
 	cfg, err := Load(cfgPath)
 	if err != nil {
 		t.Fatalf("Load: %v", err)
+	}
+	if cfg.InternalAddress == nil || cfg.InternalAddress.String() != "100.64.0.2" {
+		t.Fatal("missing internal address")
 	}
 	if cfg.Poll != DefaultPollInterval || cfg.Poll.Seconds() != 15 {
 		t.Fatalf("poll = %s, want 15s", cfg.Poll)
@@ -88,12 +93,18 @@ func TestLoadDefaultsAndPathResolution(t *testing.T) {
 
 func TestLoadRejectsInvalidConfigs(t *testing.T) {
 	cases := map[string]func(m map[string]any){
-		"missing_listen":     func(m map[string]any) { delete(m, "listen") },
-		"bad_target_id":      func(m map[string]any) { m["target_id"] = "../bad" },
-		"bad_target_name":    func(m map[string]any) { m["target_name"] = "Bad Name" },
-		"plain_http_remote":  func(m map[string]any) { m["internal_origin"] = "http://internal.example" },
-		"bad_origin_scheme":  func(m map[string]any) { m["internal_origin"] = "ftp://internal.example" },
-		"origin_with_query":  func(m map[string]any) { m["internal_origin"] = "https://internal.example?x=1" },
+		"missing_listen":    func(m map[string]any) { delete(m, "listen") },
+		"bad_target_id":     func(m map[string]any) { m["target_id"] = "../bad" },
+		"bad_target_name":   func(m map[string]any) { m["target_name"] = "Bad Name" },
+		"plain_http_remote": func(m map[string]any) { m["internal_origin"] = "http://internal.example" },
+		"bad_origin_scheme": func(m map[string]any) { m["internal_origin"] = "ftp://internal.example" },
+		"origin_with_query": func(m map[string]any) { m["internal_origin"] = "https://internal.example?x=1" },
+		"address_with_port": func(m map[string]any) { m["internal_address"] = "100.64.0.2:443" },
+		"address_is_domain": func(m map[string]any) { m["internal_address"] = "other.example" },
+		"address_without_tls": func(m map[string]any) {
+			m["internal_origin"] = "http://127.0.0.1"
+			m["internal_address"] = "100.64.0.2"
+		},
 		"bad_vnc_backend":    func(m map[string]any) { m["vnc_backend"] = "http://127.0.0.1:5900" },
 		"missing_files_root": func(m map[string]any) { delete(m, "files_root") },
 		"poll_too_slow":      func(m map[string]any) { m["poll_interval"] = "31s" },
@@ -141,5 +152,49 @@ func TestDefaultPolicyKeysPath(t *testing.T) {
 		}
 	} else if p != "/var/lib/ownmesh/host-agent/policy-keys.json" {
 		t.Fatalf("linux default path = %s", p)
+	}
+}
+
+func TestLoadMeshctlGeneratedWindowsConfig(t *testing.T) {
+	dir := t.TempDir()
+	// Exact JSON schema produced by `meshctl host-agent init-config --platform windows`
+	// plus optional `clipboard_helper` documented in services/host-agent/README.md.
+	raw := map[string]any{
+		"listen":           "100.64.0.12:22380",
+		"host_key_path":    filepath.Join(dir, "state", "host_key"),
+		"state_dir":        filepath.Join(dir, "state"),
+		"policy_keys_file": filepath.Join(dir, "state", "policy-keys.json"),
+		"internal_origin":  "https://internal.example.test",
+		"target_id":        "dev_win_host",
+		"target_name":      "win-host",
+		"vnc_backend":      "tcp://127.0.0.1:5900",
+		"files_root":       filepath.Join(dir, "shared"),
+		"initial_pins": map[string]any{
+			"host_policy_keys": []map[string]any{{
+				"kid": "hp_k0", "purpose": "host-policy", "public_key": "TtMvY7818O7vyyXyii4fvchzrig1ZxsMlGD18S5FVqg",
+				"not_before": "2025-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z",
+			}},
+			"password_ticket_keys": []map[string]any{{
+				"kid": "pt_k0", "purpose": "password-ticket", "public_key": "G6QHW3fJ4_s-zeFc2vUiHzwQNz5iP3sOHvdjZrCvcTc",
+				"not_before": "2025-01-01T00:00:00Z", "not_after": "2027-01-01T00:00:00Z",
+			}},
+		},
+	}
+	cfg, err := Load(writeConfig(t, dir, raw))
+	if err != nil {
+		t.Fatalf("generated config without clipboard_helper failed: %v", err)
+	}
+	if cfg.ClipboardHelper != "" || cfg.FilesAccount != "dev_win_host" {
+		t.Fatalf("unexpected defaults: helper=%q account=%q", cfg.ClipboardHelper, cfg.FilesAccount)
+	}
+
+	helperPath := filepath.Join(dir, "bin", "ownmesh-clipboard.exe")
+	raw["clipboard_helper"] = helperPath
+	cfg2, err := Load(writeConfig(t, dir, raw))
+	if err != nil {
+		t.Fatalf("generated config with clipboard_helper failed: %v", err)
+	}
+	if cfg2.ClipboardHelper != helperPath {
+		t.Fatalf("clipboard_helper = %q, want %q", cfg2.ClipboardHelper, helperPath)
 	}
 }

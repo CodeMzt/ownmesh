@@ -3,7 +3,6 @@
 package remoteops
 
 import (
-	"io"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -20,7 +19,7 @@ type rfbSession struct {
 	engine  *transport.Engine
 	publish PublishFunc
 	clock   Clock
-	conn    io.ReadWriteCloser
+	conn    *displayStream
 	client  *rfb.Client
 	policy  rfb.Policy
 
@@ -37,18 +36,21 @@ type rfbSession struct {
 	clipboardAvailable bool
 	clipboardSeq       uint64
 
-	stopCh   chan struct{}
-	stopOnce sync.Once
-	doneCh   chan struct{}
-	closed   atomic.Bool
+	// Only the reader owns paceTimer. Quality changes can wake it early.
+	paceTimer   *time.Timer
+	paceChanged chan struct{}
+	stopCh      chan struct{}
+	stopOnce    sync.Once
+	doneCh      chan struct{}
+	closed      atomic.Bool
 }
 
-func newRFBSession(handle uint64, engine *transport.Engine, announce PublishFunc, clock Clock, conn io.ReadWriteCloser, client *rfb.Client, pacer *rfb.Pacing, policy rfb.Policy, w, h int) *rfbSession {
+func newRFBSession(handle uint64, engine *transport.Engine, announce PublishFunc, clock Clock, conn *displayStream, client *rfb.Client, pacer *rfb.Pacing, policy rfb.Policy, w, h int) *rfbSession {
 	return &rfbSession{
 		handle: handle, engine: engine, publish: announce, clock: clock,
 		conn: conn, client: client, policy: policy, pacer: pacer,
 		fbW: w, fbH: h,
-		stopCh: make(chan struct{}), doneCh: make(chan struct{}),
+		paceChanged: make(chan struct{}, 1), stopCh: make(chan struct{}), doneCh: make(chan struct{}),
 	}
 }
 
@@ -68,31 +70,23 @@ func (st *rfbSession) close() {
 func (st *rfbSession) waitPacing() bool {
 	for {
 		st.stateMu.Lock()
-		due := st.pacer.Due()
-		var wait time.Duration
-		if !due {
-			wait = st.pacer.NextDue().Sub(st.clock.Now())
-		}
+		wait := st.pacer.NextDue().Sub(st.clock.Now())
 		st.stateMu.Unlock()
-		if due {
-			return true
-		}
 		if wait <= 0 {
-			continue
+			return !st.isClosed()
 		}
-		const maxPoll = 10 * time.Millisecond
-		if wait > maxPoll {
-			wait = maxPoll
+		if st.paceTimer == nil {
+			st.paceTimer = time.NewTimer(wait)
+		} else {
+			st.paceTimer.Reset(wait)
 		}
-		timer := time.NewTimer(wait)
 		select {
 		case <-st.stopCh:
-			timer.Stop()
+			st.paceTimer.Stop()
 			return false
-		case <-timer.C:
-		}
-		if st.isClosed() {
-			return false
+		case <-st.paceChanged:
+			st.paceTimer.Stop()
+		case <-st.paceTimer.C:
 		}
 	}
 }

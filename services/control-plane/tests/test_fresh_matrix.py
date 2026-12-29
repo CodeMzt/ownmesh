@@ -88,7 +88,7 @@ def _login_trusted(h: Harness, admin_pub: str, sign) -> tuple:
 
 
 def _build_env(tmp_path):
-    h = make_harness(tmp_path, totp=True)
+    h = make_harness(tmp_path, totp=True, overrides={"egress": {"enabled": True}})
     source = h.seed_active_admin_source("phone-a", XFF_A)
     target = h.seed_device(
         "work-pc",
@@ -121,6 +121,10 @@ def _build_env(tmp_path):
                 node_id="node_fresh_matrix_egress",
                 metrics_url="https://100.64.0.5:9100/traffic",
                 metrics_spki_sha256="A" * 43,
+                transport="socks5",
+                addresses_json='["100.64.0.5"]',
+                spki_sha256="B" * 42 + "A",
+                pin_set_json='["' + "B" * 42 + 'A"]',
             )
         )
 

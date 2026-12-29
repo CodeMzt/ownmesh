@@ -15,6 +15,9 @@ func stableCode(err error) string {
 		return c
 	}
 	if c := rfb.CodeOf(err); c != "" {
+		if c == rfb.ErrIO {
+			return "transport_lost"
+		}
 		return c
 	}
 	return "internal_error"
@@ -36,6 +39,7 @@ func (st *rfbSession) emitClosedNormal() {
 // or deadlock.
 func (st *rfbSession) run() {
 	defer close(st.doneCh)
+	defer st.conn.Close()
 	defer func() {
 		_ = st.client.Close()
 	}()
@@ -95,10 +99,20 @@ func (st *rfbSession) run() {
 		st.stateMu.Unlock()
 		// Never publish a cleared resize buffer or a synthetic empty first_frame.
 		// Preserve frame events for empty incremental updates after first_frame.
-		if ev.PixelRects > 0 || (publishedFirst && !ev.Resized) {
+		if ev.Resized {
+			publishedFirst = false
+		}
+		if ev.PixelRects > 0 || publishedFirst {
 			fb := st.client.FrameBuffer()
 			w, h := fb.Width, fb.Height
-			if _, perr := st.publish(st.handle, w, h, fb.Pixels(), []transport.Rect{{X: 0, Y: 0, W: w, H: h}}); perr != nil {
+			var dirty []transport.Rect
+			if !publishedFirst {
+				st.conn.receivedPixels.Store(true)
+				dirty = []transport.Rect{{W: w, H: h}}
+			} else if d := ev.Damage; !d.Empty() {
+				dirty = []transport.Rect{{X: d.Min.X, Y: d.Min.Y, W: d.Dx(), H: d.Dy()}}
+			}
+			if _, perr := st.publish(st.handle, w, h, fb.Pixels(), dirty); perr != nil {
 				if st.isClosed() {
 					st.emitClosedNormal()
 					return
