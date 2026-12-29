@@ -12,10 +12,10 @@ Status: Draft for review · Depends on: all design documents (`00`–`15`), `con
 > gates, `arm64` server images, 4-machine simultaneous desktop matrix, quarterly restore
 > calendar, and Sigstore/SLSA/full SBOM/lazy-consensus requirements).
 
-The [product acceptance table](../reviews/release-readiness-v1.0.md) records current
-results. Section 3 sets implementation order. Section 2 lists responsibilities and
-technical requirements. Directory ownership does not decide whether a feature works.
-The contributor changing a boundary owns the first test across both sides.
+Use the [launch checklist](../zh-CN/development/milestones-and-evidence.md) for open work
+and the [product acceptance table](../reviews/release-readiness-v1.0.md) for evidence.
+Section 2 retains the technical requirements. Section 3 explains dependencies.
+Contributors who change an interface verify its first real caller.
 
 ## 1. Workstreams and ownership
 
@@ -1101,7 +1101,7 @@ Verify final hashes and signatures offline before publishing.
    to the agent, then check Windows. Test a fresh install and restart with learned pins.
 3. **DESKTOP (M3).** Use an unbound Windows client and the Linux target. First list a directory
    and see a frame. Then test the controls, data integrity, revocation and reverse roles.
-   Stop at the first broken dependency. Keep one test that reproduces it.
+   For repeatable, consequential failures keep the smallest regression case.
 4. **HARMONY (M4).** Reuse the working target. Start with a tablet, verify routed
    connectivity before remote operations, then check phone layout and background resume.
    The tablet can enter a limited network trial before remote operations are complete.
@@ -1116,9 +1116,9 @@ Verify final hashes and signatures offline before publishing.
    device at a time. Keep a known working admin connection outside the trial network.
    Never infer release readiness from the number of devices migrated.
 
-These are dependencies for demonstrations, not a freeze on unrelated work. A broken path
-blocks only the corresponding claim and downstream use. Implement the shortest working
-path first. Defer polish, extra providers and parallel control interfaces until it works.
+Work can proceed in parallel. A broken dependency blocks the affected claim and its
+callers. Keeping the target visible while using the controls is part of remote access.
+Defer decorative effects, extra providers and duplicate control interfaces.
 
 ## 4. Risk register
 

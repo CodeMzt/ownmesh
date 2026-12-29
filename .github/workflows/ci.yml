@@ -195,6 +195,18 @@ jobs:
             *) echo "unexpected Caddy version" >&2; exit 1 ;;
           esac
           echo "caddy_bin=$work/caddy" >> "$GITHUB_OUTPUT"
+      - name: Verify isolated server kit assembly with the example lock
+        working-directory: .
+        run: |
+          set -euo pipefail
+          out=$(mktemp -d)
+          cp deploy/images.lock.example.toml "$out/images.lock.toml"
+          echo '{}' > "$out/release-manifest.json"
+          bash deploy/scripts/build-server-kit.sh "$out"
+          cd "$out"
+          sha256sum --check ownmesh-server-linux-amd64.tar.gz.sha256
+          tar -xzf ownmesh-server-linux-amd64.tar.gz
+          ./ownmesh-server/ownmesh up --domain example.test --email ops@example.test
       - name: Run meshctl tests and the Alembic recovery drill
         env:
           OWNMESH_CADDY_BIN: ${{ steps.caddy.outputs.caddy_bin }}
@@ -260,6 +272,23 @@ jobs:
         run: go vet ./...
       - name: go test
         run: go test ./... -count=1
+      - name: Set up Python for desktop host archive checks
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: "3.12"
+      - name: Package the host and test the Linux desktop launcher
+        shell: bash
+        run: |
+          set -euo pipefail
+          platform=linux
+          if [[ "$RUNNER_OS" == Windows ]]; then platform=windows; fi
+          out="$RUNNER_TEMP/host-check"
+          python tools/package_host.py --platform "$platform" --out "$out"
+          (cd "$out" && sha256sum --check SHA256SUMS)
+          # The Windows launcher refuses an elevated process, including hosted runners.
+          if [[ "$platform" == linux ]]; then
+            python tools/check_host_package.py "$out"/OwnMesh-host_*
+          fi
       - name: go test -race (Linux)
         if: runner.os == 'Linux'
         run: go test -race -count=1 ./...
@@ -575,8 +604,8 @@ jobs:
       - name: Verify a disposable TigerVNC display over the Go host agent
         working-directory: apps/desktop
         run: |
-          set -o pipefail
-          cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_loopback::go_host_agent_tigervnc_loopback --ignored --exact | tee "$RUNNER_TEMP/tigervnc.log"
+          set -euo pipefail
+          timeout -k 10s 180s cargo test --locked -j 1 -p ownmesh-desktop --test remote_flow -- go_loopback::go_host_agent_tigervnc_loopback --ignored --exact 2>&1 | tee "$RUNNER_TEMP/tigervnc.log"
           grep -Fq 'test result: ok. 1 passed;' "$RUNNER_TEMP/tigervnc.log"
       - name: Verify real Tauri GUI E2E under isolated Xvfb and session DBus
         working-directory: apps/desktop

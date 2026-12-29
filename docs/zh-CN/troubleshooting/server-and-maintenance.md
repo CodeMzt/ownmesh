@@ -9,10 +9,7 @@
 [设计 12 §3.4–§3.5](../design/12-quality-testing-release.md)；验收编号 G2-02、G2-05、G2-08、G3-03、
 G3-08、D-01..D-03、C-01。
 
-> **当前状态。** `meshctl` 本地助手是真实实现并有测试；真实 Docker/Compose、Headscale、带固定 DNS
-> 模块的 Caddy ACME、跨 UID Linux 运行时，以及针对真实控制 DB/Headscale 的恢复演练**未验证**。
-> `meshctl status`、`meshctl caddy apply-config`、`meshctl upgrade`、`meshctl device ...`、
-> `meshctl target ...` 等命令在当前 CLI 骨架中不存在（部分为退出码 4 的占位命令）。
+> 先用 `meshctl --help` 检查当前安装版本支持的命令，并确认工具与服务版本匹配。实测环境见[部署证据](../../reviews/m0.5-evidence-index.md)。
 
 ## Host-agent 策略拉取失败 / 重启后 SSH 认证被拒
 
@@ -33,8 +30,7 @@ lease 只在内存中。任何重启后，必须用持久化固定值验证新�
   `kid`；`issued_at`/到期时间偏差超过 ±5 分钟；lease/nonce 复用（409）。
 - 主机离线超过密钥重叠窗口；或初始化后 `policy-keys.json` 缺失/损坏，代理失败即关闭，绝不回退到
   安装固定值。
-- 控制面没有真实 Headscale 适配器，当前代码树也没有打包的代理服务；host-policy 端点仅在 API 层实现
-  与测试。
+- 主机代理访问不到内部策略接口，或缺少有效的签名租约。
 
 **安全诊断**
 
@@ -117,8 +113,7 @@ Windows `%ProgramData%\OwnMesh\host-agent\policy-keys.json`（ACL 仅限服务�
 
 - **可能原因：** Headscale 容器未运行/不健康、`headscale-data` 卷缺失/损坏、回环 `127.0.0.1:8080`
   不可达、`headscale.api_key` 缺失/错误（`0400` `10001:10001`）、`hs.<domain>` 路由允许列表与固定
-  Headscale 版本不匹配，或时钟/DB 问题。控制面目前**没有真实 Headscale 适配器**（测试使用
-  `FakeHeadscale`）；outbox 节点删除/过期作业不会分发。
+  Headscale 版本不匹配，或时钟、数据库异常。
 - **症状：** `503 headscale_unavailable`、`504 headscale_timeout`、`409 headscale_conflict`，注册/
   撤销保持待处理，join 配置从未采纳地址，`hs` 公开路由失败。
 - **安全诊断：** Headscale 日志与回环 `127.0.0.1:8080` 上的 `/health`；控制面日志；验证
@@ -129,12 +124,17 @@ Windows `%ProgramData%\OwnMesh\host-agent\policy-keys.json`（ACL 仅限服务�
   手工配置覆盖地址（Headscale 顺序分配；OwnMesh 采纳）。若报告节点/地址冲突，修复分配前缀/状态并
   重新注册；不要编辑控制 DB。参考：设计 10 §4.1、§4.4、§5.6，G2-05、G2-07。
 
+### Headscale 服务凭据
+
+如果多台设备同时显示离线，先在控制机运行[安装指南中的诊断命令](../self-hosting/install-and-bootstrap.md#7-验证)。`NET004` 报认证被拒时，检查服务凭据是否过期、撤销或与运行实例不匹配。旧控制面可能只报告 `degraded`，这也可能是超时或连接故障。不要据此重置设备或删除 Headscale 数据。
+
+在维护窗口内，核对原部署目录、镜像锁、配置和版本，按[原部署方式](../self-hosting/install-and-bootstrap.md#5-启动服务栈)先预览 `first-boot`，再运行 `--apply`。预览只检查本地状态。执行时会验证现有凭据，保留可用的值。确认被拒后才更换已有的合规凭据，连接失败时先修复网络。若只需更换服务凭据，控制面会短暂重建，设备身份保持不变。配置或镜像另有变化、存在未完成的重载时，先核对这些变化。
+
+旧版本若已替换磁盘文件，运行进程仍可能持有原文件。在确认磁盘凭据有效后，用原 Compose 项目、环境文件和锁定镜像，执行 `up -d --pull never --no-deps --force-recreate --wait control-plane`。等待一次在线状态刷新，再运行诊断并核对已知在线的设备。不要把凭据值粘贴到终端命令或报告中。
+
 ## Compose / Docker 问题
 
-- **未验证：** 尚未构建任何镜像；Docker 不存在时跳过 `docker compose config --quiet` 并给出
-  `CFG090`；出口镜像是桩（入口退出码 70，因为未随仓库提供 Hysteria 2/GOST 二进制）；控制面镜像入口在
-  把应用复制/安装进去之前也是桩；Caddy 镜像需要 Docker 与固定 DNS 模块 build-arg；overlay-client 加入
-  注入待完成。
+- 缺少 Docker 时，`CFG090` 表示跳过了 Compose 检查。请在部署主机上核对渲染配置。
 - **镜像锁：** `deploy/images.lock.example.toml` 摘要是合成的（`resolved = false`，`CFG092`）；用已
   签名发布锁替换。GID 默认 21001/21002 触发 `CFG091`；请分配真实 `ownmesh-http`/`ownmesh-egress` 组并
   传入/记录 GID。
@@ -210,6 +210,4 @@ Windows `%ProgramData%\OwnMesh\host-agent\policy-keys.json`（ACL 仅限服务�
 - **时钟偏差：** 所有主机使用 NTP：TOTP ±1 步（30 秒）、host-policy `issued_at`/到期 ±5 分钟、主机
   lease 使用单调时钟并在倒退/跳变异常时关闭；升级预检要求偏差 < 2 秒。在排查其他认证/策略错误前先修复
   NTP。
-- **日志/指标/告警：** 结构化 JSON 且已脱敏；审计为哈希链，只有已签名归档存在时才清理（导出工具未
-  实现）；Prometheus 告警规则（`deploy/alerts/ownmesh.rules.yml`）本仓库未包含；产品没有主动外呼通知
-  或遥测。参考：设计 10 §5.5–§5.6、§6。
+- **日志与告警。** 使用脱敏日志。仓库提供 [Prometheus 告警规则](../../../deploy/alerts/ownmesh.rules.yml)，请确认监控服务已加载规则并配置通知。参见设计 10 §5.5–§5.6 和 §6。

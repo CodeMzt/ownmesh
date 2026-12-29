@@ -6,21 +6,18 @@
 以及安全检查清单。目标行为见[设计 10 §5–§6](../design/10-deployment-and-operations.md)；当前
 `meshctl` 子集见 [tools/meshctl/README.md](../../../tools/meshctl/README.md)。
 
-> **状态。** 设计 10 中的若干生命周期命令（`meshctl up|down|status|upgrade`、
-> `meshctl caddy apply-config`、`meshctl admin`、`meshctl support bundle`、
-> `meshctl egress join|status`、`meshctl device|target`）在 M0.5 CLI 骨架中**未实现**。下文按
-> 小节列出今天已有的能力。控制台生命周期操作已在控制面实现；CLI 管理命令是占位命令（退出码 4）。
+> 按[当前 CLI 命令表](../../../tools/meshctl/README.md)和本机 `meshctl --help` 操作。首台设备用 `meshctl device add`，后续设备在管理台添加和授权。
 
 ## 健康、日志与指标
 
 | 检查 | 目标 | 今天 |
 |---|---|---|
-| 存活 | 回环 `127.0.0.1:8003` 上的 `GET /healthz` | 控制面实现了 ops 监听；尚未在真实 Compose 栈中启动 |
+| 存活 | 回环 `127.0.0.1:8003` 上的 `GET /healthz` | 检查控制面进程存活 |
 | 就绪 | `127.0.0.1:8003` 上的 `GET /readyz`；只有进程可服务性（配置、DB 可写、模式为最新、写入者存活、签名密钥已加载）才导致 503。Headscale/出口/流量依赖只报告，绝不改变状态 | 控制面已实现；恢复隔离期间返回 `503 not_ready` 且 `mode:"quarantined"` |
 | 控制面指标 | 回环 `127.0.0.1:8003` 上的 `GET /metrics` | 已实现；绝不经 Caddy 暴露 |
-| 出口健康/指标/流量 | `egress-ctl` 在已采纳覆盖地址的 `:9100/tcp` HTTPS（`/healthz`、`/metrics`、`/traffic`；Bearer 指标 token，P-256 固定） | egress-ctl 已实现；控制面采集器与 `/usage` 数据摄入未实现（除非带外写入 `traffic_latest` 行，否则 `503 traffic_unavailable`） |
-| Headscale 健康 | 回环 `127.0.0.1:8080/health` | 仅目标（尚无真实 Headscale 适配器） |
-| Caddy 健康 | 公网/覆盖 HTTPS vhost 探测与 `meshctl status`；绝不用 admin API | 未实现 |
+| 出口健康/指标/流量 | `egress-ctl` 在已采纳覆盖地址的 `:9100/tcp` HTTPS（`/healthz`、`/metrics`、`/traffic`；Bearer 指标 token，P-256 固定） | 检查控制面采集状态和最近样本。无可用数据时 `/usage` 可返回 503 |
+| Headscale 健康 | 回环 `127.0.0.1:8080/health` | 在控制节点本地检查 |
+| Caddy 健康 | 从对应网络检查 HTTPS 虚拟主机 | 不开启管理 API |
 | 本地环境检查 | `meshctl doctor [--security] [--ops-url URL]` | 已实现（`RUN`、`CFG`、`SEC`、`TLS`、`NET` 码；有问题退出码 3） |
 
 日志为结构化 JSON，对 token、cookie、密码、订阅 URL 与消息体脱敏。审计事件是 SQLite 中的哈希链，
@@ -119,15 +116,21 @@ meshctl keys pins --purpose password-ticket --state-root /srv/ownmesh
 
 ### 配置受管主机
 
-在控制主机上填入控制台中的设备 ID、名称与实际分配的地址。文件目录必须是目标机上的绝对路径。Windows 使用 `--platform windows` 和 Windows 路径。
+主机需要本实例的**系统组网地址**。已有地址可跳过入网。主机程序无法监听仅在应用内可用的地址，详见[首次使用](../user-guide/first-run.md)。
+
+优先用管理台的**设备 → 开启远程访问**。选好平台和共享目录，下载 `host-agent.json`，按[主机包安装指南](../../../services/host-agent/INSTALL.md)安装，再回向导第二步核对本机生成的指纹。向导会请求控制节点的组网地址（`internal_address`）供主机程序使用。
+
+**命令行备选。** `meshctl` 只写入 `internal_origin`，不附带 `internal_address`。主机须能通过内部 DNS 将该域名解析到控制节点的组网地址。桌面入网使用 `--accept-dns=false`。在控制主机上填入管理台中的设备 ID、固定名称与已采纳的系统组网地址。Windows 使用 `--platform windows` 和 Windows 绝对路径。
 
 ```sh
-meshctl host-agent init-config --config /srv/ownmesh/deployment.toml \
+meshctl host-agent init-config --config /srv/ownmesh/config/deployment.toml \
   --target-id "$DEVICE_ID" --target-name "$DEVICE_NAME" --listen-address "$OVERLAY_IP" \
   --platform linux --files-root /srv/ownmesh-share --out host-agent.json
 ```
 
-将 `host-agent.json` 私下放到目标机，运行 `host-agent -config host-agent.json -check-config`。生成物使用覆盖网络端口 22380、本地回环 VNC 5900，内含首次启动用的 `initial_pins`。无需另装固定值文件。首次签名策略和重启续租需在目标机另行确认。
+私下传送配置并按上述指南安装。配置内含首次启动用的 `initial_pins`，使用组网端口 22380 和回环 VNC 端口 5900。Linux 安装后可运行
+`/usr/local/bin/ownmesh-host-agent -config /etc/ownmesh/host-agent.json -check-config`。
+这只检查本地配置。核对指纹后用桌面用户启动主机程序，确认首次启动和重启后都出现 `policy_applied`。
 
 ### 撤销设备
 
@@ -156,8 +159,7 @@ meshctl host-agent init-config --config /srv/ownmesh/deployment.toml \
 
 Host-agent 生命周期说明：
 
-- 安装/升级/卸载包以及 systemd/Windows 服务集成尚未构建（仅开发构建）。代理本地生成主机密钥；
-  注册目标前通过带外方式核对 `SHA256:...` 指纹。
+- 重启后手动运行包内的主机程序。升级时保留主机私有状态目录。更换密钥前，须在主机上独立核对新的 `SHA256:...` 指纹。
 - 代理重启后，必须用持久化固定值验证新的带 nonce 主机策略 lease，才能接受 SSH；授权与 lease 只在
   内存中。
 - 首次启动后 `policy-keys.json` 损坏或缺失会失败即关闭，需要重新注册主机；绝不手动编辑固定值。

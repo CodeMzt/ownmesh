@@ -1,5 +1,7 @@
 # 安装与首次引导
 
+[单机部署](../../../deploy/SERVER.md) · [接入电脑和手机](../user-guide/connect-devices.md)
+
 [English](../../self-hosting/install-and-bootstrap.md) · 简体中文
 
 本页用今天实际存在的命令，从空的 Linux 主机走到准备好的状态树，然后描述
@@ -56,9 +58,10 @@ G4-01 的 `/run/ownmesh/egress/proxy`，`0750` `10002:ownmesh-egress`）。
 ## 2. 配置
 
 ```sh
-meshctl config init --out /srv/ownmesh/deployment.toml
+# 在状态树之外的私有目录操作，先放入同一构建的 images.lock.toml。
+meshctl config init --out ./deployment.toml
 # 编辑 instance.domain、主机名、acme_email、覆盖 CIDR、路径、tls、features、traffic...
-meshctl config validate --strict --config /srv/ownmesh/deployment.toml --profile single-host
+meshctl config validate --strict --config ./deployment.toml --image-lock ./images.lock.toml --profile single-host
 ```
 
 正式渲染或引导前，请使用带发布摘要固定的真实镜像锁替换 `deploy/images.lock.example.toml`。
@@ -69,7 +72,7 @@ meshctl config validate --strict --config /srv/ownmesh/deployment.toml --profile
 `bootstrap` **默认是 dry-run**。它打印计划并不写入任何内容：
 
 ```sh
-meshctl bootstrap --config /srv/ownmesh/deployment.toml \
+meshctl bootstrap --config ./deployment.toml --image-lock ./images.lock.toml \
   --state-root /srv/ownmesh --profile single-host --with-egress --json
 ```
 
@@ -79,8 +82,9 @@ meshctl bootstrap --config /srv/ownmesh/deployment.toml \
 
 ```sh
 # 密码从环境变量（或 --admin-password-stdin）读取；生产环境绝不要通过命令行参数传递。
-export MESHCTL_ADMIN_PASSWORD='choose-a-strong-password'
-meshctl bootstrap --apply --config /srv/ownmesh/deployment.toml \
+read -rs -p "Admin password: " MESHCTL_ADMIN_PASSWORD && echo
+export MESHCTL_ADMIN_PASSWORD
+meshctl bootstrap --apply --config ./deployment.toml --image-lock ./images.lock.toml \
   --state-root /srv/ownmesh --profile single-host --with-egress \
   --admin-password-env MESHCTL_ADMIN_PASSWORD
 unset MESHCTL_ADMIN_PASSWORD
@@ -111,9 +115,13 @@ unset MESHCTL_ADMIN_PASSWORD
 控制主机完成密钥、DNS 和镜像准备后，先用下面的命令检查计划，再执行。分离部署在两条命令中都加 `--profile control`。旧版 Caddy 镜像不含控制台，须同步更新镜像和渲染配置。
 
 ```sh
-meshctl first-boot --config /srv/ownmesh/deployment.toml
-meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
+# 使用 ACME 时先导入 DNS 凭据。手工安装须预先拉取固定摘要的镜像。
+meshctl secret set acme-dns --state-root /srv/ownmesh --stdin < /root/ownmesh-dns.env
+meshctl first-boot --config /srv/ownmesh/config/deployment.toml
+meshctl first-boot --config /srv/ownmesh/config/deployment.toml --apply
 ```
+
+首次部署给控制面签发的 Headscale 管理凭据有效期为 90 天，沿用 [Headscale 的常规期限](https://headscale.net/stable/ref/remote-cli/)。记录签发日期，在到期前安排维护。现有有效凭据保留原到期日。首台设备的短期入网授权独立计时。
 
 分离模式使用 `compose.split-control.yml` 和 `compose.split-egress.yml`。单机与隔离分离部署均有[阶段验证](../../reviews/m0.5-evidence-index.md)。完成引导并准备镜像后才直接启动 Compose。不要添加端口映射、桥接网络、Docker 套接字挂载或浮动标签。
 
@@ -122,7 +130,7 @@ meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
 在控制机上使用同一版本的 `meshctl` 和控制面。确认 `dev_control` 已采纳地址。准备好接收设备后再签发，分离部署加 `--profile control`。
 
 ```sh
-meshctl device add --config /srv/ownmesh/deployment.toml \
+meshctl device add --config /srv/ownmesh/config/deployment.toml \
   --name work-pc --platform windows --bundle-out /root/first.json
 ```
 
@@ -156,16 +164,11 @@ meshctl device add --config /srv/ownmesh/deployment.toml \
 ## 7. 验证
 
 ```sh
-meshctl doctor --config /srv/ownmesh/deployment.toml --state-root /srv/ownmesh \
+meshctl doctor --config /srv/ownmesh/config/deployment.toml --state-root /srv/ownmesh \
   --security --ops-url http://127.0.0.1:8003 --json
 ```
 
-`doctor` 在 `RUN`、`CFG`、`SEC`、`TLS`、`NET` 族中执行检查：Python ≥ 3.12、Docker 是否存在
-（警告）、严格配置校验、密钥扫描、`ops.token` 不在 auth-secrets 中、token 相互独立、运行时目录
-模式（G4-01）、出口固定值到期时间，以及可选的 ops `/healthz` 探测。退出码：0 正常、3 有问题。
-它会明确列出**没有**验证的内容：真实监听、DNS、容器与实际运行时集成。真实健康检查
-（`/healthz`、就绪、`/readyz`、Headscale `/health`、出口 `/healthz`）是目标设计步骤，需要服务栈
-真正运行。
+`doctor` 检查运行环境、配置、文件权限、凭据与出口证书。指定 `--ops-url` 时会先检查 `/healthz`，再从 `/readyz` 读取运行中控制面的依赖状态。进程存活时，Headscale 也可能已经拒绝访问。`NET004` 会指出这类故障，详见[恢复服务凭据](../troubleshooting/server-and-maintenance.md#headscale-服务凭据)。有失败项时退出码为 3。只有警告时仍返回 0，请检查报告中的警告。还需单独验证公网监听、DNS 和设备入网。
 
 ## 干净主机验收清单（目标，C-01）
 

@@ -14,7 +14,7 @@ The selected architecture is suitable for implementation, subject to the concret
 
 ## Basis and interpretation
 
-I read [gpt-2-decisions.md](gpt-2-decisions.md) first, then the [resolution map](gpt-6-astra-xhigh-round-2-resolutions.md), and checked the relevant current sections across design 00–15 and ADRs 0001–0011 against the [Round 2 report](gpt-6-astra-xhigh-round-2.md) and G1 decisions. Resolution records were treated as claims to verify. External checks were limited to upstream behavior relevant to concrete integration risks: noVNC messages, Caddy protocols, and Windows elapsed-time APIs.
+I read [gpt-2-decisions.md](gpt-2-decisions.md) first, then the [resolution map](gpt-2-decisions.md#resolution-map), and checked the relevant current sections across design 00–15 and ADRs 0001–0011 against the [Round 2 report](gpt-6-astra-xhigh-round-2.md) and G1 decisions. Resolution records were treated as claims to verify. External checks were limited to upstream behavior relevant to concrete integration risks: noVNC messages, Caddy protocols, and Windows elapsed-time APIs.
 
 This remains a document review. No product implementation exists, no runtime acceptance results are claimed, and no design document, ADR, or asset was edited. Only this report was written.
 

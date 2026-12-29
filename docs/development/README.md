@@ -7,25 +7,20 @@ contracts and vectors, contribution rules, and the honest milestone/evidence sta
 component README remains the source of truth for that component's current behaviour and test
 results; this guide links to them instead of copying their full content.
 
-> **Current status.** The repository has the complete v1.0 design set, ADRs, brand system, and
-> a validated contracts foundation. M0.5 vertical-slice components (control plane, host agent,
-> egress agent, shared Go engine, Rust desktop core plus a Tauri 2 shell, web console,
-> Android/HarmonyOS app logic, guards, `meshctl`, deployment skeleton) exist with substantial
-> unit/integration tests. It does **not** yet have a passing M0.5 integration gate, a verified
-> packaged release client, built container images, or any release artifact. See
-> [Milestones and evidence](milestones-and-evidence.md) and
-> [design 14 §2](../design/14-delivery-roadmap.md).
+> **In development.** M0.5 and M1 closed within their scope. See the
+> [launch checklist](../zh-CN/development/milestones-and-evidence.md) and
+> [product acceptance evidence](../reviews/release-readiness-v1.0.md).
 
 ## Guide map
 
 | Page | Content |
 |---|---|
 | [Environment and repository structure](environment-and-structure.md) | Toolchains and pinned versions, directory ownership, component README links, environment notes |
-| [Testing](testing.md) | Test commands per component, documented results, what is not run here, evidence rules |
+| [Testing](testing.md) | How to select a focused check, command reference and evidence rules |
 | [Building](building.md) | Web, desktop, Android, HarmonyOS, `meshctl`, containers, and release signing status |
 | [Contracts and vectors](contracts-and-vectors.md) | `contracts/` layout, `tools/check_contracts.py`, `tools/vectors/build_vectors.py`, `tools/check_repo.py`, change rules |
 | [Contributing](contributing.md) | Workflow, DCO, bilingual docs, commit conventions, review and ownership |
-| [Milestones and evidence](milestones-and-evidence.md) | M0.5/M1 status, what is implemented, unverified, or blocked, with references |
+| [Launch scope and evidence](milestones-and-evidence.md) | Acceptance criteria, field trials and unresolved questions |
 
 ## Ground rules
 

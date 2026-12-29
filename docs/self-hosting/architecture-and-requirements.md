@@ -125,12 +125,9 @@ and enforcing these rules (and failing startup when rules are missing) is **not 
 remains an M0.5 gate; neither service can currently inspect the host ruleset itself. Never add
 loopback/private/overlay exceptions to "fix" egress; private targets failing is by design.
 
-## Verification status of this page
+## Verification scope
 
-| Claim | Evidence today |
-|---|---|
-| Config schema/prefix/origin/port/path checks | `meshctl config validate` tests; example config validates with warnings |
-| Compose host-network/no-ports/UID/mount/socket invariants | `meshctl` tests parse and assert the generated YAML; `docker compose config --quiet` is skipped with `CFG090` when Docker is absent |
-| Caddy `admin off`, `protocols h1 h2`, no UDP 443, allowlists | Rendered JSON self-checks in `meshctl`; real `caddy validate`/ACME with the pinned DNS module not run |
-| Real UID/GID sockets, `SO_PEERCRED` across 10002/10003, nftables/iptables enforcement | **Not run** — needs a Linux host with Docker and the real binaries |
-| Real Headscale/Tailscale join, DERP, HY2/GOST proxies | **Not run** — control plane uses a fake Headscale adapter; egress image is a stub |
+See the dated evidence for [host networking](../reviews/host-network-security-evidence.md),
+[public egress](../reviews/r11-public-hy2-evidence.md), [public ACME](../reviews/r13-public-acme-evidence.md)
+and [split deployment](../reviews/r15-split-ghcr-kvm-evidence.md). For `CFG090`,
+check that Compose validation can run on the current host.

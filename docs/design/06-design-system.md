@@ -9,24 +9,27 @@ copy rules are in `05-brand-identity-and-voice.md`; flows and states are in `07-
 
 ## 1. Direction in one page
 
-**Warm alabaster × layered clarity × calm precision, with native mobile structure and
-signal density where it earns its place.**
+**Lines and Focus share the same devices, permissions and actions.** Lines uses
+space, type weight and blue brackets to mark the selected device. Focus connects it
+to its actions with a warm bundle of lines. Keep the stored values `system`, `light`
+(Lines) and `dark` (Focus). Use the [design tokens](../../contracts/design/tokens.json)
+for colors and the [interaction study](../../design/product/README.md) for behavior.
 
-- **Overview** keeps the spatial identity: a warm paper-like canvas, an orbital mesh with
-  the egress/control hub in the center, device cards on orbits, a centered frosted capsule
-  navigation on desktop, and a floating rate pill. Selecting a device zooms/offsets the
-  orbit and opens a solid detail card (sheet on mobile).
+- **Overview** starts with device selection. Place actions alongside the list on wide
+  screens or below it on narrow screens. Hide the connector first when space is tight.
+  The web console also offers a network map. Selection never grants access or opens
+  a remote session. Show availability and permissions independently.
 - **Devices, Traffic, Security** are structured and scannable: inset grouped lists and
   compact tables/cards, inline sparklines, status pills, and keyboard-friendly actions.
 - **Mobile** follows platform-native structure (large title, bottom tab bar, grouped lists,
-  sheets, navigation rail on tablets) while using OwnMesh tokens and warm surfaces.
+  sheets, navigation rail on tablets) while using OwnMesh tokens.
 - **Glass is punctuation, not wallpaper.** Blur appears only on floating navigation,
   mobile tab bars, popovers, sheets, and the device detail overlay; content surfaces are
   solid. Budget: at most six concurrently visible blurred surfaces on desktop, three on
   mobile; zero on data tables/cards (design limit; measured gates/workloads are owned by
   `11-performance-engineering.md`).
-- **Motion explains state.** 160–280 ms transitions, transform/opacity only, no looping
-  decoration, full `prefers-reduced-motion` support.
+- **Motion explains state.** Move the connector when the selection changes, then
+  stop. With `prefers-reduced-motion`, jump to the new position.
 - **Copy is part of the component.** Every component spec includes i18n width behavior and
   strings from the glossary; no hard-coded text.
 
@@ -67,48 +70,47 @@ Rules:
 
 | Semantic token | Light | Dark | Use |
 |---|---|---|---|
-| `surface.canvas` | `#FAF9F6` | `#0F0F10` | App background, orbital canvas, page canvas |
-| `surface.card` | `#FFFFFF` | `#18181A` | Cards, grouped lists, sheets, popovers |
-| `surface.elevated` | `#FFFFFF` | `#202023` | Hovered/active cards, inspector, command palette |
-| `surface.subtle` | `#F2F0EB` | `#242428` | Insets, table header, selected row, fields |
-| `surface.hover` | `#F6F5F1` | `#202024` | Row hover, ghost button hover |
-| `surface.inverse` | `#141413` | `#F2F0EA` | Primary CTA background |
-| `ink.inverse` | `#FAF9F6` | `#141413` | Text on inverse surface |
-| `ink.primary` | `#141413` | `#F4F3EF` | Headlines, body, primary labels |
-| `ink.secondary` | `#575651` | `#A3A29D` | Supporting copy, metadata |
-| `ink.tertiary` | `#75726B` | `#8C8B86` | Placeholders, timestamps (meets 4.5:1 on canvas/card) |
-| `ink.disabled` | `#A9A6A0` | `#5C5B57` | Disabled text (with non-color affordance) |
-| `border.subtle` | `rgba(20,20,19,.085)` | `rgba(255,255,255,.08)` | Hairlines, card borders, dividers |
-| `border.strong` | `rgba(20,20,19,.16)` | `rgba(255,255,255,.16)` | Hover/focus-ready borders, field outlines |
-| `scrim` | `rgba(20,20,19,.28)` | `rgba(0,0,0,.56)` | Modal/sheet backdrop |
-| `skeleton.base` | `#EAE8E2` | `#232327` | Loading shapes |
-| `skeleton.highlight` | `#DEDBD3` | `#2C2C31` | Shimmer/highlight (disabled under reduced motion) |
+| `surface.canvas` | `#FAFBF9` | `#141515` | App background, orbital canvas, page canvas |
+| `surface.card` | `#FFFFFF` | `#202121` | Cards, grouped lists, sheets, popovers |
+| `surface.elevated` | `#FFFFFF` | `#282928` | Hovered/active cards, inspector, command palette |
+| `surface.subtle` | `#EFF2F6` | `#292A29` | Insets, table header, selected row, fields |
+| `surface.hover` | `#F2F5FA` | `#2C2D2B` | Row hover, ghost button hover |
+| `surface.inverse` | `#1B222C` | `#F8F5EB` | Primary CTA background |
+| `ink.inverse` | `#FFFFFF` | `#141515` | Text on inverse surface |
+| `ink.onAccent` | `#FFFFFF` | `#1F140E` | Text and icons on accent fills |
+| `ink.primary` | `#1B222C` | `#F8F5EB` | Headlines, body, primary labels |
+| `ink.secondary` | `#505C68` | `#BEBFB9` | Supporting copy, metadata |
+| `ink.tertiary` | `#606C77` | `#AEAFAA` | Placeholders, timestamps (meets 4.5:1 on canvas/card) |
+| `ink.disabled` | `#9DA6B1` | `#777A77` | Disabled text (with non-color affordance) |
+| `border.subtle` | `rgba(27,34,44,.12)` | `rgba(248,245,235,.14)` | Hairlines, card borders, dividers |
+| `border.strong` | `rgba(27,34,44,.28)` | `rgba(248,245,235,.29)` | Hover/focus-ready borders, field outlines |
+| `scrim` | `rgba(21,27,37,.34)` | `rgba(0,0,0,.58)` | Modal/sheet backdrop |
+| `skeleton.base` | `#E4E8EE` | `#262727` | Loading shapes |
+| `skeleton.highlight` | `#DADFE7` | `#333430` | Shimmer/highlight (disabled under reduced motion) |
 
 ### 3.2 Accent, data, and status
 
 | Semantic token | Light | Dark | Use |
 |---|---|---|---|
-| `accent` | `#0066CC` | `#4DA3FF` | Selection, links, focus, active nav icon |
-| `accent.hover` | `#005BBF` | `#74B8FF` | Hover on accent text/icons |
-| `accent.soft` | `rgba(0,102,204,.09)` | `rgba(77,163,255,.14)` | Selected row background, icon chip |
-| `focus.ring` | `rgba(0,102,204,.28)` | `rgba(77,163,255,.30)` | 4 px soft focus halo; 2 px solid outline uses `accent` |
-| `data.download` | `#0066CC` | `#4DA3FF` | Download rates/lines, primary series |
-| `data.upload` | `#167647` | `#44D082` | Upload rates/lines, secondary series |
-| `data.neutral` | `#7B8A99` | `#8A99AD` | Idle/no-data line, sparkline baseline |
-| `status.ok` | `#167647` | `#44D082` | Connected/healthy text & icon |
-| `status.ok.dot` | `#28A745` | `#34C759` | Status dot (never the only signal) |
-| `status.ok.soft` | `#EFF9F3` | `#132A1F` | Healthy badge background |
-| `status.warn` | `#B45309` | `#F5B041` | Stale/degraded/warning text |
-| `status.warn.soft` | `#FEF7EC` | `#2B2214` | Warning badge/notice background |
-| `status.danger` | `#D92D20` | `#FF6961` | Errors, destructive labels/icons |
-| `status.danger.soft` | `#FEF2F2` | `#2E1A1B` | Error notice background |
-| `status.info` | `#0066CC` | `#4DA3FF` | Informational notices |
-| `status.info.soft` | `#EEF6FF` | `#14263B` | Info notice background |
+| `accent` | `#193FB7` | `#FF7955` | Selection, links, focus, active nav icon |
+| `accent.hover` | `#102D94` | `#FF987B` | Hover on accent text/icons |
+| `accent.soft` | `#E9EFFE` | `#39251F` | Selected row background, icon chip |
+| `focus.ring` | `#193FB7` | `#FF987B` | 4 px soft focus halo; 2 px solid outline uses `accent` |
+| `data.download` | `#193FB7` | `#FF7955` | Download rates/lines, primary series |
+| `data.upload` | `#086E64` | `#84D2B7` | Upload rates/lines, secondary series |
+| `data.neutral` | `#626D79` | `#A1ABA9` | Idle/no-data line, sparkline baseline |
+| `status.ok` | `#086E64` | `#84D2B7` | Connected/healthy text & icon |
+| `status.ok.dot` | `#08796C` | `#84D2B7` | Status dot (never the only signal) |
+| `status.ok.soft` | `#E6F7F3` | `#17302A` | Healthy badge background |
+| `status.warn` | `#935106` | `#F7CB7C` | Stale/degraded/warning text |
+| `status.warn.soft` | `#FFF6E6` | `#372C1A` | Warning badge/notice background |
+| `status.danger` | `#AA333F` | `#FFA58F` | Errors, destructive labels/icons |
+| `status.danger.soft` | `#FFF0F2` | `#3D2026` | Error notice background |
+| `status.info` | `#193FB7` | `#FF916F` | Informational notices |
+| `status.info.soft` | `#E9EFFE` | `#39251F` | Info notice background |
 
-Status colors MUST be paired with a label and/or icon; never encode state by color alone.
-Data series use download/upload blue/green consistently across charts, legends, and island
-flow particles; a color-blind check (deuteranopia) must still distinguish direction via
-arrowheads, line dash, and labels.
+Pair status colors with text or an icon. Charts and legends use `data.download`
+and `data.upload` with arrowheads, dash patterns and labels for direction.
 
 ### 3.3 Glass and elevation
 
@@ -127,9 +129,7 @@ with the same border. CSS uses `@supports (backdrop-filter: blur(1px))`.
 
 ### 3.4 Component palette commitments
 
-- Primary CTA: inverse surface + inverse ink (black pill on light, off-white pill on dark).
-  Accent blue is for focus/selection/links, not large CTA fills (blue is reserved for
-  selection semantics).
+- Pair inverse surfaces with inverse ink. On an accent fill use `ink.onAccent`.
 - Destructive actions in menus/dialogs use `status.danger` text/icon on neutral surface;
   filled red is limited to critical inline error toasts where unavoidable.
 - Device glyphs: neutral fills (`surface.subtle` / `border.strong`), accent only for the
@@ -203,9 +203,9 @@ with the same border. CSS uses `@supports (backdrop-filter: blur(1px))`.
 
 | Name | Width | Navigation | Overview | Data pages |
 |---|---|---|---|---|
-| `compact` | < 600 px | Bottom tab bar (floating capsule on Web, native bar on mobile), large title | Single-column orbit stage; device detail as bottom sheet | Inset grouped cards; 1 column; horizontal scroll only inside tables if unavoidable |
-| `medium` | 600–839 px | Bottom tab bar or compact top nav | Orbit stage scaled; inspector sheet | 2-column card grid; compact tables |
-| `expanded` | ≥ 840 px | Top centered capsule nav (Web/Desktop) or navigation rail (tablet native) | Centered orbital stage with side inspector panel (or overlay card in direction A) | Grouped list + detail/inspector; dense tables with inline actions |
+| `compact` | < 600 px | Bottom tab bar (floating capsule on Web, native bar on mobile), large title | List above actions | Inset grouped cards; 1 column; horizontal scroll only inside tables if unavoidable |
+| `medium` | 600–839 px | Bottom tab bar or compact top nav | Use two columns when both fit | 2-column card grid; compact tables |
+| `expanded` | ≥ 840 px | Top centered capsule nav (Web/Desktop) or navigation rail (tablet native) | List beside actions with a selection connector | Grouped list + detail/inspector; dense tables with inline actions |
 | `wide` | ≥ 1240 px | Same as expanded | Stage max-width 1240 px, centered, generous margins | Content max-width 1280 px; 12-column grid, gutters 24 px |
 
 - Desktop minimum window 840×580 (Tauri); web supports 320 px width as a hard floor with
@@ -230,7 +230,7 @@ with the same border. CSS uses `@supports (backdrop-filter: blur(1px))`.
 
 Rules:
 
-- Animate only `transform`, `opacity`, and (sparingly) `filter`; never animate layout
+- The selection connector can interpolate its path locally. Prefer `transform`, `opacity`, and (sparingly) `filter`; never animate layout
   properties, widths, box-shadow, or background-position in hot paths.
 - Page transitions are 4–6 px cross-fade/slide + opacity ≤ 220 ms; content does not replay
   entrance animations on live data refresh (counts update in place, no re-mount).
@@ -245,6 +245,12 @@ Rules:
 - Haptics (native mobile): light selection tick for tab/segment change, medium impact for
   drag pickup/drop and destructive confirm; none for data ticks. Respect OS haptics off.
 - Reduced transparency: glass tokens switch to solid as above.
+
+### Everyday tasks and administration
+
+- Lead with what people can do on this computer and where to request access. Group rename, disable and revoke under device management. Keep protocols, addresses and key rotation in advanced settings. Show loss of access or an actionable failure next to the affected task.
+- Move the selection marker to the new destination as content enters. Anchor expansions to their triggers and return focus on dismissal. Use light and depth to distinguish pressed, raised and selected states. Rapid input should settle on the latest choice.
+- Prefer hover and keyboard focus on desktop, press feedback and reachable controls on phones. Keep the remote image, input release, screen clearing and sensitive data removal immediate. Animate the surrounding controls.
 
 ## 7. Iconography and imagery
 
@@ -331,7 +337,16 @@ native equivalents with the same anatomy and state names.
   `surface.canvas` with 16 px horizontal insets, 10–12 px between groups, 44–52 px rows,
   chevron/disclosure, destructive items danger text.
 
-### 8.5 Device island (Overview signature)
+### 8.5 Device selection and network map
+
+- In Lines, actions sit by the computer name and a short rule marks the press.
+  In Focus, a connector runs from the selected name to its available actions.
+  A preview cannot execute actions for a new target. Releasing outside cancels it.
+- With reduced motion, brackets, type weight and labels carry the selection.
+  Preserve name, status and touch targets on narrow screens. Give the session
+  the full viewport and restore its device on return.
+- The web console routes to device details or permissions. The following orbit
+  guidance applies only to its optional network map.
 
 - Stage: solid warm canvas with a very subtle dot grid (opacity ≤ 6%) only in the island
   stage; two dashed orbit rings centered on the hub at 0.27×/0.42× of the min viewport
@@ -345,7 +360,7 @@ native equivalents with the same anatomy and state names.
   uses a distinct dashed-ring glyph and `Proxy only` label.
 - Connections: thin 1.2 px Bézier path hub→node, neutral at rest; two dashed overlay
   strokes animate only when measured rates for that device and the shared egress/total are
-  both > 0: download blue (`data.download`) and upload green (`data.upload`), direction
+  both > 0: download accent (`data.download`) and upload green (`data.upload`), direction
   encoded by dash pattern + arrowhead/particle direction, speed/intensity log-scaled and
   capped. Zero/no/stale sample → static line; never fabricate motion.
 - Drag: pointer/touch drag moves nodes within clamped bounds; drop snaps to slots and
@@ -435,7 +450,7 @@ native equivalents with the same anatomy and state names.
 
 ### 8.8 Data visualization
 
-- **Rate chart:** SVG/Canvas area+line; download solid blue line with 14% gradient fill,
+- **Rate chart:** SVG/Canvas area+line; download solid `data.download` line with 14% gradient fill,
   upload solid green line with 8% fill; 1 px grid lines `border.subtle`; y-axis max rounded
   to 1/2/5×10ⁿ of units (or 1024 multiples for bytes/s, documented); x-axis 4–5 labels
   in locale time (24h), values `KB/s`, `MB/s`; gaps render as breaks in the line, never
@@ -444,7 +459,7 @@ native equivalents with the same anatomy and state names.
   toggle "Show data table").
 - **Sparkline (device rows):** 56–72×20–24 px, single series (total or download), no axes,
   uses `data.download` at 70% opacity; gap breaks; no animation on tick; hidden if no data.
-- **Meter/usage bar:** 6 px track rounded, fill accent/blue, accessible progressbar with
+- **Meter/usage bar:** 6 px track rounded, fill accent, accessible progressbar with
   value text; quota bar switches to warning/danger only when over threshold, with text
   "82% of quota".
 - **Metric card:** label 12.5 px secondary, value `metric` tabular + unit 13 px, delta or

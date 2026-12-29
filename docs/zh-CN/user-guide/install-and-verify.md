@@ -8,7 +8,7 @@ OwnMesh 是自托管的：没有中心化的 OwnMesh 账户、应用商店条目
 
 ## 当前可用性
 
-`VERSION` 表示开发目标。目前只有测试构建，正式发布密钥尚未公布。查看[已知缺口与试用顺序](../development/milestones-and-evidence.md)。保留现有网络，使用独立的测试身份。未签名的软件包必须标明状态。
+`VERSION` 表示开发目标。目前只有测试构建，正式发布密钥尚未公布。查看[试用范围与上线前待办](../development/milestones-and-evidence.md)。保留现有网络，使用独立的测试身份。未签名的软件包必须标明状态。
 
 ## 将来如何验证发布件
 

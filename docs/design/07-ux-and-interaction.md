@@ -363,6 +363,11 @@ version, copy diagnostics).
 
 ### 3.1 Overview (device island)
 
+**Mobile home.** Lead with recent computers, their status and Remote and Files
+actions. While disconnected retain the computer name and offer Connect to mesh.
+For an empty list, offer Add computer or explain how to get access. Keep exit routing
+separate. Open the topology on demand. The graphical layout below applies to that view.
+
 - First visit: devices arranged by server `presentation.order` and layout bucket; hub is the
   egress or control node; default slots avoid label collision. "Reset layout" appears after
   a drag and restores default placement (with toast + Undo for 5 s).
@@ -586,9 +591,31 @@ segmented sub-nav or stacked sections on compact:
 
 ### 3.6 Remote desktop (Desktop, HarmonyOS, Android)
 
+**Mobile interaction required for launch.** Open the selected computer directly from
+recents or device details. Hide the tab bar and target picker. Keep the desktop in one
+fixed viewport. The user must be able to see the target throughout each operation.
+
+| Intent | Phone interaction |
+|---|---|
+| Check progress | Start in view mode with device name, mode and End visible. Pinch to zoom, pan locally while zoomed, or fit to screen. Rotation retains the session. |
+| Hit a small target | Take control explicitly. Treat the entire surface, including the lower margin, as a relative trackpad. On first takeover, place the pointer at the center of the visible desktop. Tap to click at the pointer, double tap to open, hold to right click, double tap and hold to drag. Release the button on lift or gesture cancellation. |
+| Scroll or inspect detail | In control mode a two-finger pan scrolls the remote computer. Drag the scroll handle along the edge for one-handed use. Pinch zooms locally. Lock the gesture once recognized. Pan with pointer movement at the edges. Keep the pinch anchor fixed. If zooming hides the pointer, the first tap, right click, drag or scroll only brings it to the center of the visible desktop. Send the next action normally. |
+| Type or use shortcuts | A thumb-accessible control opens the system keyboard. Follow the pointer as the keyboard opens. Allow manual panning if the remote caret is unknown. Send committed text only. Offer Esc, Tab, Ctrl, Alt and arrows above the keyboard. Clear one-shot modifiers after use. |
+| Pause or leave | Release control to keep watching. Back dismisses the keyboard or panel, then releases control, then leaves the viewer. Keep End accessible. On blur, background or disconnect release all keys and buttons. Require a new explicit takeover on return. Revocation clears the display and blocks input. |
+
+On a landscape tablet fill the available view and support an attached pointer and
+keyboard directly. Offer cadence, display selection and diagnostics in More. Show
+measured statistics only. Offer manual clipboard actions only with an active grant
+in control mode. A first-use gesture hint can be dismissed and reopened from Help.
+
+**Visual hierarchy.** Prioritize recent computers and their actions. Use a compact
+name, icon and status in lists. Keep the main action within reach. Give each failure
+one useful next step. Move protocol names, tutorials and diagnostic detail off the
+working surface. Retain host identity, permission and irreversible-action prompts.
+
 Entry and permission checks:
 
-1. Launch from device detail; the client checks the signed inventory grant (`remote ∈ view,
+1. Launch from recents or device details. The client checks the signed inventory grant (`remote ∈ view,
    control`), online status, target certificate (revision strictly newer than the last
    accepted for that target; `certificate_id` is an identifier, not a sort key), and the
    SSH host key carried by that certificate before any connection UI. On desktop the Rust
@@ -597,9 +624,8 @@ Entry and permission checks:
    user-facing flow below. If invalid/expired, route to refreshed inventory or explain why
    disabled.
 2. Session opens in **view-only** mode; ownership must be taken explicitly. On desktop,
-   clicking the viewport captures input; on mobile, tapping "Control" (or the viewport when
-   permitted) takes control after a clear affordance. A persistent chip shows "View only" or
-   "Controlling".
+   clicking the viewport captures input. On mobile, tap "Control" to take control.
+   A persistent chip shows "View only" or "Controlling".
 3. Password/credential prompt is native/trusted-core: if a saved credential exists for the
    exact binding (device, account, host key, client key) and the user opted in, auto-try;
    on authentication failure, show inline "That desktop password didn't work" and keep the
@@ -616,8 +642,8 @@ In-session interaction:
 - **Input ownership:** Desktop captures keyboard/mouse only while connected, window
   focused, page visible, and capture held. Right Ctrl releases capture; clicking viewport
   retakes; switching away, minimizing, or opening another app releases and releases stuck
-  keys/buttons. Mobile control mode sends touch/pointer gestures per 09 mobile doc; system
-  back first dismisses top menus, then opens "End session?" if control is active.
+  keys/buttons. Mobile gestures and Back follow the table above. For event ordering
+  and batching see [mobile architecture §3.5](09-mobile-harmony-android.md).
 - **Toolbar/HUD:** connection chip (direct/relay, latency, and achieved FPS when available),
   view/control toggle (disabled during reconnect and while grant is view-only), **update
   cadence** menu (Auto / Smooth / Balanced / Low bandwidth). 1.x does not negotiate or
@@ -652,10 +678,16 @@ In-session interaction:
   confirms/chooses.
 - **Ending:** End session disconnects immediately (keys released, clipboard stops, channel
   and loopback WebSocket bridge closed). Leaving remote surface while a file transfer or
-  reconnect is pending asks for confirmation; otherwise Back ends the session and returns
-  focus to the launching button. No background pixel streaming when the surface is hidden.
+  reconnect is pending asks for confirmation. Leaving the viewer returns focus to the
+  launching button. No background pixel streaming when the surface is hidden.
 
 ### 3.7 File workspace (Desktop, HarmonyOS, Android)
+
+**Phone file tasks.** Files opens the selected computer's directory. Keep its name,
+parent navigation and current folder visible. Select a file and a save location.
+Show the saved name and Open or Show location where available. With write access,
+Upload here opens the system picker. Show compact progress and Cancel. Expand the
+queue on demand. On conflict offer Rename or Cancel and preserve the original.
 
 - **Layout:** desktop two panes (Local | Remote, divider adjustable 30–70% default 48/52);
   compact single pane with stacked navigation and a segmented Local/Remote switch; Android

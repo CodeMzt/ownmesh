@@ -7,11 +7,7 @@
 [`tools/meshctl/README.md`](../../../tools/meshctl/README.md) 与 `meshctl backup --help`；本页与
 这些命令保持一致。
 
-> **状态与有意的偏差。** 助手已实现，并针对伪 HTTP/SQLite/Headscale 测试夹具测试，**没有**针对
-> 真实控制面数据库、真实 Headscale 或运行中的 Compose 栈测试。设计示例使用带离线身份的 age；
-> 本 M0.5 助手改用主机本地 **AES-256-GCM** 密钥文件（`backup-encryption.key`）。丢失该密钥会使
-> 备份无法恢复，任何同时持有服务器与该密钥的人都能解密备份；请立即离线复制密钥。替换为 age 是
-> M2 之前计划中的生产步骤。`backup verify` 从不需要加密密钥。
+> **先保管密钥。** 当前备份工具使用主机本地的 AES-256-GCM 密钥文件 `backup-encryption.key`。立即离线保存副本。丢失密钥将无法恢复，能同时读取备份和密钥的人可以解密数据。`backup verify` 不需要加密密钥。
 
 ## 主机上的密钥
 
@@ -180,13 +176,6 @@ unset OWNMESH_NEW_ADMIN_PASSWORD
 演练（设计 10 §5.2 及接受的验收行 D-11、D-12、D-13、D-38、D-39）并记录日期与结果。在新主机上恢复
 需要相同域名、覆盖 CIDR 与密钥。不要通过编辑 `restore_state` 或删除标记来绕过隔离。
 
-## 验证状态
+## 恢复证据
 
-- 助手测试已覆盖（据 README）：冻结/解冻 HTTP 客户端（成功、401、409、503
-  `maintenance_in_progress`、连接错误）、静默/启动钩子、SQLite 快照与完整性检查、AES-256-GCM
-  往返与 AAD 绑定、清单签名/篡改拒绝、恢复隔离标记/高水位回滚/新模式/不安全 tar、分离组合备份，
-  以及针对合成控制 DB 与伪 Headscale API 的隔离对账（含失败/续跑幂等）。
-- **未验证：** 真实控制面模式或真实 Headscale 进程上的恢复演练；隔离期间的审计日志追加（计划文件
-  记录操作，不伪造审计行）；真实 Compose/卷所有权；组合出口的 TLS/固定值重建（需手动）；密钥轮换
-  的 DB/公告集成（只有轮换计划）；age 加密（当前助手使用主机本地对称密钥）。更换加密密钥需要
-  生成新归档；旧归档仍需要旧密钥。
+[隔离恢复演练](../../reviews/restore-drill.md)和[版本验收记录](../../reviews/release-readiness-v1.0.md)列出实测环境。分离部署另行核对出口 TLS 与公钥固定值。更换加密密钥后生成新备份，旧备份仍需原密钥。

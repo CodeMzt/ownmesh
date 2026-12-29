@@ -7,23 +7,18 @@ an operator you trust — runs the server; your Windows, Linux, Android, and Har
 join one private overlay network, and you can open a guarded remote desktop and a file
 workspace on your computers from a phone, tablet, or another computer.
 
-> **Status: active development, no release artifacts yet.** The design set describes the
-> complete target behaviour. Implementation is landing in parallel and the M0.5 integration
-> gate has not passed ([design 14 §2](../design/14-delivery-roadmap.md), [development
-> milestones](../development/milestones-and-evidence.md)). Where this guide describes
-> behaviour that no shipped client can perform yet, the page says so. There are **no public
-> downloads**: see [Install and verify](install-and-verify.md).
+> **Trial builds.** This guide describes the intended workflow. Check
+> [installation](install-and-verify.md) and [tested capabilities](../development/milestones-and-evidence.md)
+> for your build. Keep your existing network available.
 
 ## Platforms
 
-| Platform | What it is for | State in this repository |
-|---|---|---|
-| Web console | Administration (Overview, Devices, Permissions, Traffic, Security, Settings, Onboarding, sign-in) from an overlay-connected browser | React UI with unit/integration tests and a visual self-check against a mock backend ([README](../../apps/web/README.md)); remote desktop and files are desktop-only surfaces (the web build shows an explanatory page); no release bundle |
-| Desktop (Windows, Linux) | Administration, remote desktop, file workspace, local network status | Rust trusted core, patched noVNC, and a Tauri 2 shell with tests exist ([README](../../apps/desktop/README.md), `src-tauri/`); no verified packaged installer or real host-agent/VNC E2E |
-| Managed host (Windows, Linux) | The shared `host-agent` that serves remote desktop, files, and clipboard on a computer | Go agent implemented and tested on Windows; Linux runtime not yet exercised; no signed service package |
-| HarmonyOS (phone/tablet) | VPN, remote desktop, files | ArkTS app and Node-tested core logic ([README](../../apps/harmony/README.md)); native Go engine and sing-box VPN kernel are not linked (fail closed); no HAP build |
-| Android (phone/tablet) | VPN, remote desktop, files | Kotlin/Compose app, domain logic, and tests; an unsigned debug APK builds from source, but native `libbox`/JNI libraries are not bundled, so VPN/remote paths fail closed ([README](../../apps/android/README.md)) |
-| Server (Linux containers) | Control node and optional egress node | M0.5 vertical-slice services and deployment skeleton; Compose has not been started on a Docker host |
+| Task | Where to start |
+|---|---|
+| Manage devices and grants | Open the web console on a device already on the mesh. |
+| Control a computer or retrieve a file | Use the desktop client or a mobile trial build with the remote engine. |
+| Make a computer available | Set up the host agent, a shared directory and a local display service on the computer. Grant the access you need. |
+| Host a network or set up an exit | Follow the [self-hosting guide](../self-hosting/README.md). |
 
 ## Guide map
 

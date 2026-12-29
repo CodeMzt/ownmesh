@@ -10,7 +10,7 @@ first connection details from that instance as a bootstrap bundle (see
 ## Current availability
 
 `VERSION` is a development target. Only test builds exist and the release key is
-unpublished. See [known gaps and trial order](../development/milestones-and-evidence.md).
+unpublished. See [trial scope and evidence](../development/milestones-and-evidence.md).
 Keep your existing network and use a separate test identity. Label unsigned builds clearly.
 
 ## How a future release will be verified

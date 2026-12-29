@@ -291,13 +291,13 @@ stateDiagram-v2
 | 关注点 | 事实来源 | 客户端规则 |
 |---|---|---|
 | TUN IPv4/IPv6 地址、DNS4/DNS6、MTU | 移动信封：`phase=join` 在无路由 TUN 入站中携带 `169.254.0.0/16` 的链路本地引导地址；`phase=final` 携带所配置受支持前缀内由 Headscale 采纳的 Overlay 地址（IPv4 位于 `100.64.0.0/10`；IPv6 位于 `fd7a:115c:a1e0::/48` 内的 `/48`–`/64`） | 构建器仅使用信封中的值；join 地址/路由不得与 Overlay/受管/出口/局域网网段重叠（显式链路本地地址除外），且不携带默认路由；final 地址必须位于 Overlay 前缀内并与清单/状态报告的采纳地址一致，绝不会因“与 Overlay 重叠”而被拒绝；拒绝缺失值、不受支持的前缀（例如 `fd00:64::/48`）、预分配/固定的基础设施地址，或与 sing-box `tun` 入站不一致的情况 |
-| 路由 | 产品默认：全隧道（`0.0.0.0/0`，启用 IPv6 时加 `::/0`） | 1.x 移动应用仅使用全隧道：没有按应用的包含/排除列表，也不使用 `allowBypass()`。域名/IP 分流编译在经过校验的 sing-box 路由规则中，绝不在应用代码中。只有引导/订阅/配置刷新套接字在物理网络上受保护（Android 上 `VpnService.protect`；HarmonyOS 上在建立 VPN 之前从物理网络获取）；管理/API 流量使用 Overlay。当 `egress_available=false`（出口待注册）时，配置省略出口出站/SOCKS 端点，VPN 仅以 Overlay 运行；出口路由/出站仅在出口注册重新渲染后出现 |
-| DNS | 来自信封的 TUN 本地解析器地址 | 核心劫持 DNS 并按策略解析；连接期间设备绝不能配置系统/私有 DNS，也不能依赖 DHCP DNS |
+| 路由 | 默认仅组网，用户可主动开启出口 | 仅组网只安装已验证的组网网段，保留物理网络的默认路由。仅在用户开启出口且本次 final 配置含有效出口时才安装 `0.0.0.0/0` 与已启用的 `::/0`。管理流量仍走组网。 |
+| DNS | 管理域名始终用 `overlay-hosts` | 仅组网时，普通域名由物理网络或已校验的引导解析器解析。开启出口时，普通域名使用配置中的隧道解析器，不回落到物理网络 DNS。两种模式都不改写用户的系统 DNS 设置。 |
 | MTU | 信封，默认 1280，钳制在 1280–1500 | 可针对特定传输选择更小 MTU；更大 MTU 需要经验证的路径 MTU |
 
-引导分为两个阶段。`phase=join` 配置是最小化 sing-box 配置，包含 `tailscale` 端点（`control_url = bundle.headscale_url`、一次性 `auth_key`、持久 `state_directory`）和带 `169.254.0.0/16` 链路本地地址的无路由引导 TUN 入站；它向 Headscale 注册节点并拉起 Overlay 客户端，不携带全隧道路由，也不包含与 Overlay/受管/出口/局域网网段重叠的任何地址/路由。设备变为活动且其 Headscale 分配的地址被采纳后，`phase=final` 配置恰好使用这些采纳地址（位于所配置受支持前缀内；带有 Overlay 网段地址的 final 配置是有效的，不得因与 Overlay 重叠而被拒绝），并包含完整的 Overlay/出口路由、TLS pin 与 `dns_rules`。客户端经受保护的物理网络套接字带退避地轮询订阅端点，直到 `phase=final`（≤60 秒），校验后原子切换，同时保留同一 Tailscale 状态目录与节点身份。出口待注册期间，渲染配置携带 `egress_available:false` 且不含出口出站/SOCKS；出口注册会使渲染失效，后续刷新下发启用出口的配置。原生主机设置 `tailscale.system_interface=true`；仅代理设备在单一阶段内获得 final 订阅；已存在的节点在重连时直接获取 final 配置。
+引导分为两个阶段。`phase=join` 配置是最小化 sing-box 配置，包含 `tailscale` 端点（`control_url = bundle.headscale_url`、一次性 `auth_key`、持久 `state_directory`）和带 `169.254.0.0/16` 链路本地地址的无路由引导 TUN 入站；它向 Headscale 注册节点并拉起 Overlay 客户端，不携带全隧道路由，也不包含与 Overlay/受管/出口/局域网网段重叠的任何地址/路由。设备变为活动且其 Headscale 分配的地址被采纳后，`phase=final` 配置恰好使用这些采纳地址（位于所配置受支持前缀内；带有 Overlay 网段地址的 final 配置是有效的，不得因与 Overlay 重叠而被拒绝），并包含完整的 Overlay/出口路由、TLS pin 与 `dns_rules`。客户端经受保护的物理网络套接字带退避地轮询订阅端点，直到 `phase=final`（≤60 秒），校验后原子切换，同时保留同一 Tailscale 状态目录与节点身份。出口待注册期间，渲染配置携带 `egress_available:false` 且不含出口出站/SOCKS；出口注册会使渲染失效，后续刷新下发具备出口能力的配置。原生主机设置 `tailscale.system_interface=true`；仅代理设备在单一阶段内获得 final 订阅；已存在的节点在重连时直接获取 final 配置。
 
-带核心内策略的全隧道是 final 配置唯一的 1.x 移动路由模型（R2-09）：`VpnService.Builder`/HarmonyOS VPN 配置从 final 信封安装全隧道路由，经过校验的 sing-box 配置决定每条连接是直连、走 Overlay 还是走出口。按应用分流在两大移动平台的 1.x 范围中明确排除；绝不应宣传或部分启用。用于引导/订阅刷新的受保护物理网络套接字只是仅限配置管理的范围化例外，绝不是用户可见的分流模式。
+移动端先校验完整的 final 配置，再根据本次选择生成临时运行配置。保留原始配置以供校验和切换。`egress_available:true` 表示出口可用。仅组网的运行配置不带默认路由、出口凭据或 `tunnel-dns`。发布新配置、冷启动或切换身份都不能自行开启出口。1.x 不提供按应用分流，也不使用 `allowBypass()`（R2-09）。单条连接仍由核心根据校验后的规则选路。引导和订阅刷新的受保护套接字只用于配置管理。
 
 ### 4.3 HarmonyOS 内核
 
@@ -457,6 +457,8 @@ VncAuth 使用 8 字节 DES 密钥；VNC 服务器历史上会将用户密码截
 ### 7.1 SFTP 路径策略
 
 所有文件操作都使用路径受限的 `sftp` 子系统以及主机代理（`services/host-agent`，Windows 与 Linux 共享 Go）的主机自有 `ownmesh-transfer` 子系统，根目录为受管账户的规范主目录（或 Windows 主机适配器上的 `/Shared`）。主机根必须解析为常规绝对目录，并在连接建立时验证。路径为相对路径；每个组成部分都做 `Lstat` 检查（不允许符号链接/重解析点），只有目录和常规文件可遍历。主机代理与客户端都进行校验；主机代理是权威。客户端绝不通过原始 SFTP 或固定 `file-op` 创建、命名、重新打开或重命名 `.ownmesh-part-*` 或 `.ownmesh-trash*` 路径（G2-11）。
+
+目录浏览复用同一授权目标下的 SFTP 通道。按 [SFTP v3 扩展协商](https://datatracker.ietf.org/doc/html/draft-ietf-secsh-filexfer-02#section-8)支持 [`listdir@ownmesh.test` 版本 1](../../../packages/remote-go/README.md) 时，客户端直接提交目录路径。单页目录只需一次往返，超出单页才按游标继续。主机逐次校验授权，读完即释放目录。只对能节省字节的名称与元数据批次独立压缩。解压后仍校验包长、条目上限和路径。任一端不支持时走标准 OPENDIR、READDIR 和 CLOSE。禁止复用断开前的游标或用历史目录替代读取。
 
 | 规则 | 被拒绝的示例 | 说明 |
 |---|---|---|

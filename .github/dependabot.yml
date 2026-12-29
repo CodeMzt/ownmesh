@@ -1,36 +1,71 @@
 version: 2
 updates:
-  # GitHub Actions used by workflows (pinned commits are updated by Dependabot PRs).
   - package-ecosystem: github-actions
     directory: /
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - ci
+    open-pull-requests-limit: 2
+    labels: [dependencies, ci]
+    groups:
+      actions:
+        patterns: ["*"]
 
-  # M0 contract tooling (cryptography, jsonschema, PyYAML).
   - package-ecosystem: pip
-    directory: /tools
+    directories:
+      - /tools
+      - /tools/meshctl
+      - /services/control-plane
+      - /packages/guards
     schedule:
       interval: weekly
-    open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - contracts
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    groups:
+      pip-routine:
+        update-types: ["patch", "minor"]
 
-  # Further ecosystems are enabled when their source trees land (do not add
-  # directories that do not exist yet):
-  # - package-ecosystem: npm
-  #   directory: /apps/web
-  # - package-ecosystem: cargo
-  #   directory: /apps/desktop
-  # - package-ecosystem: gomod
-  #   directory: /packages/remote-go
-  # - package-ecosystem: gomod
-  #   directory: /services/host-agent
-  # - package-ecosystem: gradle
-  #   directory: /apps/android
-  # - package-ecosystem: docker
-  #   directory: /deploy/images
+  - package-ecosystem: npm
+    directories:
+      - /apps/web
+      - /apps/desktop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    groups:
+      npm-routine:
+        update-types: ["patch", "minor"]
+
+  - package-ecosystem: gomod
+    directories:
+      - /services/host-agent
+      - /services/egress-agent
+      - /packages/remote-go
+      - /apps/desktop/overlay
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    groups:
+      gomod-routine:
+        update-types: ["patch", "minor"]
+
+  - package-ecosystem: cargo
+    directory: /apps/desktop
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    groups:
+      cargo-routine:
+        update-types: ["patch", "minor"]
+
+  - package-ecosystem: gradle
+    directory: /apps/android
+    schedule:
+      interval: monthly
+    open-pull-requests-limit: 2
+    labels: [dependencies]
+    groups:
+      gradle-routine:
+        update-types: ["patch", "minor"]

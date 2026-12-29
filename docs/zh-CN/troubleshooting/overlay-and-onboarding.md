@@ -17,18 +17,16 @@ M0.5 退出标准 1–2（设计 14 §2）。
   被消费。
 - Headscale 端点错误：join 配置的 `control_url` 必须等于 bundle 的 `headscale_url`
   （`https://hs.<domain>`），绝不能是 admin 源。
-- DNS/端口/时钟：`hs.<domain>` 不可达，TCP 443 或 DERP/STUN UDP 被阻断，时钟偏差，或 DERP 中继
-  不可达。
+- 设备无法解析或访问 `hs.<domain>`，HTTPS 握手失败，或系统时钟有偏差。
 - Headscale 拒绝了一次性 membership key，或节点已存在但 final 配置从未获取/应用。
-- 当前代码树限制：控制面没有真实 Headscale 适配器，原生客户端未打包，因此该流程目前无法对真实
-  部署跑通。
+- 当前安装包缺少组网引擎，无法应用配置。
 
 **安全诊断**
 
 1. 检查客户端报告的步骤（locator 检查 → 获取 → 确认 → join → final → 已连接）与确切错误码。使用
    **复制诊断**；不要分享 bundle。
-2. 在设备/客户端主机上：确认 `https://hs.<domain>` 可公网解析且可达，UDP/TCP 443 与（如需要）
-   UDP 3478 已放行，系统时钟已同步 NTP。
+2. 从设备所在网络确认 `https://hs.<domain>` 能解析、通过 TCP 443 完成 TLS 握手，且系统时间正确。
+   根路径返回 404 也能证明握手完成。注册是否成功还要看设备的入网结果。
 3. 查看配置：`phase=join` 必须携带 `tailscale` 端点 `control_url = https://hs.<domain>` 以及无
    路由的链路本地引导 TUN（`169.254.0.0/16`，无全局/覆盖/默认路由）。若它引用 `admin.<domain>`，
    请停止：这是配置/签发错误，不要继续。
@@ -36,8 +34,7 @@ M0.5 退出标准 1–2（设计 14 §2）。
    Headscale `127.0.0.1:8080/health`、Headscale 日志，以及 `hs` vhost 只暴露渲染出的 Headscale
    允许列表。检查控制面审计/日志中的 bundle 查询/获取与节点采纳。用 `meshctl doctor --config
    <deployment.toml> --state-root <root>` 做本地配置/状态检查（它无法检查真实监听、DNS 或容器）。
-5. 在本仓库中，Headscale 加入只能通过单元/向量测试与 M0.5 干净主机运行验证（尚未执行）；不要仅凭
-   配置渲染就声称流程可用。
+5. 确认 Headscale 中出现新节点，并检查客户端能否通过组网访问会话接口。
 
 **修复**
 
@@ -46,6 +43,17 @@ M0.5 退出标准 1–2（设计 14 §2）。
 - 修复 DNS/端口/NTP。对于节点缺失/无效的禁用覆盖设备，运维者执行**重置注册**（Fresh）→
   `pending` → **注册**（新 bundle）；绝不对禁用设备执行注册。
 - 绝不绕过指纹、签名或 TLS 固定校验；不存在"仍然信任"路径。
+
+## 设备已上线，远控或传文件仍慢
+
+- 检查实际通信的两台设备。能直连控制节点不代表能直连目标电脑。若被控端使用系统 Tailscale，
+  可在读目录时从该端对会话另一端的组网地址执行 `tailscale ping`，看回包显示直连还是 DERP。
+  桌面隔离模式有独立的组网引擎，宿主机另一个网络的状态不能替代它。
+- 若一直经中继，检查控制机及云防火墙是否放行内嵌 DERP 所用的 `ports.stun_udp`（默认 UDP 3478，
+  设为 0 时跳过）。`NET005` 提示的是尚未核实的入站条件。从外网验证 STUN 能收到地址映射，
+  仅确认服务器在本地监听还不够。
+- [STUN](https://headscale.net/stable/ref/derp/) 帮助发现地址。若两端的网络仍不允许直接通信，
+  保留 [DERP 中继](https://tailscale.com/docs/reference/connection-types)。不要为此公开 SSH 或 VNC。
 
 ## join 配置卡住 / final 配置未到达
 
@@ -69,8 +77,7 @@ M0.5 退出标准 1–2（设计 14 §2）。
 3. 通过客户端诊断或控制面门户测试检查订阅响应结构；不要打印或分享完整订阅 URL/token。
 4. 运维者：检查控制面日志（bundle 生命周期、门户查询、清单）以及注册的公开引导查询允许列表：
    `GET <portal>/api/v1/bootstrap/<32 位小写十六进制>` 只存在于公开 `mesh` vhost，绝不在
-   admin/internal/ops/hs/egress。注意当前控制面暴露配置与 bundle 生命周期，但使用伪 Headscale
-   适配器且没有 outbox 分发器。
+   admin/internal/ops/hs/egress。
 
 **修复**
 
@@ -93,8 +100,7 @@ M0.5 退出标准 1–2（设计 14 §2）。
 
 - 客户端会指出失败步骤并提供重试/详情，而不暴露原始前缀内部细节。记录错误码与步骤（复制诊断），
   并比较运维者的部署覆盖 CIDR、生成的订阅模板与客户端配置的限制。
-- 验证控制节点以有效渲染配置运行，且基础设施地址是从 Headscale 采纳的（绝不手工配置）。设计中的
-  `meshctl doctor overlay`/`status` 检查在当前骨架未实现。
+- 验证控制节点以有效配置运行，且基础设施地址来自 Headscale。不要手工指定地址。
 
 **修复**
 
@@ -145,11 +151,15 @@ M0.5 退出标准 1–2（设计 14 §2）。
 
 ## 移动端 VPN 断开、停滞或无法启动（Android / HarmonyOS）
 
+**已配对的手机先看失败在哪一步。** 以鸿蒙含 VPN 的试用包为例。
+
+- **获取组网配置超时**时，手机尚未拿到可用的配置。可以取消后重试。看到服务明确拒绝时，先核实这台设备是否仍被允许加入。
+- **正在加载你的网络**时，隧道可能已启动。等应用确认能访问管理服务，或点**取消**返回。此时不需要扫码、重置设备或打开出口。
+- **等待管理服务响应超时**时，先重连仅组网。若持续出现，请提供发生时间和页面提示。运维者可对照同一时段的配置读取、节点在线记录和会话查询。服务端已返回成功，手机仍可能没收到完整响应。不要转发订阅地址、凭据或原始日志。
+
 **可能原因**
 
-- VPN 权限被拒绝或撤销；电池优化/进程回收；网络切换；系统后台限制；当前代码树中未链接原生 VPN
-  内核（HarmonyOS `UnlinkedVpnController` 以 `vpn_kernel_not_linked` 失败即关闭；Android 尚未打包
-  `libbox`），因此从本仓库构建的版本无法真正建立 VPN。
+- VPN 权限被拒绝或撤销、系统回收进程、网络切换，或当前安装包缺少 VPN 引擎。
 - 订阅 `404`（设备被禁用）会按设计停止重连尝试。
 
 **安全诊断与修复**
@@ -160,6 +170,5 @@ M0.5 退出标准 1–2（设计 14 §2）。
   多自动尝试 3 次）。
 - 对于 `404`，按禁用设备指引处理：运维者启用 + reauth bundle，或在启用返回
   `recovery:"reset-enrollment"` 时重置注册。
-- 当前代码树构建若以 `native_not_linked`/`vpn_kernel_not_linked` 失败，属于预期的开发限制而非配置
-  错误；见[构建](../development/building.md)。参考：UX-09、
+- 遇到 `native_not_linked` 或 `vpn_kernel_not_linked`，先检查[安装包类型](../development/building.md)。反复入网无法补装引擎。参考 UX-09、
   [设计 07 §2.5](../design/07-ux-and-interaction.md)、[设计 09](../design/09-mobile-harmony-android.md)。

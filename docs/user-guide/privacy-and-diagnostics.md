@@ -53,10 +53,7 @@ names, remote desktop credentials, personal file paths, internal temp/trash path
 transfer ids, bootstrap locators/QR codes/bundle JSON/bootstrap IDs, and local root paths.
 You can still choose to share an address or device name separately after reading it in the app.
 
-> **Status.** The diagnostics content is specified and the web console has diagnostics UI and
-> tests; native clients are not packaged yet, so check what your build actually includes before
-> pasting a report. A server-side redacted `meshctl support bundle` is planned but not in the
-> current CLI skeleton.
+> Preview the report your build actually generates. Remove sensitive details with the checklist below before sharing.
 
 ## Safe sharing checklist
 

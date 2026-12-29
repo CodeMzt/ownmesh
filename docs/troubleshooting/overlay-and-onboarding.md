@@ -16,19 +16,17 @@ UX-16 and M0.5 exit criteria 1–2 (design 14 §2).
   different device; the join profile was never consumed with `X-OwnMesh-Bootstrap`.
 - Wrong Headscale endpoint: the join profile's `control_url` must equal the bundle's
   `headscale_url` (`https://hs.<domain>`) and never the admin origin.
-- DNS/ports/clock: `hs.<domain>` unreachable, TCP 443 or DERP/STUN UDP blocked, clock skew, or
-  DERP relay unreachable.
+- The device cannot resolve or reach `hs.<domain>`, the HTTPS handshake fails, or its clock is wrong.
 - Headscale rejected the one-time membership key, or the node exists but the final profile was
   never fetched/applied.
-- Current-tree caveat: the control plane has no real Headscale adapter and native clients are
-  not packaged, so this flow cannot yet complete against a real deployment.
+- A client build without networking support cannot install the profile.
 
 **Safe diagnosis**
 
 1. Check the client's reported step (locator review → fetch → confirm → join → final →
    connected) and the exact error code. Use **Copy diagnostics**; do not share the bundle.
-2. On the device/client host: confirm `https://hs.<domain>` resolves publicly and is reachable,
-   UDP/TCP 443 and (if required) UDP 3478 are allowed, and the system clock is NTP-synced.
+2. From the device network, check DNS and TLS over TCP 443 for `https://hs.<domain>` and verify
+   the clock. A 404 at the root shows that TLS completed. Check enrollment separately.
 3. Look at the profile: `phase=join` must carry the `tailscale` endpoint `control_url =
    https://hs.<domain>` and a route-less link-only TUN (`169.254.0.0/16`, no global/overlay/
    default routes). If it references `admin.<domain>`, stop: that is a configuration/issuance
@@ -38,8 +36,7 @@ UX-16 and M0.5 exit criteria 1–2 (design 14 §2).
    only the rendered Headscale allowlist. Check the control-plane audit/logs for the bundle
    lookup/fetch and node adoption. Use `meshctl doctor --config <deployment.toml> --state-root
    <root>` for local config/state checks (it cannot check real listeners, DNS, or containers).
-5. In this repository, validate Headscale join only through unit/vector tests and the M0.5
-   clean-host run (not yet executed); do not report the flow as working based on config render.
+5. Confirm that the new node appears in Headscale and the client can reach the overlay session API.
 
 **Fix**
 
@@ -49,6 +46,19 @@ UX-16 and M0.5 exit criteria 1–2 (design 14 §2).
   operator runs **Reset enrollment** (Fresh) → `pending` → **Enroll** (new bundle); never
   Enroll a disabled device.
 - Never bypass fingerprint, signature, or TLS pin checks; there is no "trust anyway" path.
+
+## Devices appear online but screen or file access is slow
+
+- Check the actual pair. A client can reach its control node directly and still use a relay
+  for another computer. On a host using system Tailscale, run `tailscale ping` to the other
+  device's overlay address during a directory read. Check whether replies use DERP or a direct
+  path. An isolated desktop client runs a separate engine from the machine's system network.
+- If every reply uses a relay, check the host and cloud firewalls for the embedded DERP
+  server's `ports.stun_udp` (default UDP 3478, skip when zero). `NET005` flags an unverified
+  ingress requirement. Check for a mapped address from an external client as well as a local listener.
+- [STUN](https://headscale.net/stable/ref/derp/) helps discover addresses. Keep
+  [DERP](https://tailscale.com/docs/reference/connection-types) available when the networks
+  prevent a direct path. Keep SSH and VNC private.
 
 ## Join profile stuck / final profile never arrives
 
@@ -79,8 +89,7 @@ UX-16 and M0.5 exit criteria 1–2 (design 14 §2).
 4. Operator: check control-plane logs (bundle lifecycle, portal lookup, inventory) and the
    registered public bootstrap lookup allowlist:
    `GET <portal>/api/v1/bootstrap/<32 lowercase hex>` only on the public `mesh` vhost, never
-   admin/internal/ops/hs/egress. Note the current control plane exposes profiles and bundle
-   lifecycle but uses a fake Headscale adapter and has no outbox dispatcher.
+   admin/internal/ops/hs/egress.
 
 **Fix**
 
@@ -110,8 +119,7 @@ UX-16 and M0.5 exit criteria 1–2 (design 14 §2).
   deployment overlay CIDRs and generated subscription templates with the client's configured
   limits.
 - Verify the control node is running with valid rendered config and that infrastructure
-  addresses were adopted from Headscale (never hand-configured). The design's `meshctl doctor
-  overlay`/`status` checks are not implemented in the current skeleton.
+  addresses were adopted from Headscale. Do not hand-configure them.
 
 **Fix**
 
@@ -171,12 +179,15 @@ control-plane tests `test_bootstrap_portal.py` and `test_trust_edges.py`, UX-02/
 
 ## Mobile VPN drops, stalls, or cannot start (Android / HarmonyOS)
 
+**On a paired phone, start with the step that failed.** In the HarmonyOS trial build with VPN support, use these cues.
+
+- A profile timeout means that the phone has not received a usable profile. Cancel and retry. If the service explicitly refuses the request, check the device's enrollment and access.
+- While the network is loading, the tunnel may already be running. Wait for the management check or choose **Cancel**. Leave the exit off and keep the existing pairing.
+- If the management check times out, reconnect to the mesh. If it persists, give the operator the time and the on-screen message. Compare the profile request, node presence and session request in that time window. Even a successful server response may not reach the phone in full. Keep subscription URLs, credentials and raw logs private.
+
 **Likely causes**
 
-- VPN permission denied or revoked; battery optimization/process reclaim; network switch;
-  system background limits; no native VPN kernel linked in the current tree (HarmonyOS
-  `UnlinkedVpnController` fails closed with `vpn_kernel_not_linked`; Android has no bundled
-  `libbox` yet), so a build from this repository cannot actually establish the VPN.
+- VPN consent was denied or revoked, the OS stopped the process, the network changed or this package lacks a VPN engine.
 - Subscription `404` (device disabled) stops reconnect attempts by design.
 
 **Safe diagnosis and fix**
@@ -188,6 +199,5 @@ control-plane tests `test_bootstrap_portal.py` and `test_trust_edges.py`, UX-02/
   silently loop (at most 3 auto attempts in 5 min only if automatic reconnect was enabled).
 - For `404`, follow the disabled-device guidance: operator Enable + reauth bundle, or Reset
   enrollment when Enable returns `recovery:"reset-enrollment"`.
-- Current-tree builds that fail with `native_not_linked`/`vpn_kernel_not_linked` are expected
-  development limitations, not configuration errors; see [building](../development/building.md).
+- For `native_not_linked` or `vpn_kernel_not_linked`, check the [build variant](../development/building.md) before retrying enrollment.
   References: UX-09, [design 07 §2.5](../design/07-ux-and-interaction.md), [design 09](../design/09-mobile-harmony-android.md).

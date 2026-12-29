@@ -1,5 +1,7 @@
 # Install and bootstrap
 
+[Single-server setup](../../deploy/SERVER.md) · [Connect computers and phones](../user-guide/connect-devices.md)
+
 English · [简体中文](../zh-CN/self-hosting/install-and-bootstrap.md)
 
 This page walks from an empty Linux host to a prepared state tree using the commands that
@@ -62,9 +64,10 @@ root create missing groups. Skeleton defaults 21001/21002 trigger `CFG091`.
 ## 2. Configure
 
 ```sh
-meshctl config init --out /srv/ownmesh/deployment.toml
+# Work in a private directory outside the state root with the matching images.lock.toml.
+meshctl config init --out ./deployment.toml
 # edit instance.domain, hosts, acme_email, overlay CIDRs, paths, tls, features, traffic...
-meshctl config validate --strict --config /srv/ownmesh/deployment.toml --profile single-host
+meshctl config validate --strict --config ./deployment.toml --image-lock ./images.lock.toml --profile single-host
 ```
 
 Use a real image lock with release digest pins instead of `deploy/images.lock.example.toml`
@@ -76,7 +79,7 @@ field and constraint.
 `bootstrap` is a **dry run by default**. It prints the plan and writes nothing:
 
 ```sh
-meshctl bootstrap --config /srv/ownmesh/deployment.toml \
+meshctl bootstrap --config ./deployment.toml --image-lock ./images.lock.toml \
   --state-root /srv/ownmesh --profile single-host --with-egress --json
 ```
 
@@ -87,8 +90,9 @@ the one-time `otpauth://` provisioning URI.
 
 ```sh
 # Password from the environment (or --admin-password-stdin); never pass it as an argument in production.
-export MESHCTL_ADMIN_PASSWORD='choose-a-strong-password'
-meshctl bootstrap --apply --config /srv/ownmesh/deployment.toml \
+read -rs -p "Admin password: " MESHCTL_ADMIN_PASSWORD && echo
+export MESHCTL_ADMIN_PASSWORD
+meshctl bootstrap --apply --config ./deployment.toml --image-lock ./images.lock.toml \
   --state-root /srv/ownmesh --profile single-host --with-egress \
   --admin-password-env MESHCTL_ADMIN_PASSWORD
 unset MESHCTL_ADMIN_PASSWORD
@@ -127,9 +131,13 @@ it. Add `--profile control` to both commands for a split deployment. The older C
 lacks Web assets. Update the image and the rendered config together.
 
 ```sh
-meshctl first-boot --config /srv/ownmesh/deployment.toml
-meshctl first-boot --config /srv/ownmesh/deployment.toml --apply
+# For ACME, install the private DNS file. Manual installs require preloaded images.
+meshctl secret set acme-dns --state-root /srv/ownmesh --stdin < /root/ownmesh-dns.env
+meshctl first-boot --config /srv/ownmesh/config/deployment.toml
+meshctl first-boot --config /srv/ownmesh/config/deployment.toml --apply
 ```
+
+The control plane receives a service credential with [Headscale’s usual 90-day lifetime](https://headscale.net/stable/ref/remote-cli/). Record the issue date and plan maintenance before expiry. Existing valid credentials retain their expiry dates. The short-lived device join authorization has its own lifetime.
 
 Split: `compose.split-control.yml` on the control node; `compose.split-egress.yml` on the
 egress node after it is joined. Pinned-digest deployments have bounded evidence in isolated
@@ -146,7 +154,7 @@ Use matching CLI and control builds on the control host after `dev_control` has 
 address. Wait until the recipient is ready. Add `--profile control` for a split stack.
 
 ```sh
-meshctl device add --config /srv/ownmesh/deployment.toml \
+meshctl device add --config /srv/ownmesh/config/deployment.toml \
   --name work-pc --platform windows --bundle-out /root/first.json
 ```
 
@@ -210,17 +218,11 @@ devices in the console. Installed desktop import and routing remain unverified.
 ## 7. Verify
 
 ```sh
-meshctl doctor --config /srv/ownmesh/deployment.toml --state-root /srv/ownmesh \
+meshctl doctor --config /srv/ownmesh/config/deployment.toml --state-root /srv/ownmesh \
   --security --ops-url http://127.0.0.1:8003 --json
 ```
 
-`doctor` runs checks in the `RUN`, `CFG`, `SEC`, `TLS`, `NET` families: Python ≥ 3.12, Docker
-presence (warning), strict config validation, a secrets scan, `ops.token` absence from
-auth-secrets, token independence, runtime directory modes (G4-01), egress pin expiry, and an
-optional ops `/healthz` probe. Exit codes: 0 ok, 3 issues. It explicitly lists what it did
-**not** verify: real listeners, DNS, containers, and actual runtime integration. Real health
-checks (`/healthz`, readiness, `/readyz`, Headscale `/health`, egress `/healthz`) are target
-design steps and require the stack to be running.
+`doctor` checks the environment, configuration, file permissions, credentials and egress pins. With `--ops-url` it checks `/healthz` and then reads dependencies from `/readyz`. A live process can still have its Headscale requests rejected. Check `NET004` and see [service credential recovery](../troubleshooting/server-and-maintenance.md#headscale-service-credential). Failures return 3. Warnings alone return 0, so inspect the report. Verify public listeners, DNS and device enrollment separately.
 
 ## Clean-host acceptance checklist (target, C-01)
 

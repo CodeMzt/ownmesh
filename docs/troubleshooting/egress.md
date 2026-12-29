@@ -196,9 +196,8 @@ listeners are inbound only). `egress-ctl` (UID 10003) may reach only the configu
 
 **Likely causes of real failures**
 
-- Generated rules were never installed/enforced: the services cannot inspect the host ruleset
-  and do not fail startup when rules are missing (known M0.5 gap). `meshctl bootstrap`/upgrade
-  must install and record them; verify manually.
+- Generated rules were not loaded or the verifier cannot inspect them. Check the active
+  rules and the verifier service on the host.
 - The `ownmesh-egress` group is missing/wrong, `hy2/` key mode is not `0440`, or
   `/run/ownmesh/egress/proxy` was not created by bootstrap (`0750` `10002:ownmesh-egress`).
 - `egress-ctl` cannot resolve/reach control: missing DNS 53 rule for UID 10003, wrong public

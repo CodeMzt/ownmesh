@@ -1,17 +1,24 @@
 # OwnMesh · 自有组网
 
-**自己的网络，自己掌握。** OwnMesh 是一套自托管的个人组网与远程工作台：把 Windows、
-Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受策略保护的原生工具使用
-远程桌面与文件工作台，并可按需让流量经过你自己的出口节点。
+[English](README.md) · **简体中文** · [部署服务器](deploy/SERVER.md) · [接入设备](docs/zh-CN/user-guide/connect-devices.md) · [排障](docs/zh-CN/troubleshooting/README.md)
 
-[English](README.md) · 简体中文
+把自己的电脑和手机连在一起。出门后可以从最近使用的电脑继续操作，取回文件，或者按需使用自己的网络出口。管理台只在组网内使用。
 
-> **开发中 · 2026-12-23**
-> 服务端和协议已完成阶段验证。全新安装仍无法完成组网及远程访问，请保留现有网络。
-> [当前缺口与试用顺序](docs/zh-CN/development/milestones-and-evidence.md) ·
-> [产品验收表](docs/reviews/release-readiness-v1.0.md) · [M0.5 记录](docs/reviews/m0.5-exit.md)
+[![CI](https://github.com/CodeMzt/ownmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeMzt/ownmesh/actions/workflows/ci.yml) · [GPL-3.0-or-later](LICENSE) · [上线前验收](docs/reviews/release-readiness-v1.0.md)
+
+> **开发试用。** 当前没有正式签名的稳定版。保留现有网络和独立管理通道。安装包、管理台与服务端请选择同一次提交。
 
 ![OwnMesh 品牌预览](design/brand/shots/social-preview.png)
+
+## 从这里开始
+
+| 你想做什么 | 第一步 |
+| --- | --- |
+| 搭建一套新的网络 | [单机部署](deploy/SERVER.md)支持 Linux amd64。准备域名、DNS 凭据和镜像锁后，用 `./ownmesh up` 预演，加 `--apply` 安装 |
+| 把另一台设备加进来 | [手机、平板和电脑入网](docs/zh-CN/user-guide/connect-devices.md)。首台在服务器签发，后续在管理台添加 |
+| 从外面访问这台电脑 | [Windows 与 Linux 被控端](services/host-agent/INSTALL.md)。选择专用共享目录，核对指纹，按来源设备授权 |
+| 配置出口、备份、迁移 | [自托管指南](docs/zh-CN/self-hosting/README.md)。按需启用出口，先验证防火墙 |
+| 从源码开始 | [开发指南](docs/zh-CN/development/README.md) · [桌面与主机打包](https://github.com/CodeMzt/ownmesh/actions/workflows/desktop-package.yml) · [服务器构建](https://github.com/CodeMzt/ownmesh/actions/workflows/release-images.yml) |
 
 ## 设计目标
 
@@ -28,7 +35,7 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
   可信设备与权限管理。
 - **从第一天起双语** — 英文与简体中文文档、界面与品牌文案。
 
-## 计划支持的平台
+## 各平台的用途
 
 | 平台 | 用途 |
 |---|---|
@@ -43,7 +50,7 @@ Linux、Android 和 HarmonyOS 设备连成一张私有覆盖网络，通过受�
 
 ```text
 apps/         Web、桌面端、HarmonyOS、Android 客户端
-services/     control-plane、host-agent、egress-proxy、egress-ctl
+services/     control-plane、host-agent、egress-agent
 packages/     remote-go（移动端共享引擎）、guards、policy
 contracts/    API、引导/配置 schema、协议向量、设计 token、术语表
 deploy/       Compose 配置、镜像、部署示例与引导脚本
@@ -53,22 +60,9 @@ security/     发布验证公钥与安全披露信息
 tools/        meshctl 与仓库检查脚本
 ```
 
-## 设计先行
+## 设计与实现
 
-本项目按经过评审的设计基线推进，而不是在代码上临时修补：
-
-- [设计文档总览](docs/design/00-product-scope.md)：00–15 涵盖产品范围、总体架构、控制面/
-  API/数据、网络/隧道/流量、安全与信任、品牌与文案、设计系统、交互、Web/桌面架构、
-  移动端、部署运维、性能、质量与发布、开源治理、交付路线图与可选 guards；
-  简体中文镜像位于 `docs/zh-CN/`，涵盖全部 16 份设计文档、12 份 ADR，以及用户、自托管、
-  开发与故障排查指南。
-- [架构决策记录](docs/adr/0001-clean-repository-gpl.md)
-- [品牌资产与规范](design/brand/README.md)
-- [评审记录](docs/reviews/)：多轮自审与 GPT-6-Astra xhigh 独立设计评审及修订闭环。
-- [M0.5 发布就绪报告](docs/reviews/release-readiness-m0.5.md)：带日期的测试矩阵、本机实测结果
-  与环境阻塞项；[Linux 集成报告](docs/reviews/linux-integration-report.md)：真实 Linux/Docker/
-  Headscale 环境发现（第 4 轮结论 APPROVE WITH REQUIRED CHANGES，唯一 G4-01 已修复，见
-  [第四轮评审](docs/reviews/gpt-6-astra-xhigh-round-4.md) 与决议记录）。
+[产品范围](docs/zh-CN/design/00-product-scope.md) · [交互](docs/zh-CN/design/07-ux-and-interaction.md) · [设计原型](design/product/README.md) · [架构决策](docs/zh-CN/adr/0001-clean-repository-gpl.md) · [实测记录](docs/reviews/full-stack-iterations.md) · [上线前待办](docs/zh-CN/development/milestones-and-evidence.md)
 
 ## 设计要点
 

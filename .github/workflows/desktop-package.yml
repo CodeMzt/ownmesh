@@ -10,11 +10,39 @@ on:
 permissions:
   contents: read
 
+env:
+  GOTOOLCHAIN: local
+  GOWORK: "off"
+
 concurrency:
   group: desktop-package-${{ github.ref }}
   cancel-in-progress: false
 
 jobs:
+  package-host:
+    name: Unsigned Windows and Linux host packages (amd64)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.24.5"
+          cache-dependency-path: services/host-agent/go.sum
+      - name: Package the host, clipboard helper, installation guide and notices
+        run: |
+          python3 services/host-agent/tools/package_host.py --out "$RUNNER_TEMP/ownmesh-host"
+          cd "$RUNNER_TEMP/ownmesh-host"
+          sha256sum --check SHA256SUMS
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ownmesh-host-unsigned-${{ github.sha }}
+          path: ${{ runner.temp }}/ownmesh-host/
+          if-no-files-found: error
+          retention-days: 30
+
   package-windows:
     name: Unsigned Windows installers (NSIS + MSI)
     runs-on: windows-latest
@@ -30,10 +58,24 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+      - name: Set up Go for the desktop overlay
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: apps/desktop/overlay/go.sum
+      - name: Fetch pinned overlay modules
+        working-directory: apps/desktop/overlay
+        run: go mod download
+      - name: Test local overlay boundaries offline
+        working-directory: apps/desktop/overlay
+        env:
+          GOPROXY: "off"
+          CGO_ENABLED: "0"
+        run: go test -mod=readonly -trimpath -count=1 .
       - name: Install Tauri CLI v2
         shell: pwsh
         run: |
-          cargo install tauri-cli --version "^2" --locked
+          cargo install tauri-cli --version "=2.13.0" --locked
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build shared web console assets
         shell: pwsh
@@ -73,21 +115,36 @@ jobs:
         uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
         with:
           node-version: "22"
+      - name: Set up Go for the desktop overlay
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version: "1.27.5"
+          cache-dependency-path: apps/desktop/overlay/go.sum
+      - name: Fetch pinned overlay modules
+        working-directory: apps/desktop/overlay
+        run: go mod download
+      - name: Test local overlay boundaries offline
+        working-directory: apps/desktop/overlay
+        env:
+          GOPROXY: "off"
+          CGO_ENABLED: "0"
+        run: go test -mod=readonly -trimpath -count=1 .
       - name: Install GTK and WebKit development packages
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libsecret-1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
       - name: Install Tauri CLI v2
-        run: cargo install tauri-cli --version "^2" --locked
-      - name: Build shared web console and desktop frontend
+        run: cargo install tauri-cli --version "=2.13.0" --locked
+      - name: Prepare shared web console and desktop dependencies
         run: |
           npm --prefix apps/web ci
           npm --prefix apps/web run prebuild
           npm --prefix apps/desktop ci
-          npm --prefix apps/desktop run build
       - name: Build unsigned Linux packages (deb + AppImage)
         working-directory: apps/desktop
-        run: cargo tauri build --no-sign --bundles deb,appimage
+        run: |
+          config="$(node tools/prepare-overlay.mjs)"
+          cargo tauri build --config "$config" --no-sign --bundles deb,appimage
       - name: Collect installers, metadata, and SHA256SUMS
         shell: bash
         run: |
@@ -100,7 +157,11 @@ jobs:
               find "apps/desktop/target/release/bundle/$kind" -maxdepth 1 -type f \( -name '*.deb' -o -name '*.AppImage' \) -exec cp {} "$out/" \;
             fi
           done
-          test -n "$(ls -A "$out")"
+          test -f "$out"/*.AppImage
+          dpkg-deb -x "$out"/*.deb "$RUNNER_TEMP/ownmesh-deb"
+          test -x "$RUNNER_TEMP/ownmesh-deb/usr/bin/ownmesh-overlay"
+          notice="$(find "$RUNNER_TEMP/ownmesh-deb" -name ownmesh-overlay-NOTICES.txt -type f)"
+          cmp "$notice" apps/desktop/src-tauri/binaries/ownmesh-overlay-*-unknown-linux-gnu-NOTICES.txt
           commit="$(git rev-parse HEAD)"
           version="$(python3 -c 'import json; print(json.load(open("apps/desktop/src-tauri/tauri.conf.json", encoding="utf-8"))["version"])')"
           built_at="$(date -u +%Y-%m-%dT%H:%M:%SZ)"

@@ -1,5 +1,5 @@
 name: Bug report
-description: Report a reproducible defect in OwnMesh contracts, tooling, docs, or (when present) product code.
+description: Report a reproducible defect in OwnMesh apps, deployment, tooling or docs.
 title: "[Bug] "
 labels:
   - bug
@@ -34,6 +34,12 @@ body:
       placeholder: "1.0.0 or commit SHA"
     validations:
       required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Platform and installation
+      description: OS, client and server build, fresh install or upgrade. Omit addresses, device names and credentials.
+      placeholder: Linux host package, Android client, single-server archive
   - type: textarea
     id: what-happened
     attributes:

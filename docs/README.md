@@ -1,26 +1,21 @@
 # OwnMesh documentation · OwnMesh 文档
 
-Navigation entry point for OwnMesh documentation, in English and Simplified Chinese.
-English is canonical for design documents; user-facing guides have matching zh-CN mirrors under
-`docs/zh-CN/`.
+English · [简体中文文档](zh-CN/README.md)
 
-> **In development.** M0.5 and M1 closed within their stated scope.
-> [Current work](development/milestones-and-evidence.md) ·
-> [当前工作与试用顺序](zh-CN/development/milestones-and-evidence.md) ·
+> **In development.** [Launch scope](development/milestones-and-evidence.md) ·
+> [上线前待办](zh-CN/development/milestones-and-evidence.md) ·
 > [Product acceptance / 产品验收表](reviews/release-readiness-v1.0.md)
 
-## English
-
-### By role
+## By role
 
 | Reader | Start here | Also useful |
 |---|---|---|
 | Personal user | [User guide](user-guide/README.md) | [First run](user-guide/first-run.md), [Devices and permissions](user-guide/devices-and-access.md), [Remote desktop and files](user-guide/remote-desktop-and-files.md), [Error codes](user-guide/error-codes.md), [Privacy and diagnostics](user-guide/privacy-and-diagnostics.md), [Install and verify](user-guide/install-and-verify.md) |
 | Self-hoster / operator | [Self-hosting guide](self-hosting/README.md) | [Architecture and requirements](self-hosting/architecture-and-requirements.md), [Configuration](self-hosting/configuration.md), [Install and bootstrap](self-hosting/install-and-bootstrap.md), [Operations](self-hosting/operations.md), [Backup, restore, and keys](self-hosting/backup-restore-and-keys.md) |
-| Contributor / maintainer | [Development guide](development/README.md) | [Environment and structure](development/environment-and-structure.md), [Testing](development/testing.md), [Building](development/building.md), [Contracts and vectors](development/contracts-and-vectors.md), [Contributing](development/contributing.md), [Milestones and evidence](development/milestones-and-evidence.md) |
+| Contributor / maintainer | [Development guide](development/README.md) | [Environment and structure](development/environment-and-structure.md), [Testing](development/testing.md), [Building](development/building.md), [Contracts and vectors](development/contracts-and-vectors.md), [Contributing](development/contributing.md), [Launch scope and evidence](development/milestones-and-evidence.md) |
 | Anyone debugging | [Troubleshooting](troubleshooting/README.md) | [Overlay and onboarding](troubleshooting/overlay-and-onboarding.md), [Console, auth, and devices](troubleshooting/console-auth-and-devices.md), [Remote desktop and files](troubleshooting/remote-desktop-and-files.md), [Egress](troubleshooting/egress.md), [Server and maintenance](troubleshooting/server-and-maintenance.md) |
 
-### Design set (English, canonical)
+## Design set (English, canonical)
 
 | # | Document | zh-CN mirror |
 |---|---|---|
@@ -46,7 +41,7 @@ Translations live under `docs/zh-CN/design/` and are checked for structure parit
 canonical, and mirrors must stay within the translation window
 ([13 §4](design/13-open-source-governance.md)).
 
-### Architecture decision records
+## Architecture decision records
 
 Twelve ADRs live in `docs/adr/` (English) with mirrors in `docs/zh-CN/adr/`:
 
@@ -65,31 +60,13 @@ Twelve ADRs live in `docs/adr/` (English) with mirrors in `docs/zh-CN/adr/`:
 | [0011](adr/0011-signed-trust-documents.md) | Canonical Ed25519 JSON trust documents: inventory, target certificates, bundles, host policies, tickets |
 | [0012](adr/0012-solo-maintainer-gates.md) | Solo-maintainer right-sizing of v1.0 release, CI, and governance gates (preserving all 9 security invariants) |
 
-### Reviews and decision records
+## Reviews and decision records
 
-Historical self-review and external review records live under `docs/reviews/`. Authoritative
-closure records to read first:
+- [Current product evidence](reviews/release-readiness-v1.0.md) and [release scope under ADR-0012](adr/0012-solo-maintainer-gates.md).
+- Historical decisions and resolution maps are grouped by review. See [G1](reviews/gpt-1-decisions.md), [G2](reviews/gpt-2-decisions.md), [G3](reviews/gpt-3-decisions.md) and [G4](reviews/gpt-6-astra-xhigh-round-4.md).
+- [M0.5 closure](reviews/m0.5-exit.md) and [evidence index](reviews/m0.5-evidence-index.md) retain the earlier build and test results.
 
-- [gpt-3-decisions.md](reviews/gpt-3-decisions.md) — canonical resolutions G3-01–G3-09.
-- [gpt-6-astra-xhigh-round-4.md](reviews/gpt-6-astra-xhigh-round-4.md) — focused closure review and
-  the G4-01 correction (reflected in the design, ADR-0004 and config-contract text; verdict
-  APPROVE WITH REQUIRED CHANGES with G4-01 the only remaining Major, since fixed so the design
-  can be frozen conditionally).
-- [gpt-1-decisions.md](reviews/gpt-1-decisions.md) and [gpt-2-decisions.md](reviews/gpt-2-decisions.md)
-  — earlier canonical decision sets (G1/G2).
-- Round resolutions: [round 1](reviews/gpt-6-astra-xhigh-round-1-resolutions.md),
-  [round 2](reviews/gpt-6-astra-xhigh-round-2-resolutions.md),
-  [round 3](reviews/gpt-6-astra-xhigh-round-3-resolutions.md).
-- Self-review records: [self-review-01-decisions.md](reviews/self-review-01-decisions.md),
-  [self-review-02-resolutions.md](reviews/self-review-02-resolutions.md).
-- Evidence reports: [release-readiness-m0.5.md](reviews/release-readiness-m0.5.md) — dated local
-  test matrix and environment-blocked items; [linux-integration-report.md](reviews/linux-integration-report.md)
-  — real Linux/Docker/Headscale findings and fixes still required.
-
-Except for the live product acceptance table, review files are historical records. they may reference the legacy product name or historical
-paths, which are not part of the product or current documentation.
-
-### Component and foundation documentation
+## Component and foundation documentation
 
 | Area | README |
 | --- | --- |
@@ -111,7 +88,7 @@ paths, which are not part of the product or current documentation.
 | Security metadata | [security/README.md](../security/README.md), [security/disclosure.md](../security/disclosure.md) |
 | Brand | [design/brand/README.md](../design/brand/README.md) |
 
-### Contracts, security, and project policies
+## Contracts, security, and project policies
 
 - [tools/README.md](../tools/README.md) — vector generation and contract/repository checks;
   [tools/meshctl/README.md](../tools/meshctl/README.md) — operator CLI status.
@@ -122,86 +99,6 @@ paths, which are not part of the product or current documentation.
   [MAINTAINERS.md](../MAINTAINERS.md), [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md).
 - [SECURITY.md](../SECURITY.md), [SUPPORT.md](../SUPPORT.md), [TRADEMARK.md](../TRADEMARK.md),
   [CHANGELOG.md](../CHANGELOG.md), [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md).
-
-## 简体中文
-
-### 读者角色导航
-
-| 读者 | 从这里开始 | 其他常用页面 |
-|---|---|---|
-| 个人用户 | [用户指南](zh-CN/user-guide/README.md) | [安装与验证](zh-CN/user-guide/install-and-verify.md)、[首次使用](zh-CN/user-guide/first-run.md)、[设备与权限](zh-CN/user-guide/devices-and-access.md)、[远程桌面与文件](zh-CN/user-guide/remote-desktop-and-files.md)、[错误码](zh-CN/user-guide/error-codes.md)、[隐私与诊断](zh-CN/user-guide/privacy-and-diagnostics.md) |
-| 自托管者 / 运维者 | [自托管指南](zh-CN/self-hosting/README.md) | [架构与要求](zh-CN/self-hosting/architecture-and-requirements.md)、[配置](zh-CN/self-hosting/configuration.md)、[安装与首次引导](zh-CN/self-hosting/install-and-bootstrap.md)、[运维](zh-CN/self-hosting/operations.md)、[备份、恢复与密钥](zh-CN/self-hosting/backup-restore-and-keys.md) |
-| 贡献者 / 维护者 | [开发指南](zh-CN/development/README.md) | [环境与仓库结构](zh-CN/development/environment-and-structure.md)、[测试](zh-CN/development/testing.md)、[构建](zh-CN/development/building.md)、[Contracts 与向量](zh-CN/development/contracts-and-vectors.md)、[贡献](zh-CN/development/contributing.md)、[里程碑与证据](zh-CN/development/milestones-and-evidence.md) |
-| 故障排查 | [故障排查](zh-CN/troubleshooting/README.md) | [覆盖网络与上手](zh-CN/troubleshooting/overlay-and-onboarding.md)、[控制台、认证与设备](zh-CN/troubleshooting/console-auth-and-devices.md)、[远程桌面与文件](zh-CN/troubleshooting/remote-desktop-and-files.md)、[出口](zh-CN/troubleshooting/egress.md)、[服务器与维护](zh-CN/troubleshooting/server-and-maintenance.md) |
-
-### 设计文档（简体中文镜像；英文为规范版本）
-
-| # | 文档 |
-|---|---|
-| 00 | [产品范围](zh-CN/design/00-product-scope.md) |
-| 01 | [系统架构](zh-CN/design/01-system-architecture.md) |
-| 02 | [控制面：数据与 API](zh-CN/design/02-control-plane-data-api.md) |
-| 03 | [网络、隧道与流量](zh-CN/design/03-network-tunnels-traffic.md) |
-| 04 | [安全与信任模型](zh-CN/design/04-security-trust-model.md) |
-| 05 | [品牌识别与语调](zh-CN/design/05-brand-identity-and-voice.md) |
-| 06 | [设计系统](zh-CN/design/06-design-system.md) |
-| 07 | [UX 与交互](zh-CN/design/07-ux-and-interaction.md) |
-| 08 | [Web 与桌面架构](zh-CN/design/08-web-and-desktop-architecture.md) |
-| 09 | [移动端、HarmonyOS 与 Android](zh-CN/design/09-mobile-harmony-android.md) |
-| 10 | [部署与运维](zh-CN/design/10-deployment-and-operations.md) |
-| 11 | [性能工程](zh-CN/design/11-performance-engineering.md) |
-| 12 | [质量、测试与发布](zh-CN/design/12-quality-testing-release.md) |
-| 13 | [开源治理](zh-CN/design/13-open-source-governance.md) |
-| 14 | [交付路线图](zh-CN/design/14-delivery-roadmap.md) |
-| 15 | [守卫](zh-CN/design/15-guards.md) |
-
-中文镜像位于 `docs/zh-CN/design/`，CI 校验结构一致性；英文为规范版本，镜像需保持在翻译窗口内
-（[13 §4](zh-CN/design/13-open-source-governance.md)）。英文版见上方 "Design set" 表。
-
-### 架构决策记录（ADR）
-
-英文位于 `docs/adr/`，中文镜像位于 `docs/zh-CN/adr/`（文件名相同）：
-
-| ADR | 中文镜像 | 主题 |
-|---|---|---|
-| 0001 | [0001](zh-CN/adr/0001-clean-repository-gpl.md) | 干净仓库；GPL-3.0-or-later |
-| 0002 | [0002](zh-CN/adr/0002-control-plane-stack.md) | Python 3.12 + FastAPI + SQLAlchemy/SQLite + Alembic |
-| 0003 | [0003](zh-CN/adr/0003-runtime-configuration-and-trust.md) | 运行时引导与签名清单 |
-| 0004 | [0004](zh-CN/adr/0004-deployment-profiles.md) | 单主机与分离部署配置档案 |
-| 0005 | [0005](zh-CN/adr/0005-frontend-stack-and-i18n.md) | 前端技术栈与 i18n |
-| 0006 | [0006](zh-CN/adr/0006-mobile-shared-go-engine.md) | 移动端共享 Go 引擎 |
-| 0007 | [0007](zh-CN/adr/0007-performance-budgets.md) | 性能预算 |
-| 0008 | [0008](zh-CN/adr/0008-visual-direction.md) | 视觉方向 |
-| 0009 | [0009](zh-CN/adr/0009-rust-rfb-auth-bridge.md) | Rust RFB 认证桥 |
-| 0010 | [0010](zh-CN/adr/0010-release-signing-custody.md) | 发布签名托管 |
-| 0011 | [0011](zh-CN/adr/0011-signed-trust-documents.md) | 已签名信任文档 |
-| 0012 | [0012](zh-CN/adr/0012-solo-maintainer-gates.md) | 个人维护者门禁裁剪 |
-
-### 评审记录、组件与政策
-
-- 评审记录为历史英文文档，位于 `docs/reviews/`；建议先读
-  [G3 决议](reviews/gpt-3-decisions.md)、[第四轮评审](reviews/gpt-6-astra-xhigh-round-4.md)，
-  其余见上方英文导航。评审记录可能提及旧产品名或历史路径，不属于当前产品文档。
-- 组件 README 目前为英文：控制面 [services/control-plane/README.md](../services/control-plane/README.md)、
-  主机代理 [services/host-agent/README.md](../services/host-agent/README.md)、
-  出口代理 [services/egress-agent/README.md](../services/egress-agent/README.md)、
-  共享 Go 引擎 [packages/remote-go/README.md](../packages/remote-go/README.md)、
-  桌面端 [apps/desktop/README.md](../apps/desktop/README.md)（`apps/desktop/src-tauri/` 已有 Tauri 2 外壳源码与测试）、
-  Web 控制台 [apps/web/README.md](../apps/web/README.md)、
-  Android [apps/android/README.md](../apps/android/README.md)、
-  HarmonyOS [apps/harmony/README.md](../apps/harmony/README.md)、
-  守卫 [packages/guards/README.md](../packages/guards/README.md)、
-  部署 [deploy/README.md](../deploy/README.md)、
-  contracts [contracts/README.md](../contracts/README.md)、
-  工具 [tools/README.md](../tools/README.md) 与 [tools/meshctl/README.md](../tools/meshctl/README.md)、
-  安全元数据 [security/README.md](../security/README.md)、
-  品牌 [design/brand/README.md](../design/brand/README.md)。实现状态与测试证据以这些 README 与
-  [开发指南](zh-CN/development/README.md) 为准。
-- 项目政策：[README.md](../README.zh-CN.md)、[CONTRIBUTING.md](../CONTRIBUTING.md)、
-  [GOVERNANCE.md](../GOVERNANCE.md)、[SECURITY.md](../SECURITY.md)、
-  [CODE_OF_CONDUCT.md](../CODE_OF_CONDUCT.md)、[SUPPORT.md](../SUPPORT.md)、
-  [TRADEMARK.md](../TRADEMARK.md)、[CHANGELOG.md](../CHANGELOG.md)、
-  [THIRD_PARTY_NOTICES.md](../THIRD_PARTY_NOTICES.md)。
 
 ## Documentation conventions
 

@@ -32,14 +32,13 @@ UX-15 与 G2-10/G2-13（设计 14 §2）。
 3. 运维者：检查控制面与 Caddy 日志；用 `meshctl config validate --strict --config ...` 与
    `meshctl doctor --config ... --state-root ... --security` 检查配置；查看 `/run/ownmesh/control`
    目录所有权与 `app.sock` 是否存在；确认控制面渲染了 `server.public_origin = https://admin.<domain>`。
-   设计中的 `meshctl status`/`doctor overlay` 在当前 CLI 骨架未实现。
 4. 不要通过调用 `127.0.0.1:8002`/`8003` 或添加公网 DNS/hosts 条目来测试。
 
 **修复**
 
 - 重新导入/注册有效 bundle，以应用两阶段 join/final 配置与签名 DNS 规则；重连覆盖网络。
 - 移除任何公网 `admin`/`internal` DNS 记录。修复套接字目录所有权/组成员关系，并在目标部署中重启
-   Caddy/控制面（尚未在 Compose 下验证）。参考：[设计 10 §5.6](../design/10-deployment-and-operations.md)、
+   Caddy/控制面。参考[设计 10 §5.6](../design/10-deployment-and-operations.md)、
   [设计 07 §2.5](../design/07-ux-and-interaction.md)、C-01。
 
 ## 登录失败或反复回到登录页
@@ -124,11 +123,9 @@ UX-15 与 G2-10/G2-13（设计 14 §2）。
 2. 启用返回 `409` 时读取 `recovery` 字段。对节点无效的禁用设备，启用无法成功；不要循环重试，也
    绝不要在禁用状态下提供注册。
 3. `reauth` bundle "没有作用"：它只能在设备启用后被消费；请在成功启用之后签发。
-4. 对中断的重置，节点删除会排入控制面的 outbox；当前 M0.5 控制面没有 outbox 分发器，也没有真实
-   Headscale 适配器，因此清理可能保持待处理。不要编辑数据库。
+4. 重置中断时，确认 Headscale 中的旧节点是否已删除。重试前检查待处理的清理作业。不要直接修改数据库。
 
-**修复：** 按状态路径处理（启用 → 轮换 token，或重置注册 → 注册）。当前 CLI `meshctl device ...` 是
-占位命令（退出码 4）；请使用控制台操作。参考：`services/control-plane/tests/test_devices_inventory.py`、
+在控制台启用设备，按提示重新授权。需要重置注册时，先重置再注册。参考 `services/control-plane/tests/test_devices_inventory.py`、
 `test_egress_ops.py`。
 
 ## 可信设备与登录会话

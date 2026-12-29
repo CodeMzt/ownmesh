@@ -35,8 +35,7 @@ acceptance IDs UX-01, UX-04, UX-06, UX-11, UX-12, UX-15 and G2-10/G2-13 (design 
 3. Operator: check control-plane and Caddy logs; verify config with `meshctl config validate
    --strict --config ...` and `meshctl doctor --config ... --state-root ... --security`;
    inspect `/run/ownmesh/control` directory ownership and `app.sock` presence; verify the
-   control-plane renders `server.public_origin = https://admin.<domain>`. The design's
-   `meshctl status` / `doctor overlay` are not implemented in the current CLI skeleton.
+   control-plane renders `server.public_origin = https://admin.<domain>`.
 4. Do not test by calling `127.0.0.1:8002`/`8003` or adding public DNS/hosts entries.
 
 **Fix**
@@ -44,8 +43,7 @@ acceptance IDs UX-01, UX-04, UX-06, UX-11, UX-12, UX-15 and G2-10/G2-13 (design 
 - Re-import/re-enroll a valid bundle so the two-phase join/final profile and signed DNS rules
   are applied; reconnect the overlay.
 - Remove any public `admin`/`internal` DNS record. Fix socket directory ownership/group
-  membership and restart Caddy/control-plane in the target deployment (not yet verified under
-  Compose). References: [design 10 §5.6](../design/10-deployment-and-operations.md),
+  membership and restart Caddy/control-plane in the target deployment. See [design 10 §5.6](../design/10-deployment-and-operations.md),
   [design 07 §2.5](../design/07-ux-and-interaction.md), C-01.
 
 ## Sign-in fails or loops back to the login page
@@ -146,12 +144,9 @@ The designed behaviour (design 07 §3.5, G2-10, UX-12):
    `enable` cannot succeed; do not retry it in a loop and never offer Enroll while disabled.
 3. For a `reauth` bundle that "does nothing": it can only be consumed after the device is
    enabled; issue it after a successful Enable.
-4. For interrupted resets, node deletion is enqueued to the control plane's outbox; the current
-   M0.5 control plane has no outbox dispatcher and no real Headscale adapter, so cleanup may
-   stay pending. Do not edit the database.
+4. If reset was interrupted, check whether the old node was removed in Headscale. Check pending cleanup jobs before retrying. Do not edit the database.
 
-**Fix**: follow the state path (Enable → Rotate token, or Reset enrollment → Enroll). The
-current CLI `meshctl device ...` is a placeholder (exit 4); use the console actions. References:
+Use the console to enable the device and follow its reauthorization prompt. If enrollment must be reset, reset it before enrolling again. See
 `services/control-plane/tests/test_devices_inventory.py`, `test_egress_ops.py`.
 
 ## Trusted devices and active sessions

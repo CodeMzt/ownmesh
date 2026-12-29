@@ -2023,24 +2023,232 @@ def check_tokens(loaded: dict[str, Any]) -> None:
     check(tokens["accessibility"]["contrast"]["bodyAndUiText"] == 4.5, "contrast baseline")
 
 
+RELEASE_KID_RE = re.compile(r"^release-[a-z0-9_-]{1,32}$")
+WINDOWS_DRIVE_RE = re.compile(r"^[A-Za-z]:")
+PRIVATE_KEY_MARKERS = (
+    "BEGIN PRIVATE KEY",
+    "BEGIN ENCRYPTED PRIVATE KEY",
+    "BEGIN OPENSSH PRIVATE KEY",
+    "BEGIN EC PRIVATE KEY",
+    "BEGIN RSA PRIVATE KEY",
+    "AGE-SECRET-KEY-",
+)
+
+
+def _check_rotation_statement(value: Any, repo_root: Path, label: str, errors: list[str]) -> bool:
+    if not isinstance(value, str) or not value.strip():
+        errors.append(f"{label}: rotation_statement must be a non-empty string")
+        return False
+    ref = value.strip()
+    if ref.startswith("https://"):
+        return True
+    if ref.startswith("/") or ref.startswith("\\") or WINDOWS_DRIVE_RE.match(ref):
+        errors.append(f"{label}: rotation_statement path must be relative or https://, got {ref!r}")
+        return False
+    parts = Path(ref.replace("\\", "/")).parts
+    if ".." in parts:
+        errors.append(f"{label}: rotation_statement path must not traverse parents: {ref!r}")
+        return False
+    root_resolved = repo_root.resolve()
+    target = (root_resolved / ref).resolve()
+    try:
+        target.relative_to(root_resolved)
+    except ValueError:
+        errors.append(f"{label}: rotation_statement escapes repository root: {ref!r}")
+        return False
+    if not target.is_file():
+        errors.append(f"{label}: rotation_statement file not found: {ref!r}")
+        return False
+    return True
+
+
+def _load_ed25519_public_pem(pem_text: str, label: str, errors: list[str]) -> tuple[str, bytes] | None:
+    if not isinstance(pem_text, str) or not pem_text.strip():
+        errors.append(f"{label}: public key PEM is empty")
+        return None
+    for marker in PRIVATE_KEY_MARKERS:
+        if marker in pem_text:
+            errors.append(f"{label}: must not contain private key material ({marker})")
+            return None
+    try:
+        key = serialization.load_pem_public_key(pem_text.encode("utf-8"))
+    except Exception as exc:  # noqa: BLE001
+        errors.append(f"{label}: invalid public key PEM: {exc}")
+        return None
+    if not isinstance(key, Ed25519PublicKey):
+        errors.append(f"{label}: expected Ed25519 public key, got {type(key).__name__}")
+        return None
+    spki_der = key.public_bytes(
+        encoding=serialization.Encoding.DER,
+        format=serialization.PublicFormat.SubjectPublicKeyInfo,
+    )
+    raw_pub = key.public_bytes(
+        encoding=serialization.Encoding.Raw,
+        format=serialization.PublicFormat.Raw,
+    )
+    return sha256_hex(spki_der), raw_pub
+
+
+def release_keys_registry_errors(
+    data: dict[str, Any],
+    schema: dict[str, Any],
+    repo_root: Path,
+    *,
+    now: datetime | None = None,
+) -> list[str]:
+    """Validate security/release-keys.json for pre-release, launch, and active rotation states."""
+    errors: list[str] = []
+    for err in schema_errors(data, schema):
+        errors.append(f"release-keys.json schema error: {err}")
+    if data.get("schema") != 1:
+        errors.append(f"release-keys.schema: expected 1, got {data.get('schema')!r}")
+    if data.get("product") != "OwnMesh":
+        errors.append(f"release-keys.product: expected 'OwnMesh', got {data.get('product')!r}")
+
+    rules = data.get("rotation_rules", {}) if isinstance(data.get("rotation_rules"), dict) else {}
+    if rules.get("announce_before_first_use_days", 0) < 90:
+        errors.append("release key announcement window must be >=90 days")
+    if rules.get("dual_sign_first_release") is not True:
+        errors.append("first release under new key must be dual-signed")
+    if rules.get("min_client_pinned_keys", 0) < 2:
+        errors.append("clients must pin at least two keys")
+
+    status = data.get("status")
+    anchors = data.get("published_anchors", {}) if isinstance(data.get("published_anchors"), dict) else {}
+    keys = data.get("keys")
+
+    if status == "pre-release":
+        if keys != []:
+            errors.append(f"release-keys.keys must be empty at M0 (no fabricated keys), got {keys!r}")
+        if anchors.get("release_key_pub") is not False or anchors.get("pgp_key_asc") is not False:
+            errors.append("release anchors must be unpublished at M0")
+        return errors
+
+    if status not in ("launch", "active"):
+        errors.append(f"release-keys.status: unsupported status {status!r}")
+        return errors
+
+    if anchors.get("release_key_pub") is not True:
+        errors.append(f"release-keys.published_anchors.release_key_pub must be true in {status!r} state")
+
+    anchor_path = repo_root / "security" / "release-key.pub"
+    anchor_info: tuple[str, bytes] | None = None
+    if not anchor_path.is_file():
+        errors.append("security/release-key.pub is missing")
+    else:
+        try:
+            anchor_pem = anchor_path.read_text(encoding="utf-8")
+        except (OSError, UnicodeDecodeError) as exc:
+            errors.append(f"security/release-key.pub could not be read as UTF-8: {exc}")
+        else:
+            anchor_info = _load_ed25519_public_pem(anchor_pem, "security/release-key.pub", errors)
+
+    if not isinstance(keys, list) or len(keys) < 1:
+        errors.append(f"release-keys.keys must contain at least one key in {status!r} state")
+        return errors
+
+    seen_kids: set[str] = set()
+    seen_fps: set[str] = set()
+    parsed_entries: list[tuple[int, dict[str, Any], datetime | None, str | None, bytes | None]] = []
+    has_retired = False
+
+    for idx, entry in enumerate(keys):
+        label = f"release-keys.keys[{idx}]"
+        if not isinstance(entry, dict):
+            errors.append(f"{label}: entry must be an object")
+            continue
+        kid = entry.get("kid")
+        if not isinstance(kid, str) or not RELEASE_KID_RE.fullmatch(kid):
+            errors.append(f"{label}: invalid kid {kid!r}")
+        elif kid in seen_kids:
+            errors.append(f"{label}: duplicate kid {kid!r}")
+        else:
+            seen_kids.add(kid)
+
+        fp_claimed = entry.get("fingerprint_sha256")
+        key_info = _load_ed25519_public_pem(entry.get("public_key", ""), f"{label}.public_key", errors)
+        computed_fp: str | None = None
+        computed_raw: bytes | None = None
+        if key_info is not None:
+            computed_fp, computed_raw = key_info
+            if fp_claimed != computed_fp:
+                errors.append(
+                    f"{label}: fingerprint_sha256 mismatch: expected {computed_fp!r}, got {fp_claimed!r}"
+                )
+            if computed_fp in seen_fps:
+                errors.append(f"{label}: duplicate fingerprint_sha256 {computed_fp!r}")
+            else:
+                seen_fps.add(computed_fp)
+
+        nb: datetime | None = None
+        na: datetime | None = None
+        try:
+            nb = parse_ts(entry.get("not_before", ""))
+        except ValueError as exc:
+            errors.append(f"{label}.not_before: {exc}")
+        try:
+            na = parse_ts(entry.get("not_after", ""))
+        except ValueError as exc:
+            errors.append(f"{label}.not_after: {exc}")
+        if nb is not None and na is not None:
+            if not (nb < na):
+                errors.append(f"{label}: not_before must be strictly before not_after")
+            if now is not None and entry.get("status") == "active" and not (nb <= now < na):
+                errors.append(f"{label}: active key is outside validity window at {now.isoformat()}")
+
+        entry_status = entry.get("status")
+        if entry_status == "retired":
+            has_retired = True
+        if entry_status == "active":
+            purpose = entry.get("purpose", [])
+            if not isinstance(purpose, list) or "release-manifest" not in purpose:
+                errors.append(f"{label}: active key must include 'release-manifest' in purpose")
+
+        if "rotation_statement" in entry:
+            _check_rotation_statement(entry.get("rotation_statement"), repo_root, label, errors)
+
+        parsed_entries.append((idx, entry, nb, computed_fp, computed_raw))
+
+    active_entries = [item for item in parsed_entries if item[1].get("status") == "active"]
+    if not active_entries:
+        errors.append(f"release-keys.keys must include at least one active key in {status!r} state")
+    elif anchor_info is not None:
+        anchor_fp, anchor_raw = anchor_info
+        if not any(fp == anchor_fp and raw == anchor_raw for _, _, _, fp, raw in active_entries):
+            errors.append("security/release-key.pub does not match any active entry in release-keys.json")
+
+    if status == "active" and len(parsed_entries) > 1:
+        dated_nbs = [nb for _, _, nb, _, _ in parsed_entries if nb is not None]
+        earliest_nb = min(dated_nbs) if dated_nbs else None
+        earliest_active = [
+            idx
+            for idx, entry, nb, _, _ in parsed_entries
+            if entry.get("status") == "active" and earliest_nb is not None and nb == earliest_nb
+        ]
+        # ADR-0012: solo initial key needs no rotation statement; every subsequent/announced
+        # key (or all active keys if retired history creates ambiguity on earliest_nb) must have one.
+        initial_exempt_idx = (
+            earliest_active[0]
+            if len(earliest_active) == 1 and not (has_retired and sum(1 for _, _, nb, _, _ in parsed_entries if nb == earliest_nb) > 1)
+            else None
+        )
+        for idx, entry, _, _, _ in parsed_entries:
+            est = entry.get("status")
+            needs_stmt = est == "announced" or (est == "active" and idx != initial_exempt_idx)
+            if needs_stmt and "rotation_statement" not in entry:
+                errors.append(f"release-keys.keys[{idx}]: rotation/overlap key requires rotation_statement")
+
+    return errors
+
+
 def check_security(loaded: dict[str, Any]) -> None:
     schema = loaded["security/release-keys.schema.json"]
     data = loaded["security/release-keys.json"]
-    errors = schema_errors(data, schema)
-    check(not errors, f"release-keys.json schema errors: {errors[:3]}")
-    expect_equal(data.get("schema"), 1, "release-keys.schema")
-    expect_equal(data.get("product"), "OwnMesh", "release-keys.product")
-    expect_equal(data.get("status"), "pre-release", "release-keys.status")
-    expect_equal(data.get("keys"), [], "release-keys.keys must be empty at M0 (no fabricated keys)")
-    anchors = data.get("published_anchors", {})
-    check(anchors.get("release_key_pub") is False and anchors.get("pgp_key_asc") is False, "release anchors must be unpublished at M0")
-    rules = data.get("rotation_rules", {})
-    check(rules.get("announce_before_first_use_days", 0) >= 90, "release key announcement window >=90 days")
-    check(rules.get("dual_sign_first_release") is True, "first release under new key dual-signed")
-    check(rules.get("min_client_pinned_keys", 0) >= 2, "clients pin at least two keys")
+    errors = release_keys_registry_errors(data, schema, ROOT)
+    check(not errors, f"release-keys.json validation failed: {errors[:5]}")
     for rel in ["security/release-keys.json", "security/release-keys.schema.json"]:
         raw = (ROOT / rel).read_text(encoding="utf-8")
-        for marker in ["BEGIN PRIVATE KEY", "BEGIN OPENSSH PRIVATE KEY", "AGE-SECRET-KEY-"]:
+        for marker in PRIVATE_KEY_MARKERS:
             check(marker not in raw, f"{rel} must not contain private key material")
     for rel in ["security/README.md", "security/disclosure.md"]:
         check((ROOT / rel).exists(), f"missing {rel}")

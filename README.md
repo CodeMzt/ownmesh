@@ -1,19 +1,24 @@
 # OwnMesh · 自有组网
 
-**Own your mesh.** OwnMesh is a self-hosted personal mesh and remote workspace: connect
-your Windows, Linux, Android, and HarmonyOS devices into one private overlay network,
-reach your computers through a guarded remote desktop and file workspace, and optionally
-route selected traffic through your own egress node.
+**English** · [简体中文](README.zh-CN.md) · [Run a server](deploy/SERVER.md) · [Connect devices](docs/user-guide/connect-devices.md) · [Troubleshooting](docs/troubleshooting/README.md)
 
-English · [简体中文](README.zh-CN.md)
+Connect your own computers and phones. Pick up a remote desktop, retrieve a file or route traffic through your own exit node. The administration console stays inside the mesh.
 
-> **In development · 2026-12-23**
-> Server and protocol milestones have evidence. Fresh installs cannot yet complete
-> enrollment and remote access. Keep your existing network available.
-> [Current gaps and trial order](docs/development/milestones-and-evidence.md) ·
-> [Product acceptance](docs/reviews/release-readiness-v1.0.md) · [M0.5 record](docs/reviews/m0.5-exit.md)
+[![CI](https://github.com/CodeMzt/ownmesh/actions/workflows/ci.yml/badge.svg)](https://github.com/CodeMzt/ownmesh/actions/workflows/ci.yml) · [GPL-3.0-or-later](LICENSE) · [Release readiness](docs/reviews/release-readiness-v1.0.md)
+
+> **Development preview.** There is no signed stable release yet. Keep a working network and independent administrative access. Match clients, host tools and server images to the same commit.
 
 ![OwnMesh brand preview](design/brand/shots/social-preview.png)
+
+## Start here
+
+| Goal | First step |
+| --- | --- |
+| Run a new network | [Single-server setup](deploy/SERVER.md) on Linux amd64. Prepare DNS and the image lock, preview with `./ownmesh up` and install with `--apply` |
+| Add a device | [Enroll a computer, phone or tablet](docs/user-guide/connect-devices.md). Issue the first enrollment locally, then use the console |
+| Access a computer remotely | [Windows and Linux host setup](services/host-agent/INSTALL.md). Select a dedicated share, verify the fingerprint and grant access per device |
+| Add an exit node, back up or migrate | [Operations guide](docs/self-hosting/README.md). Check firewall enforcement before enabling egress |
+| Work from source | [Development](docs/development/README.md) · [Desktop and host builds](https://github.com/CodeMzt/ownmesh/actions/workflows/desktop-package.yml) · [Server builds](https://github.com/CodeMzt/ownmesh/actions/workflows/release-images.yml) |
 
 ## Design goals
 
@@ -31,7 +36,7 @@ English · [简体中文](README.zh-CN.md)
   live traffic, device health, sessions, trusted devices, and permissions.
 - **Bilingual from the start** — English and Simplified Chinese documentation and UI.
 
-## Intended platform roles
+## Platform roles
 
 | Platform | Role |
 |---|---|
@@ -46,7 +51,7 @@ English · [简体中文](README.zh-CN.md)
 
 ```text
 apps/         Web, desktop, HarmonyOS, Android clients
-services/     control-plane, host-agent, egress-proxy, egress-ctl
+services/     control-plane, host-agent, egress-agent
 packages/     remote-go (shared mobile engine), guards, policy
 contracts/    API, bootstrap/config schemas, protocol vectors, design tokens, i18n
 deploy/       Compose profiles, images, deployment example, bootstrap scripts
@@ -56,24 +61,9 @@ security/     Release verification anchors and disclosure metadata
 tools/        meshctl and repository checks
 ```
 
-## Design-first
+## Design and implementation
 
-This repository is being built from a reviewed design baseline rather than ad-hoc code:
-
-- [Design documents](docs/design/00-product-scope.md) — 00–15 covering product scope,
-  system architecture, control plane/API/data, network/tunnels/traffic, security/trust,
-  brand and voice, design system, UX, web/desktop, mobile, deployment/operations,
-  performance, quality/testing/release, open-source governance, delivery roadmap, and
-  optional guards. Simplified Chinese mirrors live under `docs/zh-CN/` for all 16 design
-  documents, the 12 ADRs, and the user, self-hosting, development, and troubleshooting guides.
-- [Architecture decision records](docs/adr/0001-clean-repository-gpl.md)
-- [Brand assets and guidelines](design/brand/README.md)
-- [Review records](docs/reviews/) — self-reviews and independent GPT-6-Astra xhigh design
-  review rounds with resolutions (Round 4: APPROVE WITH REQUIRED CHANGES, only G4-01, since
-  fixed; see [round 4](docs/reviews/gpt-6-astra-xhigh-round-4.md) and the decision records).
-- [M0.5 release-readiness report](docs/reviews/release-readiness-m0.5.md) — dated test matrix,
-  verified local runs, and environment-blocked items; [Linux integration report](docs/reviews/linux-integration-report.md)
-  — real Linux/Docker/Headscale findings.
+[Product scope](docs/design/00-product-scope.md) · [Interaction](docs/design/07-ux-and-interaction.md) · [Prototypes](design/product/README.md) · [Architecture decisions](docs/adr/0001-clean-repository-gpl.md) · [Field notes](docs/reviews/full-stack-iterations.md) · [Launch checklist](docs/development/milestones-and-evidence.md)
 
 ## Design highlights
 

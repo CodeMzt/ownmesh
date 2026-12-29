@@ -26,7 +26,7 @@ OwnMesh 配置分为三层：运维者的 `deployment.toml`、生成的不含密
 
 ```sh
 sudo install -d -m 0750 /srv/ownmesh
-meshctl config init --out /srv/ownmesh/deployment.toml
+meshctl config init --out ./deployment.toml
 ```
 
 `config init` 写入带注释的示例（当 `--out` 是已存在目录时写入 `deployment.toml`）。除非指定
@@ -63,13 +63,13 @@ meshctl config init --out /srv/ownmesh/deployment.toml
 
 ```sh
 # 严格校验（schema、语义规则、渲染自检、Compose 不变量）
-meshctl config validate --strict --config /srv/ownmesh/deployment.toml --profile single-host
+meshctl config validate --strict --config ./deployment.toml --image-lock ./images.lock.toml --profile single-host
 
 # 渲染不含密钥的运行时文件
-meshctl config render --config /srv/ownmesh/deployment.toml \
+meshctl config render --config ./deployment.toml \
   --out-dir /srv/ownmesh/config --profile single-host \
   --http-gid <ownmesh-http-gid> --egress-gid <ownmesh-egress-gid> \
-  --image-lock /path/to/images.lock.toml
+  --image-lock ./images.lock.toml
 ```
 
 `config validate` 检查 schema、未知/已移除键、主机名、覆盖前缀、源、端口、TTL/保留期、路径、

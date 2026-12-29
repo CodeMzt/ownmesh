@@ -8,10 +8,19 @@ All notable changes to OwnMesh are documented in this file. The format follows
 
 ### Changed
 
+- Paired clients reuse valid local state. Recoverable interruptions during enrollment now
+  keep an explicit way back. The desktop reports readiness only after the overlay is usable.
+- Remote sessions and file operations release pending input and blocked transfers on close.
+  The host tolerates its assigned address appearing shortly after login.
+
 - Corrected the v1.0 readiness assessment. The [installed product paths](docs/reviews/release-readiness-v1.0.md)
   remain open. Repository CI checks the evidence table and `--require-rc` checks candidate eligibility.
 
 ### Added
+
+- [Single-server installer](deploy/SERVER.md) with a read-only preview and a matching
+  Linux operator archive. [Desktop host setup](services/host-agent/INSTALL.md) and
+  [client enrollment](docs/user-guide/connect-devices.md) cover the remaining steps.
 
 - Local first-client issuance with `meshctl device add` and automatic Headscale address
   adoption after join. The Caddy image now packages the Web console for the overlay admin

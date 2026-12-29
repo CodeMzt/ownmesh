@@ -16,7 +16,7 @@ The revisions materially improve the architecture. The host-agent decision, Fres
 I read the revised numbered design set 00–15 and ADRs 0001–0011, using these records as inputs rather than proof of closure:
 
 - [Canonical architecture decisions](gpt-1-decisions.md).
-- [Round 1 resolution map](gpt-6-astra-xhigh-round-1-resolutions.md).
+- [Round 1 resolution map](gpt-1-decisions.md#resolution-map).
 - [Amended self-review 02 resolution record](self-review-02-resolutions.md).
 - [Original Round 1 findings](gpt-6-astra-xhigh-round-1.md).
 

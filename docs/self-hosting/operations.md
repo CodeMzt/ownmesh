@@ -7,22 +7,19 @@ key rotation with overlap, device/host lifecycle runbooks, and the security chec
 behaviour is in [design 10 §5–§6](../design/10-deployment-and-operations.md); the current
 `meshctl` subset is in [tools/meshctl/README.md](../../tools/meshctl/README.md).
 
-> **Status.** Several lifecycle commands in design 10 (`meshctl up|down|status|upgrade`,
-> `meshctl caddy apply-config`, `meshctl admin`, `meshctl support bundle`, `meshctl egress
-> join|status`, `meshctl device|target`) are **not implemented** in the M0.5 CLI skeleton. What
-> exists today is listed per section. The console lifecycle actions are implemented in the
-> control plane; the CLI admin commands are placeholders (exit 4).
+> Check the [CLI reference](../../tools/meshctl/README.md) and local `meshctl --help`.
+> Use `meshctl device add` for the first device. Manage later enrollments and grants in the console.
 
 ## Health, logs, metrics
 
 | Check | Target | Today |
 |---|---|---|
-| Liveness | `GET /healthz` on loopback `127.0.0.1:8003` | Control plane implements the ops listener; not yet started under a real Compose stack |
+| Liveness | `GET /healthz` on loopback `127.0.0.1:8003` | Check the control process is alive |
 | Readiness | `GET /readyz` on `127.0.0.1:8003`; 503 only for process servability (config, DB writable, schema at head, writer alive, signing keys loaded). Headscale/egress/traffic dependencies are reported but never change the status | Implemented in the control plane; returns `503 not_ready` with `mode:"quarantined"` during restore quarantine |
 | Control metrics | `GET /metrics` on loopback `127.0.0.1:8003` | Implemented; never exposed through Caddy |
-| Egress health/metrics/traffic | `egress-ctl` `:9100/tcp` HTTPS on the adopted overlay address (`/healthz`, `/metrics`, `/traffic`; Bearer metrics token, P-256 pin) | egress-ctl implements it; control-plane collector and `/usage` ingestion are not implemented (`503 traffic_unavailable` unless a `traffic_latest` row is populated out of band) |
-| Headscale health | Loopback `127.0.0.1:8080/health` | Target only (no real Headscale adapter yet) |
-| Caddy health | Public/overlay HTTPS vhost probe and `meshctl status`; never an admin API | Not implemented |
+| Egress health/metrics/traffic | `egress-ctl` `:9100/tcp` HTTPS on the adopted overlay address (`/healthz`, `/metrics`, `/traffic`; Bearer metrics token, P-256 pin) | Check collector status and the latest sample. The usage API can return 503 without data. |
+| Headscale health | Loopback `127.0.0.1:8080/health` | Check locally on the control host |
+| Caddy health | Check the HTTPS virtual host from its intended network | Keep the admin API disabled |
 | Local environment checks | `meshctl doctor [--security] [--ops-url URL]` | Implemented (`RUN`, `CFG`, `SEC`, `TLS`, `NET` codes; exit 3 on issues) |
 
 Logs are structured JSON with redaction of tokens, cookies, passwords, subscription URLs, and
@@ -140,20 +137,30 @@ one verified backup.
 
 ### Configure a managed host
 
-On the control host, supply the device ID, name and actual assigned address shown in the
-console. The file root must be absolute on the target. For Windows, use `--platform windows`
-and a Windows path.
+The host needs its own **system mesh address** on this instance. If it already has one,
+skip enrollment. The agent cannot bind an app-only address. See [First run](../user-guide/first-run.md).
+
+Prefer **Devices → Set up remote access**. Download `host-agent.json` for the computer's
+platform and shared folder. Follow the [host package instructions](../../services/host-agent/INSTALL.md),
+then confirm the locally generated fingerprint in step 2. The wizard requests the control
+node's mesh IP (`internal_address`) for the agent.
+
+**CLI alternative.** `meshctl` writes `internal_origin` without `internal_address`. The host
+must resolve the internal name privately to the control node's mesh address. Desktop setup
+uses `--accept-dns=false`. On the control host, use the device ID, immutable name and adopted
+system IP from the console. For Windows use `--platform windows` and an absolute Windows path.
 
 ```sh
-meshctl host-agent init-config --config /srv/ownmesh/deployment.toml \
+meshctl host-agent init-config --config /srv/ownmesh/config/deployment.toml \
   --target-id "$DEVICE_ID" --target-name "$DEVICE_NAME" --listen-address "$OVERLAY_IP" \
   --platform linux --files-root /srv/ownmesh-share --out host-agent.json
 ```
 
-Transfer `host-agent.json` privately and run `host-agent -config host-agent.json -check-config`
-on the target. The config uses overlay port 22380 and loopback VNC on 5900. It embeds
-`initial_pins` for first boot. No additional pin file is required. Check the first signed
-lease and renewal after restart on the target.
+Transfer the config privately and install it as above. It includes `initial_pins` for first
+boot and uses mesh port 22380 and loopback VNC on 5900. On Linux, check the installed file with
+`/usr/local/bin/ownmesh-host-agent -config /etc/ownmesh/host-agent.json -check-config`.
+This checks local settings only. Confirm the fingerprint and start the agent as the desktop
+user. Look for `policy_applied` at startup and again after restart.
 
 ### Revoke a device
 
@@ -192,9 +199,8 @@ Disable / enable / reset-enrollment triage:
 
 Host-agent lifecycle notes:
 
-- Install/upgrade/uninstall packages and systemd/Windows service integration are not built
-  yet (development build only). The agent generates its host key locally; verify the
-  `SHA256:...` fingerprint out of band before enrolling the target.
+- Start the packaged agent manually after each reboot. Keep the host's private state directory
+  on upgrade. Verify any new `SHA256:...` fingerprint on the host before accepting it.
 - After any agent restart, no SSH authentication is possible until a fresh nonce-bearing
   host-policy lease is verified against the persisted pins; grants and leases are memory-only.
 - A corrupt or missing `policy-keys.json` after first boot fails closed and requires host

@@ -8,13 +8,10 @@ restore, offline reconciliation, and the key helpers. Normative design:
 flags are documented in [`tools/meshctl/README.md`](../../tools/meshctl/README.md) and in
 `meshctl backup --help`; this page matches those commands.
 
-> **Status and deliberate deviation.** The helper is implemented and tested against fake
-> HTTP/SQLite/Headscale fixtures, **not** against a real control-plane database, real Headscale,
-> or a running Compose stack. The design uses age with an offline identity as an example; this
-> M0.5 helper instead uses a host-local **AES-256-GCM** key file (`backup-encryption.key`).
-> Losing that key makes backups unrecoverable, and anyone holding both the server and the key
-> can decrypt backups; copy the key offline immediately. Replacing it with age is the intended
-> production step before M2. `backup verify` never needs the encryption key.
+> **Protect the key.** The backup helper uses a host-local AES-256-GCM file,
+> `backup-encryption.key`. Store a copy offline immediately. Losing the key makes
+> backups unrecoverable. Anyone with the archive and the key can decrypt the data.
+> `backup verify` does not need the encryption key.
 
 ## Keys on the host
 
@@ -205,17 +202,9 @@ uniform 404. Run the acceptance drill (design 10 §5.2 / accepted rows D-11, D-1
 D-39) and record the date and result. Restoring on a new host requires the same domain, overlay
 CIDRs, and secrets. Do not bypass quarantine by editing `restore_state` or deleting markers.
 
-## Status of verification
+## Recovery evidence
 
-- Verified by helper tests (per README): freeze/thaw HTTP client (success, 401, 409, 503
-  `maintenance_in_progress`, connection errors), quiesce/start hooks, SQLite snapshot and
-  integrity check, AES-256-GCM round trip and AAD binding, manifest signing/tamper rejection,
-  restore quarantine markers/high-water rollback/newer schema/unsafe tar, split composite
-  backups, and quarantine reconciliation against a synthetic control DB and fake Headscale API
-  including failure/resume idempotency.
-- **Not verified:** restore drills on a real control-plane schema or real Headscale process;
-  audit-log append during quarantine (the plan file records actions; no audit rows are
-  fabricated); real Compose/volume ownership; composite egress TLS/pin re-establishment (manual);
-  key rotation DB/announcement integration (rotation plans only); age encryption (the current
-  helper uses a host-local symmetric key). Replacing the encryption key requires new archives;
-  old archives need the old key.
+See the [quarantine restore drill](../reviews/restore-drill.md) and
+[release record](../reviews/release-readiness-v1.0.md) for the tested environments.
+In a split deployment also check egress TLS and pins. After replacing the encryption
+key, create a new archive. Retain the old key for older archives.

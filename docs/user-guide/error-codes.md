@@ -62,7 +62,7 @@ a reason card with Retry / Back.
 
 | Code | Meaning | What to do |
 |---|---|---|
-| `authentication_failed` | VncAuth challenge/response rejected by the host's VNC server | "That desktop password didn't work." Re-enter the desktop password; if it changed on the host, get the new one. A stored credential is cleared only after you confirm |
+| `authentication_failed` | The remote computer rejected the desktop password | Enter the current password. The client clears the rejected local entry. |
 | `too_many_auth_attempts` | The VNC server reported too many authentication failures | Wait before retrying; repeated failures trip VNC server lockouts |
 | `insecure_security_type` | The server offered only security type None (or omitted VncAuth) | The server is misconfigured or unsafe; enable VncAuth on the host's loopback VNC server. No insecure fallback exists |
 | `unsupported_pixel_format` | A `SetPixelFormat` other than the exact canonical 20-byte format (32 bpp, depth 24, little-endian, true-colour, maxima 255, shifts 16/8/0, zero padding) | Use a current client and a compatible VNC server. This is a protocol baseline, not a user setting |

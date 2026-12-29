@@ -9,11 +9,7 @@
 [设计 04 §3.2、§7.6](../design/04-security-trust-model.md)；验收编号 G2-07、G2-09、G3-04、G3-06、
 UX-09。
 
-> **当前状态。** `egress-ctl`/`egress-proxy` 是 Go 进程，使用真实 Unix 套接字、伪上游子进程与 mock
-> 控制面测试。未随仓库提供真实 Hysteria 2.14.0/GOST 3.3.3 二进制（镜像是退出码 70 的桩），Docker/
-> 按 UID 防火墙/真实跨 UID 套接字未验证，控制面也没有出口采集器（除非带外写入 `traffic_latest`，
-> `/usage` 返回 `503 traffic_unavailable`）。`meshctl egress join|register|status` 是占位命令（退出
-> 码 4）；只有 `meshctl egress join-token` 是真实实现。
+> **先核对拓扑。** 单主机实测见[公网出口](../../reviews/r11-public-hy2-evidence.md)，分离部署见[重启与断网记录](../../reviews/r12-split-reboot-evidence.md)。当前可用的注册和采纳操作见 [meshctl 命令表](../../../tools/meshctl/README.md)。
 
 ## 出口保持 `pending` / 客户端显示"已连接 · 仅覆盖网络"
 
@@ -38,8 +34,7 @@ UX-09。
 - 注册调用无法到达控制面（单主机回环 `127.0.0.1:8002`；分离覆盖网络 `https://internal.<domain>`
   TCP 443）——检查 egress-ctl 的窄允许列表、UID 10003 的 DNS 解析器 53、覆盖网络与 CA/
   `ca_file`/`server_name`。
-- 当前代码树限制：出口镜像是桩，没有真实 Headscale 适配器，`meshctl egress join` 未实现（bootstrap
-  也没有 `--join`）。
+- 分离部署尚未完成 `meshctl egress join` 或未采纳出口身份。
 
 **安全诊断**
 
@@ -152,8 +147,7 @@ UDS。
 
 **真实故障的可能原因**
 
-- 生成的规则从未安装/执行：两个服务无法检查宿主机规则集，也不会在规则缺失时拒绝启动（已知 M0.5
-  缺口）。`meshctl bootstrap`/升级必须安装并记录它们；请手动验证。
+- 主机未正确加载生成的防火墙规则，或验证服务无法检查当前规则。核对实际生效的规则与服务状态。
 - `ownmesh-egress` 组缺失/错误，`hy2/` 密钥模式不是 `0440`，或 `/run/ownmesh/egress/proxy` 不是由
   首次引导创建的（`0750` `10002:ownmesh-egress`）。
 - `egress-ctl` 无法解析/到达控制面：UID 10003 缺少 DNS 53 规则，或使用了被校验拒绝的解析器
@@ -182,9 +176,7 @@ UDS。
   `/traffic`（同一 bearer；JSON 采样文档 `{at, generation, clock, cycle, counters, earlier[]}`；
   首个完整周期前返回 `503 {"error":"no_samples_yet"}`）。其他路径 404；非 GET/HEAD 405。TLS 使用
   指标 P-256 密钥对（固定值来自注册）；默认不启用 pprof。
-- **采集器缺口：** 控制面尚未轮询 `/traffic`。除非带外写入 `traffic_latest` 行，流量历史/实时速率与
-  `/usage` 返回 `503 traffic_unavailable`；当前 M0.5 控制面没有自动的 `active → degraded` 转换
-  （存储状态接受 degraded）。
+- 没有可用流量样本时，先检查控制面的采集状态、出口健康和最近成功采集时间。缺失的数据不可按零流量处理。
 - **健康/指标错误的可能原因：** 监听绑定到错误地址（必须是已采纳覆盖 IP，绝不 `0.0.0.0`/公网）、
   指标固定值过期/不匹配、指标 bearer token 错误/缺失、采集器滞后，或统计轮询出现缺口。
 - **统计管线：** `egress-proxy` 以独立随机密钥绑定 HY2 trafficStats `127.0.0.1:21090` 与 GOST
@@ -204,8 +196,7 @@ UDS。
 - **分离可达性：** 分离模式下 `egress-ctl` 使用 `control.base_url = https://internal.<domain>`，
   可选 `ca_file`/`server_name`；覆盖解析器必须是允许 UID 10003 访问的已配置公网解析器（端口 53）；
   Caddy 仅覆盖网络的 `internal.<domain>` vhost 只能把 `/internal/v1/egress/{auth,register,tls}` 与
-  `/internal/v1/host-policy` 代理到 `app.sock`；internal 名称**不得**有公网 DNS 记录。伪控制面与 mock
-  出口测试未覆盖真实 Caddy/覆盖网络；真实分离运行属于 M0.5 门禁。
+  `/internal/v1/host-policy` 代理到 `app.sock`。internal 名称**不得**有公网 DNS 记录。
 - **UDP 443 冲突：** Caddy 只拥有 TCP 443（`protocols h1 h2`、`admin off`、无 HTTP/3/QUIC、无
   UDP 443）。`egress-proxy` 拥有公网 UDP 443（默认 `0.0.0.0:443/udp`）。冲突意味着其他进程或 Caddy
   h3/UDP 监听占用了 UDP 443；用 `ss -lunp` 和 Caddy 配置自检检查，移除其他监听，绝不启用 HTTP/3 或

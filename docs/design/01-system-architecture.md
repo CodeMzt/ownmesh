@@ -482,9 +482,11 @@ Invariants:
   `host_policy_keys`, `password_ticket_keys`), defined once in 02 §4.6 / 04 §3.3, so an
   expiry-only refresh at the same revision preserves the digest; equal revision with a
   different digest is rejected. Known rotation vectors are frozen in
-  `contracts/protocol/vectors/`. A cached document is reused while
-  unexpired and `revision == inventory_rev`; issuance or expiry refresh for subject A never
-  invalidates or re-signs subject B and emits no global `invalidate`. `inventory_rev`
+  `contracts/protocol/vectors/`. The server reuses a cached document only when
+  `revision == inventory_rev` and more than 60 s remain. On the first request in the final
+  60 s it issues a higher sequence, preserving the digest if content is unchanged.
+  Issuance for subject A never invalidates or re-signs subject B and emits no global
+  `invalidate`. `inventory_rev`
   increments only on content changes (targets, grants, certificates, revocations,
   availability, key sets) and triggers SSE `invalidate`. Clients persist the highest
   accepted per-subject `sequence`, `revision`, and content digest, and update sessions only
@@ -592,8 +594,8 @@ Invariants:
    sign it. Clients persist the highest accepted per-subject `sequence`, `revision`, and content
    digest (defined excluding `sequence`/timestamps so expiry refresh preserves it), reject
    rollback, reject equal-revision documents with a different digest, accept a higher
-   sequence with unchanged revision only when the digest matches, reuse a cached document
-   while unexpired and `revision == inventory_rev`, and re-fetch on SSE `invalidate` or at
+   sequence with unchanged revision only when the digest matches, reuse verified cached data
+   only while unexpired at the current revision, and re-fetch on SSE `invalidate` or at
    the inventory refresh interval (15 s). Issuance for one subject never invalidates
    another; permissions take effect on the next verified refresh, and active sessions
    compare the captured grant/target snapshot and disconnect only on relevant downgrade,

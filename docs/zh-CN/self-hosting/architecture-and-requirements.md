@@ -117,12 +117,6 @@
 缺失时拒绝启动）**尚未验证**，仍是 M0.5 门禁；两个服务自身目前都无法检查宿主机规则集。绝不要为了
 "修复"出口而在规则中加入回环/私有/覆盖网络例外；私有目标失败是设计使然。
 
-## 本页各项的验证状态
+## 验证范围
 
-| 声明 | 今天的证据 |
-|---|---|
-| 配置 schema/前缀/源/端口/路径校验 | `meshctl config validate` 测试；示例配置校验成功并带警告 |
-| Compose host 网络/无端口/UID/挂载/套接字不变量 | `meshctl` 测试解析并断言生成的 YAML；Docker 不存在时跳过 `docker compose config --quiet` 并给出 `CFG090` |
-| Caddy `admin off`、`protocols h1 h2`、无 UDP 443、允许列表 | `meshctl` 渲染 JSON 自检；真实 `caddy validate` 与固定版本 DNS 模块的 ACME 未运行 |
-| 真实 UID/GID 套接字、10002/10003 间 `SO_PEERCRED`、nftables/iptables 执行 | **未运行**——需要带 Docker 与真实二进制的 Linux 主机 |
-| 真实 Headscale/Tailscale 加入、DERP、HY2/GOST 代理 | **未运行**——控制面使用伪 Headscale 适配器；出口镜像是桩 |
+部署证据按版本归档。见[主机网络与隔离](../../reviews/host-network-security-evidence.md)、[公网出口](../../reviews/r11-public-hy2-evidence.md)、[公有证书](../../reviews/r13-public-acme-evidence.md)和[分离部署](../../reviews/r15-split-ghcr-kvm-evidence.md)。出现 `CFG090` 时，检查当前主机能否执行 Compose 校验。

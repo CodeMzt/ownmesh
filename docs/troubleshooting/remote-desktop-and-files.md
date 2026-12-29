@@ -10,12 +10,7 @@ references: [design 07 §3.6–§3.7](../design/07-ux-and-interaction.md),
 [`contracts/protocol/transfer-framing.md`](../../contracts/protocol/transfer-framing.md); acceptance
 IDs UX-07, UX-08, UX-13, G2-11, G2-12.
 
-> **Current status.** The host agent's RFB guard, transfer subsystem, SFTP, and file operations
-> are implemented and tested against in-process fake VNC backends on Windows. A Tauri 2 desktop
-> shell and tests exist under `apps/desktop/src-tauri`, but real TightVNC/TigerVNC E2E, Tauri
-> packaging, mobile native engines, and Rust transfer/file-op payloads are not done. Many
-> client-side symptoms below describe the designed behaviour and are reproduced today only at
-> the host-agent/protocol test level.
+> Check the [build variant](../development/building.md) and the grant for the selected computer first. A build without the remote engine cannot open a session.
 
 ## Connect is disabled or fails before the session opens
 
@@ -160,8 +155,7 @@ same baseline:
    `meshctl host-agent verify-pins <path>` (exit 3 on structural problems).
 3. Operator: confirm the control plane serves `/internal/v1/host-policy` only on the internal
    vhost to an active target source address, issues nonce-bearing leases with a fresh nonce,
-   and does not reuse nonces (`409` on reuse). Note the current M0.5 control plane has no real
-   Caddy/Compose runtime verified.
+   and does not reuse nonces (`409` on reuse).
 
 **Fix**
 
@@ -187,15 +181,14 @@ same baseline:
   directory or use Trash.
 - **Hidden entries missing from listings:** by policy; listings omit hidden/internal/symlink/
   non-regular entries.
-- Current-tree caveat: desktop/mobile native file clients are not wired end-to-end; use the
-  host-agent tests to validate server behaviour. Operators should verify `files_root` exists
-  and the agent account can read it (created if missing at startup), and that the agent's
-  policy lease is fresh.
+- Check that `files_root` exists, the agent account can read it and the signed policy lease is current.
 
 References: UX-08, UX-13, `services/host-agent` `internal/sftp`, `internal/execops`,
 `internal/transfer` tests, `packages/remote-go` `internal/files`, `internal/transfer` tests.
 
 ## Upload or download fails; host transfer expired
+
+If the HarmonyOS save dialog asks to replace a file, rename or cancel. The picker may create an empty document before a transfer starts. Check its name and location before removing anything after a cancellation. The staging and resume actions below apply only to clients that support them.
 
 | Error / state | Meaning | Fix |
 |---|---|---|
@@ -208,12 +201,6 @@ References: UX-08, UX-13, `services/host-agent` `internal/sftp`, `internal/execo
 | `replay_rejected`, `invalid_state` | Replayed commit/abort on a closed record or operation on an expired/closed record | Start a new transfer |
 | Cancel on an item with bytes > 0 | Confirmation required; sends `abort(transfer_id)` so the host removes its temp | Confirm to cancel; abort prevents any later rename |
 | Download fails verification | Client staging verification failed; local staging is removed through the encrypted locator | Retry; check free local disk |
-
-**Current-tree caveat:** the desktop Rust crates implement the SSH channel allowlist but not
-the transfer/file-op payloads; mobile native engines are unlinked. Host-side behaviour is
-covered by `services/host-agent` `internal/transfer` and `internal/execops` tests (Windows) and
-the transfer client/manager by `packages/remote-go` `internal/transfer` tests. Real end-to-end
-clients are an M0.5/M3–M5 item ([milestones](../development/milestones-and-evidence.md)).
 
 ## Item shows `needs_reselect`
 

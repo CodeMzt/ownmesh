@@ -9,7 +9,7 @@ source_rev: 5232bee0b333066af5ff43741f3421e5d00e06a2
 
 OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本；面向用户的指南在 `docs/zh-CN/` 下提供对应的简体中文镜像。
 
-> **开发中。** M0.5 和 M1 已完成阶段验收。见[当前工作与试用顺序](development/milestones-and-evidence.md)、[产品验收表](../reviews/release-readiness-v1.0.md)和[个人维护者决策](adr/0012-solo-maintainer-gates.md)。
+> **开发中。** M0.5 和 M1 已完成阶段验收。见[上线前待办](development/milestones-and-evidence.md)、[产品验收表](../reviews/release-readiness-v1.0.md)和[个人维护者决策](adr/0012-solo-maintainer-gates.md)。
 
 ## 按角色导航
 
@@ -17,7 +17,7 @@ OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本
 |---|---|---|
 | 个人用户 | [用户指南](user-guide/README.md) | [首次使用](user-guide/first-run.md)、[设备与权限](user-guide/devices-and-access.md)、[远程桌面与文件](user-guide/remote-desktop-and-files.md)、[错误码](user-guide/error-codes.md)、[隐私与诊断](user-guide/privacy-and-diagnostics.md)、[安装与验证](user-guide/install-and-verify.md) |
 | 自托管者 / 运维者 | [自托管指南](self-hosting/README.md) | [架构与要求](self-hosting/architecture-and-requirements.md)、[配置](self-hosting/configuration.md)、[安装与首次引导](self-hosting/install-and-bootstrap.md)、[运维](self-hosting/operations.md)、[备份、恢复与密钥](self-hosting/backup-restore-and-keys.md) |
-| 贡献者 / 维护者 | [开发指南](development/README.md) | [环境与仓库结构](development/environment-and-structure.md)、[测试](development/testing.md)、[构建](development/building.md)、[Contracts 与向量](development/contracts-and-vectors.md)、[贡献](development/contributing.md)、[里程碑与证据](development/milestones-and-evidence.md) |
+| 贡献者 / 维护者 | [开发指南](development/README.md) | [环境与仓库结构](development/environment-and-structure.md)、[测试](development/testing.md)、[构建](development/building.md)、[Contracts 与向量](development/contracts-and-vectors.md)、[贡献](development/contributing.md)、[上线前待办](development/milestones-and-evidence.md) |
 | 故障排查 | [故障排查](troubleshooting/README.md) | [覆盖网络与上手](troubleshooting/overlay-and-onboarding.md)、[控制台、认证与设备](troubleshooting/console-auth-and-devices.md)、[远程桌面与文件](troubleshooting/remote-desktop-and-files.md)、[出口](troubleshooting/egress.md)、[服务器与维护](troubleshooting/server-and-maintenance.md) |
 
 ## 设计文档（简体中文镜像；英文为规范版本）
@@ -64,16 +64,9 @@ OwnMesh 文档的简体中文导航入口。设计文档以英文为规范版本
 
 ## 评审与决议记录
 
-历史自审与外部评审记录为英文，位于 `docs/reviews/`。建议优先阅读的权威闭环记录：
-
-- [gpt-3-decisions.md](../reviews/gpt-3-decisions.md) — G3-01–G3-09 规范化决议。
-- [gpt-6-astra-xhigh-round-4.md](../reviews/gpt-6-astra-xhigh-round-4.md) — 聚焦闭环评审与 G4-01 修正（已反映在设计、ADR-0004 与配置契约中；结论为 APPROVE WITH REQUIRED CHANGES，唯一剩余 Major 为 G4-01，已修复，设计可按条件冻结）。
-- [gpt-1-decisions.md](../reviews/gpt-1-decisions.md) 与 [gpt-2-decisions.md](../reviews/gpt-2-decisions.md) — 早期规范化决议集（G1/G2）。
-- 各轮决议：[第一轮](../reviews/gpt-6-astra-xhigh-round-1-resolutions.md)、[第二轮](../reviews/gpt-6-astra-xhigh-round-2-resolutions.md)、[第三轮](../reviews/gpt-6-astra-xhigh-round-3-resolutions.md)。
-- 自审记录：[self-review-01-decisions.md](../reviews/self-review-01-decisions.md)、[self-review-02-resolutions.md](../reviews/self-review-02-resolutions.md)。
-- 证据报告：[m0.5-exit.md](../reviews/m0.5-exit.md) — M0.5 退出清单；[m0.5-evidence-index.md](../reviews/m0.5-evidence-index.md) — 统一证据索引；[release-readiness-m0.5.md](../reviews/release-readiness-m0.5.md) — M0.5 发布就绪报告；[linux-integration-report.md](../reviews/linux-integration-report.md) — 真实 Linux/Docker/Headscale 发现与历史报告。
-
-评审记录属于历史档案，可能提及旧产品名或历史路径，不属于当前产品文档。
+- 当前版本的实测与发布依据见[产品验收表](../reviews/release-readiness-v1.0.md)和[个人维护者决策](adr/0012-solo-maintainer-gates.md)。
+- 早期评审按轮次查阅原始决议和对照表：[G1](../reviews/gpt-1-decisions.md)、[G2](../reviews/gpt-2-decisions.md)、[G3](../reviews/gpt-3-decisions.md)、[G4](../reviews/gpt-6-astra-xhigh-round-4.md)。
+- 早期构建与测试记录见 [M0.5 验收结论](../reviews/m0.5-exit.md)和[证据索引](../reviews/m0.5-evidence-index.md)。
 
 ## 组件与基础文档
 

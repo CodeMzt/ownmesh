@@ -9,40 +9,42 @@ host agent. Design sources: [design 07 §3.6–§3.7](../design/07-ux-and-intera
 [design 03 §6–§7](../design/03-network-tunnels-traffic.md), and
 [`contracts/protocol/transfer-framing.md`](../../contracts/protocol/transfer-framing.md).
 
-> **Status.** The host agent's RFB policy guard, transfer subsystem, and file operations are
-> implemented and tested against in-process fake VNC backends on Windows. A Tauri 2 desktop
-> shell and tests now exist under `apps/desktop/src-tauri`, but real host-agent/TightVNC
-> end-to-end runs, Rust transfer/file-op payloads, and the mobile native engines are not done
-> yet. See [milestones and evidence](../development/milestones-and-evidence.md).
+> **Check the package.** For HarmonyOS use a trial build with VPN and the remote
+> engine. The standard HAP only verifies the bootstrap. Android requires the full
+> package. See the [tested scope](../development/milestones-and-evidence.md) before
+> following the intended workflow below.
+
+## Replace a missing device key
+
+If you can sign in but cannot open a folder, check the grant for that computer first. Pair again only when the app reports a missing key. The sign-in key authenticates the user. The remote desktop and files key connects this device to other computers. A browser has its own sign-in key.
+
+Use the original app. If its sign-in key was revoked, sign in with the admin password. Open **Remote desktop** or **Files** on a computer, or open device pairing on a phone or tablet. Check which key the app will replace, confirm and reauthenticate if prompted. Replacing one missing key preserves the other. An existing grant is still required. Reconnect once the host has received the updated policy.
+
+If the app cannot identify its registration or reports `duplicate_key`, refresh **Security → Trusted devices** and check the device and key purpose. Check that both client and control plane support replacement before retrying. Keep local data and avoid revoking keys by label alone.
 
 ## Remote desktop
 
-### Before you connect
+### On a phone
 
-The client checks, before showing any connection UI:
+1. Connect to the mesh without enabling an exit. Wait for the connection to finish, sign in with the phone's key, select the computer and open **Remote desktop**. If asked for a desktop password, use the computer's VNC password.
+2. Turn the phone sideways for a wide desktop. On HarmonyOS, **More → Use landscape** overrides rotation for the current view. **Follow system** restores it. **Fit** shows the whole desktop. **Fill** crops the edges. Locate the target first, then spread two fingers around it. Zoom changes only your local view.
+3. Choose **Take control** when ready. In trackpad mode, slide to move the pointer, tap to click and hold for a right-click. To drag, tap once, then touch and hold as you move. Scroll with two fingers or the handle on the right.
+4. If zoom puts the pointer out of view, the first tap brings it back. Check its location before tapping again. For Chinese text, focus the remote field, open **Keys** or **Keyboard** and select the intended characters before checking the remote result.
+5. Release control or end the session when finished. Check the picture and your permissions before taking control again after switching apps or reconnecting.
 
-1. The signed inventory has a grant for this source → target with remote `view` or `control`,
-   and the target is online (not stale/offline).
-2. A target certificate is present, valid, and its `revision` is strictly newer than the last
-   accepted one for that target (`certificate_id` is an identifier, never an ordering value).
-3. The SSH host key carried by that certificate matches the host key presented by the managed
-   host. There is no trust-on-first-use fallback.
+### On a computer
 
-The client opens the host agent's `ownmesh-rfb` channel on the target's overlay address
-`:22380` over in-process SSH; VncAuth is terminated in the client's trusted core. Raw VNC on
-the host stays loopback-only and is reachable only by the agent.
+Select the target and connect. In a session that allows control, choose **Capture input** to start sending keyboard and pointer events. Choose **Release input** or press Right Ctrl to return to local input. Switching windows releases capture.
 
-### View only vs control
+### If you cannot connect or take control
 
-- A session always opens in **view-only** mode. A chip shows "View only" or "Controlling".
-- Taking control is explicit (for example clicking the viewport on desktop, or tapping
-  Control on mobile) and is refused if your grant is only View only.
-- In view-only mode the client sends no keyboard or pointer events; the host guard rejects
-  them if a modified client tries. Switching away, minimizing, or leaving the app releases
-  capture and any held keys/buttons. On desktop, Right Ctrl releases capture.
-- A permission change is re-checked at every message boundary. If your grant is removed or
-  downgraded, the session ends; a lease expiry or target revocation closes all channels
-  immediately.
+- Check [host setup and pairing](first-run.md) and the [direction of the grant](devices-and-access.md). A view-only grant does not allow input. File access is granted separately.
+- The client checks the signed inventory, target certificate and SSH host key. Ask the host operator to investigate a mismatch. Keep the raw VNC server on the host's loopback interface.
+- If permissions or the host policy have expired, restore access before reconnecting. See [error codes](error-codes.md) or [troubleshooting](../troubleshooting/remote-desktop-and-files.md).
+
+## Other desktop controls
+
+The following sections describe the full client design. Available options depend on your build and grants.
 
 ### Quality tiers (update cadence)
 
@@ -69,15 +71,11 @@ control is the **update cadence**, which paces `FramebufferUpdateRequest` messag
 
 ### Desktop password (VncAuth)
 
-- Desktop passwords are asked for in the client's native/trusted UI, never in the web console.
-  A saved credential is tried automatically only when it was saved for the exact binding
-  (device, account, host key, client key) and only after a successful authentication.
-- A wrong password shows "That desktop password didn't work" inline and keeps the form; you
-  can retry without leaving the session.
-- VncAuth requires the server to select the VncAuth security type. A server offering only
-  "None" security is rejected (`insecure_security_type`); there is no insecure fallback.
-- The saved password is never shown in logs or diagnostics, and clipboard text, desktop
-  passwords, and ticket payloads are never logged.
+Enter the remote computer’s desktop password in the phone or desktop app. Choose to remember it only on a device you trust. The app saves it after a successful connection and tries it once when you reconnect to the same computer. Enter it again if you switch devices, pair again or replace the host key.
+
+If the computer rejects a saved password, enter the new one. A network interruption leaves the saved entry intact. Forgetting the password removes the local entry and leaves the remote computer’s password unchanged.
+
+Keep desktop passwords out of the web console. The client requires VncAuth and rejects servers that offer only unauthenticated access (`insecure_security_type`). The client keeps passwords, clipboard text and ticket payloads out of logs and diagnostics.
 
 ### Clipboard sharing
 
@@ -114,6 +112,16 @@ sharing = on**. It is off in view-only sessions and never read in the background
   [troubleshooting](../troubleshooting/remote-desktop-and-files.md).
 
 ## File workspace
+
+### Take a file back to your phone
+
+Open **Files** on the same computer, select a regular file and choose where to save it in the system picker. Wait for completion before opening it. Read-only grants allow downloads. Uploads need write access.
+
+On HarmonyOS the picker may create an empty document before transfer. If the system asks whether to replace a file, choose a new name or cancel to preserve the original. Check any empty file left after a failed or cancelled transfer before removing it. If you upload to the original folder and the host reports a name conflict, rename or cancel. The host keeps the original.
+
+### File tools by build
+
+The queue and resume rules below describe the full workspace. A phone using a system picker may ask you to select the file again or start over. Follow the actions offered by the installed build.
 
 ### First use and permissions
 
@@ -194,14 +202,3 @@ partial files could not be cleaned automatically.
 - Losing the network pauses active items; they resume only after the session is re-established,
   the grant is re-verified, and the host accepts the same-principal binding. An expired host
   transfer switches to the Restart prompt.
-
-### Current implementation gaps
-
-- The desktop Rust crates currently implement the SSH channel allowlist and opening, but not
-  the transfer/file-op protocol payloads yet. The Tauri 2 shell exists with core/http/remote
-  wiring and tests, but it is not a verified installable package and real host-agent/VNC E2E
-  is not done.
-- Android and HarmonyOS native engines are not linked; transfer queue logic exists as domain
-  code with unit tests (Android also has an unsigned debug APK without the native engines).
-- The host agent transfer, SFTP, and file-op behavior is tested on Windows; Linux runtime
-  behavior (for example atomic rename paths) is not yet exercised.

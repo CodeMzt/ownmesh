@@ -59,7 +59,7 @@ OwnMesh 错误都携带稳定的机器码。API 错误使用 RFC 9457 problem de
 
 | 错误码 | 含义 | 处理 |
 |---|---|---|
-| `authentication_failed` | VncAuth 挑战/响应被主机的 VNC 服务器拒绝 | "该桌面密码无效。"重新输入桌面密码；如果主机上已修改，请获取新密码。已保存的凭据只在你确认后清除 |
+| `authentication_failed` | 远端拒绝了桌面密码 | 重新输入当前密码。客户端会清除被拒绝的本机记录。 |
 | `too_many_auth_attempts` | VNC 服务器报告认证失败次数过多 | 等待后再试；连续失败会触发 VNC 服务器锁定 |
 | `insecure_security_type` | 服务器只提供 None 安全类型（或未包含 VncAuth） | 服务器配置错误或不安全；请在主机回环 VNC 服务器上启用 VncAuth。不存在不安全回退 |
 | `unsupported_pixel_format` | `SetPixelFormat` 不是精确的规范 20 字节格式（32 bpp、深度 24、小端、真彩色、最大值 255、位移 16/8/0、零填充） | 使用当前客户端与兼容的 VNC 服务器。这是协议基线，不是用户设置 |

@@ -9,10 +9,7 @@
 [`contracts/protocol/transfer-framing.md`](../../../contracts/protocol/transfer-framing.md)；验收编号
 UX-07、UX-08、UX-13、G2-11、G2-12。
 
-> **当前状态。** 主机代理的 RFB 守卫、传输子系统、SFTP 与文件操作已实现，并在 Windows 上针对进程
-> 内伪 VNC 后端测试。`apps/desktop/src-tauri` 下已有 Tauri 2 桌面外壳与测试，但真实
-> TightVNC/TigerVNC 端到端、Tauri 打包、移动原生引擎与 Rust 传输/文件操作载荷尚未完成。下文许多
-> 客户端症状描述的是设计行为，目前仅在主机代理/协议测试层面复现。
+> 先核对[安装包类型](../development/building.md)和所选电脑的授权。未包含远控引擎的版本无法打开会话。
 
 ## 连接被禁用或在会话打开前失败
 
@@ -131,8 +128,7 @@ UX-07、UX-08、UX-13、G2-11、G2-12。
    `clock_step_detected`、`policy_revision_changed`；验证 `internal.<domain>` 的 DNS 解析、覆盖
    连接、NTP，并用 `meshctl host-agent verify-pins <path>` 检查 `policy-keys.json`（结构问题退出码 3）。
 3. 运维者：确认控制面只在 internal vhost 上向已激活目标来源地址提供 `/internal/v1/host-policy`，
-   签发带新 nonce 的 lease，且不复用 nonce（复用返回 `409`）。注意当前 M0.5 控制面没有验证过的
-   真实 Caddy/Compose 运行时。
+   签发带新 nonce 的 lease，且不复用 nonce（复用返回 `409`）。
 
 **修复**
 
@@ -152,13 +148,14 @@ UX-07、UX-08、UX-13、G2-11、G2-12。
 - **`directory_copy_unsupported` / `directory_not_empty`：** 1.x 不递归复制文件夹；拒绝删除非空
   目录。逐个复制文件；先清空目录或使用回收站。
 - **列表缺少隐藏条目：** 按策略隐藏；列表省略隐藏/内部/符号链接/非常规条目。
-- 当前代码树限制：桌面/移动原生文件客户端尚未端到端接线；请用 host-agent 测试验证服务器行为。运维者
-  验证 `files_root` 存在且代理账户可读（启动时缺失会创建），并确认代理策略 lease 新鲜。
+- 检查 `files_root` 目录是否存在、代理账户是否可读，以及签名策略是否仍在有效期内。
 
 参考：UX-08、UX-13、`services/host-agent` 的 `internal/sftp`、`internal/execops`、
 `internal/transfer` 测试、`packages/remote-go` 的 `internal/files`、`internal/transfer` 测试。
 
 ## 上传或下载失败；主机传输过期
+
+在鸿蒙系统保存窗口遇到“替换”请改名或取消。选择器有时会在传输前创建空文件。如果取消后看见 0 字节文件，请核对名称和保存位置，确认是该次下载留下的文件再处理。下表中的暂存和继续传输操作仅适用于支持它们的客户端。
 
 | 错误 / 状态 | 含义 | 处理 |
 |---|---|---|
@@ -171,11 +168,6 @@ UX-07、UX-08、UX-13、G2-11、G2-12。
 | `replay_rejected`、`invalid_state` | 重放已关闭记录的 commit/abort，或对过期/已关闭记录操作 | 开始新传输 |
 | 已传输字节 > 0 时取消 | 需要确认；发送 `abort(transfer_id)` 让主机删除临时文件 | 确认取消；abort 阻止后续重命名 |
 | 下载校验失败 | 客户端暂存校验失败；通过加密 locator 删除本地暂存 | 重试；检查本地磁盘空间 |
-
-**当前代码树限制：** 桌面 Rust crate 实现了 SSH 通道允许列表但未实现传输/文件操作载荷；移动原生引擎
-未链接。主机侧行为由 `services/host-agent` 的 `internal/transfer` 与 `internal/execops` 测试
-（Windows）覆盖，传输客户端/管理器由 `packages/remote-go` 的 `internal/transfer` 测试覆盖。真实端到端
-客户端属于 M0.5/M3–M5 项（[里程碑](../development/milestones-and-evidence.md)）。
 
 ## 项目显示 `needs_reselect`
 

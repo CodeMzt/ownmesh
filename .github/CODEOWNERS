@@ -22,8 +22,7 @@
 /deploy/                            @CodeMzt
 /services/control-plane/            @CodeMzt
 /services/host-agent/               @CodeMzt
-/services/egress-proxy/             @CodeMzt
-/services/egress-ctl/               @CodeMzt
+/services/egress-agent/             @CodeMzt
 
 # Protocol contracts, shared Go engine, and guards (protocol/security owners)
 /contracts/                         @CodeMzt

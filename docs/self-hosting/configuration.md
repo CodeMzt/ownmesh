@@ -27,7 +27,7 @@ commands and flags below exist; check `meshctl <command> --help` for the exact s
 
 ```sh
 sudo install -d -m 0750 /srv/ownmesh
-meshctl config init --out /srv/ownmesh/deployment.toml
+meshctl config init --out ./deployment.toml
 ```
 
 `config init` writes a commented example (including when `--out` is an existing directory, it
@@ -67,13 +67,13 @@ Rules enforced by validation:
 
 ```sh
 # Strict validation (schema, semantic rules, render self-checks, Compose invariants)
-meshctl config validate --strict --config /srv/ownmesh/deployment.toml --profile single-host
+meshctl config validate --strict --config ./deployment.toml --image-lock ./images.lock.toml --profile single-host
 
 # Render non-secret runtime files
-meshctl config render --config /srv/ownmesh/deployment.toml \
+meshctl config render --config ./deployment.toml \
   --out-dir /srv/ownmesh/config --profile single-host \
   --http-gid <ownmesh-http-gid> --egress-gid <ownmesh-egress-gid> \
-  --image-lock /path/to/images.lock.toml
+  --image-lock ./images.lock.toml
 ```
 
 `config validate` checks the schema, unknown/removed keys, hosts, overlay prefixes, origins,

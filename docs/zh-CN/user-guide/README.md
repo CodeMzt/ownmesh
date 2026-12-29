@@ -6,21 +6,16 @@ OwnMesh（自有组网）是一套自托管的个人组网与远程工作空间�
 你的 Windows、Linux、Android 和 HarmonyOS 设备加入同一张私有覆盖网络，并可从手机、平板或
 另一台电脑打开受保护的远程桌面与文件工作空间。
 
-> **状态：活跃开发中，尚无发布产物。** 设计文档描述完整的目标行为；实现正在并行落地，M0.5
-> 集成门禁尚未通过（[设计 14 §2](../design/14-delivery-roadmap.md)、[开发里程碑](../development/milestones-and-evidence.md)）。
-> 本指南中尚无已发布客户端能够执行的行为都会在页面中注明。**目前没有公开下载**：见
-> [安装与验证](install-and-verify.md)。
+> **试用中。** 本指南说明预期操作。不同安装包的能力有差异，先看[安装与验证](install-and-verify.md)和[实测范围](../development/milestones-and-evidence.md)。试用时保留原有网络。
 
 ## 平台
 
-| 平台 | 用途 | 本仓库中的状态 |
-|---|---|---|
-| Web 控制台 | 在已接入覆盖网络的浏览器中管理（概览、设备、权限、流量、安全、设置、上手引导、登录） | React 界面、单元/集成测试以及针对 mock 后端的视觉自检（[README](../../../apps/web/README.md)）；远程桌面与文件是仅桌面端提供的界面（Web 构建会显示说明页）；尚无发布构建 |
-| 桌面端（Windows、Linux） | 管理、远程桌面、文件工作空间、本地网络状态 | Rust 可信核心、修补版 noVNC 与带测试的 Tauri 2 外壳（[README](../../../apps/desktop/README.md)、`src-tauri/`）；尚无经过验证的可安装包或真实 host-agent/VNC 端到端 |
-| 受管主机（Windows、Linux） | 在电脑上提供远程桌面、文件与剪贴板的共享 `host-agent` | Go 代理已实现并在 Windows 上测试；Linux 运行时尚未验证；尚无签名服务包 |
-| HarmonyOS（手机/平板） | VPN、远程桌面、文件 | ArkTS 应用与经 Node 测试的核心逻辑（[README](../../../apps/harmony/README.md)）；原生 Go 引擎与 sing-box VPN 内核尚未链接（失败即关闭）；尚无 HAP 构建 |
-| Android（手机/平板） | VPN、远程桌面、文件 | Kotlin/Compose 应用、领域逻辑与测试；可从源码构建未签名 debug APK，但未打包原生 `libbox`/JNI 库，因此 VPN/远程路径失败即关闭（[README](../../../apps/android/README.md)） |
-| 服务器（Linux 容器） | 控制节点与可选的出口节点 | M0.5 纵向切片服务与部署骨架；Compose 尚未在 Docker 主机上启动 |
+| 你想做什么 | 用什么 |
+|---|---|
+| 在浏览器管理设备和权限 | 在已入网的设备上打开 Web 管理台。 |
+| 远控电脑或取文件 | 使用桌面客户端，或已包含远控引擎的移动试用包。 |
+| 让别人或另一台设备访问电脑 | 在被控电脑上配置主机代理、共享目录和本机画面服务，按需授权。 |
+| 自建网络或配置出口 | 参阅[自托管指南](../self-hosting/README.md)。 |
 
 ## 指南地图
 

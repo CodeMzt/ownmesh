@@ -9,11 +9,7 @@ references: [design 10 §5.1–§5.6, §6](../design/10-deployment-and-operation
 [design 12 §3.4–§3.5](../design/12-quality-testing-release.md);
 acceptance IDs G2-02, G2-05, G2-08, G3-03, G3-08, D-01..D-03, C-01.
 
-> **Current status.** `meshctl` local helpers are real and tested; real Docker/Compose,
-> Headscale, Caddy ACME with the pinned DNS module, cross-UID Linux runtime, and restore drills
-> against a real control DB/Headscale are **not verified**. Commands such as `meshctl status`,
-> `meshctl caddy apply-config`, `meshctl upgrade`, `meshctl device ...`, `meshctl target ...`
-> do not exist in the current CLI skeleton (some are placeholders exiting 4).
+> Check the installed CLI with `meshctl --help`. Match it to the service version. See the [deployment evidence](../reviews/m0.5-evidence-index.md) for the environments exercised.
 
 ## Host-agent policy fetch fails / SSH auth denied after restart
 
@@ -38,8 +34,7 @@ verified with persisted pins.
   `issued_at`/expiry; lease reuse/nonce reuse (409).
 - The host was offline past the key overlap window; or `policy-keys.json` is missing after
   initialization/corrupt, so the agent fails closed and never falls back to installation pins.
-- The control plane has no real Headscale adapter and the current tree has no packaged agent
-  service; the host-policy endpoints are implemented and tested at the API level only.
+- The agent cannot reach the internal policy endpoint or has no valid signed lease.
 
 **Safe diagnosis**
 
@@ -143,8 +138,7 @@ corrupt-state errors; agent fails to start; after any restart no lease can be ve
 - **Likely causes:** Headscale container not running/healthy, `headscale-data` volume
   missing/corrupt, loopback `127.0.0.1:8080` not reachable, `headscale.api_key` missing/wrong
   (`0400` `10001:10001`), `hs.<domain>` route allowlist not matching the pinned Headscale
-  version, or clock/DB problems. The control plane currently has **no real Headscale adapter**
-  (tests use `FakeHeadscale`); outbox node deletion/expiration jobs are not dispatched.
+  version, or clock/DB problems.
 - **Symptoms:** `503 headscale_unavailable`, `504 headscale_timeout`, `409 headscale_conflict`,
   enrollment/revocation stuck pending, join profiles never adopting addresses, `hs` public
   routes failing.
@@ -158,13 +152,17 @@ corrupt-state errors; agent fails to start; after any restart no lease can be ve
   prefix/state and re-enroll; do not edit the control DB. References: design 10 §4.1, §4.4,
   §5.6, G2-05, G2-07.
 
+### Headscale service credential
+
+When several computers appear offline together, run the [installation checks](../self-hosting/install-and-bootstrap.md#7-verify) on the control host. If `NET004` reports an authentication rejection, check for expiry, revocation or a mismatch with the running service. Older servers may report only `degraded`, which also covers timeouts and connection failures. Keep device identities and Headscale data intact.
+
+In a maintenance window, check the original deployment directory, image lock, configuration and versions. Preview `first-boot` with the [original deployment options](../self-hosting/install-and-bootstrap.md#5-start-the-stack), then run it with `--apply`. The preview inspects local state only. Apply verifies an existing well-formed key and replaces it only after rejection. Resolve connectivity errors first. A key-only replacement briefly recreates the control plane and preserves node identities. Review any unrelated configuration changes, image changes or pending reloads before applying.
+
+An older release may already have replaced the file on disk while the running process still holds the old file. After verifying the disk credential, use the original Compose project, environment and locked images with `up -d --pull never --no-deps --force-recreate --wait control-plane`. Allow a presence refresh, repeat the checks and confirm a known online device. Keep credential values out of command lines and reports.
+
 ## Compose / Docker issues
 
-- **Not verified:** no image has been built; `docker compose config --quiet` is skipped with
-  `CFG090` when Docker is absent; the egress image is a stub (entrypoints exit 70 because
-  Hysteria 2/GOST binaries are not vendored); the control-plane image entrypoint is a stub until
-  the app is copied/installed; the Caddy image needs Docker plus the pinned DNS module
-  build-arg; overlay-client join injection is pending.
+- If Docker is absent, `CFG090` means the Compose check was skipped. Verify the rendered configuration on the deployment host.
 - **Image lock:** `deploy/images.lock.example.toml` digests are synthetic (`resolved = false`,
   `CFG092`); replace with the signed release lock. GIDs defaulting to 21001/21002 trigger
   `CFG091`; allocate real `ownmesh-http`/`ownmesh-egress` groups and pass/record GIDs.
@@ -259,7 +257,4 @@ corrupt-state errors; agent fails to start; after any restart no lease can be ve
 - **Clock skew:** NTP everywhere: TOTP ±1 step (30 s), host-policy `issued_at`/expiry ±5 min,
   host lease uses monotonic clocks and closes on backwards/step anomalies; upgrades preflight
   requires < 2 s skew. Fix NTP before chasing other auth/policy errors.
-- **Logs/metrics/alerts:** structured JSON with redaction; audit is a hash chain pruned only
-  after a signed archive (export tooling not implemented); Prometheus alert rules
-  (`deploy/alerts/ownmesh.rules.yml`) are not included in this repository; the product has no
-  outbound notifications or telemetry. References: design 10 §5.5–§5.6, §6.
+- **Logs and alerts.** Use redacted logs. The repository supplies [Prometheus rules](../../deploy/alerts/ownmesh.rules.yml). Check that your monitoring service loads them and routes notifications. See design 10 §5.5–§5.6 and §6.
