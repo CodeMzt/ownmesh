@@ -159,12 +159,11 @@ func runBinaryPhase(t *testing.T, binary, dir, phase string) {
 		t.Fatal("authorization before fresh policy")
 	}
 	unblock()
-	deadline := time.Now().Add(5 * time.Second)
-	for !authorized(allowed) {
-		if time.Now().After(deadline) {
-			t.Fatal("fresh grant not installed")
-		}
-		time.Sleep(20 * time.Millisecond)
+	// Releasing the HTTP handler does not mean verification, pin persistence
+	// and lease installation have completed. Do not probe readiness with SSH.
+	rebootWaitForPolicy(t, auditPath, revision)
+	if !authorized(allowed) {
+		t.Fatal("freshly granted key rejected after policy installation")
 	}
 	if authorized(denied) {
 		t.Fatal("unexpected grant after refresh")
@@ -181,4 +180,38 @@ func runBinaryPhase(t *testing.T, binary, dir, phase string) {
 	rebootAssertPinState(t, store.State(), revision,
 		map[string]string{rebootHostK0.kid: k0, rebootHostK1.kid: StatusPinned},
 		map[string]string{rebootTicketK0.kid: k0, rebootTicketK1.kid: StatusPinned})
+}
+
+func rebootWaitForPolicy(t *testing.T, path string, revision int64) {
+	t.Helper()
+	deadline := time.Now().Add(5 * time.Second)
+	for {
+		data, err := os.ReadFile(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		// This boot has its own audit log. Only consume complete JSON lines.
+		for line := range bytes.Lines(data) {
+			if line[len(line)-1] != '\n' {
+				break
+			}
+			var event audit.Event
+			if err := json.Unmarshal(line, &event); err != nil {
+				t.Fatalf("invalid host audit event: %v", err)
+			}
+			switch event.Event {
+			case "policy_fetch_failed", "policy_verification_failed":
+				t.Fatalf("%s: %s", event.Event, event.Code)
+			case "policy_applied":
+				if event.Code != "ok" || event.TargetID != rebootTargetID || event.Revision != revision {
+					t.Fatalf("unexpected applied policy: code=%q revision=%d", event.Code, event.Revision)
+				}
+				return
+			}
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("no policy_applied audit event for revision %d", revision)
+		}
+		time.Sleep(20 * time.Millisecond)
+	}
 }

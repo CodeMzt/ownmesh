@@ -161,6 +161,15 @@
       stage = "pacing_controls";
       window.__ownmeshE2eAck = "";
       const canvas = document.querySelector(".desk-display canvas");
+      // Starting a viewer closes its tools. Open Motion quality from the live toolbar.
+      const pacingToggle = Array.from(document.querySelectorAll(".desk-remote-bar button[aria-expanded]"))
+        .find((button) => ["Motion quality", "画面流畅度"].includes(button.textContent.trim()));
+      if (!pacingToggle || pacingToggle.disabled) throw new Error("pacing_controls");
+      if (pacingToggle.getAttribute("aria-expanded") !== "true") pacingToggle.click();
+      if (!await waitFor(() => pacingToggle.getAttribute("aria-expanded") === "true"
+          && !!document.querySelector('[data-testid="remote-pacing"]'), 5_000)) {
+        throw new Error("pacing_controls");
+      }
       const pacingRoot = document.querySelector('[data-testid="remote-pacing"]');
       const radios = pacingRoot ? Array.from(pacingRoot.querySelectorAll('[role="radio"]')) : [];
       if (!canvas || !pacingRoot || radios.length !== PACING_PRESETS.length) {
