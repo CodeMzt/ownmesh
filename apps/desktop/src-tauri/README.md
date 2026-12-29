@@ -176,7 +176,7 @@ type ApiOutcome = {
 | `bootstrap_lookup` | `bundle.fetch` | `locator` | Non-consuming `GET <s>/api/v1/bootstrap/<b>` (no cookie/token/body, no redirect, ≤8 KiB, 404 → `BUNDLE_FETCH_FAILED`), then full verification against the locator. Persists nothing; explicit user action required. |
 | `bundle_apply_trust` | partial `bundle.apply` | `bundle_json`, `confirm`, `locator?`, `replace_existing?` | Trust-seed only: verifies bundle, seeds authority `TrustState`, stores subscription URL/token in the OS vault, initializes managed-host pins on first boot, persists `<app-data>/instance.json` atomically. Does **not** consume `/sub`, join overlay, switch profiles or configure networking (`network_profile_applied: false`). |
 | `first_device_pick` / `first_device_cancel` / `first_device_confirm` / `first_device_status` / `first_device_resume` | first-run onboarding | native picker / `fingerprint` | Native file chooser + fingerprint confirmation for an unconfigured client/target using an unused Tailscale service (`NETWORK_IN_USE` if already bound). Windows uses `C:\Program Files\Tailscale\tailscale.exe` (PID-verified named pipe); Linux uses `/usr/bin/tailscale` (`/dev/stdin`, caller must be authorized to run the CLI). Passes `--accept-dns=false --accept-routes=false`; no auto-migration, old-account changes, or egress takeover. |
-| `device_key_needed` / `device_key_register` | pairing | — | Checks/registers distinct P-256 `admin_login` and `ssh_access` keys via `/api/v1/pairing/challenge` and `/api/v1/pairing`. Requires a fresh admin session and explicit user action; never silently overwrites existing keys. |
+| `device_key_needed` / `device_key_register` | pairing | read only / `action` | The check returns `null`, `first`, `login`, `ssh` or `both`. Registration requires an explicit click and a fresh session. Rust rechecks the selected scope against this source’s current key IDs and preserves the other key on a one-key repair. A conflict or unconfirmed result requires review in Security. |
 | `inventory_fetch_verified` | `inventory.get_verified` | — | `GET /api/v1/inventory` through the Rust admin session, `ownmesh_trust::verify_inventory` under persisted trust state with current time, atomic high-water persistence, returns verified targets/grants/certificates. Rejects with fail-closed latch on rollback/equivocation/unknown-key/stale-cert; closes remote sessions on relevant change. |
 | `inventory_verify` | — | `envelope_json` | Same verification and persistence without HTTP. IPC requires a current login. |
 | `save_device_bundle` | — | `target_id`, `action`, `idempotency_key` | Native dialog and private output for `enroll` and `rotate-token`. Returns only a delivery receipt or a sanitized problem. |
@@ -189,11 +189,12 @@ type ApiOutcome = {
 | `api_request` | `api.request` | `request: { method, path, body?, idempotency_key? }` | Allowlisted admin API proxy (see routes). Rust injects `Origin`, `Cookie`, `X-CSRF-Token`, `Content-Type: application/json`, `Idempotency-Key`; strips `csrf`; `401` clears session (`session_expired: true`), `403 fresh_login_required`/`403 step_up_failed`/`429` never do. |
 | `remote_prepare` | `remote.prepare` | `target_id`, `mode` (`view`/`control`) | Verifies inventory not expired, target not revoked, grant, certificate validity and address binding; returns effective mode/clipboard and plan (no network). |
 | `remote_connect` | `remote.connect` | `target_id`, `mode` | Opens in-process `russh` connection to the certificate's host-agent address on `:22380` (host key pinned to `ssh_host_fingerprint`, publickey-only with the vault signer, `ownmesh-rfb` subsystem), at most one session. No shell/PTY/forwarding/arbitrary exec. |
-| `remote_start_rfb` | `remote.start_rfb` | `session_id` | Resolves the VNC credential inside Rust (vault), terminates RFB 3.8/VncAuth upstream (selects only VncAuth type 2), starts the ephemeral loopback WebSocket bridge and returns `{ session_id, ws_url, port, token_ttl_seconds: 30, single_use: true, continuous_updates: false }`. `ws_url` carries the 256-bit single-use token; it is the only capability returned to the WebView and is redacted from Debug/logs. |
+| `remote_start_rfb` | `remote.start_rfb` | `session_id`, `attempt_id?` | Uses the matching single-use native prompt result or, when the ID is omitted, the saved credential. Rust performs the RFB handshake and starts the loopback bridge. Returns `{ session_id, ws_url, port, token_ttl_seconds: 30, single_use: true, continuous_updates: false }`. The URL contains a single-use token and is redacted from logs. |
 | `remote_disconnect` | `remote.disconnect` | `session_id` | Closes bridge, drops RFB channel, disconnects SSH, emits `remote-session-ended`. |
 | `remote_quality` | `remote.quality` | `session_id`, `preset` (`smooth`/`balanced`/`low`) | Records requested update cadence (60/30/15 per second); never Continuous Updates. Auto is resolved client-side. |
 | `remote_forget_password` | `remote.forget_password` | `target_id` | Deletes the stored credential for the verified target/host-key/signer binding from the OS vault. |
-| `remote_store_password` | `remote.store_password` | `target_id` | Opens a Rust-owned native prompt (Windows `CredUIPromptForCredentialsW` with `CREDUI_FLAGS_DO_NOT_PERSIST`; Linux GTK dialog) for the target's OwnMesh desktop password — never an OS login or arbitrary VNC password, and never over WebView IPC. Re-verifies target/fingerprint/signer binding before saving to the OS vault. |
+| `remote_store_password` | `remote.store_password` | `target_id`, `remember?` | Opens the native dialog and verifies the binding again when it closes. Returns `{ target_id, attempt_id }` with a null ID on cancellation. Persistence requires `remember: true` and a successful RFB handshake. |
+| `remote_cancel_password` | Local cancellation | `attempt_id` | Discards only the matching pending attempt. Safe after cancellation or completion. |
 | `files_pick_local_folder` | `files.pick_local_folder` | Optional existing `root_id` to reselect | Native chooser on the main thread. Returns `null` on cancellation or `{ selection_id, display_name }` on confirmation. |
 | `files_register_root` / `files_reselect_root` | Local folder registration | `selection_id` and, for replacement only, the original `root_id` | Redeems a one-use native selection within 120 s. Returns `{ root_id, display_name }`. Absolute paths stay in Rust. |
 | `files_list_roots` / `files_remove_root` | Local roots | `root_id` for removal | Manage the local root registry using opaque IDs. |
@@ -236,7 +237,11 @@ new request. Other endpoints keep their valid empty `204` success contract.
 `GET /api/v1/restore/status`.
 
 `GET /api/v1/traffic` accepts `range=live` alone or `range=5m|24h|7d|30d`
-with optional `source=hy2|socks` then `device`. This is the only query route.
+with optional `source=hy2|socks` then `device`.
+`GET /api/v1/devices/{device}/host-agent-config` accepts `platform=linux|windows`
+then `files_root` in canonical form encoding (1–512 characters), optionally followed by
+`&resolve_internal=1`. The encoded request path is limited to 6,400 bytes.
+The control plane validates the host folder.
 Other paths must start with `/api/v1/`, ≤512 bytes, no `?`, `#`, `%`, `//`, backslash, whitespace or
 control characters; dynamic segments are `[A-Za-z0-9_.-]{1,128}` (no `.`/`..`). Bodies are
 JSON objects ≤64 KiB (≤4 KiB for access rules, ≤16 KiB for device PATCH); `GET`/`DELETE`
@@ -267,8 +272,9 @@ credentials in Rust).
 * **Admin HTTP client.** Fixed origin from instance config (never accepted from the
   WebView), environment/system proxies disabled (`no_proxy()` and reqwest built without
   `system-proxy`), redirects never followed, system trust store via rustls native roots,
-  connect timeout 8 s / total 20 s, body and response caps, one connection per request
-  (`pool_max_idle_per_host(0)`). Operator certificate pins
+  connect timeout 8 s / total 20 s, body and response caps. An unpinned client keeps
+  at most one idle connection per origin for 20 seconds to cover startup and polling.
+  With operator pins each request still uses a fresh connection. Certificate pins
   (`OWNMESH_DESKTOP_TLS_PINS_SHA256`, lowercase hex SHA-256 of the server certificate DER)
   are enforced inside the TLS handshake by a custom `ServerCertVerifier` that runs WebPKI
   validation first and then checks the end-entity certificate against the pins — before any
@@ -277,15 +283,24 @@ credentials in Rust).
   `429 rate_limited` are returned as structured `ApiOutcome`s/dialog-local errors and never
   clear the session. Only a 401 (or `session_invalid`) clears cookie/CSRF/fresh state and
   emits `auth-state-expired`.
-* **Remote desktop (ADR-0009).** The WebView sends only `target_id` + `mode` (or requests
-  `remote_store_password(target_id)` to open the Rust-owned native prompt); there is no
-  command that accepts a password, passphrase, VNC credential, bridge token or SSH key
-  material from the WebView. The prompt asks for the target's OwnMesh desktop password
-  (not an OS login or arbitrary VNC password). Rust verifies inventory/target certificate/grant/address, pins
-  the SSH host key to the certificate fingerprint before authentication (no TOFU,
-  known_hosts, ssh-agent or external `ssh.exe`), opens only the `ownmesh-rfb` subsystem via
-  `ownmesh-ssh`, derives/uses the 8-byte VNC credential from the vault provider, zeroizes it,
-  terminates VncAuth in Rust, and only then starts the loopback bridge
+* **Desktop password handling.** Windows uses `CredUIPromptForCredentialsW` with
+  `CREDUI_FLAGS_DO_NOT_PERSIST`. Linux uses a native GTK dialog. The WebView
+  sends `target_id` and a `remember` flag that defaults to false. Rust keeps
+  the derived credential in zeroizing memory. Only an explicit request to
+  remember also retains the passphrase until the handshake finishes.
+  The renderer passes the opaque `attempt_id` to `remote_start_rfb` once.
+  An expired or mismatched ID fails without falling back to the vault.
+  Pending attempts expire after 45 seconds. Cancellation, loss of authorization
+  and disconnect also discard them. The renderer cancels unused attempts if
+  the native dialog returns after navigation or SSH fails before RFB starts.
+  A successful RFB handshake and active authorization are required before saving.
+  An explicit RFB rejection clears only the matching stored credential.
+  Transport failures and authentication throttling preserve it.
+  `remote_forget_password` removes the saved copy on this computer.
+* **Remote desktop (ADR-0009).** Rust verifies the inventory, target certificate,
+  grant and address. It pins the SSH host key to the certificate fingerprint
+  before authentication and opens only the `ownmesh-rfb` subsystem via
+  `ownmesh-ssh`. VncAuth runs in Rust before the loopback bridge starts
   (`BridgeConfig::for_tauri()` origins: `http://tauri.localhost`, `https://tauri.localhost`,
   `tauri://localhost`). The bridge binds `127.0.0.1:0`, requires the single-use 256-bit token
   within 30 s, validates `Host`/`Origin`, admits one client, and enforces the RFB validator

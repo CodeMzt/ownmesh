@@ -43,10 +43,19 @@ The Enroll action below delivers a bundle for another device from a configured s
   P-256 `admin_login` and `ssh_access` keys (`device_key_register`) requires a fresh
   admin session and explicit user action. Existing server/local keys are never silently
   overwritten.
-* **Desktop password prompt.** `remote_store_password` collects the target's OwnMesh
-  desktop password (not an OS account password and not an arbitrary VNC password) inside
-  a native Rust dialog, never via WebView IPC. It is stored only in the OS vault bound
-  to target ID, pinned host-key fingerprint, and this device's signer public key.
+* **Desktop password.** Open the target computer, choose **View screen** or
+  **Control**, then choose **Enter desktop password** if prompted. Use the
+  OwnMesh desktop password for that computer. Your operating system login stays
+  separate. The native dialog keeps the password out of the WebView.
+  By default it applies to this connection only. To reuse it, check
+  **Remember after connecting** before opening the dialog. Once the remote
+  desktop handshake succeeds, the system vault saves it for this target,
+  pinned host fingerprint and local device signer. An explicit password
+  rejection removes the matching saved value. A network failure or temporary
+  lockout leaves it intact.
+* **Forget a saved password.** Before connecting or after disconnecting, choose
+  **More connection options → Forget desktop password** and confirm the computer
+  name. This removes only the local copy. The host password stays unchanged.
 * **Linux dependency.** Building the desktop shell on Linux requires `libsecret-1-dev`
   alongside GTK 3 and WebKitGTK 4.1; runtime `.deb` packages depend on `libsecret-1-0`.
 

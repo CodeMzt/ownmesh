@@ -20,7 +20,7 @@ use crate::core::{
     TrustStatusView,
 };
 use crate::error::CommandError;
-use crate::core::files::{DirectoryEntry, FileConnection, FolderSelection};
+use crate::core::files::{DirectoryEntry, FileConnection, FolderSelection, UploadSelection};
 use crate::core::remote_ops::{ClipboardReadOutcome, ClipboardSendOutcome, ResetPasswordOutcome};
 use crate::core::system::{NetworkRefreshView, NetworkStatusView, UpdaterCheckView};
 use crate::core::transfer::{EnqueueRequest, FileOpResult, TransferItemView};
@@ -94,13 +94,21 @@ pub async fn bootstrap_lookup(
 }
 
 #[tauri::command]
-pub async fn device_key_needed(state: State<'_, AppState>) -> Result<bool, CommandError> {
-    core_of(&state).device_key_needed()
+pub async fn device_key_login(state: State<'_, AppState>) -> Result<(), CommandError> {
+    core_of(&state).device_key_login().await
 }
 
 #[tauri::command]
-pub async fn device_key_register(state: State<'_, AppState>) -> Result<(), CommandError> {
-    core_of(&state).ensure_device_key().await
+pub async fn device_key_needed(state: State<'_, AppState>) -> Result<Option<crate::core::Pairing>, CommandError> {
+    core_of(&state).device_key_needed().await
+}
+
+#[tauri::command]
+pub async fn device_key_register(
+    state: State<'_, AppState>,
+    action: Option<crate::core::Pairing>,
+) -> Result<(), CommandError> {
+    core_of(&state).ensure_device_key(action.unwrap_or(crate::core::Pairing::First)).await
 }
 
 #[tauri::command]
@@ -295,9 +303,10 @@ pub async fn remote_connect(
 pub async fn remote_start_rfb(
     state: State<'_, AppState>,
     session_id: String,
+    attempt_id: Option<String>,
 ) -> Result<StartRfbOutcome, CommandError> {
     let core = core_of(&state);
-    core.remote_start_rfb(&session_id).await
+    core.start_rfb_with_attempt(&session_id, attempt_id.as_deref()).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -327,8 +336,14 @@ pub fn remote_quality(
 #[tauri::command(rename_all = "snake_case")]
 pub async fn remote_store_password(
     state: State<'_, AppState>, window: tauri::WebviewWindow, target_id: String,
+    remember: Option<bool>,
 ) -> Result<crate::core::remote_ops::StorePasswordOutcome, CommandError> {
-    state.core.remote_store_password(window, &target_id).await
+    state.core.remote_store_password(window, &target_id, remember.unwrap_or(false)).await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub fn remote_cancel_password(state: State<'_, AppState>, attempt_id: String) {
+    state.core.remote_cancel_password(&attempt_id);
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -342,6 +357,13 @@ pub fn remote_forget_password(
 // ---------------------------------------------------------------------------------------
 // Local roots + encrypted transfer journal (implemented with ownmesh-journal)
 // ---------------------------------------------------------------------------------------
+
+#[tauri::command]
+pub async fn files_pick_upload(
+    state: State<'_, AppState>, window: tauri::WebviewWindow,
+) -> Result<Option<UploadSelection>, CommandError> {
+    core_of(&state).pick_upload(window).await
+}
 
 #[tauri::command(rename_all = "snake_case")]
 pub async fn files_pick_local_folder(
@@ -426,6 +448,19 @@ pub async fn files_enqueue(
         let _ = app.emit("transfer-progress", &snapshot);
     })
     .await
+}
+
+#[tauri::command(rename_all = "snake_case")]
+pub async fn files_resume_journal(
+    app: tauri::AppHandle,
+    state: State<'_, AppState>,
+    session_id: String,
+    journal_id: String,
+    rate_limit: crate::core::transfer::RateLimitPreset,
+) -> Result<TransferItemView, CommandError> {
+    core_of(&state).files_resume_journal(&session_id, &journal_id, rate_limit, move |snapshot| {
+        let _ = app.emit("transfer-progress", &snapshot);
+    }).await
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -556,6 +591,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         first_device_confirm,
         first_device_status,
         first_device_resume,
+        device_key_login,
         device_key_needed,
         device_key_register,
         inventory_fetch_verified,
@@ -574,6 +610,7 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         remote_disconnect,
         remote_quality,
         remote_store_password,
+        remote_cancel_password,
         remote_forget_password,
         files_register_root,
         files_list_roots,
@@ -585,9 +622,11 @@ pub fn invoke_handler() -> impl Fn(tauri::ipc::Invoke<tauri::Wry>) -> bool + Sen
         files_connect,
         files_list,
         files_enqueue,
+        files_resume_journal,
         files_control,
         files_manage,
         files_set_rate_limit,
+        files_pick_upload,
         files_pick_local_folder,
         files_disconnect,
         remote_send_clipboard,

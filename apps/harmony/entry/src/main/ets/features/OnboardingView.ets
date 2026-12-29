@@ -6,11 +6,12 @@
 // No request happens before the explicit fetch, manual JSON never fetches, and
 // nothing is stored before the full confirmation and native signature check.
 
+import { arrive, settle } from '../components/Motion';
 import { appStore, AppStore } from '../services/AppStore';
 import { BundleValidation, BootstrapBundleView, AuthorityKeyView } from '../core/bundleRules';
 import { formatFingerprintSummary } from '../core/bootstrapLocator';
 import { OnboardingStage, isOnboardingFinished } from '../core/onboardingMachine';
-import { NoticeBar, StatusPill, OmButton, InlineButton, InfoRow, SectionTitle } from '../components/Ui';
+import { surfaceRadius, NoticeBar, StatusPill, OmButton, InlineButton, InfoRow, SectionTitle } from '../components/Ui';
 import {
   SPACE_2, SPACE_3, SPACE_4, SPACE_5, SPACE_6, RADIUS_MD, RADIUS_LG, RADIUS_SM, RADIUS_PILL, FONT_TITLE2, FONT_TITLE3,
   FONT_HEADLINE, FONT_BODY, FONT_CALLOUT, FONT_SUBHEAD, FONT_CAPTION, FONT_DISPLAY, FONT_MONO, FONT_FAMILY_MONO,
@@ -536,6 +537,7 @@ export struct OnboardingView {
                 : (index <= this.progressStep() ? $r('app.color.om_accent') : $r('app.color.om_border_strong'))
             )
             .borderRadius(2)
+            .animation(settle())
         }, (key: string, index: number) => key + index.toString())
       }
       .width('100%')
@@ -552,7 +554,6 @@ export struct OnboardingView {
   @Builder
   entrySection() {
     Column({ space: SPACE_4 }) {
-      Image($r('app.media.ownmesh_wordmark')).width(176).height(32).objectFit(ImageFit.Contain).alignSelf(ItemAlign.Start)
       Text(this.store.t('onboarding.title'))
         .fontSize(FONT_DISPLAY - 2)
         .fontWeight(FontWeight.Bold)
@@ -578,7 +579,7 @@ export struct OnboardingView {
         .height(FIELD_HEIGHT)
         .width('100%')
         .backgroundColor($r('app.color.om_surface_subtle'))
-        .borderRadius(RADIUS_SM)
+        .borderRadius(surfaceRadius(RADIUS_SM))
         .fontSize(FONT_CALLOUT)
         .fontFamily(FONT_FAMILY_MONO)
         .fontColor($r('app.color.om_ink_primary'))
@@ -623,6 +624,7 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
@@ -642,7 +644,7 @@ export struct OnboardingView {
         .height(180)
         .width('100%')
         .backgroundColor($r('app.color.om_surface_subtle'))
-        .borderRadius(RADIUS_SM)
+        .borderRadius(surfaceRadius(RADIUS_SM))
         .fontSize(FONT_CAPTION)
         .fontFamily(FONT_FAMILY_MONO)
         .fontColor($r('app.color.om_ink_primary'))
@@ -659,7 +661,7 @@ export struct OnboardingView {
         .height(FIELD_HEIGHT)
         .width('100%')
         .backgroundColor($r('app.color.om_surface_subtle'))
-        .borderRadius(RADIUS_SM)
+        .borderRadius(surfaceRadius(RADIUS_SM))
         .fontSize(FONT_CALLOUT)
         .fontFamily(FONT_FAMILY_MONO)
         .fontColor($r('app.color.om_ink_primary'))
@@ -695,6 +697,7 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
@@ -722,7 +725,7 @@ export struct OnboardingView {
       .width('100%')
       .padding(SPACE_4)
       .backgroundColor($r('app.color.om_surface_subtle'))
-      .borderRadius(RADIUS_MD)
+      .borderRadius(surfaceRadius(RADIUS_MD))
       Column({ space: SPACE_2 }) {
         SectionTitle({ text: this.store.t('onboarding.fingerprintSummary') })
         Text(this.fingerprintSummaryText())
@@ -743,7 +746,7 @@ export struct OnboardingView {
       .width('100%')
       .padding(SPACE_4)
       .backgroundColor($r('app.color.om_surface_subtle'))
-      .borderRadius(RADIUS_MD)
+      .borderRadius(surfaceRadius(RADIUS_MD))
       NoticeBar({ text: this.store.t('onboarding.compareBeforeFetch'), tone: 'warn' })
       Text(this.store.t('onboarding.fetchNote', { 'host': this.locatorHost() }))
         .fontSize(FONT_CALLOUT)
@@ -780,12 +783,15 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
   fetchingSection() {
     Column({ space: SPACE_4 }) {
-      LoadingProgress().width(44).height(44).color($r('app.color.om_accent'))
+      if (!this.store.reduceMotion) {
+        LoadingProgress().width(44).height(44).color($r('app.color.om_accent'))
+      }
       Text(this.store.t('onboarding.fetchingHint'))
         .fontSize(FONT_HEADLINE)
         .fontColor($r('app.color.om_ink_primary'))
@@ -798,6 +804,7 @@ export struct OnboardingView {
     .width('100%')
     .alignItems(HorizontalAlign.Center)
     .padding({ top: 24, bottom: 24 })
+    .transition(arrive())
   }
 
   @Builder
@@ -852,7 +859,7 @@ export struct OnboardingView {
       .width('100%')
       .padding(SPACE_4)
       .backgroundColor($r('app.color.om_surface_subtle'))
-      .borderRadius(RADIUS_MD)
+      .borderRadius(surfaceRadius(RADIUS_MD))
       if (this.bundle() !== null) {
         Column({ space: SPACE_3 }) {
           SectionTitle({ text: this.store.t('devices.details') })
@@ -874,7 +881,7 @@ export struct OnboardingView {
         .width('100%')
         .padding(SPACE_4)
         .backgroundColor($r('app.color.om_surface_card'))
-        .borderRadius(RADIUS_MD)
+        .borderRadius(surfaceRadius(RADIUS_MD))
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
 
         Column({ space: SPACE_3 }) {
@@ -899,7 +906,7 @@ export struct OnboardingView {
         .width('100%')
         .padding(SPACE_4)
         .backgroundColor($r('app.color.om_surface_card'))
-        .borderRadius(RADIUS_MD)
+        .borderRadius(surfaceRadius(RADIUS_MD))
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
       }
 
@@ -927,7 +934,7 @@ export struct OnboardingView {
         .width('100%')
         .padding(SPACE_4)
         .backgroundColor($r('app.color.om_surface_subtle'))
-        .borderRadius(RADIUS_MD)
+        .borderRadius(surfaceRadius(RADIUS_MD))
       }
 
       if (this.purposeTextKey() === 'onboarding.purposeReauth') {
@@ -966,6 +973,7 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
@@ -987,7 +995,9 @@ export struct OnboardingView {
         })
       } else {
         Row({ space: SPACE_3 }) {
-          LoadingProgress().width(26).height(26).color($r('app.color.om_accent'))
+          if (!this.store.reduceMotion) {
+            LoadingProgress().width(26).height(26).color($r('app.color.om_accent'))
+          }
           Text(this.store.t('onboarding.applyTitle'))
             .fontSize(FONT_TITLE2)
             .fontWeight(FontWeight.Bold)
@@ -1008,6 +1018,7 @@ export struct OnboardingView {
                 .backgroundColor(index < this.applyStepDone() ? $r('app.color.om_status_ok_dot') :
                   (index === this.applyStepDone() ? $r('app.color.om_accent') : $r('app.color.om_border_strong')))
                 .borderRadius(4.5)
+                .animation(settle())
               Text(this.store.t(key))
                 .fontSize(FONT_CALLOUT)
                 .fontColor(index <= this.applyStepDone() ? $r('app.color.om_ink_primary') : $r('app.color.om_ink_tertiary'))
@@ -1024,7 +1035,7 @@ export struct OnboardingView {
         .width('100%')
         .padding(SPACE_4)
         .backgroundColor($r('app.color.om_surface_subtle'))
-        .borderRadius(RADIUS_MD)
+        .borderRadius(surfaceRadius(RADIUS_MD))
         if (this.bundle() !== null) {
           Text(this.store.t('onboarding.evidence', { 'origin': this.bundleField('admin') }))
             .fontSize(FONT_CAPTION)
@@ -1047,6 +1058,7 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
@@ -1063,6 +1075,15 @@ export struct OnboardingView {
           .fontSize(FONT_CAPTION)
           .fontColor($r('app.color.om_ink_secondary'))
           .width('100%')
+      }
+      if (this.store.canRetryProfile()) {
+        OmButton({
+          label: this.store.t('common.retry'),
+          kind: 'primary',
+          onTap: () => {
+            this.store.confirmApplyBundle();
+          },
+        })
       }
       if (this.showRetryVpn()) {
         OmButton({
@@ -1116,6 +1137,7 @@ export struct OnboardingView {
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   @Builder
@@ -1146,6 +1168,7 @@ export struct OnboardingView {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .transition(arrive())
     } else {
       Column({ space: SPACE_4 }) {
         Text(this.store.t('onboarding.pendingTitle'))
@@ -1164,6 +1187,7 @@ export struct OnboardingView {
       }
       .width('100%')
       .alignItems(HorizontalAlign.Start)
+      .transition(arrive())
     }
   }
 
@@ -1218,7 +1242,7 @@ export struct OnboardingView {
         .width(this.panelWidth())
         .padding(this.store.widthVp >= BREAKPOINT_MEDIUM ? SPACE_6 : SPACE_5)
         .backgroundColor($r('app.color.om_surface_card'))
-        .borderRadius(RADIUS_LG)
+        .borderRadius(surfaceRadius(RADIUS_LG))
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
       }
       .width('100%')
@@ -1232,5 +1256,6 @@ export struct OnboardingView {
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
     .backgroundColor($r('app.color.om_surface_canvas'))
+    .transition(arrive())
   }
 }

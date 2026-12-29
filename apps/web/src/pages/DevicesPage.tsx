@@ -1,7 +1,7 @@
-import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type MouseEvent } from 'react';
 import { useDeviceWrites } from '@/features/devices/useDeviceWrites';
 import { errorMessageKey, isApiError } from '@/api/errors';
-import { invalidateDeviceQueries, useDevicesQuery, useRestoreStatusQuery } from '@/api/queries';
+import { invalidateDeviceQueries, useDevicesQuery, useOverviewQuery, useRestoreStatusQuery } from '@/api/queries';
 import type { BundleEnvelope, DeviceActionBody, DeviceActionResponse, NormalizedDevice } from '@/api/types';
 import { BundlePanel, kindLabelKey } from '@/components/BundlePanel';
 import { DeviceGlyph } from '@/components/DeviceGlyph';
@@ -13,7 +13,7 @@ import { CopyButton, copyTextToClipboard } from '@/components/ui/CopyButton';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
 import { Dialog } from '@/components/ui/Dialog';
 import { Drawer } from '@/components/ui/Drawer';
-import { SelectField, SearchField, TextField } from '@/components/ui/Field';
+import { SearchField, TextField } from '@/components/ui/Field';
 import { MenuButton, type MenuItem } from '@/components/ui/Menu';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { SkeletonRows } from '@/components/ui/Skeleton';
@@ -21,8 +21,9 @@ import { EmptyState, ErrorState } from '@/components/ui/States';
 import { formatClock, formatDateTime } from '@/i18n/format';
 import { useI18n } from '@/i18n';
 import { AddDeviceDialog } from '@/features/devices/AddDeviceDialog';
+import { HostSetupDialog, type HostSetupMode } from '@/features/devices/HostSetupDialog';
 import { PageHeader } from '@/app/layout/PageHeader';
-import { buildSearch, useRouter, useSearchParams } from '@/app/router';
+import { buildSearch, Link, useRouter, useSearchParams } from '@/app/router';
 import { useRuntime, useToasts } from '@/app/providers/runtime';
 import { isStepUpCancelled } from '@/stores/stepUp';
 import { useMediaQuery } from '@/lib/useMediaQuery';
@@ -42,8 +43,7 @@ type DialogState =
   | { kind: 'enroll'; device: NormalizedDevice }
   | { kind: 'rotate-token'; device: NormalizedDevice }
   | { kind: 'rotate-credential'; device: NormalizedDevice }
-  | { kind: 'enroll-target'; device: NormalizedDevice }
-  | { kind: 'rotate-host-key'; device: NormalizedDevice };
+  | { kind: 'host-setup'; mode: HostSetupMode; device: NormalizedDevice };
 
 function orderOf(device: NormalizedDevice): number {
   const p = device.raw.presentation;
@@ -54,7 +54,7 @@ function orderOf(device: NormalizedDevice): number {
   return Number.MAX_SAFE_INTEGER;
 }
 
-export function devicePill(device: NormalizedDevice): { tone: PillTone; dot: 'solid' | 'hollow'; labelKey: string } {
+export function devicePill(device: Pick<NormalizedDevice, 'status' | 'online'>): { tone: PillTone; dot: 'solid' | 'hollow'; labelKey: string } {
   if (device.status === 'pending') return { tone: 'info', dot: 'solid', labelKey: 'devices.statusPending' };
   if (device.status === 'disabled') return { tone: 'neutral', dot: 'hollow', labelKey: 'devices.statusDisabled' };
   if (device.status === 'revoked') return { tone: 'neutral', dot: 'hollow', labelKey: 'devices.statusRevoked' };
@@ -70,6 +70,7 @@ function platformKey(platform: string | null): string {
       return 'devices.platformLinux';
     case 'android':
       return 'devices.platformAndroid';
+    case 'harmony':
     case 'harmonyos':
       return 'devices.platformHarmonyos';
     default:
@@ -102,8 +103,6 @@ function filesKey(files: string): string {
   return 'permissions.deny';
 }
 
-const FINGERPRINT_PATTERN = /^SHA256:[A-Za-z0-9+/]{43}=?$/;
-
 function hasControlChars(value: string): boolean {
   for (let i = 0; i < value.length; i++) {
     const code = value.charCodeAt(i);
@@ -119,14 +118,20 @@ function DeviceDetailDrawer({
   open,
   device,
   loading,
+  onRefresh,
   quarantined,
+  egressPending,
+  onEgress,
   onClose,
   onDialog,
 }: {
   open: boolean;
   device: NormalizedDevice | null;
   loading: boolean;
+  onRefresh: () => void;
   quarantined: boolean;
+  egressPending: boolean;
+  onEgress: (device: NormalizedDevice, pref: 'hy2' | 'mesh-socks') => void;
   onClose: () => void;
   onDialog: (dialog: DialogState) => void;
 }) {
@@ -136,11 +141,20 @@ function DeviceDetailDrawer({
   const pill = device ? devicePill(device) : null;
   const isActive = device?.status === 'active';
   const isPending = device?.status === 'pending';
+  const pendingHost = isPending && device.kind === 'target';
   const isDisabled = device?.status === 'disabled';
   const isRevoked = device?.status === 'revoked';
-  const hostCapable = Boolean(device && isActive && (device.kind === 'client' || device.kind === 'target'));
+  const hasTargetCertificate = Boolean(device?.target && (device.target.certificateRevision ?? 0) > 0);
+  const mobileClient = ['android', 'harmony', 'harmonyos'].includes(device?.platform?.toLowerCase() ?? '');
+  const hostCapable = isActive && (device.kind === 'target' ||
+    (device.kind === 'client' && (!mobileClient || hasTargetCertificate)));
+  const platform = platformKey(device?.platform ?? null);
+  const permissionsRole = hostCapable && hasTargetCertificate ? 'target' : device?.sourceEligible ? 'source' : null;
   const transport = transportKey(device?.target?.transport ?? null);
   const prefKey = egressPrefKey(device?.egressPref ?? null);
+  // Device eligibility alone does not mean an exit has registered.
+  const canChooseExit = open && device?.canChangeEgress === true && !quarantined;
+  const exitPhase = useOverviewQuery({ enabled: open && isActive && !!(device?.canChangeEgress || prefKey) && !quarantined }).data?.egress.phase;
 
   return (
     <Drawer
@@ -159,39 +173,29 @@ function DeviceDetailDrawer({
       ) : (
         <>
           <div className="dev-detail__hero">
-            <DeviceGlyph kind={device.kind} status={device.status} online={device.online} size="lg" selected={isActive && device.online} />
-            <div className="dev-detail__hero-text">
-              <div className="dev-detail__pills">
-                {pill ? (
-                  <StatusPill tone={pill.tone} dot={pill.dot}>
-                    {t(pill.labelKey)}
-                  </StatusPill>
-                ) : null}
-                <Badge tone="neutral">{t(kindLabelKey(device.kind))}</Badge>
-                <Badge tone="neutral">{t(platformKey(device.platform))}</Badge>
-                {device.kind === 'proxy_only' ? <Badge tone="accent">{t('devices.kindProxyOnly')}</Badge> : null}
-              </div>
-              <code className="om-mono om-tertiary dev-detail__id">{device.name}</code>
+            <DeviceGlyph kind={device.kind} platform={device.platform} status={device.status} online={device.online} size="lg" selected={isActive && device.online} />
+            <div className="dev-detail__pills">
+              {pill ? <StatusPill tone={pill.tone} dot={pill.dot}>{t(pill.labelKey)}</StatusPill> : null}
+              <span>{t(kindLabelKey(device.kind))}</span>
+              {platform !== 'devices.platformOther' ? <span>{t(platform)}</span> : null}
             </div>
           </div>
 
-          {quarantined ? (
-            <Notice tone="warn" icon="shield-alert">
-              {t('quarantine.body')}
-            </Notice>
-          ) : null}
+          {quarantined ? <Notice tone="warn" icon="shield-alert">{t('quarantine.body')}</Notice> : null}
+          {isRevoked ? <Notice tone="info">{t('devices.revokedTerminal')}</Notice> : null}
 
-          {isRevoked ? (
-            <Notice tone="info">{t('devices.revokedTerminal')}</Notice>
-          ) : (
-            <section className="dev-detail__section" aria-labelledby="dev-lifecycle-title">
-              <h3 id="dev-lifecycle-title" className="dev-detail__heading">
-                {t('devices.lifecycle')}
-              </h3>
+          {isPending || isDisabled ? (
+            <section className="dev-detail__section" aria-label={t('devices.lifecycle')}>
+              {pendingHost && <p>{t('devices.hostWaiting')}</p>}
               <div className="dev-detail__actions">
+                {pendingHost && (
+                  <Button variant="primary" icon="refresh" loading={loading} onClick={onRefresh}>
+                    {t('common.refresh')}
+                  </Button>
+                )}
                 {isPending ? (
                   <Button
-                    variant="primary"
+                    variant={pendingHost ? 'secondary' : 'primary'}
                     icon="key"
                     disabled={actionDisabled}
                     title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
@@ -199,19 +203,6 @@ function DeviceDetailDrawer({
                   >
                     {t('devices.enrollAction')}
                   </Button>
-                ) : null}
-                {isActive ? (
-                  <>
-                    <Button variant="secondary" icon="power" disabled={actionDisabled} onClick={() => onDialog({ kind: 'disable', device })}>
-                      {t('devices.disable')}
-                    </Button>
-                    <Button variant="secondary" icon="refresh" disabled={actionDisabled} onClick={() => onDialog({ kind: 'rotate-token', device })}>
-                      {t('devices.rotateToken')}
-                    </Button>
-                    <Button variant="secondary" icon="rotate-ccw" disabled={actionDisabled} onClick={() => onDialog({ kind: 'rotate-credential', device })}>
-                      {t('devices.rotateCredential')}
-                    </Button>
-                  </>
                 ) : null}
                 {isDisabled ? (
                   <Button
@@ -232,155 +223,199 @@ function DeviceDetailDrawer({
                 </p>
               ) : null}
             </section>
-          )}
+          ) : null}
 
-          <section className="dev-detail__section" aria-labelledby="dev-facts-title">
-            <h3 id="dev-facts-title" className="dev-detail__heading">
-              {t('devices.overview')}
-            </h3>
-            <dl className="om-keyval">
-              <dt>{t('devices.identifier')}</dt>
-              <dd className="om-mono">{device.name}</dd>
-              <dt>{t('devices.kindLabel')}</dt>
-              <dd>{t(kindLabelKey(device.kind))}</dd>
-              <dt>{t('devices.platformLabel')}</dt>
-              <dd>{t(platformKey(device.platform))}</dd>
-              <dt>{t('devices.addresses')}</dt>
-              <dd>
-                {device.addresses.length > 0 ? (
-                  <span className="dev-detail__addresses">
-                    {device.addresses.map((address) => (
-                      <code key={address} className="om-mono">
-                        {address}
-                      </code>
-                    ))}
-                    <CopyButton
-                      text={device.addresses[0]}
-                      label={t('devices.copyAddress')}
-                      copiedLabel={t('common.copied')}
-                      iconOnly
-                      variant="ghost"
-                      onCopied={() => toasts.success('devices.addressCopied')}
-                    />
-                  </span>
-                ) : (
-                  <span className="om-tertiary">{t('devices.noAddress')}</span>
-                )}
-              </dd>
-              <dt>{t('devices.lastSeen')}</dt>
-              <dd>{device.lastSeen ? formatDateTime(device.lastSeen, locale) : t('devices.never')}</dd>
-              {device.createdAt ? (
+          {hostCapable ? (
+            <section className="dev-detail__section" aria-labelledby="dev-host-title">
+              <h3 id="dev-host-title" className="dev-detail__heading">{t('devices.hostSection')}</h3>
+              {hasTargetCertificate ? (
+                <p className="dev-detail__status" data-testid="device-host-status">
+                  <Icon name="check-circle" size={15} />
+                  <span>{t('devices.hostReadyStatus')}</span>
+                </p>
+              ) : (
                 <>
-                  <dt>{t('devices.createdAt')}</dt>
-                  <dd>{formatDateTime(device.createdAt, locale)}</dd>
+                  <p className="dev-detail__hint">{t('devices.hostNotEnrolled')}</p>
+                  <div className="dev-detail__actions">
+                    <Button variant="primary" icon="monitor" disabled={actionDisabled}
+                      title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
+                      onClick={() => onDialog({ kind: 'host-setup', mode: 'setup', device })}>
+                      {t('devices.hostSetupAction')}
+                    </Button>
+                  </div>
                 </>
-              ) : null}
-              {prefKey ? (
-                <>
-                  <dt>{t('devices.egressPref')}</dt>
-                  <dd>{t(prefKey)}</dd>
-                </>
-              ) : null}
-              <dt>{t('devices.accessSummary')}</dt>
-              <dd>
-                {device.access && (device.access.remote !== 'deny' || device.access.files !== 'deny' || device.access.clipboard) ? (
-                  <span className="dev-detail__access">
-                    <Badge tone="neutral">
-                      {t('permissions.remoteDesktop')}: {t(remoteKey(device.access.remote))}
-                    </Badge>
-                    <Badge tone="neutral">
-                      {t('permissions.files')}: {t(filesKey(device.access.files))}
-                    </Badge>
-                    {device.access.clipboard ? <Badge tone="accent">{t('permissions.clipboardSharing')}</Badge> : null}
-                  </span>
-                ) : (
-                  <span className="om-tertiary">{t('devices.accessNone')}</span>
-                )}
-              </dd>
-            </dl>
-            <p className="dev-detail__hint">{t('devices.footerNote')}</p>
-          </section>
-
-          <section className="dev-detail__section" aria-labelledby="dev-caps-title">
-            <h3 id="dev-caps-title" className="dev-detail__heading">
-              {t('devices.capabilities')}
-            </h3>
-            <div className="dev-detail__pills">
-              {device.sourceEligible ? <Badge tone="info">{t('devices.sourceEligible')}</Badge> : null}
-              {device.targetEligible ? <Badge tone="accent">{t('devices.targetEligible')}</Badge> : null}
-              {device.manageable ? <Badge tone="ok">{t('devices.manageable')}</Badge> : null}
-              {!device.sourceEligible && !device.targetEligible && !device.manageable ? (
-                <span className="om-tertiary">{t('common.notAvailable')}</span>
-              ) : null}
-            </div>
-          </section>
-
-          <section className="dev-detail__section" aria-labelledby="dev-host-title">
-            <h3 id="dev-host-title" className="dev-detail__heading">
-              {t('devices.hostSection')}
-            </h3>
-            {device.target ? (
-              <dl className="om-keyval">
-                <dt>{t('devices.transport')}</dt>
-                <dd>{transport ? t(transport) : device.target.transport ?? t('common.notSet')}</dd>
-                <dt>{t('devices.sshFingerprint')}</dt>
-                <dd className="om-mono om-break">{device.sshFingerprint ?? t('common.notAvailable')}</dd>
-                <dt>{t('devices.certificate')}</dt>
-                <dd>
-                  {device.target.certificateRevision !== null ? t('devices.certRevision', { revision: device.target.certificateRevision }) : t('common.notSet')}
-                </dd>
-                <dt>{t('devices.certId')}</dt>
-                <dd className="om-mono om-break">{device.target.certificateId ?? t('common.notSet')}</dd>
-              </dl>
-            ) : (
-              <p className="dev-detail__hint">{hostCapable ? t('devices.hostNotEnrolled') : t('devices.hostNeedActive')}</p>
-            )}
-            {hostCapable ? (
-              <div className="dev-detail__actions">
-                {device.target ? (
-                  <Button
-                    variant="secondary"
-                    icon="key"
-                    disabled={actionDisabled}
-                    title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
-                    onClick={() => onDialog({ kind: 'rotate-host-key', device })}
-                  >
-                    {t('devices.rotateHostKey')}
-                  </Button>
-                ) : (
-                  <Button
-                    variant="secondary"
-                    icon="server"
-                    disabled={actionDisabled}
-                    title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
-                    onClick={() => onDialog({ kind: 'enroll-target', device })}
-                  >
-                    {t('devices.enrollTarget')}
-                  </Button>
-                )}
-              </div>
-            ) : null}
-          </section>
-
-          {!isRevoked ? (
-            <section className="dev-detail__section dev-detail__section--danger" aria-labelledby="dev-danger-title">
-              <h3 id="dev-danger-title" className="dev-detail__heading dev-detail__heading--danger">
-                {t('devices.dangerZone')}
-              </h3>
-              <p className="dev-detail__hint">{t('devices.revokeBodyLong')}</p>
-              <div className="dev-detail__actions">
-                <Button
-                  variant="danger"
-                  icon="trash"
-                  disabled={actionDisabled}
-                  title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
-                  onClick={() => onDialog({ kind: 'revoke', device })}
-                >
-                  {t('devices.revoke')}
-                </Button>
-              </div>
+              )}
             </section>
           ) : null}
+
+          {isActive && device.kind !== 'proxy_only' ? (
+            <section className="dev-detail__section" aria-labelledby="dev-access-title">
+              <div className="dev-detail__access-head">
+                <h3 id="dev-access-title" className="dev-detail__heading">{t('devices.accessSummary')}</h3>
+                {permissionsRole ? (
+                  <Link to={`/permissions?${permissionsRole}=${encodeURIComponent(device.name)}`}
+                    className="dev-detail__permissions" onClick={onClose}>
+                    {t('devices.hostManagePermissions')} <Icon name="arrow-right" size={15} />
+                  </Link>
+                ) : null}
+              </div>
+              {device.access && (device.access.remote !== 'deny' || device.access.files !== 'deny' || device.access.clipboard) ? (
+                <div className="dev-detail__access">
+                  <Badge tone="neutral">{t('permissions.remoteDesktop')}: {t(remoteKey(device.access.remote))}</Badge>
+                  <Badge tone="neutral">{t('permissions.files')}: {t(filesKey(device.access.files))}</Badge>
+                  {device.access.clipboard ? <Badge tone="accent">{t('permissions.clipboardSharing')}</Badge> : null}
+                </div>
+              ) : <p className="dev-detail__hint">{t('devices.accessNone')}</p>}
+            </section>
+          ) : null}
+
+          {!isRevoked ? (
+            <details key={device.id} className="dev-detail__disclosure" data-testid="device-management">
+              <summary className="dev-detail__disclosure-summary">
+                <Icon name="settings" size={16} />
+                <span>{t('devices.lifecycle')}</span>
+                <Icon name="chevron-down" size={15} className="dev-detail__disclosure-chevron" />
+              </summary>
+              <div className="dev-detail__disclosure-body">
+                <div className="dev-detail__actions">
+                  <Button variant="secondary" icon="pencil" disabled={actionDisabled} onClick={() => onDialog({ kind: 'rename', device })}>
+                    {t('devices.rename')}
+                  </Button>
+                  {isActive ? (
+                    <Button variant="secondary" icon="power" disabled={actionDisabled} onClick={() => onDialog({ kind: 'disable', device })}>
+                      {t('devices.disable')}
+                    </Button>
+                  ) : null}
+                  <Button variant="danger" icon="trash" disabled={actionDisabled}
+                    title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
+                    onClick={() => onDialog({ kind: 'revoke', device })}>
+                    {t('devices.revoke')}
+                  </Button>
+                </div>
+              </div>
+            </details>
+          ) : null}
+
+          <details key={'advanced-' + device.id} className="dev-detail__disclosure" data-testid="device-advanced-details">
+            <summary className="dev-detail__disclosure-summary">
+              <Icon name="server" size={16} />
+              <span>{t('devices.advancedSection')}</span>
+              <Icon name="chevron-down" size={15} className="dev-detail__disclosure-chevron" />
+            </summary>
+            <div className="dev-detail__disclosure-body">
+              <dl className="om-keyval">
+                <dt>{t('devices.identifier')}</dt>
+                <dd className="om-mono om-break">{device.name}</dd>
+                <dt>{t('devices.addresses')}</dt>
+                <dd>
+                  {device.addresses.length > 0 ? (
+                    <span className="dev-detail__addresses">
+                      {device.addresses.map((address) => (
+                        <code key={address} className="om-mono">
+                          {address}
+                        </code>
+                      ))}
+                      <CopyButton
+                        text={device.addresses[0]}
+                        label={t('devices.copyAddress')}
+                        copiedLabel={t('common.copied')}
+                        iconOnly
+                        variant="ghost"
+                        onCopied={() => toasts.success('devices.addressCopied')}
+                      />
+                    </span>
+                  ) : (
+                    <span className="om-tertiary">{t('devices.noAddress')}</span>
+                  )}
+                </dd>
+                {device.lastSeen ? (
+                  <>
+                    <dt>{t('devices.lastSeen')}</dt>
+                    <dd>{formatDateTime(device.lastSeen, locale)}</dd>
+                  </>
+                ) : null}
+                {device.createdAt ? (
+                  <>
+                    <dt>{t('devices.createdAt')}</dt>
+                    <dd>{formatDateTime(device.createdAt, locale)}</dd>
+                  </>
+                ) : null}
+                {device.canChangeEgress || prefKey ? (
+                  <>
+                    <dt>{t('devices.egressPref')}</dt>
+                    <dd>
+                      {isActive && exitPhase === 'pending' ? t('settings.egressPhasePending')
+                      : canChooseExit && (exitPhase === 'active' || exitPhase === 'degraded') ? (
+                        <div className="dev-detail__actions">
+                          {(['hy2', 'mesh-socks'] as const).map((pref) => {
+                            const key = pref === 'hy2' ? 'devices.egressHy2' : 'devices.egressSocks';
+                            const current = prefKey === key;
+                            return (
+                              <Button key={pref} variant="secondary" size="sm" aria-pressed={current}
+                                disabled={egressPending} onClick={() => !current && onEgress(device, pref)}>
+                                {t(key)}
+                              </Button>
+                            );
+                          })}
+                        </div>
+                      ) : prefKey ? t(prefKey) : t('common.notSet')}
+                    </dd>
+                  </>
+                ) : null}
+                {device.target ? (
+                  <>
+                    <dt>{t('devices.transport')}</dt>
+                    <dd>{transport ? t(transport) : device.target.transport ?? t('common.notSet')}</dd>
+                    <dt>{t('devices.sshFingerprint')}</dt>
+                    <dd className="om-mono om-break">{device.sshFingerprint ?? t('common.notAvailable')}</dd>
+                    <dt>{t('devices.certificate')}</dt>
+                    <dd>
+                      {device.target.certificateRevision !== null ? t('devices.certRevision', { revision: device.target.certificateRevision }) : t('common.notSet')}
+                    </dd>
+                    <dt>{t('devices.certId')}</dt>
+                    <dd className="om-mono om-break">{device.target.certificateId ?? t('common.notSet')}</dd>
+                  </>
+                ) : null}
+              </dl>
+              <div className="dev-detail__pills">
+                {device.sourceEligible ? <Badge tone="info">{t('devices.sourceEligible')}</Badge> : null}
+                {device.targetEligible ? <Badge tone="accent">{t('devices.targetEligible')}</Badge> : null}
+                {device.manageable ? <Badge tone="ok">{t('devices.manageable')}</Badge> : null}
+              </div>
+              {isActive ? (
+                <div className="dev-detail__actions">
+                  {hostCapable && hasTargetCertificate ? (
+                    <>
+                      <Button
+                        variant="secondary"
+                        icon="download"
+                        disabled={actionDisabled}
+                        title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
+                        onClick={() => onDialog({ kind: 'host-setup', mode: 'config', device })}
+                      >
+                        {t('devices.hostDownloadConfig')}
+                      </Button>
+                      <Button
+                        variant="secondary"
+                        icon="key"
+                        disabled={actionDisabled}
+                        title={actionDisabled ? t('quarantine.actionDisabled') : undefined}
+                        onClick={() => onDialog({ kind: 'host-setup', mode: 'rotate', device })}
+                      >
+                        {t('devices.rotateHostKey')}
+                      </Button>
+                    </>
+                  ) : null}
+                  <Button variant="secondary" icon="refresh" disabled={actionDisabled} onClick={() => onDialog({ kind: 'rotate-token', device })}>
+                    {t('devices.rotateToken')}
+                  </Button>
+                  <Button variant="secondary" icon="rotate-ccw" disabled={actionDisabled} onClick={() => onDialog({ kind: 'rotate-credential', device })}>
+                    {t('devices.rotateCredential')}
+                  </Button>
+                </div>
+              ) : null}
+            </div>
+          </details>
         </>
       )}
     </Drawer>
@@ -410,9 +445,6 @@ function LifecycleDialogs({
   const [busy, setBusy] = useState(false);
   const [errorKey, setErrorKey] = useState<string | null>(null);
   const [typed, setTyped] = useState('');
-  const [fingerprint, setFingerprint] = useState('');
-  const [transport, setTransport] = useState<'exchange' | 'linux-ssh'>('exchange');
-  const [fieldError, setFieldError] = useState<string | null>(null);
   const [enabledOutcome, setEnabledOutcome] = useState(false);
   const [rotatingBundle, setRotatingBundle] = useState(false);
   const actionLock = useRef(false);
@@ -420,7 +452,6 @@ function LifecycleDialogs({
 
   const device = dialog.kind !== null ? dialog.device : null;
   const kind = dialog.kind;
-  const nextTransport = 'device' in dialog && dialog.device.target?.transport === 'linux-ssh' ? 'linux-ssh' : 'exchange';
 
   useEffect(() => {
     operation.current += 1;
@@ -428,12 +459,9 @@ function LifecycleDialogs({
     setBusy(false);
     setErrorKey(null);
     setTyped('');
-    setFingerprint('');
-    setFieldError(null);
     setEnabledOutcome(false);
     setRotatingBundle(false);
-    setTransport(nextTransport);
-  }, [kind, dialog, nextTransport]);
+  }, [kind, dialog]);
 
   if (!device || !kind) return null;
 
@@ -737,80 +765,6 @@ function LifecycleDialogs({
         </ConfirmDialog>
       );
 
-    case 'enroll-target':
-    case 'rotate-host-key': {
-      const isEnrollTarget = kind === 'enroll-target';
-      const submit = (event: FormEvent) => {
-        event.preventDefault();
-        const value = fingerprint.trim();
-        if (!value) {
-          setFieldError(t('devices.fingerprintRequired'));
-          return;
-        }
-        if (!FINGERPRINT_PATTERN.test(value)) {
-          setFieldError(t('devices.fingerprintInvalid'));
-          return;
-        }
-        setFieldError(null);
-        void runAction(
-          { action: kind, transport, ssh_host_fingerprint: value },
-          {
-            onOk: () => {
-              toasts.success(isEnrollTarget ? 'devices.targetEnrolled' : 'devices.hostKeyRotated');
-              onClose();
-            },
-          },
-        );
-      };
-      return (
-        <Dialog
-          open
-          onClose={() => {
-            if (!busy) onClose();
-          }}
-          busy={busy}
-          title={isEnrollTarget ? t('devices.enrollTarget') : t('devices.rotateHostKey')}
-          description={isEnrollTarget ? t('devices.enrollTargetBody') : t('devices.rotateHostKeyBody')}
-        >
-          <form id={`host-form-${kind}`} className="om-form" onSubmit={submit} noValidate>
-            {errorNotice}
-            <SelectField
-              label={t('devices.transport')}
-              value={transport}
-              onChange={(event) => setTransport(event.target.value === 'linux-ssh' ? 'linux-ssh' : 'exchange')}
-              disabled={busy}
-            >
-              <option value="exchange">{t('devices.transportExchange')}</option>
-              <option value="linux-ssh">{t('devices.transportLinuxSsh')}</option>
-            </SelectField>
-            <TextField
-              label={t('devices.fingerprintLabel')}
-              placeholder="SHA256:…"
-              value={fingerprint}
-              onChange={(event) => {
-                setFingerprint(event.target.value);
-                setFieldError(null);
-              }}
-              hint={t('devices.fingerprintHint')}
-              error={fieldError}
-              autoComplete="off"
-              spellCheck={false}
-              disabled={busy}
-              required
-            />
-            <div className="dev-dialog__form-actions">
-              <Button variant="secondary" onClick={onClose} disabled={busy}>
-                {t('common.cancel')}
-              </Button>
-              <Button type="submit" variant={isEnrollTarget ? 'primary' : 'danger'} loading={busy} loadingLabel={t('common.working')} data-testid="host-form-submit">
-                {isEnrollTarget ? t('devices.enrollTarget') : t('devices.rotateHostKey')}
-              </Button>
-            </div>
-          </form>
-        </Dialog>
-      );
-    }
-
     default:
       return null;
   }
@@ -913,22 +867,106 @@ function RenameDialog({ device, onClose }: { device: NormalizedDevice | null; on
 /* ------------------------------------------------------------------------- */
 /* Device row + table                                                         */
 /* ------------------------------------------------------------------------- */
-function RowMenu({ device, items }: { device: NormalizedDevice; items: MenuItem[] }) {
-  const { t } = useI18n();
-  return (
-    // Stops the row-click shortcut when interacting with the keyboard-accessible menu button.
-    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
-    <span className="dev-row__menu" onClick={(event: MouseEvent) => event.stopPropagation()}>
-      <MenuButton label={t('devices.actionsFor', { name: device.title })} items={items} align="end" />
-    </span>
-  );
+// A scrolled table clips an absolute menu and focusing its last row scrolls
+// the headers away. Keep the menu in the same keyboard order in the top layer.
+function dockRowMenu(panel: HTMLDivElement | null) {
+  const trigger = panel?.previousElementSibling;
+  if (!panel || !trigger) return;
+  if (panel.showPopover) {
+    panel.popover = 'manual';
+    panel.showPopover();
+  }
+  const place = () => {
+    const box = trigger.getBoundingClientRect();
+    const height = panel.offsetHeight;
+    const above = box.bottom + height + 8 > window.innerHeight && box.top > height;
+    panel.style.top = (above ? box.top - height - 4 : box.bottom + 4) + 'px';
+    panel.style.right = Math.max(8, window.innerWidth - box.right) + 'px';
+    panel.style.transformOrigin = above ? 'right bottom' : 'right top';
+  };
+  place();
+  window.addEventListener('resize', place);
+  document.addEventListener('scroll', place, true);
+  return () => {
+    window.removeEventListener('resize', place);
+    document.removeEventListener('scroll', place, true);
+  };
 }
 
-function DeviceMeta({ device }: { device: NormalizedDevice }) {
-  const { t } = useI18n();
-  const parts = [t(kindLabelKey(device.kind)), device.platform ? t(platformKey(device.platform)) : null, device.addresses[0] ?? null].filter(Boolean);
-  return <span className="dev-row__meta om-truncate">{parts.join(' · ')}</span>;
-}
+type RowProps = Pick<NormalizedDevice, 'id' | 'name' | 'title' | 'kind' | 'status' | 'platform' | 'online' | 'lastSeen'> & {
+  firstAddress?: string;
+  addresses: string;
+  view: 'table' | 'list';
+  showLastSeen: boolean;
+  onAction: (id: string, action: 'open' | 'rename') => void;
+};
+
+// Each poll replaces the device objects. Pass only visible values, so unchanged
+// rows (including a keyboard-focused menu) survive refreshes and search edits.
+const DeviceRow = memo(function DeviceRow(row: RowProps) {
+  const { t, locale } = useI18n();
+  const toasts = useToasts();
+  const { id, title, name, kind, status, online, platform, firstAddress, onAction } = row;
+  const open = () => onAction(id, 'open');
+  const items: MenuItem[] = [];
+  if (firstAddress) {
+    items.push({
+      id: 'copy', label: t('devices.copyAddress'), icon: 'copy',
+      onSelect: () => {
+        void copyTextToClipboard(firstAddress).then((ok) => {
+          if (ok) toasts.success('devices.addressCopied');
+        });
+      },
+    });
+  }
+  if (status !== 'revoked') {
+    items.push({ id: 'rename', label: t('devices.rename'), icon: 'pencil', onSelect: () => onAction(id, 'rename') });
+  }
+  const menu = items.length > 0 ? (
+    // eslint-disable-next-line jsx-a11y/click-events-have-key-events, jsx-a11y/no-static-element-interactions
+    <span className="dev-row__menu" onClick={(event: MouseEvent) => event.stopPropagation()}>
+      <MenuButton label={t('devices.actionsFor', { name: title })} items={items} panelRef={dockRowMenu} />
+    </span>
+  ) : null;
+  const label = t('devices.openDetails', { name: title });
+  if (row.view === 'list') {
+    const os = platformKey(platform);
+    const meta = [os !== 'devices.platformOther' ? t(os) : null, t(kindLabelKey(kind))].filter(Boolean);
+    return (
+      <li className="dev-row">
+        <button type="button" className="dev-row__main" aria-label={label} onClick={open}>
+          <DeviceGlyph kind={kind} platform={platform} status={status} online={online} size="md" />
+          <span className="dev-row__text">
+            <span className="dev-row__title om-truncate">{title}</span>
+            <span className="dev-row__meta om-truncate">{meta.join(' · ')}</span>
+          </span>
+        </button>
+        {menu}
+      </li>
+    );
+  }
+  const pill = devicePill(row);
+  return (
+    <tr className="dev-table__row" onClick={open}>
+      <td>
+        <button type="button" className="dev-table__device" aria-label={label}>
+          <DeviceGlyph kind={kind} platform={platform} status={status} online={online} size="sm" />
+          <span className="dev-table__names">
+            <span className="dev-table__title om-truncate">{title}</span>
+            {title !== name ? <span className="dev-table__sub om-truncate">{name}</span> : null}
+          </span>
+        </button>
+      </td>
+      <td><span className="dev-table__kind">{t(kindLabelKey(kind))}</span></td>
+      <td><StatusPill tone={pill.tone} dot={pill.dot}>{t(pill.labelKey)}</StatusPill></td>
+      <td className="dev-table__mono om-mono">{row.addresses || <span className="om-tertiary">—</span>}</td>
+      {row.showLastSeen ? (
+        <td className="dev-table__time">{row.lastSeen ? formatDateTime(row.lastSeen, locale) : t('devices.never')}</td>
+      ) : null}
+      <td className="dev-table__actions">{menu}</td>
+    </tr>
+  );
+});
 
 /* ------------------------------------------------------------------------- */
 /* Page                                                                       */
@@ -965,7 +1003,7 @@ export default function DevicesPage() {
   const [revokedDetail, setRevokedDetail] = useState<NormalizedDevice | null>(null);
   const renameDevice = dialog.kind === 'rename' ? dialog.device : null;
   const [bundle, setBundle] = useState<{ envelope: BundleEnvelope; device: NormalizedDevice | null } | null>(null);
-  const [quickPending, setQuickPending] = useState<string | null>(null);
+  const [quickPending, setQuickPending] = useState(false);
   const quickLock = useRef(false);
 
   const setView = (next: 'table' | 'list') => {
@@ -1070,10 +1108,20 @@ export default function DevicesPage() {
     : null;
   const drawerOpen = deviceParam !== null;
 
-  const openDetail = (device: NormalizedDevice) => {
+  // Row actions must use the latest inventory and in-memory router parameters,
+  // even if the row itself did not need to repaint.
+  const latest = useRef({ devices, updateParams });
+  useLayoutEffect(() => { latest.current = { devices, updateParams }; }, [devices, updateParams]);
+  const onRowAction = useCallback<RowProps['onAction']>((id, action) => {
+    const device = latest.current.devices.find((d) => d.id === id);
+    if (!device) return;
+    if (action === 'rename') {
+      if (device.status !== 'revoked') setDialog({ kind: 'rename', device });
+      return;
+    }
     setRevokedDetail(null);
-    updateParams({ device: device.id });
-  };
+    latest.current.updateParams({ device: id });
+  }, []);
   const closeDetail = () => {
     setRevokedDetail(null);
     updateParams({ device: null });
@@ -1081,7 +1129,15 @@ export default function DevicesPage() {
 
   const openBundle = (envelope: BundleEnvelope, device: NormalizedDevice | null) => {
     setBundle({ envelope, device });
-    updateParams({ add: null });
+    if (addOpen) updateParams({ add: null }, { replace: true });
+  };
+
+  const finishEnrollment = (hostId?: string) => {
+    setBundle(null);
+    if (hostId) {
+      if (addOpen || deviceParam !== hostId) updateParams({ add: null, device: hostId }, { replace: addOpen });
+      void devicesQuery.refetch();
+    } else if (addOpen) updateParams({ add: null });
   };
 
   // Quick egress preference change (Write, indicator via pending state + toast).
@@ -1089,71 +1145,27 @@ export default function DevicesPage() {
     async (device: NormalizedDevice, pref: 'hy2' | 'mesh-socks') => {
       if (quickLock.current) return;
       quickLock.current = true;
-      setQuickPending(device.id);
+      setQuickPending(true);
       try {
         await writes.action(device.id, { action: 'set-egress', egress_pref: pref });
         invalidateDeviceQueries(queryClient);
         toasts.success('devices.egressSet');
       } catch (error) {
-        if (!isStepUpCancelled(error)) toasts.error(errorMessageKey(error));
+        if (isApiError(error) && error.code === 'device_state_invalid') {
+          invalidateDeviceQueries(queryClient);
+          toasts.error('devices.egressChanged');
+        } else if (!isStepUpCancelled(error)) toasts.error(errorMessageKey(error));
       } finally {
         quickLock.current = false;
-        setQuickPending(null);
+        setQuickPending(false);
       }
     },
     [queryClient, writes, toasts],
   );
 
-  const rowMenuItems = useCallback(
-    (device: NormalizedDevice): MenuItem[] => {
-      const items: MenuItem[] = [];
-      if (device.addresses[0]) {
-        items.push({
-          id: 'copy',
-          label: t('devices.copyAddress'),
-          icon: 'copy',
-          onSelect: () => {
-            void copyTextToClipboard(device.addresses[0]).then((ok) => {
-              if (ok) toasts.success('devices.addressCopied');
-            });
-          },
-        });
-      }
-      if (device.status !== 'revoked') {
-        items.push({ id: 'rename', label: t('devices.rename'), icon: 'pencil', onSelect: () => setDialog({ kind: 'rename', device }) });
-      }
-      if (device.canChangeEgress && !quarantined) {
-        items.push({
-          id: 'egress-hy2',
-          label: t('devices.egressHy2'),
-          icon: 'globe',
-          disabled: quickPending === device.id,
-          onSelect: () => void quickEgress(device, 'hy2'),
-        });
-        items.push({
-          id: 'egress-socks',
-          label: t('devices.egressSocks'),
-          icon: 'globe',
-          disabled: quickPending === device.id,
-          onSelect: () => void quickEgress(device, 'mesh-socks'),
-        });
-      }
-      if (device.status !== 'revoked') {
-        items.push({
-          id: 'revoke',
-          label: t('devices.revoke'),
-          icon: 'trash',
-          tone: 'danger',
-          disabled: quarantined,
-          onSelect: () => setDialog({ kind: 'revoke', device }),
-        });
-      }
-      return items;
-    },
-    [t, toasts, quarantined, quickPending, quickEgress],
-  );
-
+  const effectiveView = compact ? 'list' : view;
   const groups = useMemo(() => {
+    if (effectiveView === 'table') return [];
     const defs: Array<{ id: string; titleKey: string; match: (d: NormalizedDevice) => boolean }> = [
       { id: 'online', titleKey: 'devices.groupOnline', match: (d) => d.status === 'active' && d.online },
       { id: 'offline', titleKey: 'devices.groupOffline', match: (d) => d.status === 'active' && !d.online },
@@ -1165,7 +1177,7 @@ export default function DevicesPage() {
     return defs
       .map((def) => ({ ...def, items: filtered.filter(def.match) }))
       .filter((g) => g.items.length > 0);
-  }, [filtered]);
+  }, [filtered, effectiveView]);
 
   const activeFilterOptions = useMemo(
     () => [
@@ -1175,8 +1187,8 @@ export default function DevicesPage() {
       { value: 'pending' as FilterStatus, label: t('devices.filterPending'), count: counts.pending },
       { value: 'disabled' as FilterStatus, label: t('devices.filterDisabled'), count: counts.disabled },
       { value: 'proxy' as FilterStatus, label: t('devices.filterProxy'), count: counts.proxy },
-    ],
-    [t, counts],
+    ].filter(({ value, count }) => count > 0 || value === 'all' || value === filter),
+    [t, counts, filter],
   );
 
   const clearSearch = () => {
@@ -1186,21 +1198,40 @@ export default function DevicesPage() {
 
   const initialLoading = devicesQuery.isLoading && !devicesQuery.data;
   const stale = devicesQuery.data?.inventory.stale === true;
-  const effectiveView: 'table' | 'list' = compact ? 'list' : view;
   const hasDevices = devices.length > 0;
+  const showLastSeen = useMemo(() => effectiveView === 'table' && filtered.some((d) => Boolean(d.lastSeen)), [filtered, effectiveView]);
 
-  const renderRowMenu = (device: NormalizedDevice) => <RowMenu device={device} items={rowMenuItems(device)} />;
+  const renderRow = (device: NormalizedDevice) => (
+    <DeviceRow
+      key={device.id}
+      id={device.id}
+      title={device.title}
+      name={device.name}
+      kind={device.kind}
+      status={device.status}
+      online={device.online}
+      platform={device.platform}
+      firstAddress={device.addresses[0]}
+      addresses={effectiveView === 'table' ? device.addresses.join(', ') : ''}
+      lastSeen={showLastSeen ? device.lastSeen : null}
+      showLastSeen={showLastSeen}
+      view={effectiveView}
+      onAction={onRowAction}
+    />
+  );
 
   return (
     <>
       <PageHeader
         title={t('devices.title')}
-        subtitle={t('devices.subtitle')}
         actions={
           <>
             <Button
               variant="secondary"
               icon="refresh"
+              className="dev-refresh"
+              title={t('common.refresh')}
+              aria-label={t('common.refresh')}
               onClick={() => void devicesQuery.refetch()}
               loading={devicesQuery.isFetching && !initialLoading}
               loadingLabel={t('common.loading')}
@@ -1249,6 +1280,9 @@ export default function DevicesPage() {
               clearLabel={t('common.clearSearch')}
               inputRef={searchRef}
             />
+            <div className="dev-filters">
+              <SegmentedControl ariaLabel={t('devices.filterLabel')} value={filter} onChange={(value) => updateParams({ status: value === 'all' ? null : value })} options={activeFilterOptions} />
+            </div>
             {!compact ? (
               <div className="dev-toolbar__view">
                 <SegmentedControl
@@ -1263,9 +1297,6 @@ export default function DevicesPage() {
                 />
               </div>
             ) : null}
-          </div>
-          <div className="dev-filters">
-            <SegmentedControl ariaLabel={t('devices.filterLabel')} value={filter} onChange={(value) => updateParams({ status: value === 'all' ? null : value })} options={activeFilterOptions} />
           </div>
 
           {!hasDevices ? (
@@ -1312,7 +1343,7 @@ export default function DevicesPage() {
               )}
             </div>
           ) : effectiveView === 'table' ? (
-            <div className="om-card dev-table-card">
+            <div key={filter} className="om-card dev-table-card">
               <div className="om-table-wrap dev-table-wrap">
                 <table className="om-table dev-table" aria-label={t('devices.title')}>
                   <thead>
@@ -1321,53 +1352,14 @@ export default function DevicesPage() {
                       <th scope="col">{t('devices.colKind')}</th>
                       <th scope="col">{t('devices.colStatus')}</th>
                       <th scope="col">{t('devices.colAddress')}</th>
-                      <th scope="col">{t('devices.colLastSeen')}</th>
+                      {showLastSeen ? <th scope="col">{t('devices.colLastSeen')}</th> : null}
                       <th scope="col">
                         <span className="om-sr-only">{t('common.actions')}</span>
                       </th>
                     </tr>
                   </thead>
                   <tbody>
-                    {filtered.map((device) => {
-                      const pill = devicePill(device);
-                      const items = rowMenuItems(device);
-                      return (
-                        <tr key={device.id} className="dev-table__row" onClick={() => openDetail(device)}>
-                          <td>
-                            <button
-                              type="button"
-                              className="dev-table__device"
-                              aria-label={t('devices.openDetails', { name: device.title })}
-                              onClick={(event) => {
-                                event.stopPropagation();
-                                openDetail(device);
-                              }}
-                            >
-                              <DeviceGlyph kind={device.kind} status={device.status} online={device.online} size="sm" />
-                              <span className="dev-table__names">
-                                <span className="dev-table__title om-truncate">{device.title}</span>
-                                <span className="dev-table__sub om-truncate">{device.name}</span>
-                              </span>
-                            </button>
-                          </td>
-                          <td>
-                            <span className="dev-table__kind">
-                              {t(kindLabelKey(device.kind))}
-                            </span>
-                          </td>
-                          <td>
-                            <StatusPill tone={pill.tone} dot={pill.dot}>
-                              {t(pill.labelKey)}
-                            </StatusPill>
-                          </td>
-                          <td className="dev-table__mono om-mono">{device.addresses.length > 0 ? device.addresses.join(', ') : <span className="om-tertiary">—</span>}</td>
-                          <td className="dev-table__time">{device.lastSeen ? formatDateTime(device.lastSeen, locale) : t('devices.never')}</td>
-                          <td className="dev-table__actions">
-                            {items.length > 0 ? renderRowMenu(device) : null}
-                          </td>
-                        </tr>
-                      );
-                    })}
+                    {filtered.map(renderRow)}
                   </tbody>
                 </table>
               </div>
@@ -1375,64 +1367,38 @@ export default function DevicesPage() {
           ) : (
             <div className="dev-groups">
               {groups.map((group) => (
-                <section key={group.id} className="om-card dev-group" aria-labelledby={`dev-group-${group.id}`}>
+                <section key={group.id} className="dev-group" data-group={group.id} aria-labelledby={`dev-group-${group.id}`}>
                   <div className="dev-group__head">
                     <h2 id={`dev-group-${group.id}`} className="dev-group__title">
                       {t(group.titleKey)}
                     </h2>
                     <span className="dev-group__count om-num">{group.items.length}</span>
                   </div>
-                  <ul className="dev-rows">
-                    {group.items.map((device) => {
-                      const pill = devicePill(device);
-                      const items = rowMenuItems(device);
-                      return (
-                        <li key={device.id} className="dev-row">
-                          <button
-                            type="button"
-                            className="dev-row__main"
-                            aria-label={t('devices.openDetails', { name: device.title })}
-                            onClick={() => openDetail(device)}
-                          >
-                            <DeviceGlyph kind={device.kind} status={device.status} online={device.online} size="md" />
-                            <span className="dev-row__text">
-                              <span className="dev-row__title om-truncate">{device.title}</span>
-                              <DeviceMeta device={device} />
-                            </span>
-                          </button>
-                          <span className="dev-row__status">
-                            <StatusPill tone={pill.tone} dot={pill.dot}>
-                              {t(pill.labelKey)}
-                            </StatusPill>
-                          </span>
-                          {items.length > 0 ? renderRowMenu(device) : null}
-                          <Icon name="chevron-right" size={16} className="dev-row__chevron" />
-                        </li>
-                      );
-                    })}
+                  <ul key={filter} className="dev-rows">
+                    {group.items.map(renderRow)}
                   </ul>
                 </section>
               ))}
             </div>
           )}
 
-          <p className="dev-footer-note">{t('devices.footerNote')}</p>
         </>
       )}
 
       <AddDeviceDialog
         open={addOpen}
-        onClose={() => updateParams({ add: null })}
-        onBundleReady={(envelope, device) => {
-          openBundle(envelope, device);
-        }}
+        onClose={finishEnrollment}
+        onBundleReady={openBundle}
       />
 
       <DeviceDetailDrawer
         open={drawerOpen}
         device={detailDevice}
-        loading={devicesQuery.isLoading}
+        loading={devicesQuery.isFetching}
+        onRefresh={devicesQuery.refetch}
         quarantined={quarantined}
+        egressPending={quickPending}
+        onEgress={quickEgress}
         onClose={closeDetail}
         onDialog={(next) => setDialog(next)}
       />
@@ -1445,13 +1411,20 @@ export default function DevicesPage() {
         onRevoked={setRevokedDetail}
       />
 
+      <HostSetupDialog
+        open={dialog.kind === 'host-setup'}
+        mode={dialog.kind === 'host-setup' ? dialog.mode : 'setup'}
+        device={dialog.kind === 'host-setup' ? dialog.device : null}
+        onClose={() => setDialog({ kind: null })}
+      />
+
       <RenameDialog device={renameDevice} onClose={() => setDialog({ kind: null })} />
 
       <BundlePanel
         open={bundle !== null}
         envelope={bundle?.envelope ?? null}
         deviceName={bundle?.device?.title ?? null}
-        onClose={() => setBundle(null)}
+        onClose={finishEnrollment}
       />
     </>
   );

@@ -19,6 +19,10 @@ data class UserPreferences(
     /** Development-only API base override (same-origin / overlay URL); never a secret. */
     val apiBaseOverride: String? = null,
     val trustedDeviceEnabled: Boolean = false,
+    /** Most recently opened computers first (target ids only, no names or addresses). */
+    val recentTargetIds: List<String> = emptyList(),
+    /** First-use mobile remote gesture hint dismissed by the user (can still be viewed in More). */
+    val remoteGestureHintDismissed: Boolean = false,
 )
 
 private val Context.ownMeshDataStore by preferencesDataStore(name = "ownmesh_prefs")
@@ -29,6 +33,8 @@ class AppPreferences(private val context: Context) {
     private val keyAutoReconnect = booleanPreferencesKey("auto_reconnect")
     private val keyApiBase = stringPreferencesKey("api_base_override")
     private val keyTrustedDevice = booleanPreferencesKey("trusted_device_enabled")
+    private val keyRecentTargets = stringPreferencesKey("recent_targets")
+    private val keyGestureHintDismissed = booleanPreferencesKey("remote_gesture_hint_dismissed")
 
     val flow: Flow<UserPreferences> = context.applicationContext.ownMeshDataStore.data.map { prefs ->
         UserPreferences(
@@ -37,6 +43,8 @@ class AppPreferences(private val context: Context) {
             autoReconnect = prefs[keyAutoReconnect] ?: false,
             apiBaseOverride = prefs[keyApiBase]?.takeIf { it.isNotBlank() },
             trustedDeviceEnabled = prefs[keyTrustedDevice] ?: false,
+            recentTargetIds = prefs[keyRecentTargets]?.split(',')?.filter { it.isNotBlank() }.orEmpty(),
+            remoteGestureHintDismissed = prefs[keyGestureHintDismissed] ?: false,
         )
     }
 
@@ -53,5 +61,21 @@ class AppPreferences(private val context: Context) {
             if (value.isNullOrBlank()) prefs.remove(keyApiBase) else prefs[keyApiBase] = value.trim()
         }
     }
+    suspend fun markRecentTarget(targetId: String) {
+        if (targetId.isBlank() || ',' in targetId) return
+        context.applicationContext.ownMeshDataStore.edit { prefs ->
+            val current = prefs[keyRecentTargets]?.split(',')?.filter { it.isNotBlank() }.orEmpty()
+            prefs[keyRecentTargets] = recentOrder(current, targetId).joinToString(",")
+        }
+    }
+    suspend fun clearRecentTargets() { context.applicationContext.ownMeshDataStore.edit { it.remove(keyRecentTargets) } }
     suspend fun setTrustedDeviceEnabled(enabled: Boolean) { context.applicationContext.ownMeshDataStore.edit { it[keyTrustedDevice] = enabled } }
+    suspend fun setRemoteGestureHintDismissed(dismissed: Boolean) {
+        context.applicationContext.ownMeshDataStore.edit { it[keyGestureHintDismissed] = dismissed }
+    }
 }
+
+internal const val MAX_RECENT_TARGETS = 8
+
+internal fun recentOrder(current: List<String>, opened: String): List<String> =
+    (listOf(opened) + current.filter { it != opened }).take(MAX_RECENT_TARGETS)

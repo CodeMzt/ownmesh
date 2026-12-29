@@ -30,8 +30,6 @@ export function ThemeProvider({ children, store: provided }: { children: ReactNo
     }
   }, []);
 
-  useEffect(() => () => store.dispose(), [store]);
-
   return (
     <ThemeContext.Provider value={{ preference: state.preference, resolved: state.resolved, setPreference: store.setPreference, store }}>
       {children}

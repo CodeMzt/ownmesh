@@ -9,6 +9,8 @@ import { parseJsonObject, jsonBool, jsonNum, jsonStr, jsonStrArr } from './Json'
 import { isValidGeneration, isValidPhase } from '../core/vpnHandoff';
 
 export const VPN_HEARTBEAT_INTERVAL_MS: number = 3000;
+export const VPN_START_TIMEOUT_MS: number = 30000;
+export const VPN_RESUME_TIMEOUT_MS: number = VPN_START_TIMEOUT_MS * 2;
 export const VPN_STATUS_STALE_MS: number = 10000;
 
 const MAX_STATUS_BYTES: number = 4096;
@@ -17,6 +19,8 @@ const MAX_ADDRESSES: number = 4;
 export interface VpnStatusRecord {
   v: number;
   generation: number;
+  // starting + empty phase identifies the lease owner. starting + final
+  // means the kernel is up but its first online heartbeat is still pending.
   state: string;
   failure: string;
   phase: string;
@@ -41,7 +45,7 @@ function closeQuiet(file: fs.File | null): void {
 }
 
 function isValidState(state: string): boolean {
-  return state === 'running' || state === 'failed' || state === 'stopped';
+  return state === 'starting' || state === 'running' || state === 'failed' || state === 'stopped';
 }
 
 function isBareIp(value: string): boolean {

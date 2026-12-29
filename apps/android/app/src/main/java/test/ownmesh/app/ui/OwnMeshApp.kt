@@ -1,22 +1,31 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui
 
+import test.ownmesh.app.ui.components.tintTo
+import test.ownmesh.app.ui.components.panelEntry
+import test.ownmesh.app.ui.components.selectionTrack
+import androidx.compose.animation.ExitTransition
 import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.VpnService
 import android.os.Build
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.displayCutoutPadding
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
@@ -28,6 +37,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.verticalScroll
@@ -40,6 +50,8 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -66,10 +78,8 @@ import test.ownmesh.app.R
 import test.ownmesh.app.data.store.LanguageMode
 import test.ownmesh.app.domain.BundlePurpose
 import test.ownmesh.app.domain.OnboardingStage
-import test.ownmesh.app.ui.components.BrandLockup
 import test.ownmesh.app.ui.components.BrandMark
 import test.ownmesh.app.ui.components.ConfirmDialog
-import test.ownmesh.app.ui.components.GlassBar
 import test.ownmesh.app.ui.components.Notice
 import test.ownmesh.app.ui.components.NoticeTone
 import test.ownmesh.app.ui.components.OwnIcons
@@ -84,6 +94,7 @@ import test.ownmesh.app.ui.screens.LoginScreen
 import test.ownmesh.app.ui.screens.OnboardingScreen
 import test.ownmesh.app.ui.screens.OverviewScreen
 import test.ownmesh.app.ui.screens.PermissionsScreen
+import test.ownmesh.app.ui.screens.RemoteActions
 import test.ownmesh.app.ui.screens.RemoteScreen
 import test.ownmesh.app.ui.screens.SettingsScreen
 import test.ownmesh.app.ui.screens.DevicesScreen
@@ -109,8 +120,8 @@ fun LocalizedApp(language: LanguageMode, content: @Composable () -> Unit) {
         context.createConfigurationContext(config)
     }
     val localizedConfig = remember(localizedContext) { localizedContext.resources.configuration }
+    // Keep the Activity context for permission launchers, document pickers and file viewers.
     CompositionLocalProvider(
-        LocalContext provides localizedContext,
         LocalConfiguration provides localizedConfig,
         LocalResources provides localizedContext.resources,
     ) {
@@ -125,22 +136,33 @@ fun OwnMeshApp(vm: OwnMeshViewModel) {
     val vpnLauncher = rememberLauncherForActivityResult(ActivityResultContracts.StartActivityForResult()) { result ->
         vm.onVpnConsentResult(result.resultCode == android.app.Activity.RESULT_OK)
     }
-    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    fun requestVpnConsent() {
+        if (vm.state.value.vpnConsentPrompt == null) return
+        try {
+            val consent = VpnService.prepare(context)
+            if (consent != null) vpnLauncher.launch(consent) else vm.onVpnConsentResult(true)
+        } catch (_: Exception) {
+            vm.onVpnConsentResult(false)
+        }
+    }
+    // Notifications are optional. A VPN retry must not ask again after that dialog was dismissed.
+    val notificationOffered = rememberSaveable { mutableStateOf(false) }
+    val notificationLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) {
+        requestVpnConsent()
+    }
 
-    // Contextual VPN consent (VpnService.prepare) + notification permission on first connect.
     LaunchedEffect(state.vpnConsentPrompt?.nonce) {
-        val prompt = state.vpnConsentPrompt ?: return@LaunchedEffect
-        if (Build.VERSION.SDK_INT >= 33 &&
+        if (state.vpnConsentPrompt == null) return@LaunchedEffect
+        if (Build.VERSION.SDK_INT >= 33 && !notificationOffered.value &&
             ContextCompat.checkSelfPermission(context, Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED
         ) {
-            notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
-        }
-        val prepare: Intent? = try {
-            VpnService.prepare(context)
-        } catch (e: Exception) {
-            null
-        }
-        if (prepare != null) vpnLauncher.launch(prepare) else vm.onVpnConsentResult(true)
+            notificationOffered.value = true
+            try {
+                notificationLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+            } catch (_: Exception) {
+                requestVpnConsent()
+            }
+        } else requestVpnConsent()
     }
 
     Box(Modifier.fillMaxSize().background(OwnMeshTheme.colors.canvas)) {
@@ -161,6 +183,9 @@ fun OwnMeshApp(vm: OwnMeshViewModel) {
                         onApiBaseDraft = vm::onApiBaseDraftChanged,
                         onSaveApiBase = vm::saveApiBaseOverride,
                         onOpenOnboarding = vm::openOnboarding,
+                        onConnect = vm::requestManualConnect,
+                        onCancelConnect = vm::disconnectVpn,
+                        onSetExit = vm::setExit,
                         onDismissNotice = vm::dismissSessionNotice,
                     )
                 }
@@ -198,6 +223,7 @@ fun OwnMeshApp(vm: OwnMeshViewModel) {
 @Composable
 private fun OnboardingRoot(state: AppUiState, vm: OwnMeshViewModel) {
     val hasProfile = state.hasConfirmedProfile || state.authenticated
+    BackHandler(enabled = state.canCloseSetup, onBack = vm::closeOnboarding)
     OnboardingScreen(
         state = state,
         onOpenSetup = vm::openOnboarding,
@@ -212,7 +238,7 @@ private fun OnboardingRoot(state: AppUiState, vm: OwnMeshViewModel) {
                 else -> vm.cancelOnboarding()
             }
         },
-        onDismiss = if (hasProfile && !state.onboardingBusy) {
+        onDismiss = if (state.canCloseSetup || (hasProfile && !state.onboardingBusy && !state.onboarding.isBusy)) {
             {
                 if (state.pendingBundle != null || state.onboardingForm != null) vm.closeOnboarding() else vm.dismissOnboarding()
             }
@@ -247,17 +273,18 @@ private val TOP_NAV = listOf(
     NavItem(Routes.OVERVIEW, OwnIcons.Overview, R.string.nav_overview),
     NavItem(Routes.DEVICES, OwnIcons.Devices, R.string.nav_devices),
     NavItem(Routes.PERMISSIONS, OwnIcons.Access, R.string.nav_access),
-    NavItem(Routes.REMOTE, OwnIcons.Remote, R.string.nav_remote),
-    NavItem(Routes.FILES, OwnIcons.Files, R.string.nav_files),
+    NavItem(Routes.SETTINGS, OwnIcons.Settings, R.string.nav_settings),
 )
 
 @Composable
-private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
-    val remoteFrame by vm.remoteFrame.collectAsStateWithLifecycle()
+internal fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
     val c = OwnMeshTheme.colors
+    val context = LocalContext.current
     val navController = rememberNavController()
     val backStack by navController.currentBackStackEntryAsState()
     val currentRoute = backStack?.destination?.route ?: Routes.OVERVIEW
+    // Remote and files own the whole screen: no header, rail, bottom bar or page scroll.
+    val immersive = currentRoute == Routes.REMOTE_FOR || currentRoute == Routes.FILES_FOR
 
     fun navigateTop(route: String) {
         navController.navigate(route) {
@@ -266,11 +293,16 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
             restoreState = true
         }
     }
+    fun openRemote(targetId: String) = navController.navigate(Routes.remoteFor(targetId)) { launchSingleTop = true }
+    fun openFiles(targetId: String) {
+        if (vm.openFilesFor(targetId)) navController.navigate(Routes.filesFor(targetId)) { launchSingleTop = true }
+    }
 
     BoxWithConstraints(Modifier.fillMaxSize().background(c.canvas)) {
-        val expanded = maxWidth >= 600.dp
+        val compact = maxHeight < 480.dp && maxWidth > maxHeight
+        val expanded = maxWidth >= 600.dp && !compact
         Row(Modifier.fillMaxSize()) {
-            if (expanded) {
+            if (expanded && !immersive) {
                 Column(
                     Modifier
                         .width(88.dp)
@@ -289,65 +321,52 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
                     for (item in TOP_NAV) {
                         RailItem(item = item, selected = currentRoute == item.route, onClick = { navigateTop(item.route) })
                     }
-                    RailItem(
-                        item = NavItem(Routes.SETTINGS, OwnIcons.Settings, R.string.nav_settings),
-                        selected = currentRoute == Routes.SETTINGS,
-                        onClick = { if (currentRoute != Routes.SETTINGS) navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
-                    )
                 }
             }
-            Column(Modifier.weight(1f).fillMaxSize().statusBarsPadding()) {
-                Row(
-                    Modifier.fillMaxWidth().height(52.dp).padding(horizontal = 12.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    if (!expanded) {
-                        BrandLockup(markSize = 26.dp, textStyle = OwnMeshType.title3)
-                    } else {
-                        Text("OwnMesh", style = OwnMeshType.title3, color = c.inkPrimary)
-                    }
-                    Spacer(Modifier.weight(1f))
-                    val vpnState = state.vpn.state
-                    if (vpnState == "connected") {
-                        StatusPill(stringResource(R.string.vpn_state_connected), PillTone.OK)
-                        Spacer(Modifier.width(6.dp))
-                    }
-                    state.record?.instanceId?.let { instanceId ->
-                        Text(instanceId, style = OwnMeshType.caption, color = c.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    }
-                    if (expanded || currentRoute != Routes.SETTINGS) {
-                        IconButton(onClick = {
-                            if (currentRoute != Routes.SETTINGS) navController.navigate(Routes.SETTINGS) { launchSingleTop = true }
-                        }) {
-                            Icon(OwnIcons.Settings, contentDescription = stringResource(R.string.nav_settings), tint = c.inkPrimary, modifier = Modifier.size(21.dp))
-                        }
-                    }
-                }
+            Column(Modifier.weight(1f).fillMaxSize().then(if (immersive) Modifier else Modifier.displayCutoutPadding().statusBarsPadding().navigationBarsPadding())) {
                 Box(Modifier.weight(1f).fillMaxWidth()) {
                     NavHost(
                         navController = navController,
                         startDestination = Routes.OVERVIEW,
+                        enterTransition = {
+                            val from = TOP_NAV.indexOfFirst { it.route == initialState.destination.route }
+                            val to = TOP_NAV.indexOfFirst { it.route == targetState.destination.route }
+                            val direction = if (to < 0 || to > from && from >= 0) 1 else -1
+                            val handoff = if (from >= 0 && to >= 0) 60 else 0
+                            fadeIn(tween(145, delayMillis = handoff)) + slideInHorizontally(tween(205)) {
+                                direction * (it / 12).coerceAtMost(96)
+                            }
+                        },
+                        exitTransition = {
+                            // Never keep an outgoing desktop frame or file listing for animation.
+                            when (initialState.destination.route) {
+                                Routes.REMOTE_FOR, Routes.FILES_FOR -> ExitTransition.None
+                                else -> fadeOut(tween(60))
+                            }
+                        },
                         modifier = Modifier.fillMaxSize(),
                     ) {
                         composable(Routes.OVERVIEW) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
-                                OverviewScreen(
-                                    state = state,
-                                    onNavigate = { navigateTop(it) },
-                                    onOpenSettings = { navController.navigate(Routes.SETTINGS) { launchSingleTop = true } },
-                                    onConnect = vm::requestManualConnect,
-                                    onDisconnect = vm::disconnectVpn,
-                                    onRefreshProfile = vm::refreshProfile,
-                                    onRefreshAll = vm::refreshAll,
-                                    onRetryOnboarding = vm::retryOnboarding,
-                                    onCancelOnboarding = vm::cancelOnboarding,
-                                    onImportNewBundle = vm::openOnboarding,
-                                    onDismissOnboarding = vm::dismissOnboarding,
-                                )
-                            }
+                            OverviewScreen(
+                                state = state,
+                                onOpenRemote = ::openRemote,
+                                onOpenFiles = ::openFiles,
+                                onAddComputer = { navigateTop(Routes.DEVICES) },
+                                onGrantAccess = { navigateTop(Routes.PERMISSIONS) },
+                                onConnect = vm::requestManualConnect,
+                                onCancelConnect = vm::disconnectVpn,
+                                onSetExit = vm::setExit,
+                                onRefreshAll = vm::refreshAll,
+                                onRetryInventory = vm::refreshDevices,
+                                onRegisterKey = vm::registerDeviceKey,
+                                onRetryOnboarding = vm::retryOnboarding,
+                                onCancelOnboarding = vm::cancelOnboarding,
+                                onImportNewBundle = vm::openOnboarding,
+                                onDismissOnboarding = vm::dismissOnboarding,
+                            )
                         }
                         composable(Routes.DEVICES) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
+                            ScreenScroll() {
                                 DevicesScreen(
                                     state = state,
                                     onRefresh = vm::refreshDevices,
@@ -358,7 +377,8 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
                             }
                         }
                         composable(Routes.PERMISSIONS) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
+                            LaunchedEffect(Unit) { vm.refreshAccess() }
+                            ScreenScroll() {
                                 PermissionsScreen(
                                     state = state,
                                     onRefresh = { vm.refreshAccess() },
@@ -367,57 +387,103 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
                                     onEditRemote = vm::editRemotePermission,
                                     onEditFiles = vm::editFilesPermission,
                                     onEditClipboard = vm::editClipboard,
+                                    onQuickPersonalAccess = vm::applyQuickPersonalAccess,
                                     onSave = vm::saveGrant,
                                 )
                             }
                         }
-                        composable(Routes.REMOTE) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
-                                RemoteScreen(
-                                    state = state,
-                                    frame = remoteFrame,
-                                    onSelectTarget = vm::selectRemoteTarget,
-                                    onConnect = vm::connectRemote,
+                        composable(Routes.REMOTE_FOR) { entry ->
+                            val remoteFrame by vm.remoteFrame.collectAsStateWithLifecycle()
+                            val targetId = entry.arguments?.getString(Routes.ARG_TARGET)
+                            LaunchedEffect(targetId) { targetId?.let(vm::openRemoteFor) }
+                            val pointer by vm.remotePointer.collectAsStateWithLifecycle()
+                            val actions = remember(vm, navController) {
+                                RemoteActions(
+                                    onRetry = { vm.state.value.remote.targetId?.let(vm::connectRemote) },
                                     onSubmitPassword = vm::submitRemotePassword,
-                                    onCancelPassword = vm::cancelRemotePassword,
+                                    onForgetPassword = vm::forgetDesktopPassword,
                                     onTakeControl = vm::takeRemoteControl,
                                     onReleaseControl = vm::releaseRemoteControl,
-                                    onInputMode = vm::setRemoteInputMode,
                                     onQuality = vm::setRemoteQuality,
+                                    onDisplay = vm::selectRemoteDisplay,
                                     onPointerRelative = vm::sendRemotePointerRelative,
+                                    onPointerClick = vm::sendRemotePointerClick,
+                                    onButtons = vm::sendRemoteButtons,
+                                    onScroll = vm::sendRemoteScroll,
+                                    onPointerAbsolute = vm::sendRemotePointerAbsolute,
                                     onKey = vm::sendRemoteKey,
+                                    onKeyEvent = vm::sendRemoteKeyEvent,
+                                    onText = vm::sendRemoteText,
                                     onClipboardSend = vm::sendRemoteClipboard,
-                                    onEndSession = { vm.endRemote(null) },
-                                    onDismissNotice = { vm.dismissRemoteNotice() },
-                                    onRefresh = { vm.refreshRemoteTargets() },
+                                    onReleaseHeld = vm::releaseHeldInput,
+                                    onDismissNotice = vm::dismissRemoteNotice,
+                                    onDismissGestureHint = vm::dismissRemoteGestureHint,
+                                    onExit = {
+                                        vm.endRemote(null)
+                                        navController.popBackStack()
+                                    },
                                 )
                             }
+                            RemoteScreen(state = state, frame = { remoteFrame }, pointer = { pointer }, actions = actions)
                         }
-                        composable(Routes.FILES) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
-                                FilesScreen(
-                                    state = state,
-                                    onSelectTarget = vm::selectFilesTarget,
-                                    onBrowse = vm::browseFiles,
-                                    onUpload = vm::enqueueUpload,
-                                    onDownload = vm::enqueueDownload,
-                                    onPause = vm::pauseTransfer,
-                                    onResume = vm::resumeTransfer,
-                                    onCancel = vm::cancelTransfer,
-                                    onRetry = vm::retryTransfer,
-                                    onRemove = vm::removeTransfer,
-                                    onResolveConflict = vm::resolveTransferConflict,
-                                    onReselect = vm::reselectTransfer,
-                                    onRateLimit = vm::setRateLimit,
-                                    onDismissNotice = vm::dismissFilesNotice,
-                                )
+                        composable(Routes.FILES_FOR) { entry ->
+                            val targetId = entry.arguments?.getString(Routes.ARG_TARGET)
+                            // Never show a different computer's folder on a restored
+                            // route or silently open another session after revocation.
+                            if (state.files.targetId != null && state.files.targetId != targetId) {
+                                LaunchedEffect(targetId) {
+                                    if (navController.currentBackStackEntry === entry) navController.popBackStack()
+                                }
+                                return@composable
                             }
+                            FilesScreen(
+                                state = state,
+                                onBack = {
+                                    vm.cancelFileBrowse()
+                                    navController.popBackStack()
+                                },
+                                onCancelBrowse = vm::cancelFileBrowse,
+                                onBrowse = vm::browseFiles,
+                                onUpload = vm::openUploadDocument,
+                                onDownload = vm::saveDownloadDocument,
+                                onOpenSaved = { uri ->
+                                    val parsed = android.net.Uri.parse(uri)
+                                    val resolvedMime = run {
+                                        val providerMime = runCatching { context.contentResolver.getType(parsed) }.getOrNull()
+                                        if (!providerMime.isNullOrBlank() && providerMime != "application/octet-stream") {
+                                            providerMime
+                                        } else {
+                                            val displayName = runCatching {
+                                                context.contentResolver.query(parsed, arrayOf(android.provider.OpenableColumns.DISPLAY_NAME), null, null, null)?.use {
+                                                    if (it.moveToFirst()) it.getString(0) else null
+                                                }
+                                            }.getOrNull()
+                                            val ext = displayName?.substringAfterLast('.', "")?.lowercase(Locale.ROOT).orEmpty()
+                                            android.webkit.MimeTypeMap.getSingleton().getMimeTypeFromExtension(ext) ?: providerMime ?: "*/*"
+                                        }
+                                    }
+                                    val view = Intent(Intent.ACTION_VIEW)
+                                        .setDataAndType(parsed, resolvedMime)
+                                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                                    runCatching { context.startActivity(view) }.onFailure { vm.showFilesNotice("files.notice.noViewer") }
+                                },
+                                onPause = vm::pauseTransfer,
+                                onResume = vm::resumeTransfer,
+                                onCancel = vm::cancelTransfer,
+                                onRetry = vm::retryTransfer,
+                                onRemove = vm::removeTransfer,
+                                onResolveConflict = vm::resolveTransferConflict,
+                                onReselect = vm::reselectTransfer,
+                                onRateLimit = vm::setRateLimit,
+                                onDismissNotice = vm::dismissFilesNotice,
+                            )
                         }
                         composable(Routes.SETTINGS) {
-                            ScreenScroll(bottomPad = if (expanded) 16 else 96) {
+                            ScreenScroll() {
                                 SettingsScreen(
+                                    compact = compact,
                                     state = state,
-                                    onBack = if (expanded) null else ({ navController.popBackStack() }),
+                                    onBack = null,
                                     onRefreshSecurity = { vm.refreshSecurity() },
                                     onRevokeSession = vm::requestRevokeSession,
                                     onRevokeTrustedDevice = vm::requestRevokeTrustedDevice,
@@ -434,22 +500,13 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
                         }
                     }
                 }
-            }
-        }
-
-        if (!expanded) {
-            GlassBar(
-                modifier = Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 10.dp, vertical = 8.dp).fillMaxWidth(),
-                shape = RoundedCornerShape(24.dp),
-            ) {
-                Row(Modifier.fillMaxWidth().padding(horizontal = 4.dp, vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
-                    for (item in TOP_NAV) {
-                        BottomItem(
-                            item = item,
-                            selected = currentRoute == item.route,
-                            onClick = { navigateTop(item.route) },
-                            modifier = Modifier.weight(1f),
-                        )
+                if (!expanded && !immersive) {
+                    Box(Modifier.fillMaxWidth().height(1.dp).background(c.borderSubtle))
+                    Row(Modifier.fillMaxWidth().padding(horizontal = 8.dp)
+                        .selectionTrack(TOP_NAV.indexOfFirst { it.route == currentRoute }, TOP_NAV.size, tabs = true)) {
+                        for (item in TOP_NAV) {
+                            BottomItem(item, currentRoute == item.route, compact, { navigateTop(item.route) }, Modifier.weight(1f))
+                        }
                     }
                 }
             }
@@ -458,12 +515,12 @@ private fun MainShell(state: AppUiState, vm: OwnMeshViewModel) {
 }
 
 @Composable
-private fun ScreenScroll(bottomPad: Int, content: @Composable () -> Unit) {
+private fun ScreenScroll(content: @Composable () -> Unit) {
     Box(
         Modifier
             .fillMaxSize()
             .verticalScroll(rememberScrollState())
-            .padding(start = 16.dp, end = 16.dp, top = 4.dp, bottom = bottomPad.dp),
+            .padding(start = 16.dp, end = 16.dp, top = 16.dp, bottom = 16.dp),
     ) {
         Box(Modifier.widthIn(max = 1100.dp).fillMaxWidth().align(Alignment.TopCenter)) {
             content()
@@ -472,50 +529,54 @@ private fun ScreenScroll(bottomPad: Int, content: @Composable () -> Unit) {
 }
 
 @Composable
-private fun BottomItem(item: NavItem, selected: Boolean, onClick: () -> Unit, modifier: Modifier = Modifier) {
+private fun BottomItem(item: NavItem, selected: Boolean, compact: Boolean, onClick: () -> Unit, modifier: Modifier) {
     val c = OwnMeshTheme.colors
-    Column(
-        modifier
-            .heightIn(min = 52.dp)
-            .clip(RoundedCornerShape(18.dp))
-            .background(if (selected) c.accentSoft else c.card.copy(alpha = 0f))
-            .clickable(role = Role.Tab, onClick = onClick)
-            .padding(vertical = 6.dp, horizontal = 2.dp),
-        horizontalAlignment = Alignment.CenterHorizontally,
-        verticalArrangement = Arrangement.Center,
-    ) {
-        Icon(item.icon, contentDescription = null, tint = if (selected) c.accent else c.inkSecondary, modifier = Modifier.size(21.dp))
-        Spacer(Modifier.height(3.dp))
+    val tint = tintTo(if (selected) c.accent else c.inkTertiary)
+    val target = modifier
+        .heightIn(min = if (compact) 48.dp else 64.dp)
+        .selectable(selected = selected, role = Role.Tab, onClick = onClick)
+    @Composable fun label() {
         Text(
-            stringResource(item.labelRes),
-            style = OwnMeshType.micro.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = if (selected) c.accent else c.inkSecondary,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
+            stringResource(item.labelRes), color = tint, maxLines = 1, overflow = TextOverflow.Ellipsis,
+            style = OwnMeshType.caption.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
         )
+    }
+    if (compact) {
+        Row(target, horizontalArrangement = Arrangement.Center, verticalAlignment = Alignment.CenterVertically) {
+            Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(19.dp))
+            Spacer(Modifier.width(6.dp))
+            label()
+        }
+    } else {
+        Column(target, horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.Center) {
+            Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
+            Spacer(Modifier.height(4.dp))
+            label()
+        }
     }
 }
 
 @Composable
 private fun RailItem(item: NavItem, selected: Boolean, onClick: () -> Unit) {
     val c = OwnMeshTheme.colors
+    val tint = tintTo(if (selected) c.accent else c.inkSecondary)
     Column(
         Modifier
             .width(72.dp)
             .heightIn(min = 58.dp)
             .clip(RoundedCornerShape(16.dp))
-            .background(if (selected) c.accentSoft else c.card.copy(alpha = 0f))
-            .clickable(role = Role.Tab, onClick = onClick)
+            .background(tintTo(if (selected) c.accentSoft else c.card.copy(alpha = 0f)))
+            .selectable(selected, role = Role.Tab, onClick = onClick)
             .padding(vertical = 8.dp),
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.Center,
     ) {
-        Icon(item.icon, contentDescription = null, tint = if (selected) c.accent else c.inkSecondary, modifier = Modifier.size(21.dp))
+        Icon(item.icon, contentDescription = null, tint = tint, modifier = Modifier.size(21.dp))
         Spacer(Modifier.height(4.dp))
         Text(
             stringResource(item.labelRes),
             style = OwnMeshType.micro,
-            color = if (selected) c.accent else c.inkSecondary,
+            color = tint,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -537,6 +598,7 @@ private fun ActionNoticeHost(state: AppUiState, vm: OwnMeshViewModel) {
                         .padding(horizontal = 18.dp)
                         .widthIn(max = 480.dp)
                         .fillMaxWidth()
+                        .panelEntry()
                         .clip(RoundedCornerShape(18.dp))
                         .background(c.card)
                         .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))
@@ -602,6 +664,7 @@ private fun ActionNoticeHost(state: AppUiState, vm: OwnMeshViewModel) {
                         .padding(horizontal = 18.dp)
                         .widthIn(max = 480.dp)
                         .fillMaxWidth()
+                        .panelEntry()
                         .clip(RoundedCornerShape(18.dp))
                         .background(c.card)
                         .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))

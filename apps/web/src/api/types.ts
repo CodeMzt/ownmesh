@@ -265,6 +265,7 @@ export interface SessionsResponse {
 
 export interface TrustedDeviceKey {
   id: string;
+  publicPointSha256?: string;
   device: string | null;
   deviceId: string | null;
   kind: string | null;

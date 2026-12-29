@@ -19,10 +19,12 @@ export async function copyTextToClipboard(text: string): Promise<boolean> {
     area.style.top = '0';
     area.style.opacity = '0';
     document.body.appendChild(area);
-    area.select();
-    const ok = typeof document.execCommand === 'function' ? document.execCommand('copy') : false;
-    document.body.removeChild(area);
-    return ok;
+    try {
+      area.select();
+      return typeof document.execCommand === 'function' && document.execCommand('copy');
+    } finally {
+      area.remove();
+    }
   } catch {
     return false;
   }

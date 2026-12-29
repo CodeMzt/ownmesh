@@ -128,6 +128,23 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/api/v1/devices/{device}/host-agent-config": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /** Get Host Agent Config */
+        get: operations["get_api_v1_devices_device_host_agent_config"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/api/v1/inventory": {
         parameters: {
             query?: never;
@@ -1019,6 +1036,48 @@ export interface components {
             stale: boolean;
             total: components["schemas"]["Totals"];
         };
+        /**
+         * HostAgentConfig
+         * @description Strict `services/host-agent` config. Public pins only, no secrets.
+         */
+        HostAgentConfig: {
+            /** Files Root */
+            files_root: string;
+            /** Host Key Path */
+            host_key_path: string;
+            initial_pins: components["schemas"]["HostAgentPins"];
+            /**
+             * Internal Address
+             * Format: ipv4
+             */
+            internal_address?: string;
+            /** Internal Origin */
+            internal_origin: string;
+            /** Listen */
+            listen: string;
+            /** Max Policy Ttl */
+            max_policy_ttl?: string;
+            /** Policy Keys File */
+            policy_keys_file: string;
+            /** State Dir */
+            state_dir: string;
+            /** Target Id */
+            target_id: string;
+            /** Target Name */
+            target_name: string;
+            /**
+             * Vnc Backend
+             * @constant
+             */
+            vnc_backend: "tcp://127.0.0.1:5900";
+        };
+        /** HostAgentPins */
+        HostAgentPins: {
+            /** Host Policy Keys */
+            host_policy_keys: components["schemas"]["BootstrapHostPolicyKey"][];
+            /** Password Ticket Keys */
+            password_ticket_keys: components["schemas"]["BootstrapPasswordTicketKey"][];
+        };
         /** Invalidate */
         Invalidate: {
             /** Resources */
@@ -1909,6 +1968,11 @@ export interface components {
             label: string | null;
             /** Last Used At */
             last_used_at: string | null;
+            /**
+             * Public Point Sha256
+             * @default null
+             */
+            public_point_sha256?: string | null;
         };
         /** TrustedKeys */
         TrustedKeys: {
@@ -2319,6 +2383,34 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["IssuedBundle"] | components["schemas"]["ChangedDevice"] | components["schemas"]["Rechecked"] | components["schemas"]["RotatedCredential"] | components["schemas"]["Revoked"] | components["schemas"]["EnrolledTarget"] | components["schemas"]["IssuedCertificate"] | components["schemas"]["BundleReceipt"];
+                };
+            };
+            default: components["responses"]["Problem"];
+        };
+    };
+    get_api_v1_devices_device_host_agent_config: {
+        parameters: {
+            query: {
+                platform?: "linux" | "windows";
+                files_root: string;
+                resolve_internal?: "1";
+            };
+            header?: never;
+            path: {
+                device: string;
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Success */
+            200: {
+                headers: {
+                    "Cache-Control"?: "no-store";
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HostAgentConfig"];
                 };
             };
             default: components["responses"]["Problem"];

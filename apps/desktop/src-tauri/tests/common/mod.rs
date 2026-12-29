@@ -540,8 +540,15 @@ impl FakeRfb {
     }
 }
 
+#[derive(Debug, Copy, Clone)]
+pub enum DropOnData {
+    Channel,
+    Connection,
+}
+
 #[derive(Default)]
 pub struct AgentShared {
+    pub drop_on_data: Mutex<Option<DropOnData>>,
     pub auth_users: Mutex<Vec<String>>,
     pub auth_attempts: AtomicUsize,
     pub requests: Mutex<Vec<(String, String)>>,
@@ -663,6 +670,11 @@ impl server::Handler for FakeAgent {
         data: &[u8],
         session: &mut Session,
     ) -> Result<(), Self::Error> {
+        match self.shared.drop_on_data.lock().unwrap().take() {
+            Some(DropOnData::Connection) => return Err(russh::Error::Disconnect),
+            Some(DropOnData::Channel) => return session.close(channel),
+            None => {}
+        }
         let mut out: Vec<u8> = Vec::new();
         {
             let mut rfb = self.rfb.lock().unwrap();

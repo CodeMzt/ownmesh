@@ -1,14 +1,13 @@
 //! Linux Secret Service backend built on the safe `libsecret` (0.9) Rust binding.
 //!
 //! Never shells out to `secret-tool`, contains no `unsafe` code, and never falls back to
-//! plaintext files. Each call opens a fresh encrypted `Service` proxy so external lock/unlock
-//! transitions are observed immediately.
+//! plaintext files. Reuse libsecret's default service, but search and check lock state on
+//! each operation.
 
 use std::collections::HashMap;
 use std::sync::Mutex;
 
 use gtk::gio::Cancellable;
-use gtk::glib::prelude::StaticType;
 use libsecret::prelude::{CollectionExt, CollectionExtManual, ItemExt, ServiceExt};
 use libsecret::{
     password_store_sync, Collection, CollectionFlags, Error as SecretError, Item, Schema,
@@ -70,9 +69,9 @@ fn classify_search(item_locked: &[bool], default_locked: Option<bool>) -> Search
 }
 
 fn open_service() -> Result<Service, VaultError> {
-    Service::open_sync(
-        Service::static_type(),
-        None,
+    // Collections hold weak service references. Keep the same default service as
+    // password_store_sync alive while GLib dispatches delayed item notifications.
+    Service::sync(
         ServiceFlags::OPEN_SESSION | ServiceFlags::LOAD_COLLECTIONS,
         NO_CANCEL,
     )
@@ -249,5 +248,36 @@ mod tests {
             format!("{vault:?}"),
             "LinuxSecretServiceVault { backend: \"linux-secret-service\" }"
         );
+    }
+
+    #[test]
+    #[ignore = "requires a disposable, unlocked Secret Service and G_DEBUG=fatal-criticals"]
+    fn dispatches_item_notifications_after_vault_calls() {
+        assert_eq!(
+            std::env::var("OWNMESH_TEST_PRIVATE_KEYRING").as_deref(),
+            Ok("1")
+        );
+        assert_eq!(std::env::var("G_DEBUG").as_deref(), Ok("fatal-criticals"));
+        // Match the GUI: GLib dispatches collection changes while a worker uses the vault.
+        gtk::glib::MainContext::default()
+            .block_on(gtk::gio::spawn_blocking(|| {
+                let keys = ["membership", "url", "subscription", "signer"]
+                    .map(|name| format!("test/{}/{name}", std::process::id()));
+                let vault = LinuxSecretServiceVault::new();
+                for _ in 0..3 {
+                    for key in &keys {
+                        assert!(vault.get(key).unwrap().is_none());
+                        vault.set(key, "test-only").unwrap();
+                    }
+                    for key in &keys {
+                        assert_eq!(vault.get(key).unwrap().unwrap().as_str(), "test-only");
+                    }
+                    for key in &keys {
+                        vault.delete(key).unwrap();
+                        assert!(vault.get(key).unwrap().is_none());
+                    }
+                }
+            }))
+            .unwrap();
     }
 }

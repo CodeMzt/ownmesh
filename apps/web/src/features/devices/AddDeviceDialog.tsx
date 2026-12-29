@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useRef, useState, type FormEvent } from 'react';
+import { useEffect, useRef, useState, type FormEvent } from 'react';
 import { useDeviceWrites } from './useDeviceWrites';
 import { errorMessageKey, isApiError } from '@/api/errors';
 import { invalidateDeviceQueries } from '@/api/queries';
@@ -13,7 +13,8 @@ import { isStepUpCancelled } from '@/stores/stepUp';
 
 export interface AddDeviceDialogProps {
   open: boolean;
-  onClose: () => void;
+  /** Native delivery returns a receipt instead of opening the web bundle panel. */
+  onClose: (savedHostId?: string) => void;
   /** Called after the device is created AND its first enrollment bundle was issued. */
   onBundleReady: (envelope: BundleEnvelope, device: NormalizedDevice) => void;
   /** Called when a device was created but the bundle step failed or was skipped. */
@@ -36,6 +37,8 @@ const PLATFORM_OPTIONS: ReadonlyArray<{ value: string; labelKey: string }> = [
 ];
 
 const NAME_PATTERN = /^[a-z0-9](?:[a-z0-9-]{0,30}[a-z0-9])?$/;
+
+const HOST_PLATFORMS = PLATFORM_OPTIONS.filter(({ value }) => value === 'windows' || value === 'linux');
 
 function defaultPlatform(kind: DeviceKind): string {
   if (kind === 'proxy_only') return 'other';
@@ -84,7 +87,8 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
     }
   }, [open]);
 
-  const kindHint = useMemo(() => t(KIND_OPTIONS.find((k) => k.value === kind)?.hintKey ?? 'devices.kindClientHint'), [kind, t]);
+  const kindHint = t(KIND_OPTIONS.find((k) => k.value === kind)?.hintKey ?? 'devices.kindClientHint');
+  const platforms = kind === 'target' ? HOST_PLATFORMS : PLATFORM_OPTIONS;
   const trimmedName = name.trim();
   const nameValid = trimmedName.length >= 2 && trimmedName.length <= 32 && NAME_PATTERN.test(trimmedName);
   const close = () => {
@@ -102,7 +106,7 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
       }
       if (result.nativeDelivery === 'saved') {
         toasts.success('bundle.delivery.saved');
-        onClose();
+        onClose(device.kind === 'target' ? device.id : undefined);
         return true;
       }
       if (result.nativeDelivery) {
@@ -110,7 +114,6 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
         return false;
       }
       if (result.bundle) {
-        toasts.success('devices.enrolled');
         onBundleReady(result.bundle, result.device ?? device);
         return true;
       }
@@ -160,7 +163,6 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
       }
       active.current = false;
       setBusy(null);
-      toasts.success('devices.created');
     } catch (error) {
       if (operation.current !== token) return;
       active.current = false;
@@ -271,7 +273,9 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
             onChange={(event) => {
               const next = event.target.value as DeviceKind;
               setKind(next);
-              if (!platformTouched) setPlatform(defaultPlatform(next));
+              if (!platformTouched || (next === 'target' && !HOST_PLATFORMS.some((p) => p.value === platform))) {
+                setPlatform(defaultPlatform(next));
+              }
             }}
             disabled={busy !== null}
           >
@@ -290,7 +294,7 @@ export function AddDeviceDialog({ open, onClose, onBundleReady, onDeviceCreated 
             }}
             disabled={busy !== null}
           >
-            {PLATFORM_OPTIONS.map((option) => (
+            {platforms.map((option) => (
               <option key={option.value} value={option.value}>
                 {t(option.labelKey)}
               </option>

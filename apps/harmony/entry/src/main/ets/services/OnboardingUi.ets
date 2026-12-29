@@ -52,13 +52,24 @@ export class RemoteUiState {
   @Trace achievedFps: number | null = null;
   @Trace noticeKey: string = '';
   @Trace passwordPrompt: boolean = false;
+  @Trace rememberPassword: boolean = false;
+  @Trace canRememberPassword: boolean = false;
+  @Trace passwordSaved: boolean = false;
   @Trace passwordDraft: string = '';
   @Trace passwordError: string = '';
-  @Trace displayIndex: number = 0;
   @Trace frameWidth: number = 0;
   @Trace frameHeight: number = 0;
-  @Trace frameSequence: number = 0;
+  // Sequence belongs to the engine. The native surface paints frames directly.
+  frameSequence: number = 0;
   @Trace title: string = '';
+  @Trace pointerX: number = -1;
+  @Trace pointerY: number = -1;
+  @Trace modCtrl: boolean = false;
+  @Trace modAlt: boolean = false;
+  @Trace modShift: boolean = false;
+  @Trace reconnecting: boolean = false;
+  @Trace resumeControlNotice: boolean = false;
+  @Trace gestureHintVisible: boolean = true;
 }
 
 @ObservedV2
@@ -69,6 +80,15 @@ export class FilesUiState {
   @Trace items: TransferItem[] = [];
   @Trace rateLimit: number | null = null;
   @Trace noticeKey: string = '';
+  @Trace activeFileName: string = '';
+  @Trace activeDirection: string = '';
+  @Trace savedUri: string = '';
+  @Trace savedName: string = '';
+  @Trace savedFolder: string = '';
+  @Trace cleanupWarning: boolean = false;
+  @Trace uploadConflictName: string = '';
+  @Trace uploadConflictDraft: string = '';
+  @Trace uploadConflictError: string = '';
   @Trace conflictItemId: string = '';
   @Trace conflictDraftName: string = '';
   @Trace conflictError: string = '';

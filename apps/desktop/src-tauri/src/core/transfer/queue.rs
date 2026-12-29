@@ -417,6 +417,13 @@ impl TransferQueue {
             .find(|e| e.view.transfer_id == transfer_id)
             .ok_or(TransferError::NotFound)?;
         let current = entry.view.state;
+        // Verifying is entered under the queue lock just before the final
+        // upload signal check. After that, the host alone knows the outcome.
+        if (current == TransferState::Verifying && entry.view.direction == TransferDirection::Upload)
+            || entry.view.error_code.as_deref() == Some(TransferError::UploadUnconfirmed.code())
+        {
+            return Err(TransferError::InvalidState);
+        }
         let next = match (current, action) {
             (TransferState::Queued | TransferState::Active, ControlAction::Pause) => {
                 TransferState::Paused
@@ -479,6 +486,10 @@ impl TransferQueue {
             .entries
             .iter_mut()
             .find(|e| e.view.transfer_id == transfer_id)?;
+        // A pause/cancel during the last write must win over late progress.
+        if !entry.view.state.is_running() {
+            return None;
+        }
         let state_changed = state.is_some_and(|s| s != entry.view.state);
         if let Some(s) = state {
             entry.view.state = s;

@@ -226,6 +226,7 @@ async fn start_exec_agent(signer: &SoftwareP256Signer) -> RunningExecAgent {
 
 fn plan(fingerprint: &str, mode: RemoteMode, effective: RemoteAccess, clipboard: bool) -> ConnectPlan {
     ConnectPlan {
+        via: None,
         target_id: "dev_work_pc".into(),
         source_device_id: "dev_home_pc".into(),
         host: "127.0.0.1".into(),

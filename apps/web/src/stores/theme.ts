@@ -56,9 +56,15 @@ export class ThemeStore {
     this.resolved = resolveTheme(this.preference, systemPrefersDark());
     this.state = { preference: this.preference, resolved: this.resolved };
     applyThemeToDocument(this.resolved);
+  }
+
+  // Subscribe only while mounted. StrictMode can create a discarded store and
+  // unsubscribe/re-subscribe the active one without another constructor call.
+  private watch(): void {
     if (typeof window !== 'undefined') {
       try {
         this.media = window.matchMedia('(prefers-color-scheme: dark)');
+        this.recompute(false);
         const onMedia = () => this.recompute(false);
         if (typeof this.media.addEventListener === 'function') {
           this.media.addEventListener('change', onMedia);
@@ -67,25 +73,28 @@ export class ThemeStore {
           this.media.addListener(onMedia);
           this.disposeFns.push(() => this.media?.removeListener(onMedia));
         }
-        const onStorage = (event: StorageEvent) => {
-          if (event.key === THEME_STORAGE_KEY && isThemePreference(event.newValue)) {
-            this.preference = event.newValue;
-            this.recompute(true);
-          }
-        };
-        window.addEventListener('storage', onStorage);
-        this.disposeFns.push(() => window.removeEventListener('storage', onStorage));
       } catch {
-        /* matchMedia/storage unavailable: explicit themes still work */
+        this.media = null;
       }
+      const onStorage = (event: StorageEvent) => {
+        if (event.key !== THEME_STORAGE_KEY && event.key !== null) return;
+        this.preference = isThemePreference(event.newValue) ? event.newValue : 'system';
+        this.recompute(true);
+      };
+      window.addEventListener('storage', onStorage);
+      this.disposeFns.push(() => window.removeEventListener('storage', onStorage));
     }
   }
 
   getState = (): ThemeState => this.state;
 
   subscribe = (listener: () => void): (() => void) => {
+    if (!this.listeners.size) this.watch();
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    return () => {
+      this.listeners.delete(listener);
+      if (!this.listeners.size) this.dispose();
+    };
   };
 
   private emit(): void {
@@ -114,6 +123,7 @@ export class ThemeStore {
   dispose(): void {
     for (const fn of this.disposeFns) fn();
     this.disposeFns = [];
+    this.media = null;
   }
 }
 

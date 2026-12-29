@@ -52,9 +52,9 @@
     </plurals>
 
     <!-- Auth / login -->
-    <string name="auth_codeLabel">Verification code</string>
+    <string name="auth_codeLabel">Verification code (if enabled)</string>
     <string name="auth_codePlaceholder">6-digit code</string>
-    <string name="auth_deviceKeySignIn">Sign in with this device key</string>
+    <string name="auth_deviceKeySignIn">Sign in with this device</string>
     <string name="auth_or">or</string>
     <string name="auth_passwordLabel">Admin password</string>
     <string name="auth_passwordPlaceholder">Enter admin password</string>
@@ -62,7 +62,6 @@
     <string name="auth_signingIn">Signing in…</string>
     <string name="login_body">Use your admin password and verification code (if configured). Sessions stay in memory only and end when the app process stops.</string>
     <string name="login_codeHelper">Leave empty if two-factor authentication is not configured.</string>
-    <string name="login_deviceKeyNote">A trusted-device session is never Fresh. Sensitive actions still ask for your password and verification code.</string>
     <string name="login_importBundle">Set up or import a new bundle</string>
     <string name="login_noInstance">No instance configured yet</string>
     <string name="login_retryIn">Too many attempts. You can try again in %1$d s.</string>
@@ -70,30 +69,30 @@
     <string name="login_serverLabel">API base URL</string>
     <string name="login_serverSave">Save API base URL</string>
     <string name="login_serverTitle">Server</string>
-    <string name="login_subtitle">Sign in to your self-hosted console · %1$s</string>
+    <string name="login_subtitle">%1$s</string>
     <string name="login_title">Admin sign-in</string>
 
     <!-- Step-up dialog -->
     <string name="step_up_body">To continue with “%1$s”, enter your admin password and verification code (if configured). Your draft is kept and nothing is applied until verification succeeds.</string>
-    <string name="step_up_code_label">Verification code</string>
+    <string name="step_up_code_label">Verification code (if enabled)</string>
     <string name="step_up_code_placeholder">6-digit code</string>
     <string name="step_up_password_label">Admin password</string>
     <string name="step_up_retry_in">Rate limited. Verify is available again in %1$d s.</string>
     <string name="step_up_submit">Verify</string>
     <string name="step_up_title">Verify it’s you</string>
-    <string name="step_up_trusted_note">You’re signed in with a trusted device. This action needs your password and verification code.</string>
+    <string name="step_up_trusted_note">Signing in with a key does not replace this identity check.</string>
     <string name="step_up_working">Verifying…</string>
 
     <!-- VPN service -->
     <string name="vpn_alert_revoked">The VPN connection was revoked by the system or another VPN.</string>
     <string name="vpn_notification_channel_alerts">VPN alerts</string>
     <string name="vpn_notification_channel_status">VPN status</string>
-    <string name="vpn_notification_connected">Connected</string>
+    <string name="vpn_notification_connected">VPN running</string>
     <string name="vpn_notification_connecting">Starting tunnel…</string>
     <string name="vpn_notification_disconnect">Disconnect</string>
     <string name="vpn_notification_failed">VPN could not start</string>
     <string name="vpn_notification_preparing">Preparing tunnel…</string>
-    <string name="vpn_state_connected">Connected</string>
+    <string name="vpn_state_connected">VPN running</string>
     <string name="vpn_state_connecting">Connecting…</string>
     <string name="vpn_state_failed">Failed</string>
     <string name="vpn_state_idle">Disconnected</string>
@@ -107,10 +106,10 @@
     <string name="errors_bundleInvalid">This bundle or setup link isn’t valid. Nothing was changed.</string>
     <string name="errors_bundleUnavailable">This bundle is unavailable. It may have expired or already been used.</string>
     <string name="errors_deviceDisabled">This device was disabled or its token was revoked. Ask the operator to enable it and import a new reauth bundle.</string>
-    <string name="errors_deviceKeyUnavailable">This device key isn’t available. Register it from settings after signing in with your password.</string>
+    <string name="errors_deviceKeyUnavailable">Sign in with your password, then pair this device in Settings → Sign-in &amp; access.</string>
     <string name="errors_deviceStateInvalid">The device can’t perform that action in its current state.</string>
     <string name="errors_forbidden">You don’t have permission to do that.</string>
-    <string name="errors_freshLoginRequired">Confirm your admin password and verification code to continue.</string>
+    <string name="errors_freshLoginRequired">Confirm your admin password and, if enabled, your verification code.</string>
     <string name="errors_generic">Something went wrong. Try again.</string>
     <string name="errors_invalidRequest">The request was rejected. Check the values and try again.</string>
     <string name="errors_invalidResponse">The server sent an unexpected response. Try again.</string>
@@ -124,7 +123,8 @@
     <string name="errors_profileInvalid">The network profile was rejected by validation. The previous profile stays active.</string>
     <string name="errors_rateLimited">Too many attempts. Wait a moment and try again.</string>
     <string name="errors_redirectBlocked">The server tried to redirect the request. It was stopped for safety.</string>
-    <string name="errors_remoteNativeUnavailable">The remote engine isn’t linked in this build. No session, frame, transfer or clipboard was started.</string>
+    <string name="errors_remoteNativeUnavailable">The remote engine couldn’t load. Install the full APK for this device.</string>
+    <string name="errors_signatureVerifierUnavailable">The signature verifier is unavailable. Install the full APK for this device and retry.</string>
     <string name="errors_responseTooLarge">The response was larger than the allowed limit and was rejected.</string>
     <string name="errors_restoreQuarantined">This instance is in restore quarantine. Changes are disabled until reconciliation finishes.</string>
     <string name="errors_securityCheckFailed">The security check failed (session, origin or CSRF). Reload and try again.</string>
@@ -140,11 +140,11 @@
     <string name="errors_verifierUpgradeFailed">Couldn’t save the updated sign-in record. Try again.</string>
     <string name="errors_vpnConflict">The VPN couldn’t start. Another VPN may be active, or permission was revoked.</string>
     <string name="errors_vpnConsentRequired">Allow VPN access in the system dialog, then try again.</string>
-    <string name="errors_vpnEngineUnavailable">The VPN kernel (libbox) isn’t linked in this build, so no tunnel was started.</string>
+    <string name="errors_vpnEngineUnavailable">The VPN engine is unavailable. The tunnel didn’t start.</string>
     <string name="errors_wrongPassword">That password or code didn’t work. Try again.</string>
 
     <!-- Onboarding -->
-    <string name="onboarding_activatedBody">The final profile is active and this device is connected with the validated settings.</string>
+    <string name="onboarding_activatedBody">The VPN is running with the final profile. Check access by opening a device on your network.</string>
     <string name="onboarding_activationTitle">Activating this device</string>
     <string name="onboarding_adminOrigin">Admin origin</string>
     <string name="onboarding_applyingProfile">Applying profile…</string>
@@ -153,7 +153,7 @@
     <string name="onboarding_continue">Continue</string>
     <string name="onboarding_device">Device</string>
     <string name="onboarding_dnsRules">DNS rules</string>
-    <string name="onboarding_engineMissingDetail">The sing-box libbox kernel and native remote library aren’t built into this snapshot. The app fails closed instead of pretending to connect.</string>
+    <string name="vpn_engineMissingDetail">Check that the full APK for this device is installed, then retry.</string>
     <string name="onboarding_expires">expires %1$s</string>
     <string name="onboarding_fetchBundle">Fetch bundle</string>
     <string name="onboarding_fetchConfirmNote">OwnMesh will contact only %1$s to fetch this bundle. No cookie, token or other URL is sent.</string>
@@ -166,11 +166,11 @@
     <string name="onboarding_instance">Instance</string>
     <string name="onboarding_internalOrigin">Internal origin</string>
     <string name="onboarding_intro">Join your computers, phones and servers into one private network you host yourself. Setup starts with a one-time link or bundle from your console — nothing is fetched or trusted until you confirm it.</string>
-    <string name="onboarding_issued">Issued</string>
-    <string name="onboarding_kind_client">Laptop / phone (client)</string>
+    <string name="onboarding_issued">Valid from</string>
+    <string name="onboarding_kind_client">Computer or phone</string>
     <string name="onboarding_kind_infrastructure">Infrastructure</string>
     <string name="onboarding_kind_proxy_only">Proxy only</string>
-    <string name="onboarding_kind_target">Managed computer (target)</string>
+    <string name="onboarding_kind_target">Remote computer</string>
     <string name="onboarding_linkEmptyHint">Paste the setup link from your console, or scan its QR code (the link it encodes is the same ownmesh://join/v1 link).</string>
     <string name="onboarding_linkErrorDetail">Rejected locally: %1$s</string>
     <string name="onboarding_linkHelp">The link is parsed on this device. Nothing is fetched until you confirm on the next step.</string>
@@ -185,8 +185,8 @@
     <string name="onboarding_manualVerify">Verify bundle</string>
     <string name="onboarding_needNewBundle">This bundle can’t be retried. Ask the operator to issue a new bundle.</string>
     <string name="onboarding_none">None</string>
-    <string name="onboarding_overlayOnlyNote">Connected · Overlay only. Exit is still pending, so internet egress isn’t available yet. Refresh later to pick up egress without a new node identity.</string>
-    <string name="onboarding_overlayOnlyPill">Overlay only</string>
+    <string name="onboarding_overlayOnlyNote">This profile includes the private network only. Refresh the profile once an exit is configured.</string>
+    <string name="onboarding_profileSaved">Profile saved</string>
     <string name="onboarding_pendingActivation">Pending activation</string>
     <string name="onboarding_pendingActivationBody">Still waiting for the final profile after %1$d s. Polling continues with backoff; no second node is created.</string>
     <string name="onboarding_portalHost">Portal host</string>
@@ -200,10 +200,10 @@
     <string name="onboarding_reviewSubtitle">Check every value against your console before saving.</string>
     <string name="onboarding_reviewTitle">Review bundle before saving</string>
     <string name="onboarding_saveAndStart">Save and activate</string>
-    <string name="onboarding_setupSubtitle">Use the one-time setup link from your console, or import the signed bundle JSON. Both work offline until you choose to fetch.</string>
+    <string name="onboarding_setupSubtitle">Paste your setup link or import a file below. Check the server before connecting.</string>
     <string name="onboarding_setupTitle">Set up this device</string>
     <string name="onboarding_start">Start setup</string>
-    <string name="onboarding_startBody">Your console issues a one-time link or signed bundle for this device. You’ll review the portal host and fingerprint before anything is fetched.</string>
+    <string name="onboarding_startBody">Get a one-time link or a configuration bundle from your console. Verify the server and fingerprint before connecting.</string>
     <string name="onboarding_startTitle">One-time setup material</string>
     <string name="onboarding_startingTunnel">Starting the tunnel…</string>
     <string name="onboarding_statusActionNeeded">Action needed</string>
@@ -215,7 +215,6 @@
     <string name="onboarding_step_poll_final">Wait for the final profile</string>
     <string name="onboarding_subscription">Subscription</string>
     <string name="onboarding_tagline">Own your mesh.</string>
-    <string name="onboarding_trustNote">Secrets stay in Android Keystore. No telemetry, no third-party servers.</string>
     <string name="onboarding_waitingFinal">Waiting for the final profile… %1$d s elapsed</string>
 
     <!-- Overview -->
@@ -231,8 +230,8 @@
     <string name="overview_devicesPending">Pending</string>
     <string name="overview_devicesTitle">Devices</string>
     <string name="overview_egressActive">Active</string>
-    <string name="overview_egressAvailable">Egress available</string>
-    <string name="overview_egressAvailableBody">Exit is available. Internet-bound traffic can use the exit endpoint from the profile.</string>
+    <string name="overview_egressAvailable">Exit configured</string>
+    <string name="overview_egressAvailableBody">The control plane reports an available exit for internet traffic.</string>
     <string name="overview_egressAvailableLabel">egress_available</string>
     <string name="overview_egressDegraded">Degraded</string>
     <string name="overview_egressPending">Pending</string>
@@ -240,7 +239,6 @@
     <string name="overview_egressTitle">Egress</string>
     <string name="overview_egressUnknown">Unknown</string>
     <string name="overview_egressUnknownBody">Egress state is not available yet. Refresh after the control plane reports health.</string>
-    <string name="overview_engineMissingDetail">Honest state: no libbox kernel is linked in this build, so the TUN was closed and nothing is reported as connected.</string>
     <string name="overview_importBundle">Import bundle</string>
     <string name="overview_instance">Instance</string>
     <string name="overview_inventoryStale">Inventory data is stale. Actions that need live state stay disabled.</string>
@@ -254,7 +252,7 @@
     <string name="overview_openSecurity">Security &amp; settings</string>
     <string name="overview_overlayOnly">Overlay only (egress pending)</string>
     <string name="overview_quickActions">Quick actions</string>
-    <string name="overview_quickHint">Remote desktop and files require the verified signed inventory and a linked native engine.</string>
+    <string name="overview_quickHint">Remote desktop and files require a verified inventory and the remote engine.</string>
     <string name="overview_refreshProfile">Refresh profile</string>
     <string name="overview_revokedBody">This device was disabled or its token was revoked. Polling stopped and local profiles were purged. After the operator enables it, import a new reauth bundle.</string>
     <string name="overview_securityBody">Fresh sessions, trusted devices, logs and sign-out live in Security &amp; settings.</string>
@@ -269,8 +267,8 @@
     <string name="overview_trafficUnavailable">Usage data is unavailable right now. It appears after the first valid samples arrive.</string>
     <string name="overview_updated">Updated %1$s</string>
     <string name="overview_vpnPhaseFinal">Final profile</string>
-    <string name="overview_vpnPhaseJoin">Join profile (bootstrap)</string>
-    <string name="overview_vpnUnknownNote">The VPN status is stale or the service binding was lost, so it isn’t shown as connected.</string>
+    <string name="overview_vpnPhaseJoin">Joining the network. Waiting for the final profile.</string>
+    <string name="overview_vpnUnknownNote">Waiting for an updated VPN status from the service.</string>
 
     <!-- Devices -->
     <string name="devices_accessSummary">Remote: %1$s · Files: %2$s · Clipboard: %3$s</string>
@@ -306,7 +304,7 @@
     <string name="devices_certRev">Certificate revision: %1$s</string>
     <string name="devices_certTitle">TARGET CERTIFICATE</string>
     <string name="devices_certTransport">Transport: %1$s</string>
-    <string name="devices_confirmCreateNote">Creating a device needs a Fresh session (password + verification code). It starts pending; enroll returns a one-time bundle.</string>
+    <string name="devices_confirmCreateNote">You may need to confirm your identity. New devices start pending. Enroll to get a one-time bundle.</string>
     <string name="devices_confirm_disable_body">The device is disabled and all its sessions are revoked. It loses network access, remote desktop and file permissions. Its node, tokens and keys are kept; import a new reauth bundle after enabling it again.</string>
     <string name="devices_confirm_disable_title">Disable device?</string>
     <string name="devices_confirm_reset_body">Reset enrollment revokes tokens, credentials, device keys, certificates, grants and sessions, and moves the device back to pending. This requires a Fresh session and cannot be undone. Afterward you must enroll again and import a new bundle.</string>
@@ -324,8 +322,7 @@
     <string name="devices_emptyBody">Create your first device to see it here.</string>
     <string name="devices_emptyTitle">No devices yet</string>
     <string name="devices_enableRecoveryBody">%1$s can’t be enabled because its Headscale node or addresses are missing or invalid. Reset enrollment (Fresh) to move it back to pending, then enroll again to get a new one-time bundle.</string>
-    <string name="devices_footerHint">Actions marked with a lock need a Fresh session (password + verification code).</string>
-    <string name="devices_freshHint">Requires password + verification code</string>
+    <string name="devices_freshHint">Requires identity check</string>
     <string name="devices_group_active">Active</string>
     <string name="devices_group_disabled">Disabled</string>
     <string name="devices_group_pending">Pending</string>
@@ -356,12 +353,10 @@
     <string name="devices_revokedTerminal">Revoked is terminal. No lifecycle actions are available.</string>
     <string name="devices_self">This device</string>
     <string name="devices_staleLastUpdate">Data is stale · last update %1$s</string>
-    <string name="devices_statusActive">Active</string>
     <string name="devices_statusDisabled">Disabled</string>
     <string name="devices_statusPending">Pending</string>
     <string name="devices_statusRevoked">Revoked</string>
     <string name="devices_statusStale">Data stale</string>
-    <string name="devices_subtitle">Manage devices, enrollment and credentials</string>
     <string name="devices_title">Devices</string>
     <string name="devices_titleHelper">Optional display name (1–48 characters). Never used as identity.</string>
     <string name="devices_titleInvalid">Enter 1–48 characters.</string>
@@ -376,16 +371,12 @@
     <string name="permissions_clipboardSharing">Clipboard sharing</string>
     <string name="permissions_clipboardYes">clipboard on</string>
     <string name="permissions_deny">Deny</string>
-    <string name="permissions_dualRole">Works as source or target</string>
-    <string name="permissions_editorTitle">Edit permission</string>
     <string name="permissions_effective">Effective grant: remote %1$s · files %2$s · %3$s</string>
     <string name="permissions_filesHint">Read lets the source download and browse; write also allows uploads and file operations.</string>
     <string name="permissions_filesLabel">File access</string>
-    <string name="permissions_info">Missing pairs are deny. Grants come from the verified signed inventory; previews only show relative paths.</string>
     <string name="permissions_noSources">No active client or target devices are eligible as a source yet.</string>
     <string name="permissions_noTargets">No active client or target devices are eligible as a target yet.</string>
     <string name="permissions_pickBoth">Select a source device and a target device to edit their grant.</string>
-    <string name="permissions_pickSourceFirst">Select a source first.</string>
     <string name="permissions_readOnly">Read only</string>
     <string name="permissions_readWrite">Read &amp; write</string>
     <string name="permissions_remoteHint">View only streams pixels; Control also accepts pointer, keyboard and (if granted) clipboard input.</string>
@@ -393,17 +384,13 @@
     <string name="permissions_ruleSummary">Remote: %1$s · Files: %2$s · Clipboard: %3$s</string>
     <string name="permissions_rulesTitle">Current rules</string>
     <string name="permissions_save">Save permissions</string>
-    <string name="permissions_saveHint">Saving is one Fresh operation: your password and verification code are requested. If you cancel, the draft stays.</string>
+    <string name="permissions_saveHint">You may need to confirm your identity. Cancelling keeps your changes as a draft.</string>
     <string name="permissions_saved">Permission saved.</string>
-    <string name="permissions_sourceHint">Devices that can reach other devices. Client and target kinds only.</string>
-    <string name="permissions_sourceTitle">Source device</string>
-    <string name="permissions_subtitle">Choose what each device can reach</string>
-    <string name="permissions_targetHint">Devices that can be reached. A device can be both source and target, but never toward itself.</string>
-    <string name="permissions_targetTitle">Target device</string>
+    <string name="permissions_sourceTitle">Connect from</string>
+    <string name="permissions_targetTitle">Connect to</string>
     <string name="permissions_title">Permissions</string>
     <string name="permissions_unavailable">Permissions aren’t loaded yet. Refresh to try again.</string>
     <string name="permissions_unsaved">Unsaved</string>
-    <string name="permissions_unsavedHint">You have unsaved changes. Saving applies them once.</string>
     <string name="permissions_viewOnly">View only</string>
 
     <!-- Remote desktop -->
@@ -434,7 +421,8 @@
     <string name="remote_error_leaseExpired">The host policy lease expired, so the session was closed. Reconnect to request a fresh lease.</string>
     <string name="remote_error_noGrant">You don’t have a remote desktop grant for this device.</string>
     <string name="remote_error_notConnected">No desktop session is connected.</string>
-    <string name="remote_error_notConfigured">Real target SSH is not wired in this Android build (Keystore SSH injection is pending and native builds use ownmesh_no_ssh). Real targets return not_configured.</string>
+    <string name="remote_error_notConfigured">Check the installation, then pair this device in Settings → Sign-in &amp; access.</string>
+    <string name="remote_error_sshKey">In Settings → Sign-in &amp; access, pair this device and check your access to the computer.</string>
     <string name="remote_error_passwordRequired">This desktop needs a password.</string>
     <string name="remote_error_policyDenied">The host agent denied this action under its current policy.</string>
     <string name="remote_error_takeControlFirst">Take control first.</string>
@@ -447,8 +435,8 @@
     <string name="remote_error_vncAuthFailed">That desktop password didn’t work. Try again.</string>
     <string name="remote_explicitControlNote">Sessions start view-only. Tap “Take control” to send input.</string>
     <string name="remote_fpsUnavailable">—</string>
-    <string name="remote_gestureTouch">Touch mode: tap the target position, drag to pan. Input is only delivered while you own control.</string>
-    <string name="remote_gestureTrackpad">Trackpad mode: one-finger drag moves the pointer, tap clicks, two-finger scroll scrolls. Input is only delivered while you own control.</string>
+    <string name="remote_gestureTouch">Tap a position to click there. Touch and hold for a right click.</string>
+    <string name="remote_gestureTrackpad">Drag to move the pointer. Tap to click or touch and hold to right-click.</string>
     <string name="remote_grant_control">Control granted</string>
     <string name="remote_grant_none">No grant</string>
     <string name="remote_grant_view">View only grant</string>
@@ -466,16 +454,13 @@
     <string name="remote_keysTitle">Special keys</string>
     <string name="remote_modeTouch">Touch</string>
     <string name="remote_modeTrackpad">Trackpad</string>
-    <string name="remote_nativeAvailable">Engine linked</string>
-    <string name="remote_nativeMissing">Engine not linked</string>
-    <string name="remote_nativeMissingBody">The native remote engine (libmeshremote.so) and its JNI adapter aren’t built into this snapshot. The screen stays disconnected instead of showing a fake desktop.</string>
-    <string name="remote_realSshNotWired">Real target SSH is not wired on Android yet (Android Keystore C ABI injection is pending and libmeshremote.so uses ownmesh_no_ssh to stay within the 65 MiB APK cap). Fixture paths work in test builds only; real targets and transfers return not_configured.</string>
+    <string name="remote_nativeAvailable">Engine loaded</string>
+    <string name="remote_nativeMissing">Engine unavailable</string>
     <string name="remote_needVerifiedInventory">Connect is available after a verified signed inventory arrives.</string>
-    <string name="remote_noTargetsBody">Remote desktop works with verified targets from the signed inventory that grant you view or control. Sign in, wait for inventory verification, then check permissions.</string>
+    <string name="remote_noTargetsBody">Sign in and refresh your computers. If none appear, check your remote access permissions.</string>
     <string name="remote_noTargetsTitle">No verified targets yet</string>
     <string name="remote_ownership_control">Controlling</string>
     <string name="remote_ownership_view">View only</string>
-    <string name="remote_passwordBody">The VncAuth password is handed directly to the native engine for this connection only. It is never logged, stored, shown again, or passed through a WebView.</string>
     <string name="remote_passwordLabel">Desktop password</string>
     <string name="remote_passwordNote">Tip: you can also enter the 8-character desktop password derived by your console.</string>
     <string name="remote_passwordTitle">Desktop password required</string>
@@ -508,8 +493,8 @@
     <string name="remote_viewportFailedBody">No desktop session. The failure reason is shown above; nothing is being streamed.</string>
     <string name="remote_viewportIdleBody">A session starts view-only. Frames are rendered by the native engine surface; there is no WebView.</string>
     <string name="remote_viewportIdleTitle">No desktop session</string>
-    <string name="remote_viewportLiveBody">Placeholder for the native frame surface (SurfaceView/Bitmap blit from remote-go). This snapshot does not bundle the decoder, so no pixels are painted.</string>
-    <string name="remote_viewportLiveTitle">Native frame surface placeholder</string>
+    <string name="remote_viewportLiveBody">Waiting for the next desktop frame…</string>
+    <string name="remote_viewportLiveTitle">Remote desktop</string>
     <string name="remote_viewportWaiting">Waiting for the desktop…</string>
     <string name="remote_waitingDesktop">Waiting for the first frame from %1$s…</string>
 
@@ -529,7 +514,7 @@
     <string name="files_emptyDir">This folder is empty, or its contents aren’t available.</string>
     <string name="files_error_conflict">Destination exists — rename, skip, or cancel.</string>
     <string name="files_error_digestMismatch">The integrity check failed (SHA-256 mismatch). The destination was not committed.</string>
-    <string name="files_error_fdUnavailable">The file descriptor couldn’t be handed to the engine.</string>
+    <string name="files_error_fdUnavailable">Choose a local, seekable document. Downloads need a new empty file with write access.</string>
     <string name="files_error_generic">The transfer couldn’t continue.</string>
     <string name="files_error_invalidName">That name isn’t allowed. Avoid path separators, control characters and OwnMesh temp names.</string>
     <string name="files_error_noGrant">You don’t have file access to this device.</string>
@@ -541,11 +526,12 @@
     <string name="files_error_transferNotFound">The host transfer record was not found or expired. Restart the transfer.</string>
     <string name="files_error_unauthorizedBinding">The target rejected this transfer binding. Re-verify permissions and restart.</string>
     <string name="files_kindFolder">Folder</string>
-    <string name="files_noTargetsBody">Files need verified targets from the signed inventory with a read or write grant, plus the linked native engine. Sign in and verify inventory first.</string>
+    <string name="files_noTargetsBody">Sign in and refresh the device inventory. Files need a verified target with read or write permission.</string>
     <string name="files_noTargetsTitle">No verified file targets yet</string>
     <string name="files_notice_hostAbortRequested">Cancel requested. OwnMesh asks the host to abort its transfer and remove its temporary file; pause/resume is never faked.</string>
-    <string name="files_notice_reselectUnavailable">The native transfer engine isn’t linked, so this item can’t be re-bound right now. It stays in Needs reselect.</string>
+    <string name="files_notice_reselectUnavailable">The transfer engine is unavailable. Reselect this item after the engine loads.</string>
     <string name="files_notice_selectTarget">Select a target folder first.</string>
+    <string name="files_notice_finishTransfers">Finish, cancel or remove pending transfers before switching targets.</string>
     <string name="files_pathNote">This view shows the remote path reported by the host. Local paths, host temp names and filenames in journals are never displayed or stored in plaintext.</string>
     <string name="files_pause">Pause</string>
     <string name="files_pausedWhileAway">Transfers were paused while away. Resume when you’re ready.</string>
@@ -589,24 +575,32 @@
     <string name="quarantine_actionDisabled">Unavailable during restore quarantine</string>
     <string name="quarantine_body">This instance is in restore quarantine. Writes are disabled while reconciliation runs.</string>
     <string name="security_activeSessions">Active sessions</string>
-    <string name="security_confirm_revoke_device_body">This trusted device key and every session bound to it are revoked. It needs a Fresh session.</string>
-    <string name="security_confirm_revoke_device_title">Revoke trusted device?</string>
+    <string name="errors_pairingConflict">The key records differ. Refresh and check the device identity. If pairing still fails, update the server.</string>
+    <string name="errors_pairingUnknown">Could not match the keys. Local records were kept. Check the instance and device, then refresh trusted keys.</string>
+    <string name="errors_pairingUncertain">Pairing may have succeeded. Refresh trusted keys in Settings before trying again.</string>
+    <string name="security_loginKey">Sign-in key</string>
+    <string name="security_accessKey">Remote desktop and files key</string>
+    <string name="security_confirm_revoke_login_title">Revoke the sign-in key?</string>
+    <string name="security_confirm_revoke_login_body">Sessions signed in with this key will end. Password sign-in and the remote desktop and files key will still work.</string>
+    <string name="security_confirm_revoke_access_title">Revoke the remote desktop and files key?</string>
+    <string name="security_confirm_revoke_access_body">This key will no longer allow remote desktop or file transfers. The sign-in key stays valid. Pair this device again to restore access.</string>
+    <string name="security_confirm_revoke_device_body">This key will stop working. Check what it is used for before continuing.</string>
+    <string name="security_confirm_revoke_device_title">Revoke this key?</string>
     <string name="security_confirm_revoke_session_body">The session is signed out immediately. If it is this session, you’ll return to sign-in.</string>
     <string name="security_confirm_revoke_session_title">Sign out this session?</string>
     <string name="security_lastUsed">last used %1$s</string>
-    <string name="security_noTrustedDevices">No trusted devices yet.</string>
-    <string name="security_notice_deviceKeyRegistered">This device key is now registered for trusted-device sign-in.</string>
-    <string name="security_registerDeviceKey">Register this device key</string>
+    <string name="security_noTrustedDevices">No keys registered for this device yet.</string>
+    <string name="security_notice_deviceKeyRegistered">Paired. You can now sign in and access authorized computers.</string>
+    <string name="security_registerDeviceKey">Pair this device</string>
     <string name="security_revokeSession">Sign out session</string>
     <string name="security_revokeTrustedDevice">Revoke key</string>
     <string name="security_sessionCurrent">Current</string>
     <string name="security_sessionFresh">Fresh</string>
     <string name="security_sessionUnknownDevice">Unknown device</string>
     <string name="security_sessionsEmpty">No active sessions reported.</string>
-    <string name="security_sessionsNote">Revoking sessions is an ordinary self-service write and never prompts for step-up. Tokens and CSRF values are never returned.</string>
-    <string name="security_trustedDevices">Trusted devices</string>
-    <string name="security_trustedLimit">%1$d of %2$d</string>
-    <string name="settings_aboutTitle">About, version &amp; license</string>
+    <string name="security_trustedDevices">Trusted keys on this device</string>
+    <string name="security_trustedLimit">Sign-in %1$d of %2$d</string>
+    <string name="settings_aboutTitle">About OwnMesh</string>
     <string name="settings_apiBaseBody">Optional development override. Leave empty to use the admin origin from the verified onboarding bundle with /api/v1.</string>
     <string name="settings_apiBaseBodyShort">OwnMesh is free software under GPL-3.0-or-later. It never uploads telemetry and talks only to the instance you configured.</string>
     <string name="settings_apiBaseHint">Accepted: https://host or https://host/api/v1. Loopback HTTP is allowed only for development.</string>
@@ -616,8 +610,8 @@
     <string name="settings_apiBase_invalid">Enter an HTTPS origin or base URL (loopback HTTP is allowed for development).</string>
     <string name="settings_apiBase_saved">API base URL saved.</string>
     <string name="settings_apiCurrent">Current base URL</string>
-    <string name="settings_autoReconnect">Automatic reconnect</string>
-    <string name="settings_autoReconnectHint">At most three jittered attempts in five minutes, only in the foreground or with system always-on. Off by default.</string>
+    <string name="settings_autoReconnect">Restore mesh connection</string>
+    <string name="settings_autoReconnectHint">If Android stops the service while the app is open, reconnect without changing the internet exit.</string>
     <string name="settings_confirm_forget_body">This removes the onboarding record, encrypted profiles, the VPN snapshot, the TLS pin and the device pairing key from this device, and clears the API base override. The device stays registered on the instance until you revoke it there.</string>
     <string name="settings_confirm_forget_title">Remove local data from this device?</string>
     <string name="settings_confirm_logout_body">Signs out this session and clears in-memory session state, drafts and transient profiles. The device onboarding record stays so you can sign in again.</string>
@@ -625,11 +619,10 @@
     <string name="settings_contract">Contract version</string>
     <string name="settings_dataBody">Sign out clears this session only. Removing local data also deletes profiles, the onboarding record, the TLS pin and the pairing key.</string>
     <string name="settings_dataTitle">Session &amp; local data</string>
-    <string name="settings_designTokens">Design tokens</string>
-    <string name="settings_deviceKeyBody">Register this device’s Keystore P-256 key so you can sign in with a trusted device key. Registration needs a Fresh session.</string>
-    <string name="settings_deviceKeyFreshNote">Trusted-key sessions are never Fresh; sensitive actions still ask for password + verification code.</string>
-    <string name="settings_deviceKeyRegistered">Registered</string>
-    <string name="settings_deviceKeyTitle">Device key</string>
+    <string name="settings_deviceKeyBody">Pair to add missing sign-in or remote access keys. Existing keys stay in place. Each computer still needs to grant access.</string>
+    <string name="settings_deviceKeyFreshNote">Pairing requires your admin password and, if enabled, a verification code.</string>
+    <string name="settings_deviceKeyRegistered">Paired</string>
+    <string name="settings_deviceKeyTitle">Pair this device</string>
     <string name="settings_forgetLocal">Remove local data</string>
     <string name="settings_forgetLocalHint">Irreversible on this device. Keep your setup bundle or ask the operator for a new one before removing local data.</string>
     <string name="settings_instanceEmpty">No instance information yet. Sign in or import a bundle first.</string>
@@ -641,18 +634,20 @@
     <string name="settings_license">License</string>
     <string name="settings_minClient">Minimum client version</string>
     <string name="settings_notice_localDataRemoved">Local data removed from this device.</string>
-    <string name="settings_prefsTitle">Appearance &amp; language</string>
     <string name="settings_signOut">Sign out</string>
-    <string name="settings_subtitle">Security, preferences and instance information</string>
-    <string name="settings_themeDark">Dark</string>
-    <string name="settings_themeLight">Light</string>
+    <string name="settings_themeDark">Focus</string>
+    <string name="settings_themeLight">Lines</string>
     <string name="settings_themeSystem">System</string>
     <string name="settings_themeTitle">Theme</string>
-    <string name="settings_title">Security &amp; settings</string>
+    <string name="settings_title">Settings</string>
     <string name="settings_unsignedBody">Unsigned build. CI artifacts are unsigned and signing keys never enter CI; verify the SHA-256 and signature from the release manifest before installing.</string>
     <string name="settings_version">Version</string>
 
     <!-- Traffic labels -->
     <string name="traffic_download">Download</string>
     <string name="traffic_upload">Upload</string>
+    <string name="common_advanced">Advanced</string>
+    <string name="settings_signInAccess">Sign-in &amp; access</string>
+    <string name="remote_waitInterrupted">The computer hasn’t sent a screen yet. Enter your password to try again.</string>
+    <string name="remote_connectAgain">Connection interrupted. Enter your desktop password to reconnect.</string>
 </resources>

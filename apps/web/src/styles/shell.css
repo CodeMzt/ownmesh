@@ -1,6 +1,6 @@
 /* ==========================================================================
  * OwnMesh application shell: sticky top bar, centered capsule navigation,
- * compact floating tab bar, page header, footer, boot + fallback states.
+ * compact floating tab bar, page header, boot + fallback states.
  * ========================================================================== */
 
 .om-app {
@@ -51,15 +51,7 @@
 .om-capsule {
   display: inline-flex;
   align-items: center;
-  gap: 2px;
-  padding: 4px;
-  border-radius: var(--om-radius-pill);
-  background: var(--om-glass-nav-bg);
-  backdrop-filter: blur(var(--om-glass-nav-blur)) saturate(var(--om-glass-nav-saturate));
-  border: 1px solid var(--om-border-subtle);
-  box-shadow:
-    var(--om-shadow-card),
-    inset 0 var(--om-glass-edge-inset) 0 var(--om-glass-edge-bg);
+  gap: var(--om-space-2);
 }
 
 .om-capsule__link {
@@ -85,10 +77,8 @@
 }
 
 .om-capsule__link.is-active {
-  background: var(--om-surface-card);
-  color: var(--om-ink-primary);
-  font-weight: 600;
-  box-shadow: var(--om-shadow-card);
+  background: transparent;
+  color: var(--om-accent);
 }
 
 .om-capsule__link.is-active svg {
@@ -141,9 +131,7 @@
 .om-servicepill__pill {
   height: 32px;
   padding: 0 10px;
-  background: var(--om-surface-card);
   border: 1px solid var(--om-border-subtle);
-  color: var(--om-ink-secondary);
 }
 
 .om-servicepill__trigger:hover .om-servicepill__pill {
@@ -152,7 +140,7 @@
 }
 
 .om-servicepill__popover {
-  width: 304px;
+  width: min(304px, calc(100vw - 24px));
 }
 
 .om-servicepill__list {
@@ -191,7 +179,6 @@
   display: flex;
   flex-direction: column;
   gap: var(--om-space-6);
-  animation: om-rise-in var(--om-motion-base) var(--om-ease-base);
   min-width: 0;
 }
 
@@ -209,12 +196,33 @@
 }
 
 .om-pagehead__title {
+  font-family: var(--om-font-display);
   font-size: var(--om-text-title1-size);
   font-weight: var(--om-text-title1-weight);
   line-height: var(--om-text-title1-line-height);
   letter-spacing: var(--om-text-title1-tracking);
   color: var(--om-ink-primary);
-  outline: none;
+}
+
+/* The route heading announces navigation. Keep full focus rings on controls. */
+@media (forced-colors: none) {
+  .om-pagehead__title:focus-visible {
+    position: relative;
+    outline: none;
+    box-shadow: none;
+  }
+  .om-pagehead__title:focus-visible::after {
+    content: "";
+    position: absolute;
+    inset-inline-start: 0;
+    inset-block-end: -4px;
+    width: 1.6em;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--om-accent);
+    --reveal-y: -3px;
+    animation: om-reveal var(--om-motion-fast) var(--om-ease-base);
+  }
 }
 
 .om-pagehead__subtitle {
@@ -230,23 +238,6 @@
   align-items: center;
   gap: var(--om-space-3);
   flex-wrap: wrap;
-}
-
-/* ---- Footer -------------------------------------------------------------- */
-.om-footer {
-  display: flex;
-  align-items: center;
-  justify-content: center;
-  gap: var(--om-space-3);
-  flex-wrap: wrap;
-  padding: var(--om-space-3) var(--om-space-7) var(--om-space-7);
-  font-size: var(--om-text-caption-size);
-  color: var(--om-ink-tertiary);
-}
-
-.om-footer__brand {
-  font-weight: 600;
-  color: var(--om-ink-secondary);
 }
 
 /* ---- Compact floating tab bar -------------------------------------------- */
@@ -324,6 +315,19 @@
   gap: var(--om-space-3);
 }
 
+@media (min-width: 840px) and (max-width: 1120px) {
+  .om-topbar__inner {
+    grid-template-columns: auto 1fr auto;
+    gap: var(--om-space-3);
+    padding-inline: var(--om-space-4);
+  }
+
+  .om-capsule { justify-self: center; }
+  .om-capsule__link { padding-inline: var(--om-space-3); }
+  .om-capsule__link svg, .om-langbtn__text { display: none; }
+  .om-servicepill__pill .om-pill__label { display: none; }
+}
+
 /* ---- Compact layout (<= 839px) ------------------------------------------- */
 @media (max-width: 839px) {
   .om-topbar__inner {
@@ -345,6 +349,12 @@
 
   .om-brandmark__word {
     height: 16px;
+  }
+
+  .om-servicepill__popover {
+    position: fixed;
+    top: 58px;
+    right: var(--om-space-4);
   }
 
   .om-topbar__actions {
@@ -372,11 +382,7 @@
   }
 
   .om-main {
-    padding: var(--om-space-5) var(--om-space-4) var(--om-space-9);
-  }
-
-  .om-footer {
-    padding: var(--om-space-3) var(--om-space-4) calc(96px + env(safe-area-inset-bottom));
+    padding: var(--om-space-5) var(--om-space-4) calc(104px + env(safe-area-inset-bottom));
   }
 
   .om-tabbar {
@@ -428,7 +434,6 @@
 
   .om-tabbar__item.is-active {
     color: var(--om-accent);
-    background: var(--om-accent-soft);
   }
 
   .om-tabbar__label {
@@ -465,8 +470,37 @@
   }
 }
 
+@media (max-width: 360px) {
+  .om-topbar .om-brandmark__word { display: none; }
+  .om-topbar .om-theme .om-menu__panel { right: -36px; }
+  .om-tabbar__inner { padding: 3px; }
+}
+
 @media (max-width: 390px) {
   .om-brandmark__word {
     height: 15px;
   }
+}
+
+@media (max-width: 839px) {
+  html { scroll-padding-block: 64px calc(84px + env(safe-area-inset-bottom)); }
+}
+
+/* Start from readable text, including on instant, preloaded navigation. */
+@keyframes om-arrive {
+  from { opacity: .68; translate: var(--arrival-x, 0) var(--arrival-y, 4px); }
+}
+@media (prefers-reduced-motion: no-preference) {
+  .om-route > .om-pagehead,
+  .om-route > :not(.om-pagehead, .desk, [role='tabpanel'], .om-notice),
+  .om-route > [role='tabpanel'] {
+    animation: om-arrive var(--om-motion-base) var(--om-ease-slow);
+  }
+  .om-route > .om-pagehead { --arrival-y: 2px; }
+  .om-route > [role='tabpanel'] { --arrival-x: 6px; --arrival-y: 0; }
+  .om-capsule__link svg {
+    transition: translate var(--om-motion-base) var(--om-ease-slow), scale var(--om-motion-fast);
+  }
+  .om-capsule__link.is-active svg { translate: 0 -1px; }
+  .om-capsule__link:active svg { scale: .88; }
 }

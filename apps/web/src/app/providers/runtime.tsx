@@ -14,6 +14,10 @@ const LazyStepUpDialog = lazy(() => import('@/components/ui/StepUpDialog').then(
 const LazyToastHost = lazy(() => import('@/components/ui/ToastHost').then((m) => ({ default: m.ToastHost })));
 
 export interface Runtime {
+  /** Installed clients keep keys, proofs and authenticated session credentials outside the renderer. */
+  nativeDeviceLogin?: () => Promise<'signed-in' | 'unavailable' | 'vault-unavailable'>;
+  /** Supplied by an installed client after checking the native session origin. */
+  nativeSessionHttps?: boolean;
   queryClient: QueryClient;
   apiClient: ApiClient;
   api: OwnMeshApi;
@@ -103,15 +107,34 @@ export function createRuntime(options: RuntimeOptions = {}): Runtime {
 }
 
 const RuntimeContext = createContext<Runtime | null>(null);
+/** A paired desktop can prepare the login form while its native transport starts. */
+export const NativeLoginWait = createContext<ReactNode>(null);
 
 function LiveTrafficLifecycle() {
-  const { authStore, liveTraffic } = useRuntime();
+  const { authStore, liveTraffic, queryClient } = useRuntime();
   const status = useSyncExternalStore(authStore.subscribe, () => authStore.getState().status);
   useEffect(() => {
-    if (status === 'authenticated') liveTraffic.start();
-    else liveTraffic.stop();
-    return () => liveTraffic.stop();
-  }, [status, liveTraffic]);
+    if (status !== 'authenticated') return liveTraffic.stop();
+    liveTraffic.start({ pollOnDemand: true });
+    // A stray online event must not interrupt a healthy connection or carry
+    // an old session's recovery into a new sign-in.
+    let interrupted: AuthState['session'] = null;
+    const offline = () => { interrupted = authStore.getState().session; };
+    const online = () => {
+      const session = interrupted;
+      interrupted = null;
+      if (!session || session !== authStore.getState().session || document.hidden) return;
+      queryClient.resumeNetwork();
+      liveTraffic.resumeNetwork();
+    };
+    window.addEventListener('offline', offline);
+    window.addEventListener('online', online);
+    return () => {
+      window.removeEventListener('offline', offline);
+      window.removeEventListener('online', online);
+      liveTraffic.stop();
+    };
+  }, [authStore, status, liveTraffic, queryClient]);
   return null;
 }
 

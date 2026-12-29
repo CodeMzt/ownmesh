@@ -1,26 +1,27 @@
 import { Icon, type IconName } from '@/components/icons';
-import { IconButton } from '@/components/ui/Button';
+import { MenuButton } from '@/components/ui/Menu';
 import { useI18n } from '@/i18n';
 import { useTheme } from '@/app/providers/ThemeProvider';
 import type { ThemePreference } from '@/stores/theme';
 
-function themeKey(preference: ThemePreference): string {
-  return preference === 'light' ? 'common.themeLight' : preference === 'dark' ? 'common.themeDark' : 'common.themeSystem';
-}
+const choices = [
+  ['system', 'monitor', 'common.themeSystem'],
+  ['light', 'sun', 'common.themeLight'],
+  ['dark', 'moon', 'common.themeDark'],
+] as const satisfies ReadonlyArray<readonly [ThemePreference, IconName, string]>;
 
-/** Cycles system → light → dark. Label describes the current theme. */
 export function ThemeToggle() {
-  const t = useI18n().t;
+  const { t } = useI18n();
   const { preference, setPreference } = useTheme();
-  const order: ThemePreference[] = ['system', 'light', 'dark'];
-  const next = order[(order.indexOf(preference) + 1) % order.length];
-  const icon: IconName = preference === 'system' ? 'monitor' : preference === 'light' ? 'sun' : 'moon';
+  const [, icon, label] = choices.find(([id]) => id === preference) ?? choices[0];
   return (
-    <IconButton
+    <MenuButton
+      className="om-theme"
       icon={icon}
-      label={`${t('common.theme')}: ${t(themeKey(preference))}`}
-      onClick={() => setPreference(next)}
-      data-testid="theme-toggle"
+      label={t('common.theme') + ' · ' + t(label)}
+      items={choices.map(([id, glyph, key]) => ({
+        id, icon: glyph, label: t(key), checked: preference === id, onSelect: () => setPreference(id),
+      }))}
     />
   );
 }

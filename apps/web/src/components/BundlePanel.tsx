@@ -16,8 +16,8 @@ export interface BundlePanelProps {
   open: boolean;
   envelope: BundleEnvelope | null;
   deviceName?: string | null;
-  /** Called after the operator confirms closing; the bundle is never shown again. */
-  onClose: () => void;
+  /** Only the device ID can carry over to host setup after the one-time panel closes. */
+  onClose: (hostId?: string) => void;
 }
 
 export function kindLabelKey(kind: string | null | undefined): string {
@@ -33,24 +33,33 @@ export function kindLabelKey(kind: string | null | undefined): string {
   }
 }
 
-function downloadJsonFile(filename: string, data: unknown): void {
-  const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
-  const url = URL.createObjectURL(blob);
-  const anchor = document.createElement('a');
-  anchor.href = url;
-  anchor.download = filename;
-  anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+// Bundles can contain one-time credentials. Only Copy may touch the clipboard.
+export function downloadJsonFile(filename: string, data: unknown): boolean {
+  try {
+    const blob = new Blob([JSON.stringify(data, null, 2) + '\n'], { type: 'application/json' });
+    const anchor = document.createElement('a');
+    const url = URL.createObjectURL(blob);
+    try {
+      anchor.href = url;
+      anchor.download = filename;
+      anchor.rel = 'noopener';
+      document.body.appendChild(anchor);
+      anchor.click();
+      return true;
+    } finally {
+      anchor.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    }
+  } catch {
+    return false;
+  }
 }
 
 /**
  * One-time bundle panel (07 §3.2, §3.5, 06 §8.11):
  * - compact setup link (locator) with copy + download/copy of the full bundle JSON;
  * - enrollment-only QR that encodes ONLY the locator (never bundle/token/membership key);
- * - 8×4 uppercase fingerprint groups + copyable full digest, expiry countdown;
+ * - full desktop fingerprint for hosts, compact groups for other devices;
  * - single-use warning and a close confirmation ("you won't see this bundle again").
  * The subscription token is never rendered.
  */
@@ -59,9 +68,10 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
   const toasts = useToasts();
   const [now, setNow] = useState(() => Date.now());
   const [confirmClose, setConfirmClose] = useState(false);
-  const [showQr, setShowQr] = useState(true);
+  const [qrOpen, setQrOpen] = useState<boolean | null>(null);
 
   useEffect(() => {
+    setQrOpen(null);
     if (!open) return undefined;
     setConfirmClose(false);
     setNow(Date.now());
@@ -73,9 +83,8 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
   const locator = envelope?.locator ?? null;
   const purpose = bundle?.purpose ?? 'enroll';
   const isEnroll = purpose === 'enroll';
-  useEffect(() => {
-    setShowQr(isEnroll);
-  }, [isEnroll, envelope]);
+  const host = isEnroll && bundle?.device.kind === 'target';
+  const showQr = isEnroll && (qrOpen ?? !host);
 
   const json = useMemo(() => {
     if (!bundle) return '';
@@ -97,7 +106,7 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
   const requestClose = () => setConfirmClose(true);
   const confirmAndClose = () => {
     setConfirmClose(false);
-    onClose();
+    onClose(host ? bundle.device.id ?? undefined : undefined);
   };
 
   return (
@@ -116,7 +125,7 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
               {t('bundle.keepOpen')}
             </Button>
             <Button variant="primary" onClick={confirmAndClose} data-testid="bundle-close-confirm">
-              {t('bundle.closeConfirmAction')}
+              {t(host ? 'bundle.closeToHost' : 'bundle.closeConfirmAction')}
             </Button>
           </>
         ) : (
@@ -161,58 +170,56 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
           <section className="om-bundle__section" aria-labelledby="bundle-locator-label">
             <div className="om-bundle__section-head">
               <h3 id="bundle-locator-label" className="om-bundle__label">
-                {t('bundle.locator')}
+                {t(host ? 'bundle.hostImport' : 'bundle.locator')}
               </h3>
               {isEnroll && locator ? (
                 <Button
                   variant="ghost"
                   size="sm"
                   icon="qr-code"
-                  onClick={() => setShowQr((v) => !v)}
+                  onClick={() => setQrOpen(!showQr)}
                   aria-expanded={showQr}
                 >
                   {showQr ? t('bundle.hideQr') : t('bundle.showQr')}
                 </Button>
               ) : null}
             </div>
-            {locator ? (
-              <>
-                <code className="om-code" data-testid="bundle-locator">
-                  {locator}
-                </code>
-                <div className="om-bundle__actions">
-                  <CopyButton
-                    text={locator}
-                    label={t('bundle.copyLocator')}
-                    copiedLabel={t('common.copied')}
-                    icon="link"
-                    onCopied={() => toasts.success('bundle.copiedLocator')}
-                  />
-                  <CopyButton
-                    text={json}
-                    label={t('bundle.copyJson')}
-                    copiedLabel={t('common.copied')}
-                    icon="copy"
-                    onCopied={() => toasts.success('bundle.copiedJson')}
-                  />
-                  <Button
-                    variant="secondary"
-                    size="sm"
-                    icon="download"
-                    onClick={() => {
-                      downloadJsonFile(`ownmesh-bundle-${bundle.device.name ?? 'device'}-${bundle.bootstrapId.slice(0, 8)}.json`, bundle.raw);
-                      toasts.success('bundle.downloaded');
-                    }}
-                  >
-                    {t('bundle.downloadJson')}
-                  </Button>
-                </div>
-              </>
-            ) : (
-              <Notice tone="info">{t('bundle.deviceMissing')}</Notice>
+            {host && <p>{t('bundle.hostImportHint')}</p>}
+            {locator && (!host || showQr) && (
+              <code className="om-code" data-testid="bundle-locator">{locator}</code>
             )}
-            <p className="om-bundle__hint">{t('bundle.locatorHint')}</p>
-            {isEnroll && locator && showQr ? (
+            <div className="om-bundle__actions">
+              <Button
+                variant={host ? 'primary' : 'secondary'}
+                size="sm"
+                icon="download"
+                onClick={() => {
+                  const filename = `ownmesh-bundle-${bundle.device.name ?? 'device'}-${bundle.bootstrapId.slice(0, 8)}.json`;
+                  if (downloadJsonFile(filename, bundle.raw)) toasts.success('bundle.downloaded');
+                  else toasts.error('bundle.downloadUnavailable');
+                }}
+              >
+                {t('bundle.downloadJson')}
+              </Button>
+              <CopyButton
+                text={json}
+                label={t('bundle.copyJson')}
+                copiedLabel={t('common.copied')}
+                icon="copy"
+                onCopied={() => toasts.success('bundle.copiedJson')}
+              />
+              {locator && (
+                <CopyButton
+                  text={locator}
+                  label={t('bundle.copyLocator')}
+                  copiedLabel={t('common.copied')}
+                  icon="link"
+                  onCopied={() => toasts.success('bundle.copiedLocator')}
+                />
+              )}
+            </div>
+            {locator && (!host || showQr) && <p className="om-bundle__hint">{t('bundle.locatorHint')}</p>}
+            {locator && showQr ? (
               <div className="om-bundle__qr">
                 <QRCode value={locator} label={t('bundle.scanQr')} fallbackLabel={t('bundle.qrTooLong')} />
                 <div className="om-bundle__qr-text">
@@ -229,7 +236,7 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
               {t('bundle.fingerprintTitle')}
             </h3>
             <code className="om-code om-code--fingerprint" data-testid="bundle-fingerprint">
-              {formatFingerprintGroups(fingerprint)}
+              {host ? fingerprint.match(/.{1,8}/g)?.join(' ') : formatFingerprintGroups(fingerprint)}
             </code>
             <div className="om-bundle__actions">
               <CopyButton
@@ -240,8 +247,10 @@ export function BundlePanel({ open, envelope, deviceName, onClose }: BundlePanel
                 onCopied={() => toasts.success('bundle.copiedFingerprint')}
               />
             </div>
-            <p className="om-bundle__hint">{t('bundle.fingerprintCompare')}</p>
-            <p className="om-bundle__hint">{t('bundle.fingerprintHint')}</p>
+            {!host && <>
+              <p className="om-bundle__hint">{t('bundle.fingerprintCompare')}</p>
+              <p className="om-bundle__hint">{t('bundle.fingerprintHint')}</p>
+            </>}
           </section>
 
           <p className="om-bundle__hint om-bundle__hint--strong">

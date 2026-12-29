@@ -144,7 +144,8 @@ export class ApiClient {
     }, timeoutMs);
 
     const credentials: RequestCredentials = isPortal ? 'omit' : options.credentials ?? this.cfg.credentials;
-    let response: Response;
+    let response: Response | undefined;
+    let text = '';
     try {
       response = await this.cfg.fetchImpl(url, {
         method,
@@ -156,23 +157,17 @@ export class ApiClient {
         body: options.body !== undefined && method !== 'GET' ? JSON.stringify(options.body) : undefined,
         signal: controller.signal,
       });
+      // fetch resolves at the headers. Keep both forms of cancellation
+      // active until the final byte, including partial JSON responses.
+      text = await response.text();
     } catch (cause) {
-      let error: ApiError;
-      if (external?.aborted) error = clientError('aborted', cause);
-      else if (timedOut) error = clientError('timeout', cause);
-      else error = clientError('network', cause);
-      return this.fail(error, info, true);
+      if (external?.aborted) return this.fail(clientError('aborted', cause), info, false);
+      // A known error status (especially 401) stands even if its optional
+      // problem body was interrupted. Successful responses need the body.
+      if (!response || response.ok) return this.fail(clientError(timedOut ? 'timeout' : 'network', cause), info, true);
     } finally {
       clearTimeout(timer);
       external?.removeEventListener('abort', onExternalAbort);
-    }
-
-    let text = '';
-    try {
-      text = await response.text();
-    } catch (cause) {
-      const error = timedOut ? clientError('timeout', cause) : clientError('network', cause);
-      return this.fail(error, info, true);
     }
 
     if (response.ok) {
@@ -224,8 +219,7 @@ export class ApiClient {
   }
 
   /**
-   * Opens a streaming GET (SSE). The connect timeout only covers the response headers; after
-   * that the stream stays open until the caller aborts via `signal` or cancels the body.
+   * Opens a streaming GET (SSE). Only a successful stream outlives the connect timeout.
    * Non-2xx responses are parsed as problem+json and dispatched exactly like `request`.
    */
   async requestStream(path: string, options: { signal?: AbortSignal; headers?: Record<string, string> } = {}): Promise<Response> {
@@ -236,15 +230,17 @@ export class ApiClient {
     const controller = new AbortController();
     let timedOut = false;
     const external = options.signal;
+    const onExternalAbort = () => controller.abort();
     if (external) {
       if (external.aborted) throw clientError('aborted');
-      external.addEventListener('abort', () => controller.abort(), { once: true });
+      external.addEventListener('abort', onExternalAbort, { once: true });
     }
     const connectTimer = setTimeout(() => {
       timedOut = true;
       controller.abort();
     }, this.cfg.defaultTimeoutMs);
-    let response: Response;
+    let response: Response | undefined;
+    let problem: ProblemDetails | null = null;
     try {
       response = await this.cfg.fetchImpl(`${this.baseUrl}${path}`, {
         method: 'GET',
@@ -254,20 +250,16 @@ export class ApiClient {
         cache: 'no-store',
         signal: controller.signal,
       });
-    } catch (cause) {
-      clearTimeout(connectTimer);
-      if (external?.aborted) return this.fail(clientError('aborted', cause), info, false);
-      return this.fail(clientError(timedOut ? 'timeout' : 'network', cause), info, true);
-    }
-    clearTimeout(connectTimer);
-    if (response.ok) return response;
-    let problem: ProblemDetails | null = null;
-    try {
+      if (response.ok) return response;
       const text = await response.text();
       const parsed = JSON.parse(text) as unknown;
       if (parsed && typeof parsed === 'object') problem = parsed as ProblemDetails;
-    } catch {
-      problem = null;
+    } catch (cause) {
+      if (external?.aborted) return this.fail(clientError('aborted', cause), info, false);
+      if (!response) return this.fail(clientError(timedOut ? 'timeout' : 'network', cause), info, true);
+    } finally {
+      clearTimeout(connectTimer);
+      if (!response?.ok) external?.removeEventListener('abort', onExternalAbort);
     }
     const error = problemToApiError(response.status, problem, response.headers);
     if (response.status === 401) this.cfg.onSessionInvalid?.(error, info);

@@ -146,6 +146,8 @@ impl std::error::Error for CommandError {}
 /// Curated, non-sensitive messages keyed by stable error code.
 pub fn message_for_code(code: &str) -> &'static str {
     match code {
+        "CANCELLED" => "Reconnection was cancelled.",
+        "INVENTORY_UNAVAILABLE" => "The device list is temporarily unavailable.",
         "BUNDLE_INVALID" => "The bootstrap bundle or locator is invalid.",
         "BUNDLE_FETCH_FAILED" => {
             "The bootstrap bundle could not be fetched; it may be unavailable or expired."
@@ -188,6 +190,9 @@ pub fn message_for_code(code: &str) -> &'static str {
         "FRESH_LOGIN_REQUIRED" => "A fresh login is required for this action.",
         "DEVICE_STATE_INVALID" => "The device state does not allow this action.",
         "TRANSPORT_LOST" => "The connection was interrupted; try again.",
+        "TRANSPORT_TIMEOUT" => "The service did not respond in time.",
+        "NETWORK_SERVICE_RESPONSE_INVALID" => "The management service returned an unexpected response.",
+        "UNAVAILABLE" => "The service is temporarily unavailable.",
         "TRANSFER_EXPIRED" => "The transfer session expired; restart the transfer.",
         "TRANSFER_FORBIDDEN" => "The transfer is not permitted.",
         "RATE_LIMITED" => "Too many attempts; try again later.",

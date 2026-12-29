@@ -1,0 +1,34 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="380" height="198" viewBox="0 0 380 198" fill="none">
+  <defs>
+    <linearGradient id="r" x2=".4" y2="1"><stop stop-color="#c8f2ff"/><stop offset="1" stop-color="#70bfff"/></linearGradient>
+    <linearGradient id="s" x2=".75" y2=".75"><stop stop-color="#0079fa"/><stop offset=".6" stop-color="#014eba"/><stop offset="1" stop-color="#022c77"/></linearGradient>
+    <linearGradient id="t" x1=".1" x2=".8" y1=".1" y2=".7"><stop stop-color="#69ecff"/><stop offset=".55" stop-color="#159bf4"/><stop offset="1" stop-color="#1765e4"/></linearGradient>
+    <linearGradient id="u" x1=".4" y1=".3" x2=".7" y2=".7"><stop stop-color="#448dff"/><stop offset="1" stop-color="#0a44ab"/></linearGradient>
+    <linearGradient id="metal"><stop stop-color="#97abc9"/><stop offset=".29" stop-color="#e8f0fc"/><stop offset=".77" stop-color="#c0d1e7"/><stop offset="1" stop-color="#9baeca"/></linearGradient>
+    <linearGradient id="stand" x2="0" y2="1"><stop stop-color="#6d7f9d"/><stop offset=".35" stop-color="#91a8c8"/><stop offset="1" stop-color="#e4efff"/></linearGradient>
+    <radialGradient id="shadow"><stop stop-color="#255ba9" stop-opacity=".37"/><stop offset="1" stop-color="#255ba9" stop-opacity="0"/></radialGradient>
+    <pattern id="dots" width="14" height="14" patternUnits="userSpaceOnUse"><circle cx="5" cy="5" r=".9" fill="#5586cc" opacity=".43"/></pattern>
+    <clipPath id="glass"><rect x="91" y="21" width="198" height="123" rx="5"/></clipPath>
+  </defs>
+  <ellipse cx="190" cy="93" rx="182" ry="83" fill="url(#dots)"/>
+  <g stroke="#5994ea"><ellipse cx="190" cy="120" rx="166" ry="43" stroke-dasharray="3 5" opacity=".55" transform="rotate(-12 190 120)"/>
+    <path d="M52 57h10m-5-5v10m266 61h10m-5-5v10M290 162h7m-3.5-3.5v7"/>
+    <circle cx="350" cy="85" r="4" fill="#edf7ff" stroke-width="2"/><circle cx="54" cy="171" r="3" fill="#edf7ff" stroke-width="2"/>
+  </g>
+  <ellipse cx="190" cy="182" rx="118" ry="12" fill="url(#shadow)"/>
+  <path d="M169 140h42l4 31h-50z" fill="url(#stand)" stroke="#8ca4c8"/>
+  <path d="M164 168h52l20 9v3q0 2-4 2h-84q-4 0-4-2v-3z" fill="url(#metal)" stroke="#8fa8c8"/>
+  <path d="M145 177h90" stroke="#f4faff"/>
+  <rect x="84" y="14" width="212" height="138" rx="11" fill="#243953" stroke="#a1b6cf" stroke-width="2"/>
+  <rect x="86" y="16" width="208" height="134" rx="9" fill="#0e2139"/>
+  <g clip-path="url(#glass)">
+    <rect x="91" y="21" width="198" height="123" fill="url(#r)"/>
+    <path d="M61 138Q95 66 155 55C206 45 191 2 325 0V159H61Z" fill="url(#u)"/>
+    <path d="M58 127C123 49 173 107 244 68Q270 54 310 22V166H58Z" fill="url(#t)"/>
+    <path d="M71 116C128 98 144 121 192 126Q265 134 305 38V180H71Z" fill="url(#s)"/>
+    <path d="M78 96C120 62 214 123 281 79Q304 66 318 32V163H78Z" fill="url(#u)"/>
+    <path d="M70 99C134 58 232 164 328 47V172H70Z" fill="url(#s)"/>
+    <path d="M79 93C123 59 217 125 281 79" stroke="#c4edff" stroke-opacity=".43"/>
+    <path d="M115 146C182 109 263 126 305 85V163H115Z" fill="url(#t)"/>
+  </g>
+</svg>

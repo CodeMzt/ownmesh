@@ -50,6 +50,7 @@ export type OnboardingEventType =
 
 export interface OnboardingEvent {
   type: OnboardingEventType;
+  failedBeforeConnect?: boolean;
   reason?: string;
   errorCode?: string;
   purpose?: string;
@@ -63,6 +64,11 @@ export interface OnboardingEvent {
 }
 
 export const ONBOARDING_POLL_TARGET_MS: number = 60000;
+
+export function canRetryFirstProfile(state: OnboardingState): boolean {
+  return state.stage === 'failed' && state.errorCode === 'network_unreachable' && state.retryable &&
+    state.signatureVerified && !state.previewSimulation && !state.profiles.joinFetched && !state.profiles.finalFetched;
+}
 
 export function emptyOnboarding(): OnboardingState {
   return {
@@ -184,7 +190,7 @@ export function reduceOnboarding(state: OnboardingState, event: OnboardingEvent)
       return fail(state, 'failed', event.errorCode !== undefined ? event.errorCode : 'bootstrap_invalid', reason, false);
     }
     case 'confirm': {
-      if (state.stage !== 'bundle_confirm') {
+      if (state.stage !== 'bundle_confirm' && !canRetryFirstProfile(state)) {
         return state;
       }
       if (!state.signatureVerified) {
@@ -196,8 +202,11 @@ export function reduceOnboarding(state: OnboardingState, event: OnboardingEvent)
       if (state.stage !== 'bundle_confirm' && state.stage !== 'applying') {
         return state;
       }
+      // A timeout or a lost response can mean the one-time bootstrap was consumed.
+      const safeToRetry = state.stage === 'applying' && event.errorCode === 'network_unreachable' &&
+        event.failedBeforeConnect === true;
       return fail(state, 'failed', event.errorCode !== undefined ? event.errorCode : 'apply_blocked',
-        event.reason !== undefined ? event.reason : 'apply_blocked', true);
+        event.reason !== undefined ? event.reason : 'apply_blocked', safeToRetry);
     }
     case 'join_profile_fetched': {
       // Only overlay enroll has a join VPN phase; proxy_only and reauth go straight
@@ -233,7 +242,9 @@ export function reduceOnboarding(state: OnboardingState, event: OnboardingEvent)
       return fail(state, 'failed', 'vpn_failed', event.reason !== undefined ? event.reason : 'vpn_failed', true);
     }
     case 'poll': {
-      if (state.stage !== 'polling_final') {
+      // The first /sub request can also report a consumed bundle or a
+      // disabled device. Only a real final-profile poll may advance the join.
+      if (state.stage !== 'polling_final' && state.stage !== 'applying') {
         return state;
       }
       const outcome = event.result !== undefined ? event.result : 'pending';
@@ -242,6 +253,9 @@ export function reduceOnboarding(state: OnboardingState, event: OnboardingEvent)
       }
       if (outcome === 'disabled') {
         return fail(state, 'stopped', 'device_disabled', 'disabled', false);
+      }
+      if (state.stage === 'applying') {
+        return state;
       }
       if (outcome === 'error') {
         return fail(state, 'failed', 'poll_failed', 'poll_failed', true);

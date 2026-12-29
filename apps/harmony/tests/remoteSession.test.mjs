@@ -98,7 +98,10 @@ test('old-session closed/frame/error events never affect the new session', () =>
   assert.equal(lateClosed.closeHandle, false);
 });
 
-test('real-target SSH is rejected as not_configured before native open', () => {
+test('real-target SSH requires the complete signed host fingerprint', () => {
+  const pin = 'SHA256:' + 'A'.repeat(43) + '=';
+  assert.equal(remoteOpenBlocker({ transport: 'ssh', ssh_host_fingerprint: pin }), '');
+  assert.equal(remoteOpenBlocker({ transport: 'http', ssh_host_fingerprint: pin }), 'not_configured');
   assert.equal(remoteOpenBlocker({ transport: 'ssh', ssh_host_fingerprint: '' }), 'not_configured');
   assert.equal(remoteOpenBlocker({ transport: 'ssh', ssh_host_fingerprint: 'SHA256:abc' }), 'not_configured');
   assert.equal(remoteOpenBlocker({ transport: 'tcp', ssh_host_fingerprint: '' }), 'not_configured');

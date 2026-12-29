@@ -36,7 +36,9 @@ interface VpnController {
     val snapshot: StateFlow<VpnSnapshot>
     val binding: StateFlow<Boolean>
     fun uiState(nowMs: Long = System.currentTimeMillis()): VpnUiState
+    suspend fun refreshSnapshot()
     suspend fun connect(userInitiated: Boolean = true): Boolean
+    suspend fun setExit(enabled: Boolean, revision: Long): Boolean
     suspend fun disconnect()
     suspend fun fetchSubscriptionProtected(record: OnboardingRecord, purpose: FetchPurpose): SubscriptionFetchOutcome
     fun close()
@@ -113,6 +115,21 @@ internal class ServiceVpnController(
 
     private suspend fun ensureBound(): Boolean = bindLock.withLock { bindServiceOnce() }
 
+    /** Reattach after a UI restart and ask the service, without starting or reconnecting a VPN. */
+    override suspend fun refreshSnapshot() {
+        val saved = _snapshot.value
+        if (!saved.isRunning && saved.state != VpnSnapshot.PREPARING && saved.state != VpnSnapshot.CONNECTING) return
+        if (!ensureBound()) return
+        val remote = service ?: return
+        val previous = _snapshot.value
+        if (!previous.isRunning) return
+        val current = withContext(Dispatchers.IO) {
+            runCatching { VpnWire.decode(remote.snapshot) }.getOrNull()
+        } ?: return
+        // A disconnect or a newer callback wins while the synchronous Binder read is outstanding.
+        if (service === remote && _binding.value) _snapshot.compareAndSet(previous, current)
+    }
+
     private suspend fun bindServiceOnce(): Boolean {
         if (service != null) return true
         val bound = withTimeoutOrNull(BIND_TIMEOUT_MS) {
@@ -152,6 +169,18 @@ internal class ServiceVpnController(
             service?.connect(userInitiated, revision) == true
         } catch (_: Exception) {
             invalidateBinding()
+            false
+        }
+    }
+
+    /** A mode change is never queued across a rebind or enrollment change. */
+    override suspend fun setExit(enabled: Boolean, revision: Long): Boolean {
+        val active = service ?: return false
+        if (revision <= 0 || revision != currentRevision() || !uiState().isFinalRunning) return false
+        return try {
+            active.setExit(enabled, revision)
+        } catch (_: RemoteException) {
+            if (active === service) invalidateBinding()
             false
         }
     }

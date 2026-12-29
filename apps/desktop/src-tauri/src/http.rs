@@ -8,8 +8,8 @@
 //!   verified **during the TLS handshake before any request bytes are sent** by a custom
 //!   `rustls` `ServerCertVerifier` that first runs standard WebPKI validation and then
 //!   checks the end-entity certificate against the pin list;
-//! * connections are not pooled (`pool_max_idle_per_host(0)`) so every request performs a
-//!   fresh handshake and pin check;
+//! * each unpinned client can reuse one idle connection per origin. Pinned clients
+//!   still perform a fresh handshake and pin check for every request;
 //! * request and response sizes are capped by callers; timeouts are bounded.
 
 use std::sync::Arc;
@@ -205,12 +205,13 @@ pub(crate) fn native_roots() -> Result<RootCertStore, CommandError> {
 
 /// Build a hardened HTTP client. Pins are only accepted for `https://` origins.
 pub fn build_http_client(origin: &str, pin_strings: &[String]) -> Result<reqwest::Client, CommandError> {
-    build_http_client_resolved(origin, pin_strings, None)
+    build_http_client_resolved(origin, pin_strings, None, None)
 }
 
 /// Override just this origin's address. TLS still verifies the original DNS name.
 pub(super) fn build_http_client_resolved(
     origin: &str, pin_strings: &[String], address: Option<std::net::Ipv4Addr>,
+    proxy: Option<reqwest::Proxy>,
 ) -> Result<reqwest::Client, CommandError> {
     let pins = parse_pins(pin_strings)?;
     if !pins.is_empty() && !origin.starts_with("https://") {
@@ -224,9 +225,17 @@ pub(super) fn build_http_client_resolved(
         .redirect(Policy::none())
         .connect_timeout(HTTP_CONNECT_TIMEOUT)
         .timeout(HTTP_REQUEST_TIMEOUT)
-        .pool_max_idle_per_host(0)
+        // Keep the tunnel warm across the startup checks and the next device poll.
+        // The pool belongs to this client and disappears with its overlay.
+        .pool_max_idle_per_host(if pins.is_empty() { 1 } else { 0 })
+        .pool_idle_timeout(Duration::from_secs(20))
         .user_agent(USER_AGENT);
-    if let Some(ip) = address {
+    if let Some(local) = proxy {
+        if !origin.starts_with("https://") {
+            return Err(CommandError::coded("NETWORK_PROFILE_INVALID", false));
+        }
+        builder = builder.proxy(local);
+    } else if let Some(ip) = address {
         let url = reqwest::Url::parse(origin).map_err(|_| CommandError::internal())?;
         let host = url.domain().ok_or_else(CommandError::internal)?;
         builder = builder.resolve(host, (ip, 443).into());
@@ -272,6 +281,9 @@ pub fn map_reqwest_error(err: &reqwest::Error) -> CommandError {
     let mut chain: Vec<String> = vec![err.to_string()];
     let mut source: Option<&(dyn std::error::Error + 'static)> = std::error::Error::source(err);
     while let Some(e) = source {
+        if matches!(e.downcast_ref::<rustls::Error>(), Some(rustls::Error::InvalidCertificate(_))) {
+            return CommandError::coded("TLS_UNAVAILABLE", false);
+        }
         chain.push(e.to_string());
         source = e.source();
     }
@@ -279,8 +291,8 @@ pub fn map_reqwest_error(err: &reqwest::Error) -> CommandError {
     if joined.contains("pin mismatch") {
         return CommandError::coded("TLS_PIN_MISMATCH", false);
     }
-    if err.is_timeout() || err.is_connect() || err.is_request() || err.is_body() || err.is_decode() {
-        return CommandError::coded("TRANSPORT_LOST", true);
+    if err.is_timeout() {
+        return CommandError::coded("TRANSPORT_TIMEOUT", true);
     }
     CommandError::coded("TRANSPORT_LOST", true)
 }
@@ -524,6 +536,38 @@ pub fn json_to_om(value: &serde_json::Value) -> Result<ownmesh_trust::json::Valu
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn control_reads_reuse_one_connection_only_within_the_same_client() {
+        use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("http://{}", listener.local_addr().unwrap());
+        let server = tokio::spawn(async move {
+            for id in 1..=3 {
+                let (tcp, _) = listener.accept().await.unwrap();
+                tokio::spawn(async move {
+                    let mut socket = BufReader::new(tcp);
+                    let mut line = String::new();
+                    while socket.read_line(&mut line).await.unwrap_or(0) != 0 {
+                        if line == "\r\n" {
+                            let response = format!("HTTP/1.1 200 OK\r\nContent-Length: 1\r\n\r\n{id}");
+                            socket.get_mut().write_all(response.as_bytes()).await.unwrap();
+                        }
+                        line.clear();
+                    }
+                });
+            }
+        });
+        let admin = build_http_client(&url, &[]).unwrap();
+        let other = build_http_client(&url, &[]).unwrap();
+        let mut connections = Vec::new();
+        for (client, path) in [(&admin, "session"), (&admin, "devices"), (&other, "session")] {
+            let r = send_raw(client, Method::GET, &format!("{url}/{path}"), &[], None, 8).await.unwrap();
+            connections.push(r.body_text());
+        }
+        server.abort();
+        assert_eq!(connections, ["1", "1", "2"]);
+    }
 
     #[test]
     fn cookie_extraction_handles_session_set_and_clear() {

@@ -17,16 +17,16 @@ use std::time::Duration;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
-use tokio::sync::Mutex as AsyncMutex;
+use tokio::sync::{watch, Mutex as AsyncMutex};
 use tokio::time::timeout;
 use zeroize::Zeroizing;
 
 use ownmesh_rfb::auth::negotiate_upstream_rfb;
-use ownmesh_rfb::bridge::{start_bridge, BridgeConfig, BridgeSession, RfbStream};
+use ownmesh_rfb::bridge::{start_bridge, BridgeConfig, BridgeSession, CloseReason, RfbStream};
 use ownmesh_rfb::credential::{derive_credential, Credential};
 use ownmesh_rfb::protocol::{QualityPreset, RfbPolicy};
 use ownmesh_ssh::channels::{FixedExec, HOST_AGENT_SSH_PORT, SUBSYSTEM_OWNMESH_RFB};
-use ownmesh_ssh::client::{connect_with_signer, SshClientConfig, SshConnection};
+use ownmesh_ssh::client::{connect_via, LocalBridge, SshClientConfig, SshConnection};
 use ownmesh_ssh::signer::SharedSigner;
 use ownmesh_trust::inventory::{FileAccess, RemoteAccess};
 use ownmesh_trust::target_cert::TargetCertificate;
@@ -39,6 +39,10 @@ pub const MAX_CLIPBOARD_TEXT_BYTES: usize = 65_536;
 pub const MAX_EXEC_REQUEST_BYTES: usize = 256 * 1024;
 pub const MAX_EXEC_RESPONSE_BYTES: usize = 256 * 1024;
 pub const DEFAULT_EXEC_TIMEOUT: Duration = Duration::from_secs(12);
+// The signed authorization expiry and one-use password lifetime remain independent.
+// Only a successful SSH authentication starts the channel-open budget.
+const SSH_AUTH_TIMEOUT: Duration = Duration::from_secs(12);
+const RFB_SETUP_TIMEOUT: Duration = Duration::from_secs(20);
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -67,6 +71,7 @@ impl RemoteMode {
 /// signed inventory grant and target certificate).
 #[derive(Clone)]
 pub struct ConnectPlan {
+    pub via: Option<LocalBridge>,
     pub target_id: String,
     pub source_device_id: String,
     pub host: String,
@@ -175,6 +180,7 @@ pub struct DisconnectOutcome {
     pub session_id: String,
     pub disconnected: bool,
     pub bridge_closed: bool,
+    pub transport_lost: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
@@ -307,12 +313,47 @@ struct RemoteSession {
     bridge: Option<BridgeSession>,
 }
 
+impl RemoteSession {
+    async fn close(&mut self) -> bool {
+        self.captured = false;
+        // BridgeSession::drop closes the listener and aborts the accept task.
+        let bridge_closed = self.bridge.take().is_some();
+        self.rfb_stream.take();
+        // Bound both lock contention and sending SSH disconnect to a stalled peer.
+        let connection = &self.conn;
+        let _ = timeout(Duration::from_secs(5), async {
+            let conn = connection.lock().await.take();
+            if let Some(conn) = conn {
+                let _ = conn.disconnect().await;
+            }
+        })
+        .await;
+        bridge_closed
+    }
+}
+
 /// Manages the at-most-one active remote desktop session in this desktop process.
 pub struct RemoteManager {
     bridge_origins: Vec<String>,
     ssh_port_override: Option<u16>,
     connect_timeout: Option<Duration>,
     sessions: Mutex<BTreeMap<String, RemoteSession>>,
+    connecting: watch::Sender<()>,
+}
+
+// A consumed RFB channel cannot be reused. Dropping a failed or cancelled handshake
+// must release its SSH handle and the single-session slot, even without another IPC.
+struct PendingRfb<'a> {
+    manager: &'a RemoteManager,
+    session_id: Option<&'a str>,
+}
+
+impl Drop for PendingRfb<'_> {
+    fn drop(&mut self) {
+        if let Some(id) = self.session_id {
+            self.manager.lock().remove(id);
+        }
+    }
 }
 
 impl RemoteManager {
@@ -326,6 +367,7 @@ impl RemoteManager {
             ssh_port_override,
             connect_timeout,
             sessions: Mutex::new(BTreeMap::new()),
+            connecting: watch::channel(()).0,
         }
     }
 
@@ -384,6 +426,17 @@ impl RemoteManager {
         self.summaries().into_iter().find(|s| s.target_id == target_id)
     }
 
+    // A cancelled viewer has no session id until remote_connect returns. A
+    // replacement must supersede the pending dial before it can claim the slot.
+    fn begin_connect(&self) -> Result<watch::Receiver<()>, CommandError> {
+        let sessions = self.lock();
+        if !sessions.is_empty() {
+            return Err(CommandError::coded("SESSION_ACTIVE", false));
+        }
+        self.connecting.send_replace(());
+        Ok(self.connecting.subscribe())
+    }
+
     /// Open the in-process SSH connection (pinned host key, publickey-only) and request the
     /// allowlisted `ownmesh-rfb` subsystem channel. At most one session is active.
     pub async fn connect(
@@ -392,12 +445,7 @@ impl RemoteManager {
         signer: SharedSigner,
         now: i64,
     ) -> Result<ConnectOutcome, CommandError> {
-        {
-            let guard = self.lock();
-            if !guard.is_empty() {
-                return Err(CommandError::coded("SESSION_ACTIVE", false));
-            }
-        }
+        let mut superseded = self.begin_connect()?;
         let mut cfg = SshClientConfig::from_target_certificate(
             plan.host.clone(),
             plan.source_device_id.clone(),
@@ -410,15 +458,25 @@ impl RemoteManager {
             cfg.request_timeout = timeout;
         }
         let signer_public_b64url = signer.public_key_b64url();
-        let mut conn = connect_with_signer(&cfg, signer)
-            .await
-            .map_err(|e| CommandError::from_ssh(&e))?;
-        let channel = match conn.open_ownmesh_rfb().await {
-            Ok(ch) => ch,
-            Err(e) => {
-                let _ = conn.disconnect().await;
-                return Err(CommandError::from_ssh(&e));
-            }
+        // A static desktop can legitimately send no RFB frames. Probe SSH only
+        // during inbound silence. Even an older host's negative reply proves life.
+        cfg.keepalive_interval = Some(Duration::from_secs(6));
+        let dial = async {
+            let mut conn = timeout(SSH_AUTH_TIMEOUT, connect_via(&cfg, signer, plan.via.as_ref()))
+                .await
+                .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?
+                .map_err(|e| CommandError::from_ssh(&e))?;
+            // Include channel_open_session, not just the subsystem acknowledgement.
+            let channel = timeout(cfg.request_timeout, conn.open_ownmesh_rfb())
+                .await
+                .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?
+                .map_err(|e| CommandError::from_ssh(&e))?;
+            Ok::<_, CommandError>((conn, channel))
+        };
+        let (conn, channel) = tokio::select! {
+            biased;
+            _ = superseded.changed() => return Err(CommandError::coded("SESSION_NOT_FOUND", false)),
+            result = dial => result?,
         };
         debug_assert_eq!(SUBSYSTEM_OWNMESH_RFB, "ownmesh-rfb");
         let stream: Box<dyn RfbStream> = Box::new(channel.into_stream());
@@ -461,10 +519,9 @@ impl RemoteManager {
             transport: "russh/ownmesh-rfb/127.0.0.1".to_string(),
         };
         let mut guard = self.lock();
-        if !guard.is_empty() {
-            // A concurrent connect won the race; drop this session (closes channel + SSH).
-            drop(guard);
-            return Err(CommandError::coded("SESSION_ACTIVE", false));
+        // Recheck under the same lock as begin_connect / disconnect_all.
+        if superseded.has_changed().unwrap_or(true) {
+            return Err(CommandError::coded("SESSION_NOT_FOUND", false));
         }
         guard.insert(session_id, session);
         Ok(outcome)
@@ -476,6 +533,16 @@ impl RemoteManager {
         &self,
         session_id: &str,
         credential: &Credential,
+    ) -> Result<StartRfbOutcome, CommandError> {
+        self.start_rfb_with_timeout(session_id, credential, RFB_SETUP_TIMEOUT)
+            .await
+    }
+
+    async fn start_rfb_with_timeout(
+        &self,
+        session_id: &str,
+        credential: &Credential,
+        limit: Duration,
     ) -> Result<StartRfbOutcome, CommandError> {
         let (stream, policy) = {
             let mut guard = self.lock();
@@ -503,12 +570,18 @@ impl RemoteManager {
             policy.allow_extended_clipboard = clipboard_allowed;
             (stream, policy)
         };
-        let auth = negotiate_upstream_rfb(stream, credential)
-            .await
-            .map_err(|e| CommandError::from_rfb(&e))?;
-        let bridge = start_bridge(self.bridge_config(), auth, policy)
-            .await
-            .map_err(|e| CommandError::from_rfb(&e))?;
+        let mut pending = PendingRfb {
+            manager: self,
+            session_id: Some(session_id),
+        };
+        let bridge = timeout(limit, async {
+            let auth = negotiate_upstream_rfb(stream, credential).await?;
+            start_bridge(self.bridge_config(), auth, policy).await
+        })
+        .await
+        .map_err(|_| CommandError::coded("TRANSPORT_LOST", true))?
+        .map_err(|e| CommandError::from_rfb(&e))?;
+        pending.session_id = None;
         let outcome = StartRfbOutcome {
             session_id: session_id.to_string(),
             ws_url: bridge.url().expose().to_string(),
@@ -721,25 +794,19 @@ impl RemoteManager {
         let Some(mut session) = session else {
             return Err(CommandError::coded("SESSION_NOT_FOUND", false));
         };
-        session.captured = false;
-        let bridge_closed = match session.bridge.take() {
-            Some(bridge) => {
-                bridge.close();
-                true
-            }
-            None => false,
-        };
-        // Dropping the RFB stream closes the channel.
-        session.rfb_stream.take();
-        if let Ok(mut conn_guard) = timeout(Duration::from_secs(5), session.conn.lock()).await {
-            if let Some(conn) = conn_guard.take() {
-                let _ = conn.disconnect().await;
-            }
-        }
+        // Observe before initiating teardown. Policy revocation, VNC EOF, or a
+        // busy/unknown connection alone must never suggest a reconnect.
+        let transport_lost = session.bridge.as_ref().and_then(BridgeSession::close_reason)
+            == Some(CloseReason::UpstreamClosed)
+            && session.conn.try_lock().is_ok_and(|conn| {
+                conn.as_ref().is_some_and(SshConnection::transport_closed)
+            });
+        let bridge_closed = session.close().await;
         Ok(DisconnectOutcome {
             session_id: session_id.to_string(),
             disconnected: true,
             bridge_closed,
+            transport_lost,
         })
     }
 
@@ -747,20 +814,12 @@ impl RemoteManager {
     pub async fn disconnect_all(&self, reason: &str) -> Vec<SessionEnded> {
         let sessions: Vec<RemoteSession> = {
             let mut guard = self.lock();
+            self.connecting.send_replace(());
             std::mem::take(&mut *guard).into_values().collect()
         };
         let mut ended = Vec::with_capacity(sessions.len());
         for mut session in sessions {
-            session.captured = false;
-            if let Some(bridge) = session.bridge.take() {
-                bridge.close();
-            }
-            session.rfb_stream.take();
-            if let Ok(mut conn_guard) = timeout(Duration::from_secs(5), session.conn.lock()).await {
-                if let Some(conn) = conn_guard.take() {
-                    let _ = conn.disconnect().await;
-                }
-            }
+            session.close().await;
             ended.push(SessionEnded {
                 session_id: session.session_id,
                 target_id: session.target_id,
@@ -879,6 +938,62 @@ impl CredentialProvider for TestPassphraseCredentialProvider {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[tokio::test]
+    async fn pending_dial_cannot_publish_after_replacement_or_logout() {
+        let manager = RemoteManager::new(Vec::new(), None, None);
+        let old = manager.begin_connect().unwrap();
+        let current = manager.begin_connect().unwrap();
+        assert!(old.has_changed().unwrap());
+        assert!(!current.has_changed().unwrap());
+        manager.disconnect_all("logout").await;
+        assert!(current.has_changed().unwrap());
+    }
+
+    #[tokio::test]
+    async fn stalled_rfb_releases_stream_and_session_on_timeout_or_cancellation() {
+        let manager = RemoteManager::new(Vec::new(), None, None);
+        let credential = derive_credential("testonly", "target").unwrap();
+        for cancel in [false, true] {
+            let (stream, mut peer) = tokio::io::duplex(64);
+            let id = "session";
+            manager.lock().insert(
+                id.into(),
+                RemoteSession {
+                    session_id: id.into(),
+                    target_id: "target".into(),
+                    requested_mode: RemoteMode::View,
+                    effective_remote: RemoteAccess::View,
+                    clipboard: false,
+                    captured: false,
+                    certificate_revision: 1,
+                    certificate_id: String::new(),
+                    ssh_host_fingerprint: String::new(),
+                    signer_public_b64url: String::new(),
+                    quality: QualityPreset::Balanced,
+                    created_at: 0,
+                    conn: Arc::new(AsyncMutex::new(None)),
+                    rfb_stream: Some(Box::new(stream)),
+                    bridge: None,
+                },
+            );
+            assert_eq!(manager.begin_connect().unwrap_err().code, "SESSION_ACTIVE");
+            // The peer never sends its RFB version banner.
+            if cancel {
+                let start = manager.start_rfb(id, &credential);
+                assert!(timeout(Duration::ZERO, start).await.is_err());
+            } else {
+                let err = manager
+                    .start_rfb_with_timeout(id, &credential, Duration::ZERO)
+                    .await
+                    .unwrap_err();
+                assert_eq!(err.code, "TRANSPORT_LOST");
+                assert!(err.retryable);
+            }
+            assert_eq!(manager.active_count(), 0);
+            assert!(peer.write_all(b"x").await.is_err());
+        }
+    }
 
     #[test]
     fn clipboard_validation_matches_host_execops_rules() {

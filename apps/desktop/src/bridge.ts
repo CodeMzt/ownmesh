@@ -53,13 +53,20 @@ export interface FirstDevicePreview {
   portal_origin: string;
   device: { id: string; name: string; kind: string };
   expires: string;
+  isolated?: boolean;
 }
 export interface FirstDeviceStatus {
   phase: 'waiting_for_network' | 'ready';
   origin: string;
+  isolated?: boolean;
+  reconnect?: boolean;
+  network_joined?: boolean;
+  can_replace?: boolean;
 }
 interface State {
   configured: boolean;
+  instance_id?: string | null;
+  origin?: string | null;
   session: {
     authenticated: boolean;
     fresh?: boolean;
@@ -74,6 +81,8 @@ interface State {
 interface ProblemInfo { code: string; retryable?: boolean; retry_after_s?: number; recovery?: string }
 interface Outcome { status: number; ok: boolean; idempotent_replayed?: boolean; body?: unknown; problem?: ProblemInfo | null }
 
+export type Pairing = 'first' | 'login' | 'ssh' | 'both';
+
 export const desktop = {
   state: () => invoke<State>('session_state'),
   firstDeviceStatus: () => invoke<FirstDeviceStatus | null>('first_device_status'),
@@ -82,20 +91,46 @@ export const desktop = {
     invoke<FirstDeviceStatus>('first_device_confirm', { fingerprint }),
   firstDeviceCancel: () => invoke<void>('first_device_cancel'),
   firstDeviceResume: () => invoke<FirstDeviceStatus>('first_device_resume'),
-  deviceKeyNeeded: () => invoke<boolean>('device_key_needed'),
-  registerKey: () => invoke<void>('device_key_register'),
+  deviceKeyNeeded: () => invoke<Pairing | null>('device_key_needed'),
+  registerKey: (action: Pairing) => invoke<void>('device_key_register', { action }),
+  loginWithDeviceKey: async (onEngineLoss?: () => void): Promise<'signed-in' | 'unavailable' | 'vault-unavailable'> => {
+    try {
+      await invoke<void>('device_key_login');
+      return 'signed-in';
+    } catch (err) {
+      switch (codeOf(err)) {
+        case 'NETWORK_ENGINE_UNAVAILABLE':
+          onEngineLoss?.();
+          throw nativeCommandFailure(err);
+        case 'DEVICE_KEY_MISSING': case 'DEVICE_STATE_INVALID': case 'SIGNER_ERROR': return 'unavailable';
+        case 'VAULT_UNAVAILABLE': return 'vault-unavailable';
+        case 'SOURCE_NOT_ENROLLED': throw problemToApiError(403, { code: 'source_not_enrolled' });
+        case 'RATE_LIMITED': {
+          const seconds = (err as { details?: { retry_after_s?: number } }).details?.retry_after_s;
+          throw problemToApiError(429, { code: 'rate_limited', retry_after_s: seconds });
+        }
+        default: throw nativeCommandFailure(err);
+      }
+    }
+  },
   inventory: () => invoke<Inventory>('inventory_fetch_verified'),
   openFiles: (target_id: string) => invoke<FileSession>('files_connect', { target_id }),
+  pickUpload: () => invoke<{ root_id: string; name: string; file: string } | null>('files_pick_upload'),
   list: ({ session_id, remote_root_id }: FileSession, path: string) =>
     invoke<FileEntry[]>('files_list', { session_id, root_id: remote_root_id, path }),
   closeFiles: (session_id: string) => invoke<void>('files_disconnect', { session_id }),
   openScreen: (target_id: string) => invoke<DesktopSession>('remote_connect', { target_id, mode: 'view' }),
-  start: (session_id: string) => invoke<Bridge>('remote_start_rfb', { session_id }),
+  start: (session_id: string, attempt_id?: string) =>
+    invoke<Bridge>('remote_start_rfb', attempt_id ? { session_id, attempt_id } : { session_id }),
   setQuality: (session_id: string, preset: RemotePacing) =>
     invoke<RemoteQualityOutcome>('remote_quality', { session_id, preset }),
-  closeScreen: (session_id: string) => invoke<void>('remote_disconnect', { session_id }),
-  storePassword: (target_id: string) =>
-    invoke<{ target_id: string; saved: boolean }>('remote_store_password', { target_id }),
+  closeScreen: (session_id: string) =>
+    invoke<{ session_id: string; transport_lost: boolean } | void>('remote_disconnect', { session_id }),
+  promptPassword: (target_id: string, remember: boolean) =>
+    invoke<{ target_id: string; attempt_id: string | null }>('remote_store_password', { target_id, remember }),
+  cancelPassword: (attempt_id: string) => invoke<void>('remote_cancel_password', { attempt_id }),
+  forgetPassword: (target_id: string) =>
+    invoke<{ target_id: string; cleared: boolean }>('remote_forget_password', { target_id }),
   onDisconnect: (handler: (session_id: string) => void) =>
     listen<{ session_id: string }>('remote-session-ended', ({ payload }) => handler(payload.session_id)),
   onExpiry: (handler: () => void) => listen('auth-state-expired', handler),
@@ -173,9 +208,9 @@ export function nativeActions(action: OwnMeshApi['devices']['action']): typeof a
 
 // No native fetch fallback. Rust validates the route again and supplies the
 // actual origin, cookie and CSRF. Only JSON bodies from fixed routes cross IPC.
-export const desktopFetch: typeof fetch = async (input, init = {}) => {
+export const desktopFetch = async (input: RequestInfo | URL, init: RequestInit = {}, onEngineLoss?: () => void) => {
   const method = (init.method ?? 'GET').toUpperCase();
-  if (typeof input !== 'string' || !input.startsWith('/api/v1/') || input.length > 512) return blocked();
+  if (typeof input !== 'string' || !input.startsWith('/api/v1/') || input.length > 6400) return blocked();
   const route = input.slice(8);
   const req = method + ' ' + route;
   init.signal?.throwIfAborted();
@@ -198,7 +233,7 @@ export const desktopFetch: typeof fetch = async (input, init = {}) => {
       await invoke('auth_logout');
       return new Response(null, { status: 204 });
     } else {
-      if (!allowed(req)) return blocked();
+      if (!(input.length <= 512 && allowed(req)) && !hostConfigAllowed(req)) return blocked();
       if (req.endsWith('/actions') && ['enroll', 'rotate-token'].includes(body?.action)) return blocked();
       const idempotency_key = new Headers(init.headers).get('Idempotency-Key');
       deviceWrite = requiresDeviceKey(method, '/' + route);
@@ -225,11 +260,25 @@ export const desktopFetch: typeof fetch = async (input, init = {}) => {
     });
   } catch (err) {
     init.signal?.throwIfAborted();
+    if (req === 'POST session' && codeOf(err) === 'NETWORK_ENGINE_UNAVAILABLE') onEngineLoss?.();
     return codeOf(err) === 'SESSION_INVALID'
       ? problemResponse(401, { code: 'session_invalid', retryable: false })
       : problemResponse(503, { code: 'unavailable', retryable: true });
   }
 };
+
+// Host folders may exceed the ordinary 512-byte path limit after form encoding.
+function hostConfigAllowed(req: string) {
+  const match = /^GET devices\/(?!\.{1,2}\/)[\w.-]{1,64}\/host-agent-config\?(.+)$/.exec(req);
+  if (!match) return false;
+  const params = new URLSearchParams(match[1]);
+  const platform = params.get('platform');
+  const files_root = params.get('files_root');
+  if ((platform !== 'windows' && platform !== 'linux') || !files_root || [...files_root].length > 512 ||
+      [...files_root].some(ch => ch.charCodeAt(0) < 32 || ch.charCodeAt(0) === 127)) return false;
+  const canonical = new URLSearchParams({ platform, files_root }).toString();
+  return match[1] === canonical || match[1] === canonical + '&resolve_internal=1';
+}
 
 function allowed(req: string) {
   return /^(?:GET (?:overview|devices|access|capabilities|sessions|trusted-devices|restore\/status)|POST devices)$/.test(req)

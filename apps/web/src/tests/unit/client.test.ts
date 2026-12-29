@@ -159,6 +159,37 @@ describe('API client problems, headers and transport', () => {
     expect(onError).not.toHaveBeenCalled();
   });
 
+  it('keeps cancellation and timeout active through the body without replaying a write', async () => {
+    vi.useFakeTimers();
+    try {
+      for (const mode of ['cancel', 'write', 'stream-error'] as const) {
+        const controller = new AbortController();
+        const onError = vi.fn();
+        const fetchImpl = vi.fn(async (_input: RequestInfo | URL, init?: RequestInit) =>
+          new Response(new ReadableStream({
+            start(stream) {
+              stream.enqueue(new TextEncoder().encode('{"partial":'));
+              init?.signal?.addEventListener('abort', () => stream.error(new DOMException('Aborted', 'AbortError')));
+            },
+          }), { status: mode === 'stream-error' ? 503 : 200 }));
+        const client = createApiClient({ fetchImpl, defaultTimeoutMs: 100, onError });
+        const result = (mode === 'stream-error' ? client.requestStream('/traffic/stream')
+          : mode === 'write' ? client.request('/devices', { method: 'POST', idempotencyKey: 'intent-01' })
+          : client.request('/overview', { signal: controller.signal })).catch(error => error);
+        await vi.advanceTimersByTimeAsync(1); // Headers are in, the body is stalled.
+        if (mode === 'cancel') controller.abort();
+        await vi.advanceTimersByTimeAsync(100);
+        expect(fetchImpl.mock.calls[0][1]?.signal?.aborted).toBe(true);
+        expect(await result).toMatchObject(mode === 'stream-error' ? { status: 503 }
+          : { kind: mode === 'cancel' ? 'aborted' : 'timeout' });
+        expect(onError).toHaveBeenCalledTimes(mode === 'cancel' ? 0 : 1);
+        expect(fetchImpl).toHaveBeenCalledTimes(1);
+      }
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it('parses 204 responses as null and rejects malformed JSON without leaking raw errors', async () => {
     const client = createApiClient({
       fetchImpl: async (input) =>

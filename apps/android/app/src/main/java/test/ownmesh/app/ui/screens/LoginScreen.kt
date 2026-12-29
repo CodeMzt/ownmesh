@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui.screens
 
+import test.ownmesh.app.ui.components.Disclosure
+import test.ownmesh.app.ui.components.panelEntry
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -11,6 +13,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -58,13 +61,15 @@ fun LoginScreen(
     onApiBaseDraft: (String) -> Unit,
     onSaveApiBase: () -> Unit,
     onOpenOnboarding: () -> Unit,
+    onConnect: () -> Unit,
+    onCancelConnect: () -> Unit,
+    onSetExit: (Boolean) -> Unit,
     onDismissNotice: () -> Unit,
 ) {
     val c = OwnMeshTheme.colors
     var password by remember { mutableStateOf("") }
     var code by remember { mutableStateOf("") }
     var countdown by remember { mutableIntStateOf(state.login.retryAfterSeconds ?: 0) }
-    var showServer by remember { mutableStateOf(state.record == null) }
     val busy = state.login.busy
 
     LaunchedEffect(state.login.failureNonce) {
@@ -81,10 +86,11 @@ fun LoginScreen(
     }
     // "Server token cleared" notice is dismissed when the user starts interacting with login.
 
-    Box(Modifier.fillMaxSize().background(c.canvas), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(c.canvas).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 520.dp)
+                .panelEntry()
                 .fillMaxSize()
                 .verticalScroll(rememberScrollState())
                 .padding(horizontal = 18.dp, vertical = 24.dp),
@@ -107,6 +113,14 @@ fun LoginScreen(
                 textAlign = TextAlign.Center,
             )
             Spacer(Modifier.height(18.dp))
+
+            // The management origin can be reachable only through the mesh. A cold start has
+            // no session cookie, so reconnecting a saved profile must not require signing in.
+            val network = homeNetwork(state)
+            if (state.record?.isOverlay == true && (network != HomeNetwork.CONNECTED || state.vpn.exitActive)) {
+                NetworkLine(state, network, onConnect, onCancelConnect, onOpenOnboarding, onSetExit)
+                Spacer(Modifier.height(12.dp))
+            }
 
             if (state.sessionNoticeKey != null) {
                 Notice(
@@ -175,27 +189,12 @@ fun LoginScreen(
                         leadingIcon = OwnIcons.Key,
                         modifier = Modifier.fillMaxWidth(),
                     )
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        stringResource(R.string.login_deviceKeyNote),
-                        style = OwnMeshType.caption,
-                        color = c.inkTertiary,
-                    )
                 }
             }
             Spacer(Modifier.height(14.dp))
 
-            OwnMeshCard(padding = 16.dp) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Icon(OwnIcons.Settings, contentDescription = null, tint = c.inkTertiary, modifier = Modifier.size(16.dp))
-                    Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.login_serverTitle), style = OwnMeshType.subhead, color = c.inkSecondary, modifier = Modifier.weight(1f))
-                    TextLink(
-                        text = if (showServer) stringResource(R.string.common_hide) else stringResource(R.string.common_show),
-                        onClick = { showServer = !showServer },
-                    )
-                }
-                if (showServer) {
+            OwnMeshCard(padding = 12.dp) {
+                Disclosure(stringResource(R.string.login_serverTitle), OwnIcons.Settings, initiallyOpen = state.record == null) {
                     Spacer(Modifier.height(8.dp))
                     OwnTextField(
                         value = state.apiBaseOverrideDraft,

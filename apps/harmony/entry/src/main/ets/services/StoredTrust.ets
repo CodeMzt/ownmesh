@@ -3,11 +3,13 @@
 import { BootstrapBundleView } from '../core/bundleRules';
 import { SecureStore } from './SecureStore';
 import { JsonObject, parseJsonObject, jsonStr, jsonNum, jsonObjArr, jsonHas } from './Json';
-import { utf8ByteLength } from '../core/sha256';
+import { sha256Hex, utf8ByteLength } from '../core/sha256';
+import { ConfirmedProfile, ProfilePointer, profilePointer, validConfirmedProfile } from './ConfirmedProfile';
 
 export const TRUST_STATE_ALIAS: string = 'trust_state_v1';
 export const SUBSCRIPTION_TOKEN_ALIAS: string = 'subscription_token_v1';
 const TRUST_CHUNK_PREFIX: string = 'trust_state_v1_p';
+const PROFILE_HEAD: string = 'confirmed_final_v1';
 const ASSET_MAX_SECRET_BYTES: number = 1024;
 const TRUST_MAX_BYTES: number = 8192;
 const TRUST_MAX_CHUNKS: number = 8;
@@ -302,9 +304,18 @@ function parseChunkCount(raw: string): number {
 
 export class StoredTrust {
   private store: SecureStore;
+  private changes: Promise<boolean> = Promise.resolve(true);
+  private clearedAtMs: number = 0;
 
   constructor(store: SecureStore) {
     this.store = store;
+  }
+
+  // A late write must not republish a profile after forget, revocation or
+  // replacement. The VPN extension reads trust only. The UI is the sole writer.
+  private enqueue(change: () => Promise<boolean>): Promise<boolean> {
+    this.changes = this.changes.then(change).catch((): boolean => false);
+    return this.changes;
   }
 
   private async restoreValue(alias: string, previous: string | null): Promise<void> {
@@ -315,10 +326,11 @@ export class StoredTrust {
     }
   }
 
-  private async removeChunks(fromIndex: number): Promise<boolean> {
+  private async removeChunks(fromIndex: number, prefix: string = TRUST_CHUNK_PREFIX,
+    count: number = TRUST_MAX_CHUNKS): Promise<boolean> {
     let ok: boolean = true;
-    for (let i = fromIndex; i < TRUST_MAX_CHUNKS; i++) {
-      if (!(await this.store.removeSecret(TRUST_CHUNK_PREFIX + i.toString()))) {
+    for (let i = fromIndex; i < count; i++) {
+      if (!(await this.store.removeSecret(prefix + i.toString()))) {
         ok = false;
       }
     }
@@ -348,7 +360,11 @@ export class StoredTrust {
     return parseTrustState(joined);
   }
 
-  async saveTrustState(state: TrustState, token: string): Promise<boolean> {
+  saveTrustState(state: TrustState, token: string): Promise<boolean> {
+    return this.enqueue(() => this.commitTrustState(state, token));
+  }
+
+  private async commitTrustState(state: TrustState, token: string): Promise<boolean> {
     if (!subscriptionMatchesPortal(state.portalOrigin, state.subscriptionUrl, token)) {
       return false;
     }
@@ -357,6 +373,9 @@ export class StoredTrust {
     if (chunks === null) {
       return false;
     }
+    // If invalidation fails, do not commit a new pairing and report failure
+    // after the trust record has already changed.
+    if (!await this.purgeProfile()) return false;
     const prevTrust = await this.store.getSecret(TRUST_STATE_ALIAS);
     const prevToken = await this.store.getSecret(SUBSCRIPTION_TOKEN_ALIAS);
     const prevChunks: (string | null)[] = [];
@@ -406,10 +425,91 @@ export class StoredTrust {
     return token;
   }
 
-  async clear(): Promise<boolean> {
-    const a = await this.store.removeSecret(TRUST_STATE_ALIAS);
-    const b = await this.store.removeSecret(SUBSCRIPTION_TOKEN_ALIAS);
-    const c = await this.removeChunks(0);
-    return a && b && c;
+  private async profileOwner(state: TrustState): Promise<string> {
+    const current = await this.loadTrustState();
+    const token = await this.store.getSecret(SUBSCRIPTION_TOKEN_ALIAS);
+    if (!current || !token || !subscriptionMatchesPortal(state.portalOrigin, state.subscriptionUrl, token)) return '';
+    // Includes the instance, device, signed anchors, subscription and the
+    // verification time of this pairing. The pointer contains only the digest.
+    const saved = serializeTrustState(current);
+    return saved === serializeTrustState(state) ? sha256Hex(saved) : '';
+  }
+
+  async loadConfirmedProfile(state: TrustState): Promise<ConfirmedProfile | null> {
+    const current = this.changes;
+    await current;
+    const head = await this.store.getSecret(PROFILE_HEAD);
+    const ptr = profilePointer(head, TRUST_MAX_CHUNKS);
+    if (!ptr || ptr.checkedAtMs <= this.clearedAtMs || !ptr.owner || ptr.owner !== await this.profileOwner(state)) return null;
+    let raw = '';
+    for (let i = 0; i < ptr.count; i++) {
+      const part = await this.store.getSecret(PROFILE_HEAD + ptr.slot + i.toString());
+      if (!part) return null;
+      raw += part;
+    }
+    if (current !== this.changes || sha256Hex(raw) !== ptr.digest) return null;
+    const profile: ConfirmedProfile = { rawJson: raw, etag: ptr.etag, checkedAtMs: ptr.checkedAtMs };
+    return validConfirmedProfile(profile, finalProfileBinding(state)) ? profile : null;
+  }
+
+  saveConfirmedProfile(state: TrustState, profile: ConfirmedProfile): Promise<boolean> {
+    return this.enqueue(async (): Promise<boolean> => {
+      const chunks = splitUtf8Chunks(profile.rawJson);
+      if (!chunks || profile.checkedAtMs <= this.clearedAtMs ||
+        !validConfirmedProfile(profile, finalProfileBinding(state))) return false;
+      const owner = await this.profileOwner(state);
+      if (!owner) return false;
+      const old = profilePointer(await this.store.getSecret(PROFILE_HEAD), TRUST_MAX_CHUNKS);
+      if (old && old.owner === owner && old.checkedAtMs > profile.checkedAtMs) return false;
+      const slot = old?.slot === 'a' ? 'b' : 'a';
+      const prefix = PROFILE_HEAD + slot;
+      // Write the inactive slot first. Readers only ever follow the committed
+      // pointer, even if the process dies halfway through a multi-asset write.
+      for (let i = 0; i < chunks.length; i++) {
+        if (!await this.store.putSecret(prefix + i.toString(), chunks[i])) {
+          await this.removeChunks(0, prefix, i);
+          return false;
+        }
+      }
+      const ptr: ProfilePointer = {
+        slot: slot, count: chunks.length, owner: owner, digest: sha256Hex(profile.rawJson),
+        etag: profile.etag, checkedAtMs: profile.checkedAtMs,
+      };
+      if (!await this.store.putSecret(PROFILE_HEAD, JSON.stringify(ptr))) {
+        await this.removeChunks(0, prefix, chunks.length);
+        return false;
+      }
+      if (old) await this.removeChunks(0, PROFILE_HEAD + old.slot, old.count);
+      return true;
+    });
+  }
+
+  private async purgeProfile(): Promise<boolean> {
+    const head = await this.store.removeSecret(PROFILE_HEAD);
+    const a = await this.removeChunks(0, PROFILE_HEAD + 'a');
+    const b = await this.removeChunks(0, PROFILE_HEAD + 'b');
+    return head && a && b;
+  }
+
+  clearConfirmedProfile(): Promise<boolean> {
+    const clearedAtMs = Date.now();
+    return this.enqueue(() => {
+      // A delayed confirmation can arrive after the clear finished, even when
+      // the pairing itself remains in place. Require a newer online check.
+      this.clearedAtMs = clearedAtMs;
+      return this.purgeProfile();
+    });
+  }
+
+  clear(): Promise<boolean> {
+    const clearedAtMs = Date.now();
+    return this.enqueue(async (): Promise<boolean> => {
+      this.clearedAtMs = clearedAtMs;
+      const a = await this.store.removeSecret(TRUST_STATE_ALIAS);
+      const b = await this.store.removeSecret(SUBSCRIPTION_TOKEN_ALIAS);
+      const c = await this.removeChunks(0);
+      const profile = await this.purgeProfile();
+      return a && b && c && profile;
+    });
   }
 }

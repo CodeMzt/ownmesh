@@ -12,6 +12,7 @@ export default defineConfig({
     dedupe: ['react', 'react-dom'],
     alias: [
       { find: /^@\/pages\/DesktopOnlyPage$/, replacement: path('./src/Devices.tsx') },
+      { find: /^@\/pages\/OverviewPage$/, replacement: path('./src/Overview.tsx') },
       { find: /^@\/app\/layout\/AppShell$/, replacement: path('./src/Shell.tsx') },
       { find: '@', replacement: path('../web/src') },
     ],

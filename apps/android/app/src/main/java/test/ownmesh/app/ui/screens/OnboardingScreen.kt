@@ -1,9 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui.screens
 
+import test.ownmesh.app.ui.components.Disclosure
+import test.ownmesh.app.ui.components.panelEntry
+import test.ownmesh.app.ui.components.tintTo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -13,6 +15,7 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawingPadding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
@@ -25,10 +28,6 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.getValue
-import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -102,8 +101,7 @@ fun OnboardingScreen(
     val c = OwnMeshTheme.colors
     val form = state.onboardingForm
     val bundle = state.pendingBundle
-    var manualExpanded by remember { mutableStateOf(false) }
-    Box(Modifier.fillMaxSize().background(c.canvas), contentAlignment = Alignment.TopCenter) {
+    Box(Modifier.fillMaxSize().background(c.canvas).safeDrawingPadding(), contentAlignment = Alignment.TopCenter) {
         Column(
             Modifier
                 .widthIn(max = 720.dp)
@@ -113,25 +111,29 @@ fun OnboardingScreen(
         ) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 BrandLockup(Modifier.weight(1f))
-                if (onDismiss != null && !state.onboardingBusy) {
+                if (onDismiss != null) {
                     TextLink(stringResource(R.string.common_close), onClick = onDismiss)
                 }
             }
             Spacer(Modifier.height(18.dp))
 
             when {
-                bundle != null -> ReviewBundleCard(bundle = bundle, busy = state.onboardingBusy, onConfirm = onConfirmSave, onCancel = onCancel)
+                bundle != null -> ReviewBundleCard(
+                    bundle = bundle,
+                    busy = state.onboardingBusy,
+                    errorKey = state.onboardingErrorKey,
+                    onConfirm = onConfirmSave,
+                    onCancel = onCancel,
+                )
                 form != null -> SetupFormCard(
                     state = state,
                     form = form,
-                    manualExpanded = manualExpanded,
-                    onToggleManual = { manualExpanded = !manualExpanded },
                     onLocatorChanged = onLocatorChanged,
                     onFetchBundle = onFetchBundle,
                     onManualChanged = onManualChanged,
                     onVerifyManual = onVerifyManual,
                 )
-                state.onboarding.stage != OnboardingStage.IDLE -> ActivationCard(
+                state.showActivation -> ActivationCard(
                     state = state,
                     onRetry = onRetry,
                     onCancel = onCancel,
@@ -162,18 +164,12 @@ private fun WelcomeCard(onStart: () -> Unit) {
         Spacer(Modifier.height(14.dp))
         Text(stringResource(R.string.onboarding_intro), style = OwnMeshType.body, color = c.inkSecondary, textAlign = TextAlign.Center)
         Spacer(Modifier.height(26.dp))
-        OwnMeshCard(padding = 18.dp) {
+        OwnMeshCard(Modifier.panelEntry(), padding = 18.dp) {
             Text(stringResource(R.string.onboarding_startTitle), style = OwnMeshType.title3, color = c.inkPrimary)
             Spacer(Modifier.height(6.dp))
             Text(stringResource(R.string.onboarding_startBody), style = OwnMeshType.callout, color = c.inkSecondary)
             Spacer(Modifier.height(16.dp))
             PrimaryButton(stringResource(R.string.onboarding_start), onClick = onStart, modifier = Modifier.fillMaxWidth())
-            Spacer(Modifier.height(10.dp))
-            Row(verticalAlignment = Alignment.CenterVertically) {
-                Icon(OwnIcons.Lock, contentDescription = null, tint = c.inkTertiary, modifier = Modifier.size(15.dp))
-                Spacer(Modifier.width(6.dp))
-                Text(stringResource(R.string.onboarding_trustNote), style = OwnMeshType.caption, color = c.inkTertiary)
-            }
         }
     }
 }
@@ -182,8 +178,6 @@ private fun WelcomeCard(onStart: () -> Unit) {
 private fun SetupFormCard(
     state: AppUiState,
     form: OnboardingForm,
-    manualExpanded: Boolean,
-    onToggleManual: () -> Unit,
     onLocatorChanged: (String) -> Unit,
     onFetchBundle: () -> Unit,
     onManualChanged: (String) -> Unit,
@@ -191,7 +185,7 @@ private fun SetupFormCard(
 ) {
     val c = OwnMeshTheme.colors
     val locator = form.locator
-    OwnMeshCard(padding = 18.dp) {
+    OwnMeshCard(Modifier.panelEntry(), padding = 18.dp) {
         Text(stringResource(R.string.onboarding_setupTitle), style = OwnMeshType.title2, color = c.inkPrimary)
         Spacer(Modifier.height(6.dp))
         Text(stringResource(R.string.onboarding_setupSubtitle), style = OwnMeshType.callout, color = c.inkSecondary)
@@ -229,17 +223,8 @@ private fun SetupFormCard(
         }
         Spacer(Modifier.height(20.dp))
         Box(Modifier.fillMaxWidth().height(1.dp).background(c.borderSubtle))
-        Spacer(Modifier.height(14.dp))
-        Row(
-            Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).clickable(onClick = onToggleManual).padding(vertical = 8.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            Icon(OwnIcons.Files, contentDescription = null, tint = c.inkSecondary, modifier = Modifier.size(18.dp))
-            Spacer(Modifier.width(8.dp))
-            Text(stringResource(R.string.onboarding_manualTitle), style = OwnMeshType.headline, color = c.inkPrimary, modifier = Modifier.weight(1f))
-            Icon(if (manualExpanded) OwnIcons.ChevronRight else OwnIcons.ChevronRight, contentDescription = null, tint = c.inkTertiary, modifier = Modifier.size(18.dp))
-        }
-        if (manualExpanded) {
+        Disclosure(stringResource(R.string.onboarding_manualTitle), OwnIcons.Files,
+            initiallyOpen = state.manualBundleText.isNotBlank()) {
             Spacer(Modifier.height(8.dp))
             Text(stringResource(R.string.onboarding_manualNote), style = OwnMeshType.caption, color = c.inkSecondary)
             Spacer(Modifier.height(10.dp))
@@ -280,7 +265,7 @@ private fun ReviewLocatorCard(
     onFetch: () -> Unit,
 ) {
     val c = OwnMeshTheme.colors
-    OwnMeshCard(padding = 16.dp, containerColor = c.subtle) {
+    OwnMeshCard(Modifier.panelEntry(), padding = 16.dp, containerColor = c.subtle) {
         Text(stringResource(R.string.onboarding_portalHost), style = OwnMeshType.subhead, color = c.inkSecondary)
         Spacer(Modifier.height(4.dp))
         Text(portalHost, style = OwnMeshType.title3, color = c.inkPrimary)
@@ -315,10 +300,16 @@ private fun ReviewLocatorCard(
 }
 
 @Composable
-private fun ReviewBundleCard(bundle: BootstrapBundle, busy: Boolean, onConfirm: () -> Unit, onCancel: () -> Unit) {
+private fun ReviewBundleCard(
+    bundle: BootstrapBundle,
+    busy: Boolean,
+    errorKey: String?,
+    onConfirm: () -> Unit,
+    onCancel: () -> Unit,
+) {
     val c = OwnMeshTheme.colors
     val fingerprintSummary = test.ownmesh.app.domain.Locator.fingerprintSummary(bundle.fingerprint)
-    OwnMeshCard(padding = 18.dp) {
+    OwnMeshCard(Modifier.panelEntry(), padding = 18.dp) {
         Text(stringResource(R.string.onboarding_reviewTitle), style = OwnMeshType.title2, color = c.inkPrimary)
         Spacer(Modifier.height(6.dp))
         Text(stringResource(R.string.onboarding_reviewSubtitle), style = OwnMeshType.callout, color = c.inkSecondary)
@@ -327,15 +318,17 @@ private fun ReviewBundleCard(bundle: BootstrapBundle, busy: Boolean, onConfirm: 
         KeyValueRow(stringResource(R.string.onboarding_device), "${bundle.device.name} (${bundle.device.id})")
         KeyValueRow(stringResource(R.string.onboarding_instance), bundle.instanceId, mono = true)
         KeyValueRow(stringResource(R.string.onboarding_adminOrigin), bundle.origin, mono = true)
-        KeyValueRow(stringResource(R.string.onboarding_portalOrigin), bundle.portalOrigin, mono = true)
-        KeyValueRow(stringResource(R.string.onboarding_internalOrigin), bundle.internalOrigin, mono = true)
-        KeyValueRow(stringResource(R.string.onboarding_headscaleUrl), bundle.headscaleUrl ?: stringResource(R.string.onboarding_none), mono = true)
-        KeyValueRow(stringResource(R.string.onboarding_subscription), bundle.subscriptionUrl.substringBefore("/sub/") + "/sub/…", mono = true)
-        KeyValueRow(stringResource(R.string.onboarding_bootstrapId), bundle.bootstrapId, mono = true)
         KeyValueRow(stringResource(R.string.onboarding_issued), timeFormatter.format(bundle.issuedAt) + " · " + stringResource(R.string.onboarding_expires, timeFormatter.format(bundle.expires)))
-        KeyValueRow(stringResource(R.string.onboarding_authorityKeys), bundle.authorityKeys.joinToString(" · ") { "${it.kid} (${it.status.wire})" }, mono = true)
         if (bundle.dnsRules.isNotEmpty()) {
             KeyValueRow(stringResource(R.string.onboarding_dnsRules), bundle.dnsRules.joinToString(" · ") { "${it.name} → ${it.address}" }, mono = true)
+        }
+        Disclosure(stringResource(R.string.common_advanced)) {
+            KeyValueRow(stringResource(R.string.onboarding_portalOrigin), bundle.portalOrigin, mono = true)
+            KeyValueRow(stringResource(R.string.onboarding_internalOrigin), bundle.internalOrigin, mono = true)
+            KeyValueRow(stringResource(R.string.onboarding_headscaleUrl), bundle.headscaleUrl ?: stringResource(R.string.onboarding_none), mono = true)
+            KeyValueRow(stringResource(R.string.onboarding_subscription), bundle.subscriptionUrl.substringBefore("/sub/") + "/sub/…", mono = true)
+            KeyValueRow(stringResource(R.string.onboarding_bootstrapId), bundle.bootstrapId, mono = true)
+            KeyValueRow(stringResource(R.string.onboarding_authorityKeys), bundle.authorityKeys.joinToString(" · ") { "${it.kid} (${it.status.wire})" }, mono = true)
         }
         Spacer(Modifier.height(8.dp))
         Text(stringResource(R.string.onboarding_fingerprintTitle), style = OwnMeshType.subhead, color = c.inkSecondary)
@@ -343,6 +336,10 @@ private fun ReviewBundleCard(bundle: BootstrapBundle, busy: Boolean, onConfirm: 
         SelectionContainer { Text(bundle.fingerprint, style = OwnMeshType.mono, color = c.inkTertiary) }
         Spacer(Modifier.height(12.dp))
         Notice(stringResource(R.string.onboarding_reviewNotice), NoticeTone.INFO)
+        if (errorKey != null) {
+            Spacer(Modifier.height(8.dp))
+            Notice(keyText(errorKey), NoticeTone.DANGER)
+        }
         Spacer(Modifier.height(14.dp))
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(10.dp)) {
             SecondaryButton(
@@ -422,14 +419,14 @@ fun ActivationCard(
         }
     }
 
-    OwnMeshCard(padding = 18.dp) {
+    OwnMeshCard(Modifier.panelEntry(), padding = 18.dp) {
         Row(verticalAlignment = Alignment.CenterVertically) {
             Text(stringResource(R.string.onboarding_activationTitle), style = OwnMeshType.title3, color = c.inkPrimary, modifier = Modifier.weight(1f))
             when {
-                ob.stage == OnboardingStage.RUNNING -> StatusPill(
-                    if (ob.egressAvailable) stringResource(R.string.vpn_state_connected) else stringResource(R.string.onboarding_overlayOnlyPill),
-                    if (ob.egressAvailable) PillTone.OK else PillTone.INFO,
-                )
+                ob.stage == OnboardingStage.RUNNING && !state.vpn.isFinalRunning ->
+                    StatusPill(stringResource(R.string.onboarding_profileSaved), PillTone.NEUTRAL)
+                ob.stage == OnboardingStage.RUNNING ->
+                    StatusPill(stringResource(R.string.vpn_state_connected), PillTone.INFO)
                 ob.stage == OnboardingStage.FAILED || ob.stage == OnboardingStage.NEEDS_NEW_BUNDLE -> StatusPill(stringResource(R.string.onboarding_statusActionNeeded), PillTone.WARN)
                 ob.stage == OnboardingStage.STOPPED -> StatusPill(stringResource(R.string.vpn_state_stopped), PillTone.NEUTRAL)
                 else -> StatusPill(stringResource(R.string.onboarding_statusInProgress), PillTone.INFO)
@@ -438,13 +435,13 @@ fun ActivationCard(
         Spacer(Modifier.height(14.dp))
         steps.forEachIndexed { index, label ->
             val done = currentIndex > index || ob.stage == OnboardingStage.RUNNING
-            val active = currentIndex == index && ob.stage != OnboardingStage.RUNNING
+            val active = currentIndex == index && ob.isBusy
             Row(Modifier.fillMaxWidth().padding(vertical = 5.dp), verticalAlignment = Alignment.CenterVertically) {
                 Box(
                     Modifier
                         .size(24.dp)
                         .clip(CircleShape)
-                        .background(if (done) c.statusOkSoft else if (active) c.accentSoft else c.subtle)
+                        .background(tintTo(if (done) c.statusOkSoft else if (active) c.accentSoft else c.subtle))
                         .border(1.dp, if (active) c.accent else c.borderSubtle, CircleShape),
                     contentAlignment = Alignment.Center,
                 ) {
@@ -478,10 +475,11 @@ fun ActivationCard(
         }
         if (ob.stage == OnboardingStage.RUNNING) {
             Spacer(Modifier.height(10.dp))
-            if (ob.overlayOnly && ob.kind?.isOverlay == true) {
-                Notice(stringResource(R.string.onboarding_overlayOnlyNote), NoticeTone.INFO)
-            } else {
-                Notice(stringResource(R.string.onboarding_activatedBody), NoticeTone.OK)
+            when {
+                !state.vpn.isFinalRunning -> Unit
+                !state.vpn.snapshot.egressAvailable -> Notice(stringResource(R.string.onboarding_overlayOnlyNote), NoticeTone.INFO)
+                state.vpn.snapshot.overlayOnly -> Notice(stringResource(R.string.home_netConnectedOverlay), NoticeTone.INFO)
+                else -> Notice(stringResource(R.string.onboarding_activatedBody), NoticeTone.INFO)
             }
             Spacer(Modifier.height(12.dp))
             if (onContinue != null) {
@@ -497,7 +495,7 @@ fun ActivationCard(
             val detail = state.onboardingErrorDetail
             if (ob.error == OnboardingError.VPN_ENGINE_UNAVAILABLE) {
                 Spacer(Modifier.height(6.dp))
-                Text(stringResource(R.string.onboarding_engineMissingDetail), style = OwnMeshType.caption, color = c.inkSecondary)
+                Text(stringResource(R.string.vpn_engineMissingDetail), style = OwnMeshType.caption, color = c.inkSecondary)
             }
             if (ob.error == OnboardingError.PROFILE_INVALID && detail != null) {
                 Spacer(Modifier.height(6.dp))
@@ -549,11 +547,7 @@ fun ActivationCard(
                 )
             }
             Spacer(Modifier.height(8.dp))
-            SecondaryButton(stringResource(R.string.common_cancel), onClick = onCancel, modifier = Modifier.fillMaxWidth(), enabled = ob.stage != OnboardingStage.APPLYING_FINAL)
-        }
-        if (ob.stage == OnboardingStage.STOPPED && ob.error == null) {
-            Spacer(Modifier.height(10.dp))
-            SecondaryButton(stringResource(R.string.common_close), onClick = onCancel, modifier = Modifier.fillMaxWidth())
+            SecondaryButton(stringResource(R.string.common_cancel), onClick = onCancel, modifier = Modifier.fillMaxWidth())
         }
     }
 }

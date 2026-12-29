@@ -26,6 +26,7 @@
       "ts_omit_capture", "ts_omit_kube", "ts_omit_aws", "ts_omit_synology", "ts_omit_bird"
     ]
   },
+  "patched_endpoint_sha256": "bf5d8194297fb88a49fb8df4f51df34433c6ccf9887b383c2c5ce993646b018e",
   "windows_amd64_ndk": {
     "version": "26.0.1.130",
     "sha256": {

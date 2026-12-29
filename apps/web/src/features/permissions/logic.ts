@@ -83,16 +83,17 @@ export function sameDevice(a: NormalizedDevice | null | undefined, b: Normalized
   return a.id === b.id || a.name === b.name;
 }
 
+/** Display titles are user-editable and need not uniquely identify a device. */
+export function matchesParty(device: NormalizedDevice, id: string | null, name: string): boolean {
+  return id ? device.id === id : device.name === name || device.id === name;
+}
+
 /** Finds the saved rule for a directional pair (source → target) by id or name. */
 export function findRule(rules: AccessRule[], source: NormalizedDevice | null, target: NormalizedDevice | null): AccessRule | null {
   if (!source || !target) return null;
   return (
-    rules.find((rule) => {
-      const sourceMatch =
-        rule.sourceId === source.id || rule.source === source.name || rule.source === source.id || rule.source === source.title;
-      const targetMatch =
-        rule.targetId === target.id || rule.target === target.name || rule.target === target.id || rule.target === target.title;
-      return sourceMatch && targetMatch;
-    }) ?? null
+    rules.find((rule) =>
+      matchesParty(source, rule.sourceId, rule.source) && matchesParty(target, rule.targetId, rule.target),
+    ) ?? null
   );
 }

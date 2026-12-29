@@ -18,6 +18,7 @@
     "tag": "v1.14.3",
     "commit": "7054cac5124465ffdb145870d7c01885566711b1",
     "sum": "h1:cBg8TP5SPWoMAlWqTqbSNdHGKPUciZisjQbLtqFlMZA=",
+    "patched_endpoint_sha256": "d791e7b3ce748dec25fdf4b90281ea11bf44b62313a4d8c714a0571450af018b",
     "gomobile": "github.com/sagernet/gomobile",
     "tool_tag": "v0.1.13",
     "tool_sum": "h1:foTOGKJetah9VwaJl1XJx5TswIAVg8NfYmHOhrOc95I=",

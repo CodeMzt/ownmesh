@@ -13,8 +13,8 @@ import test.ownmesh.app.domain.GrantDraft
 import test.ownmesh.app.domain.InstanceInfo
 import test.ownmesh.app.domain.InventoryTrustState
 import test.ownmesh.app.domain.OnboardingForm
+import test.ownmesh.app.domain.OnboardingStage
 import test.ownmesh.app.domain.OnboardingState
-import test.ownmesh.app.domain.Overview
 import test.ownmesh.app.domain.RemoteSessionState
 import test.ownmesh.app.domain.SessionFreshness
 import test.ownmesh.app.domain.SessionsInfo
@@ -28,7 +28,7 @@ import java.time.Instant
 
 enum class VpnConsentPurpose { ONBOARDING, MANUAL }
 
-data class VpnConsentPrompt(val nonce: Int, val purpose: VpnConsentPurpose, val userInitiated: Boolean)
+data class VpnConsentPrompt(val nonce: Int, val purpose: VpnConsentPurpose, val revision: Long)
 
 sealed interface ActionNotice {
     /** One-time bundle locator (enroll / rotate-token); shown once, never persisted to logs. */
@@ -95,12 +95,16 @@ data class FilesUiState(
     val entries: List<RemoteEntry> = emptyList(),
     val browsing: Boolean = false,
     val browseErrorKey: String? = null,
+    /** A failed navigation leaves the successful breadcrumb and entries intact. */
+    val retryDirectory: String? = null,
     val readOnly: Boolean = true,
     val queue: List<TransferItem> = emptyList(),
     val rateLimitBps: Long = 0,
     val engineAvailable: Boolean = false,
     val noticeKey: String? = null,
     val pausedWhileAway: Boolean = false,
+    /** Completed download id -> picker document URI, so the row can offer "打开". */
+    val savedDownloads: Map<String, String> = emptyMap(),
 )
 
 data class AppUiState(
@@ -126,9 +130,6 @@ data class AppUiState(
     // Login
     val login: LoginUi = LoginUi(),
     // Main data
-    val overview: Overview? = null,
-    val overviewLoading: Boolean = false,
-    val overviewErrorKey: String? = null,
     val devices: List<Device> = emptyList(),
     val devicesStale: Boolean = false,
     val devicesFetchedAt: Instant? = null,
@@ -147,6 +148,8 @@ data class AppUiState(
     val accessMessageKey: String? = null,
     val sessions: SessionsInfo? = null,
     val trustedDevices: TrustedDevicesInfo? = null,
+    val pairedLogin: Boolean? = null,
+    val pairedAccess: Boolean? = null,
     val securityLoading: Boolean = false,
     val securityErrorKey: String? = null,
     val instanceInfo: InstanceInfo? = null,
@@ -173,8 +176,15 @@ data class AppUiState(
     val refreshing: Boolean = false,
 ) {
     val hasConfirmedProfile: Boolean get() = record?.confirmed != null || record?.candidate != null
+    // STOPPED also represents an ordinary cancellation. Only a terminal error needs a card.
+    val showActivation: Boolean get() = onboarding.stage != OnboardingStage.IDLE &&
+        (onboarding.stage != OnboardingStage.STOPPED || onboarding.error != null)
+    val canCloseSetup: Boolean get() = onboardingForm != null &&
+        (!onboardingBusy || onboardingForm.stage == OnboardingForm.Stage.FETCHING)
     val verifiedTargets: List<TargetBinding> get() = remoteTargets
     val hotOk: Boolean get() = !restoreQuarantined
+    // A cached presence hint never blocks a manual attempt with a valid grant.
+    fun reportsOffline(device: Device?) = !devicesStale && device?.online == false
 }
 
 /** Typed navigation destinations (Navigation Compose route strings). */
@@ -185,4 +195,10 @@ object Routes {
     const val REMOTE = "remote"
     const val FILES = "files"
     const val SETTINGS = "settings"
+    const val ARG_TARGET = "targetId"
+    /** Immersive per-computer surfaces: no bottom bar, no page scroll. */
+    const val REMOTE_FOR = "remote/{targetId}"
+    const val FILES_FOR = "files/{targetId}"
+    fun remoteFor(targetId: String) = "remote/" + android.net.Uri.encode(targetId)
+    fun filesFor(targetId: String) = "files/" + android.net.Uri.encode(targetId)
 }

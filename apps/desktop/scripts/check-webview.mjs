@@ -89,7 +89,7 @@ ws.on('connection', (socket, req) => {
 let browser, page;
 try {
   browser = await chromium.launch({ executablePath, headless: true, chromiumSandbox: true });
-  page = await browser.newPage({ viewport: { width: 1100, height: 760 }, locale: 'en-US' });
+  page = await browser.newPage({ viewport: { width: 840, height: 580 }, locale: 'en-US' });
   page.setDefaultTimeout(7500);
   await page.route('**/*', route => route.request().url().startsWith(origin + '/') ? route.continue() : route.abort());
   const violations = [];
@@ -108,6 +108,8 @@ try {
       async invoke(cmd, args) {
         window.__requests.push(cmd);
         const expires = new Date(Date.now() + 300_000).toISOString();
+        if (cmd === 'first_device_status') return null;
+        if (cmd === 'device_key_needed') return null;
         if (cmd === 'session_state') return { configured: true, session: { authenticated: true, fresh: true } };
         if (cmd === 'plugin:event|listen') return args.handler;
         if (cmd === 'plugin:event|unlisten' || cmd === 'files_disconnect' || cmd === 'remote_disconnect') return;
@@ -135,7 +137,8 @@ try {
   await page.getByText('Browse files', { exact: true }).click();
   await page.getByText('example.txt', { exact: true }).waitFor();
   assert.equal(await page.evaluate(() => window.__requests.some(s => s.startsWith('remote_'))), false);
-  await page.getByRole('link', { name: 'Remote desktop' }).click();
+  await page.getByRole('button', { name: 'Remote desktop' }).click();
+  assert.equal(new URL(page.url()).pathname, '/remote/dev_a');
   await page.getByText('View screen', { exact: true }).click();
   await page.waitForFunction(() => {
     const canvas = document.querySelector('.desk-display canvas');
@@ -144,6 +147,11 @@ try {
     return pixel[0] === 48 && pixel[1] === 32 && pixel[2] === 16;
   });
   assert.ok(accepted && sentFrame);
+  await page.waitForFunction(() => {
+    const frame = document.querySelector('.desk-display canvas')?.getBoundingClientRect();
+    return frame && frame.width > 0 && frame.height > 0 &&
+      frame.top >= 0 && frame.bottom <= innerHeight && frame.left >= 0 && frame.right <= innerWidth;
+  });
   await page.locator('.desk-display canvas').click();
   await page.keyboard.press('a');
   await page.evaluate(() => {

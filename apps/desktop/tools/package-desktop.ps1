@@ -5,9 +5,11 @@
 #                                   ownmesh-desktop.meta.json, and SHA256SUMS
 #   -Bundles                      : comma-separated Tauri bundle targets
 #   -SkipFrontendBuild            : skip `npm run build` when dist/ is prebuilt
+#   -OverlayPrebuiltDir           : trusted helper and matching notices, instead of local Go
 param(
   [string]$OutDir = $env:OWNMESH_DESKTOP_OUT,
   [string]$Bundles = 'nsis,msi',
+  [string]$OverlayPrebuiltDir,
   [switch]$SkipFrontendBuild
 )
 
@@ -16,7 +18,6 @@ $ErrorActionPreference = 'Stop'
 $desktopRoot = Split-Path -Parent $PSScriptRoot
 $repoRoot = Split-Path -Parent (Split-Path -Parent $desktopRoot)
 $tauriConfPath = Join-Path $desktopRoot 'src-tauri\tauri.conf.json'
-$versionPath = Join-Path $repoRoot 'VERSION'
 
 if (-not (Test-Path -LiteralPath $tauriConfPath)) {
   throw "Missing tauri.conf.json at $tauriConfPath"
@@ -26,13 +27,6 @@ $version = [string]$tauriConf.version
 if ([string]::IsNullOrWhiteSpace($version)) {
   throw 'tauri.conf.json is missing version'
 }
-if (Test-Path -LiteralPath $versionPath) {
-  $repoVersion = (Get-Content -LiteralPath $versionPath -Raw -Encoding UTF8).Trim()
-  if ($repoVersion -ne $version) {
-    throw "Version mismatch: tauri.conf.json=$version, VERSION=$repoVersion"
-  }
-}
-
 if ([string]::IsNullOrWhiteSpace($OutDir)) {
   $OutDir = Join-Path $desktopRoot 'dist-packages'
 }
@@ -42,32 +36,42 @@ if ($requestedBundles.Count -eq 0) {
   throw 'At least one bundle target must be supplied via -Bundles.'
 }
 
+$prepareArgs = @('tools/prepare-overlay.mjs')
+if ($OverlayPrebuiltDir) {
+  $prepareArgs += @('--prebuilt', (Resolve-Path -LiteralPath $OverlayPrebuiltDir).Path)
+}
+if ($SkipFrontendBuild) { $prepareArgs += '--skip-frontend-build' }
+
 Push-Location -LiteralPath $desktopRoot
 try {
-  if (-not $SkipFrontendBuild) {
-    $ErrorActionPreference = 'Continue'
-    & npm run build
-    $buildExit = $LASTEXITCODE
-    $ErrorActionPreference = 'Stop'
-    if ($buildExit -ne 0) { throw "npm run build failed with exit code $buildExit" }
+  # Tauri's beforeBuildCommand runs the frontend build once unless explicitly skipped.
+  # Cargo can report cache lock waits on stderr. Check native exit codes and output paths.
+  $ErrorActionPreference = 'Continue'
+  $overlayConfig = & node @prepareArgs
+  if ($LASTEXITCODE -ne 0 -or -not $overlayConfig -or -not (Test-Path -LiteralPath $overlayConfig -PathType Leaf)) {
+    throw 'Overlay preparation failed. See apps/desktop/overlay/README.md.'
   }
 
   $bundleArg = $requestedBundles -join ','
-  $ErrorActionPreference = 'Continue'
-  $tauriExit = 1
+  $buildStarted = [DateTime]::UtcNow
+  $tauriArgs = @('build', '--config', $overlayConfig, '--no-sign', '--bundles', $bundleArg)
   if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
-    & cargo tauri build --no-sign --bundles $bundleArg
-    $tauriExit = $LASTEXITCODE
+    & cargo tauri @tauriArgs
+  } elseif (Test-Path -LiteralPath '.\node_modules\.bin\tauri.cmd') {
+    & .\node_modules\.bin\tauri.cmd @tauriArgs
+  } elseif (Get-Command tauri.cmd -CommandType Application -ErrorAction SilentlyContinue) {
+    & tauri.cmd @tauriArgs
   } else {
-    & npx --no-install tauri build --no-sign --bundles $bundleArg
-    $tauriExit = $LASTEXITCODE
+    throw 'Install cargo-tauri or add the @tauri-apps/cli bin directory to PATH.'
   }
+  $tauriExit = $LASTEXITCODE
   $ErrorActionPreference = 'Stop'
   if ($tauriExit -ne 0) {
     throw "Tauri build failed with exit code $tauriExit. Ensure @tauri-apps/cli or cargo-tauri is installed."
   }
 
-  $bundleRoot = Join-Path $desktopRoot 'target\release\bundle'
+  $targetDir = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { Join-Path $desktopRoot 'target' }
+  $bundleRoot = Join-Path $targetDir 'release\bundle'
   if (-not (Test-Path -LiteralPath $bundleRoot)) {
     throw "Expected bundle directory not found: $bundleRoot"
   }
@@ -75,14 +79,15 @@ try {
   $candidates = @()
   foreach ($kind in $requestedBundles) {
     $dir = Join-Path $bundleRoot $kind
-    if (-not (Test-Path -LiteralPath $dir)) { continue }
+    if (-not (Test-Path -LiteralPath $dir)) { throw "Missing bundle directory: $dir" }
+    # A shared Cargo target can retain installers for older products and builds.
     $items = Get-ChildItem -LiteralPath $dir -File | Where-Object {
-      $_.Extension -in @('.exe', '.msi', '.deb', '.AppImage') -or $_.Name.EndsWith('.AppImage')
+      $_.LastWriteTimeUtc -ge $buildStarted -and
+      $_.Extension -in @('.exe', '.msi', '.deb', '.AppImage') -and
+      $_.Name.StartsWith("$($tauriConf.productName)_${version}_", [StringComparison]::Ordinal)
     }
+    if (-not $items) { throw "No new $version installer produced under $dir" }
     $candidates += $items
-  }
-  if ($candidates.Count -eq 0) {
-    throw "No installer artifacts produced under $bundleRoot for bundles: $bundleArg"
   }
 
   New-Item -ItemType Directory -Force -Path $OutDir | Out-Null

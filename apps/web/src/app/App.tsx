@@ -6,19 +6,11 @@ import { Button } from '@/components/ui/Button';
 import { ErrorState } from '@/components/ui/States';
 import { Skeleton, SkeletonRows } from '@/components/ui/Skeleton';
 import { useT } from '@/i18n';
-import { AppShell } from '@/app/layout/AppShell';
 import { useAuthState, useAuthStoreInstance, useRuntime } from '@/app/providers/runtime';
-import { RouterProvider, safeReturnTo, useRouter } from '@/app/router';
+import { AppShell } from '@/app/layout/AppShell';
+import { RouterProvider, routeElement, safeReturnTo, useRouter } from '@/app/router';
 
 // Route-level code splitting: every page is a lazy chunk; remote/files are never loaded on Web.
-const LoginPage = lazy(() => import('@/pages/LoginPage'));
-const OverviewPage = lazy(() => import('@/pages/OverviewPage'));
-const DevicesPage = lazy(() => import('@/pages/DevicesPage'));
-const PermissionsPage = lazy(() => import('@/pages/PermissionsPage'));
-const TrafficPage = lazy(() => import('@/pages/TrafficPage'));
-const SecurityPage = lazy(() => import('@/pages/SecurityPage'));
-const SettingsPage = lazy(() => import('@/pages/SettingsPage'));
-const OnboardingPage = lazy(() => import('@/pages/OnboardingPage'));
 const NotFoundPage = lazy(() => import('@/pages/NotFoundPage'));
 const DesktopOnlyPage = lazy(() => import('@/pages/DesktopOnlyPage'));
 
@@ -97,28 +89,18 @@ function BoundaryFallback({ reset }: { reset: () => void }) {
   );
 }
 
-function renderRoute(pathname: string): ReactNode {
-  switch (pathname) {
-    case '/overview':
-      return <OverviewPage />;
-    case '/devices':
-      return <DevicesPage />;
-    case '/permissions':
-      return <PermissionsPage />;
-    case '/traffic':
-      return <TrafficPage />;
-    case '/security':
-      return <SecurityPage />;
-    case '/settings':
-      return <SettingsPage />;
-    case '/onboarding':
-      return <OnboardingPage />;
-    default:
-      if (pathname === '/remote' || pathname.startsWith('/remote/') || pathname === '/files' || pathname.startsWith('/files/')) {
-        return <DesktopOnlyPage />;
-      }
-      return <NotFoundPage />;
-  }
+// Move focus only after the lazy page commits. A slow import can take longer
+// than a timer, and a deep link may have already opened a dialog.
+function RouteFrame({ children }: { children: ReactNode }) {
+  useEffect(() => {
+    const focusAtNavigation = document.activeElement;
+    const frame = requestAnimationFrame(() => {
+      if (document.querySelector('[aria-modal="true"]') || document.activeElement !== focusAtNavigation) return;
+      document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true });
+    });
+    return () => cancelAnimationFrame(frame);
+  }, []);
+  return <div className="om-route">{children}</div>;
 }
 
 function AppContent() {
@@ -172,19 +154,6 @@ function AppContent() {
   const pathname = location.pathname;
   const authenticated = auth.status === 'authenticated' && auth.session?.authenticated === true;
 
-  // Move focus to the page <h1> after route changes for screen-reader announcement (07 §5.1).
-  useEffect(() => {
-    if (bootPhase !== 'ready' || !authenticated || pathname === '/login') return undefined;
-    const focusAtNavigation = document.activeElement;
-    const timer = window.setTimeout(() => {
-      // A deep link can open a drawer before the lazy page finishes rendering.
-      // Never move focus out of a dialog or interrupt an interaction in progress.
-      if (document.querySelector('[aria-modal="true"]') || document.activeElement !== focusAtNavigation) return;
-      document.querySelector<HTMLElement>('main h1')?.focus({ preventScroll: true });
-    }, 80);
-    return () => window.clearTimeout(timer);
-  }, [pathname, bootPhase, authenticated]);
-
   if (bootPhase === 'loading') return <BootSplash />;
   if (bootPhase === 'error') {
     return (
@@ -206,7 +175,7 @@ function AppContent() {
     return (
       <RouteErrorBoundary fallback={(reset) => <BoundaryFallback reset={reset} />}>
         <Suspense fallback={<BootSplash />}>
-          <LoginPage />
+          {routeElement('/login')}
         </Suspense>
       </RouteErrorBoundary>
     );
@@ -216,14 +185,20 @@ function AppContent() {
     const params = new URLSearchParams(location.search);
     return <Redirect to={safeReturnTo(params.get('returnTo'))} replace />;
   }
+  if (pathname === '/' || pathname === '/index.html') {
+    return <Redirect to="/overview" replace />;
+  }
 
+  // Keep the verified target list and keyboard focus when switching
+  // computers. The desktop workspace keys the live session separately.
+  const workspace = /^\/(?:remote|files)(?:\/|$)/.test(pathname);
   return (
     <AppShell>
-      <RouteErrorBoundary key={pathname} fallback={(reset) => <BoundaryFallback reset={reset} />}>
+      <RouteErrorBoundary key={workspace ? 'workspace' : pathname} fallback={(reset) => <BoundaryFallback reset={reset} />}>
         <Suspense fallback={<RouteFallback />}>
-          <div className="om-route" key={pathname}>
-            {renderRoute(pathname)}
-          </div>
+          <RouteFrame>
+            {workspace ? <DesktopOnlyPage /> : routeElement(pathname) ?? <NotFoundPage />}
+          </RouteFrame>
         </Suspense>
       </RouteErrorBoundary>
     </AppShell>

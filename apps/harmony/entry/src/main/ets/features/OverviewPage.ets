@@ -1,157 +1,92 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Overview: brand hero, status summary (VPN / mesh / egress+traffic / security),
-// and the orbital device island with a text/list fallback.
+// Overview (07 §3.1): mobile-first home screen starting from recent computers
+// with direct Remote and Files actions, compact network/VPN status with
+// separate exit control, and on-demand topology view.
 
+import { arrive, settle } from '../components/Motion';
 import { appStore, AppStore } from '../services/AppStore';
-import { DeviceRecord } from '../services/Models';
-import { StatusPill, NoticeBar, InlineButton, SectionTitle } from '../components/Ui';
+import { DeviceRecord, deviceDisplayName } from '../services/Models';
+import { surfaceRadius, DeviceListStatus, RefreshDevices, useNavigationRail, StatusPill, NoticeBar, InlineButton, Disclosure } from '../components/Ui';
 import {
-  SPACE_2, SPACE_3, SPACE_4, SPACE_5, RADIUS_MD, RADIUS_LG, RADIUS_PILL, FONT_DISPLAY, FONT_TITLE2, FONT_TITLE3,
-  FONT_HEADLINE, FONT_BODY, FONT_CALLOUT, FONT_SUBHEAD, FONT_CAPTION, FONT_METRIC, CONTENT_PADDING_COMPACT, CONTENT_PADDING_WIDE,
-  BREAKPOINT_MEDIUM, BREAKPOINT_EXPANDED, GLASS_FLOAT_BLUR,
+  SPACE_2, SPACE_3, SPACE_4, SPACE_5, RADIUS_MD, RADIUS_LG, RADIUS_PILL, FONT_TITLE2, FONT_HEADLINE,
+  FONT_CALLOUT, FONT_SUBHEAD, FONT_CAPTION, CONTENT_PADDING_COMPACT, CONTENT_PADDING_WIDE,
+  BREAKPOINT_MEDIUM, BREAKPOINT_EXPANDED, LIST_ROW_MIN_HEIGHT,
 } from '../theme/Tokens';
-import { countDevices, presenceOf, presenceLabelKey, DeviceCounts, DeviceFacts } from '../core/devices';
-import { formatRate, formatClockTime } from '../core/format';
+import { presenceOf, presenceLabelKey } from '../core/devices';
+import { HomeComputers } from '../components/HomeComputers';
+import { formatClockTime } from '../core/format';
 
 @ComponentV2
 export struct OverviewPage {
   @Param store: AppStore = appStore;
+  @Local showTopology: boolean = false;
+  @Local showNetwork: boolean = false;
+
+  private needsConnection(): boolean {
+    if (!this.store.previewMode && this.store.canManageVpn() && !this.store.vpnActive()) {
+      return true;
+    }
+    return false;
+  }
 
   private pagePadding(): number {
     return this.store.widthVp >= BREAKPOINT_EXPANDED ? CONTENT_PADDING_WIDE : CONTENT_PADDING_COMPACT;
+  }
+
+  private shortLandscape(): boolean {
+    return useNavigationRail(this.store.widthVp, this.store.heightVp) && this.store.heightVp < 500;
   }
 
   private isCompact(): boolean {
     return this.store.widthVp < BREAKPOINT_MEDIUM;
   }
 
-  private cardWidth(): string {
-    if (this.isCompact()) {
-      return '100%';
-    }
-    if (this.store.widthVp >= BREAKPOINT_EXPANDED && this.store.widthVp < 1100) {
-      return '48.5%';
-    }
-    if (this.store.widthVp >= 1100) {
-      return '31.5%';
-    }
-    return '48.5%';
-  }
-
-  private counts(): DeviceCounts {
-    const facts: DeviceFacts[] = [];
-    for (let i = 0; i < this.store.devices.length; i++) {
-      facts.push(this.store.deviceFacts(this.store.devices[i]));
-    }
-    return countDevices(facts);
-  }
-
   private vpnLabelKey(): string {
+    if (this.store.vpnSessionPending()) return 'common.loadingNetwork';
     const state = this.store.vpn.state;
-    if (state === 'unavailable') {
-      return 'overview.vpnNotLinked';
-    }
-    if (state === 'joining') {
-      return 'overview.vpnJoin';
-    }
-    if (state === 'polling_final') {
-      return 'overview.vpnPolling';
-    }
-    if (state === 'connected') {
-      return 'overview.vpnConnected';
-    }
-    if (state === 'overlay_only') {
-      return 'overview.vpnOverlayOnly';
-    }
-    if (state === 'reconnecting' || state === 'reclaimed') {
-      return 'overview.vpnReclaimed';
-    }
-    if (state === 'failed') {
-      return 'overview.vpnFailed';
-    }
+    if (state === 'unavailable') return 'overview.vpnNotLinked';
+    if (state === 'joining') return 'overview.vpnJoin';
+    if (state === 'polling_final') return 'overview.vpnPolling';
+    if (state === 'connected') return 'overview.vpnConnected';
+    if (state === 'overlay_only') return 'overview.vpnOverlayOnly';
+    if (state === 'reconnecting' || state === 'reclaimed') return 'overview.vpnReclaimed';
+    if (state === 'failed') return 'overview.vpnFailed';
     return 'overview.vpnStopped';
   }
 
   private vpnTone(): string {
+    if (this.store.vpnSessionPending()) return 'warn';
     const state = this.store.vpn.state;
-    if (state === 'connected' || state === 'overlay_only') {
-      return 'ok';
-    }
-    if (state === 'joining' || state === 'polling_final' || state === 'reconnecting') {
-      return 'warn';
-    }
-    if (state === 'failed') {
-      return 'danger';
-    }
+    if (state === 'connected' || state === 'overlay_only') return 'ok';
+    if (state === 'joining' || state === 'polling_final' || state === 'reconnecting') return 'warn';
+    if (state === 'failed') return 'danger';
     return 'neutral';
   }
 
-  private egressLabelKey(): string {
-    const phase = this.store.overview !== null ? this.store.overview.egressPhase : '';
-    if (phase === 'active') {
-      return 'overview.egressActive';
-    }
-    if (phase === 'degraded') {
-      return 'overview.egressDegraded';
-    }
-    if (phase === 'pending') {
-      return 'overview.egressPending';
-    }
-    return 'overview.egressNone';
+  @Computed
+  get computers(): DeviceRecord[] {
+    return this.store.recentComputers();
   }
 
-  private egressTone(): string {
-    const phase = this.store.overview !== null ? this.store.overview.egressPhase : '';
-    if (phase === 'active') {
-      return 'ok';
-    }
-    if (phase === 'degraded') {
-      return 'warn';
-    }
-    if (phase === 'pending') {
-      return 'warn';
-    }
-    return 'neutral';
-  }
-
-  private securityLabelKey(): string {
-    if (!this.store.signedIn && !this.store.previewMode) {
-      return 'overview.securitySignedOut';
-    }
-    return this.store.isFreshNow() ? 'overview.securityFresh' : 'overview.securityNotFresh';
-  }
-
-  private securityTone(): string {
-    if (!this.store.signedIn && !this.store.previewMode) {
-      return 'neutral';
-    }
-    return this.store.isFreshNow() ? 'ok' : 'warn';
-  }
-
-  private islandDevices(): DeviceRecord[] {
-    const out: DeviceRecord[] = [];
-    for (let i = 0; i < this.store.devices.length; i++) {
-      const d = this.store.devices[i];
-      if (d.status === 'revoked') {
-        continue;
-      }
-      out.push(d);
-    }
-    return out;
+  @Computed
+  get peers(): DeviceRecord[] {
+    const selfId = this.store.selfDeviceId();
+    return this.store.devices.filter((d: DeviceRecord) => d.status !== 'revoked' && d.id !== selfId);
   }
 
   private selfLabel(): string {
     const devices = this.store.devices;
+    const selfId = this.store.selfDeviceId();
     for (let i = 0; i < devices.length; i++) {
-      if (devices[i].id === this.store.selfDeviceId()) {
-        return devices[i].displayTitle.length > 0 ? devices[i].displayTitle : devices[i].name;
+      if (devices[i].id === selfId) {
+        return deviceDisplayName(devices[i]);
       }
     }
     return this.store.trust !== null ? this.store.trust.deviceName : this.store.t('overview.self');
   }
 
   private orbitRadius(): number {
-    return this.store.widthVp >= BREAKPOINT_EXPANDED ? 128 : (this.isCompact() ? 106 : 120);
+    return this.store.widthVp >= BREAKPOINT_EXPANDED ? 128 : (this.isCompact() ? 104 : 118);
   }
 
   private chipOffsetX(index: number, count: number): number {
@@ -164,451 +99,296 @@ export struct OverviewPage {
     return Math.round(Math.sin(angle) * this.orbitRadius());
   }
 
-  private toneForPresence(presence: string): string {
-    if (presence === 'online') {
-      return 'ok';
+  @Builder
+  refreshControls() {
+    if (this.store.devicesStale && this.computers.length > 0) {
+      StatusPill({ text: this.store.t('overview.stale'), tone: 'warn' })
     }
-    if (presence === 'stale' || presence === 'pending') {
-      return 'warn';
+    if (this.store.devicesLoaded && (!this.store.devicesStale || this.computers.length > 0)) {
+      RefreshDevices({ store: this.store })
     }
-    if (presence === 'offline') {
-      return 'neutral';
-    }
-    return 'danger';
-  }
-
-  private statusText(device: DeviceRecord): string {
-    return this.store.t(presenceLabelKey(presenceOf(this.store.deviceFacts(device))));
   }
 
   @Builder
-  heroSection() {
-    Column({ space: SPACE_3 }) {
-      if (this.store.previewMode) {
-        Row({ space: SPACE_3 }) {
-          StatusPill({ text: this.store.t('common.preview'), tone: 'warn' })
-          Text(this.store.t('shell.previewBanner'))
-            .fontSize(FONT_CAPTION)
-            .fontColor($r('app.color.om_ink_secondary'))
-            .layoutWeight(1)
+  networkStrip() {
+    Column({ space: SPACE_2 }) {
+      Row({ space: SPACE_2 }) {
+        Row({ space: SPACE_2 }) {
+          Column({ space: 2 }) {
+            Text(this.selfLabel())
+              .fontSize(FONT_HEADLINE)
+              .fontWeight(FontWeight.Medium)
+              .fontColor($r('app.color.om_ink_primary'))
+              .maxLines(1)
+              .textOverflow({ overflow: TextOverflow.Ellipsis })
+            if (this.showNetwork && this.store.vpn.addresses.length > 0) {
+              Text(this.store.vpn.addresses[0])
+                .fontSize(FONT_CAPTION)
+                .fontColor($r('app.color.om_ink_tertiary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
+                .transition(arrive(-3))
+            }
+          }
+          .layoutWeight(1)
+          .alignItems(HorizontalAlign.Start)
+          StatusPill({ text: this.store.t(this.vpnLabelKey()), tone: this.vpnTone() })
+          if (this.store.canManageVpn()) {
+            Text('›')
+              .fontSize(FONT_HEADLINE)
+              .fontColor($r('app.color.om_ink_secondary'))
+              .rotate({ angle: this.showNetwork ? 90 : 0 })
+              .animation(settle())
+          }
+        }
+        .layoutWeight(1)
+        .constraintSize({ minHeight: 44 })
+        .accessibilityText(this.store.t(this.vpnLabelKey()) + ' · ' +
+          this.store.t(this.showNetwork ? 'overview.closeNetwork' : 'overview.networkDetails'))
+        .onClick(() => { this.showNetwork = !this.showNetwork; })
+        if (this.shortLandscape()) {
+          this.refreshControls()
+        }
+      }
+      .width('100%')
+
+      if (this.store.canManageVpn() && (this.showNetwork || this.store.vpnAttempt !== null ||
+        (this.needsConnection() && this.store.devicesLoaded && this.computers.length === 0))) {
+        Row({ space: SPACE_2 }) {
+          if (this.store.vpnActive()) {
+            InlineButton({
+              label: this.store.t(this.store.vpn.egressAvailable ? 'settings.vpnDisconnectExit' : 'settings.vpnDisconnect'),
+              kind: 'secondary',
+              active: !this.store.vpnBusy,
+              onTap: () => {
+                this.store.toggleVpn();
+              },
+            })
+          } else {
+            InlineButton({
+              label: this.store.t(this.store.vpnAttempt !== null ? 'common.cancel' : 'settings.vpnConnect'),
+              kind: 'primary',
+              active: this.store.vpnAttempt !== null || !this.store.vpnBusy,
+              onTap: () => {
+                if (this.store.vpnAttempt !== null) this.store.cancelVpnStart();
+                else this.store.toggleVpn(false);
+              },
+            })
+            InlineButton({
+              label: this.store.t('settings.vpnConnectExit'),
+              kind: 'secondary',
+              active: !this.store.vpnBusy,
+              onTap: () => {
+                this.store.toggleVpn(true);
+              },
+            })
+          }
         }
         .width('100%')
+        .transition(arrive(-4))
       }
-      Image($r('app.media.ownmesh_wordmark'))
-        .width(176)
-        .height(32)
-        .objectFit(ImageFit.Contain)
-        .alignSelf(ItemAlign.Start)
-      Text(this.store.t('brand.tagline'))
-        .fontSize(FONT_DISPLAY)
-        .fontWeight(FontWeight.Bold)
-        .fontColor($r('app.color.om_ink_primary'))
+    }
+    .width('100%')
+    .padding({ bottom: this.shortLandscape() ? 0 : SPACE_2 })
+    .border({ width: { bottom: 1 }, color: $r('app.color.om_border_subtle') })
+    .alignItems(HorizontalAlign.Start)
+  }
+
+  @Builder
+  recentComputersSection() {
+    Column({ space: SPACE_3 }) {
+      if (!this.shortLandscape()) {
+        Row({ space: SPACE_2 }) {
+          Text(this.store.t('overview.recentComputers'))
+            .fontSize(FONT_HEADLINE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.om_ink_primary'))
+            .layoutWeight(1)
+          this.refreshControls()
+        }
         .width('100%')
-      Text(this.store.t('brand.oneLiner'))
-        .fontSize(FONT_BODY)
-        .fontColor($r('app.color.om_ink_secondary'))
-        .lineHeight(23)
+        .alignItems(VerticalAlign.Center)
+      }
+
+      if (this.computers.length > 0) {
+        HomeComputers({
+          store: this.store, items: this.computers, needsConnection: this.needsConnection(),
+        })
+      } else if (!this.store.devicesLoaded || this.store.devicesStale) {
+        DeviceListStatus({ store: this.store })
+      } else {
+        Column({ space: SPACE_3 }) {
+          Text(this.store.t('overview.noComputersTitle'))
+            .fontSize(FONT_HEADLINE)
+            .fontWeight(FontWeight.Medium)
+            .fontColor($r('app.color.om_ink_primary'))
+            .width('100%')
+          Text(this.store.t('overview.noComputersBody'))
+            .fontSize(FONT_CALLOUT)
+            .fontColor($r('app.color.om_ink_secondary'))
+            .lineHeight(20)
+            .width('100%')
+          Row({ space: SPACE_2 }) {
+            InlineButton({
+              label: this.store.t('devices.add'),
+              kind: 'primary',
+              active: this.store.signedIn,
+              onTap: () => {
+                this.store.navigate('devices');
+                this.store.openCreateSheet();
+              },
+            })
+            InlineButton({
+              label: this.store.t('overview.openSecurity'),
+              kind: 'secondary',
+              onTap: () => {
+                this.store.navigate('security');
+              },
+            })
+          }
+          .width('100%')
+        }
         .width('100%')
-      if (this.store.previewMode) {
-        NoticeBar({ text: this.store.t('shell.previewHint'), tone: 'warn' })
+        .padding(SPACE_5)
+        .backgroundColor($r('app.color.om_surface_card'))
+        .borderRadius(surfaceRadius(RADIUS_MD))
+        .border({ width: 1, color: $r('app.color.om_border_subtle') })
+        .alignItems(HorizontalAlign.Start)
+        .transition(arrive())
+      }
+
+      if ((this.showNetwork || this.store.devicesStale) && this.store.devicesFetchedAtMs > 0) {
+        Text(this.store.t('overview.fetchedAt', { 'time': formatClockTime(this.store.devicesFetchedAtMs) }))
+          .fontSize(FONT_CAPTION)
+          .fontColor($r('app.color.om_ink_tertiary'))
+          .width('100%')
       }
     }
     .width('100%')
     .alignItems(HorizontalAlign.Start)
   }
 
-  @Builder
-  vpnCard() {
-    Column({ space: SPACE_3 }) {
-      Row() {
-        Text(this.store.t('overview.vpnTitle'))
-          .fontSize(FONT_HEADLINE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.om_ink_primary'))
-          .layoutWeight(1)
-        StatusPill({ text: this.store.t(this.vpnLabelKey()), tone: this.vpnTone() })
-      }
-      .width('100%')
-      if (this.store.vpn.addresses.length > 0) {
-        Text(this.store.vpn.addresses.join('  ·  '))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_secondary'))
-          .width('100%')
-      }
-      if (this.store.vpn.state === 'connected' && !this.store.vpn.egressAvailable) {
-        Text(this.store.t('overview.vpnEgressPending'))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_status_warn'))
-          .width('100%')
-      }
-      if (!this.store.vpn.kernelLinked) {
-        Text(this.store.t('overview.vpnNotLinked'))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
-      }
-    }
-    .cardStyle()
-    .width(this.cardWidth())
+  private chipKey(device: DeviceRecord): string {
+    return device.id + ':' + deviceDisplayName(device) + ':' + presenceOf(this.store.deviceFacts(device));
   }
 
   @Builder
-  meshCard() {
-    Column({ space: SPACE_3 }) {
-      Row() {
-        Text(this.store.t('overview.devicesTitle'))
-          .fontSize(FONT_HEADLINE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.om_ink_primary'))
-          .layoutWeight(1)
-        if (this.store.devicesStale) {
-          StatusPill({ text: this.store.t('overview.stale'), tone: 'warn' })
-        }
-      }
-      .width('100%')
-      if (this.store.devicesLoaded && this.counts().total > 0) {
-        Text(this.store.tp('devices.count', this.counts().total))
-          .fontSize(FONT_METRIC)
-          .fontWeight(FontWeight.Bold)
-          .fontColor($r('app.color.om_ink_primary'))
-          .width('100%')
-        Text(this.store.t('overview.onlineSummary', {
-          'online': this.counts().online.toString(),
-          'total': this.counts().total.toString(),
-        }))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_secondary'))
-          .width('100%')
-      } else {
-        Text(this.store.t('overview.devicesEmpty'))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_secondary'))
-          .width('100%')
-      }
-      if (this.store.devicesFetchedAtMs > 0) {
-        Text(this.store.t('overview.fetchedAt', { 'time': formatClockTime(this.store.devicesFetchedAtMs) }))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
-      }
-      InlineButton({
-        label: this.store.t('devices.title'),
-        kind: 'secondary',
-        onTap: () => {
-          this.store.navigate('devices');
-        },
-      })
-    }
-    .cardStyle()
-    .width(this.cardWidth())
-  }
-
-  @Builder
-  trafficCard() {
-    Column({ space: SPACE_3 }) {
-      Row() {
-        Text(this.store.t('overview.trafficTitle'))
-          .fontSize(FONT_HEADLINE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.om_ink_primary'))
-          .layoutWeight(1)
-        StatusPill({ text: this.store.t(this.egressLabelKey()), tone: this.egressTone() })
-      }
-      .width('100%')
-      if (this.store.overview !== null && this.store.overview.trafficAvailable) {
-        if (this.store.overview.trafficStale) {
-          Text(this.store.t('overview.staleAsOf', { 'time': formatClockTime(this.store.overview.trafficAtMs) }))
-            .fontSize(FONT_CAPTION)
-            .fontColor($r('app.color.om_status_warn'))
-            .width('100%')
-        }
-        Row({ space: SPACE_4 }) {
-          Column({ space: 2 }) {
-            Text(this.store.t('traffic.download'))
-              .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_data_download'))
-            Text(formatRate(this.store.overview.downloadBps))
-              .fontSize(FONT_TITLE3)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.om_ink_primary'))
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-          Column({ space: 2 }) {
-            Text(this.store.t('traffic.upload'))
-              .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_data_upload'))
-            Text(formatRate(this.store.overview.uploadBps))
-              .fontSize(FONT_TITLE3)
-              .fontWeight(FontWeight.Bold)
-              .fontColor($r('app.color.om_ink_primary'))
-          }
-          .alignItems(HorizontalAlign.Start)
-          .layoutWeight(1)
-        }
-        .width('100%')
-        if (this.store.overviewFetchedAtMs > 0) {
-          Text(this.store.t('overview.fetchedAt', { 'time': formatClockTime(this.store.overviewFetchedAtMs) }))
-            .fontSize(FONT_CAPTION)
-            .fontColor($r('app.color.om_ink_tertiary'))
-            .width('100%')
-        }
-      } else {
-        Text(this.store.t('overview.trafficUnavailable'))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_secondary'))
-          .width('100%')
-      }
-    }
-    .cardStyle()
-    .width(this.cardWidth())
-  }
-
-  @Builder
-  securityCard() {
-    Column({ space: SPACE_3 }) {
-      Row() {
-        Text(this.store.t('overview.securityTitle'))
-          .fontSize(FONT_HEADLINE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.om_ink_primary'))
-          .layoutWeight(1)
-        StatusPill({ text: this.store.t(this.securityLabelKey()), tone: this.securityTone() })
-      }
-      .width('100%')
-      Text(this.store.t('security.trustedDevices') + ': ' + this.store.trustedKeys.length.toString() + '  ·  ' +
-        this.store.t('security.activeSessions') + ': ' + this.store.sessions.length.toString())
-        .fontSize(FONT_CALLOUT)
-        .fontColor($r('app.color.om_ink_secondary'))
-        .width('100%')
-      InlineButton({
-        label: this.store.t('overview.openSecurity'),
-        kind: 'secondary',
-        onTap: () => {
-          this.store.navigate('security');
-        },
-      })
-    }
-    .cardStyle()
-    .width(this.cardWidth())
-  }
-
-  @Builder
-  quickActionsCard() {
-    Column({ space: SPACE_3 }) {
-      Text(this.store.t('overview.quickActions'))
-        .fontSize(FONT_HEADLINE)
+  deviceChip(device: DeviceRecord) {
+    Row({ space: 6 }) {
+      Row()
+        .width(7)
+        .height(7)
+        .backgroundColor(presenceOf(this.store.deviceFacts(device)) === 'online' ? $r('app.color.om_status_ok_dot') :
+          (presenceOf(this.store.deviceFacts(device)) === 'offline' ? $r('app.color.om_ink_tertiary') : $r('app.color.om_status_warn')))
+        .borderRadius(4)
+      Text(deviceDisplayName(device))
+        .fontSize(FONT_CAPTION)
         .fontWeight(FontWeight.Medium)
         .fontColor($r('app.color.om_ink_primary'))
-        .width('100%')
-      Row({ space: SPACE_3 }) {
-        InlineButton({
-          label: this.store.t('common.refresh'),
-          kind: 'secondary',
-          onTap: () => {
-            this.store.refreshAll();
-          },
-        })
-        InlineButton({
-          label: this.store.t('overview.onboarding'),
-          kind: 'secondary',
-          onTap: () => {
-            this.store.startOnboarding();
-          },
-        })
-        InlineButton({
-          label: this.store.t('devices.add'),
-          kind: 'secondary',
-          onTap: () => {
-            this.store.navigate('devices');
-            this.store.openCreateSheet();
-          },
-        })
-      }
-      .width('100%')
+        .maxLines(1)
+        .textOverflow({ overflow: TextOverflow.Ellipsis })
+        .constraintSize({ maxWidth: 82 })
     }
-    .cardStyle()
-    .width(this.cardWidth())
+    .padding({ left: 8, right: 10, top: 6, bottom: 6 })
+    .backgroundColor($r('app.color.om_surface_elevated'))
+    .borderRadius(RADIUS_PILL)
+    .border({ width: 1, color: $r('app.color.om_border_subtle') })
+    .opacity(presenceOf(this.store.deviceFacts(device)) === 'offline' ||
+      presenceOf(this.store.deviceFacts(device)) === 'disabled' ? 0.55 : 1)
+    .onClick(() => { this.store.openDeviceSheet(device.id); })
   }
 
   @Builder
   islandStage() {
     Column({ space: SPACE_3 }) {
-      Row() {
-        Text(this.store.t('overview.islandTitle'))
-          .fontSize(FONT_HEADLINE)
-          .fontWeight(FontWeight.Medium)
-          .fontColor($r('app.color.om_ink_primary'))
-          .layoutWeight(1)
-        Text(this.store.t('overview.islandHint'))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-      }
-      .width('100%')
-      if (this.islandDevices().length === 0) {
-        Text(this.store.t('overview.devicesEmpty'))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_secondary'))
-          .width('100%')
-          .padding({ top: 24, bottom: 24 })
-          .textAlign(TextAlign.Center)
-      } else {
-        Stack({ alignContent: Alignment.Center }) {
-          Row()
-            .width(this.orbitRadius() * 2)
-            .height(this.orbitRadius() * 2)
-            .backgroundColor(Color.Transparent)
-            .borderRadius(this.orbitRadius())
-            .border({ width: 1, color: $r('app.color.om_border_subtle') })
-          Row()
-            .width(this.orbitRadius() * 1.1)
-            .height(this.orbitRadius() * 1.1)
-            .backgroundColor(Color.Transparent)
-            .borderRadius(this.orbitRadius() * 0.55)
-            .border({ width: 1, color: $r('app.color.om_border_subtle') })
-          // Hub: OwnMesh Orbit mark, this device.
-          Column({ space: 4 }) {
-            Image($r('app.media.ownmesh_mark')).width(34).height(34).objectFit(ImageFit.Contain)
-            Text(this.selfLabel())
-              .fontSize(FONT_SUBHEAD)
-              .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.om_ink_primary'))
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            Text(this.store.t('overview.self'))
-              .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_ink_tertiary'))
-          }
-          .width(112)
-          .padding(SPACE_3)
-          .backgroundColor($r('app.color.om_surface_card'))
-          .borderRadius(RADIUS_LG)
-          .border({ width: 1, color: $r('app.color.om_border_strong') })
-          .shadow({ radius: 18, color: $r('app.color.om_border_subtle'), offsetY: 6 })
-          // Peripheral device chips positioned on the orbit; list fallback below keeps this accessible.
-          ForEach(this.islandDevices(), (device: DeviceRecord, index: number) => {
-            if (device.id !== this.store.selfDeviceId()) {
-              Row({ space: 6 }) {
-                Row()
-                  .width(7)
-                  .height(7)
-                  .backgroundColor(presenceOf(this.store.deviceFacts(device)) === 'online' ? $r('app.color.om_status_ok_dot') :
-                    (presenceOf(this.store.deviceFacts(device)) === 'offline' ? $r('app.color.om_ink_tertiary') : $r('app.color.om_status_warn')))
-                  .borderRadius(4)
-                Text(device.displayTitle.length > 0 ? device.displayTitle : device.name)
-                  .fontSize(FONT_CAPTION)
-                  .fontWeight(FontWeight.Medium)
-                  .fontColor($r('app.color.om_ink_primary'))
-                  .maxLines(1)
-                  .textOverflow({ overflow: TextOverflow.Ellipsis })
-                  .constraintSize({ maxWidth: 96 })
-              }
-              .padding({ left: 8, right: 10, top: 6, bottom: 6 })
-              .backgroundColor($r('app.color.om_surface_elevated'))
-              .borderRadius(RADIUS_PILL)
+      Disclosure({
+        label: this.store.t('overview.deviceMap'), expanded: this.showTopology,
+        onToggle: () => { this.showTopology = !this.showTopology; },
+      })
+      if (this.showTopology) {
+        if (this.peers.length > 6) {
+          Flex({ wrap: FlexWrap.Wrap }) {
+            ForEach(this.peers, (device: DeviceRecord) => {
+              Column() { this.deviceChip(device) }.margin({ right: SPACE_2, bottom: SPACE_2 })
+            }, (device: DeviceRecord) => this.chipKey(device))
+          }.width('100%').transition(arrive(-4))
+        } else {
+          Stack({ alignContent: Alignment.Center }) {
+            Row()
+              .width(this.orbitRadius() * 2)
+              .height(this.orbitRadius() * 2)
+              .backgroundColor(Color.Transparent)
+              .borderRadius(this.orbitRadius())
               .border({ width: 1, color: $r('app.color.om_border_subtle') })
-              .opacity(presenceOf(this.store.deviceFacts(device)) === 'offline' ||
-                presenceOf(this.store.deviceFacts(device)) === 'disabled' ? 0.55 : 1)
-              .offset({
-                x: this.chipOffsetX(this.peripheralIndex(device, index), this.peripheralCount()),
-                y: this.chipOffsetY(this.peripheralIndex(device, index), this.peripheralCount()),
-              })
+            Column({ space: 4 }) {
+              Image($r('app.media.ownmesh_mark')).width(30).height(30).objectFit(ImageFit.Contain)
+              Text(this.selfLabel())
+                .fontSize(FONT_SUBHEAD)
+                .fontWeight(FontWeight.Medium)
+                .fontColor($r('app.color.om_ink_primary'))
+                .maxLines(1)
+                .textOverflow({ overflow: TextOverflow.Ellipsis })
             }
-          }, (device: DeviceRecord) => device.id)
-        }
-        .width('100%')
-        .height(340)
-      }
-      // Text/list fallback for accessibility and small widths.
-      Column({ space: SPACE_2 }) {
-        ForEach(this.islandDevices(), (device: DeviceRecord) => {
-          Row({ space: SPACE_3 }) {
-            Text(device.id === this.store.selfDeviceId() ? this.store.t('overview.self') : this.store.t('security.target'))
-              .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_ink_tertiary'))
-              .width(64)
-            Text(device.displayTitle.length > 0 ? device.displayTitle : device.name)
-              .fontSize(FONT_CALLOUT)
-              .fontColor($r('app.color.om_ink_primary'))
-              .layoutWeight(1)
-              .maxLines(1)
-              .textOverflow({ overflow: TextOverflow.Ellipsis })
-            StatusPill({ text: this.statusText(device), tone: this.toneForPresence(presenceOf(this.store.deviceFacts(device))) })
+            .width(104)
+            .padding(SPACE_3)
+            .backgroundColor($r('app.color.om_surface_card'))
+            .borderRadius(surfaceRadius(RADIUS_LG))
+            .border({ width: 1, color: $r('app.color.om_border_strong') })
+
+            ForEach(this.peers, (device: DeviceRecord, index: number) => {
+              Column() { this.deviceChip(device) }
+                .offset({
+                  x: this.chipOffsetX(index, this.peers.length),
+                  y: this.chipOffsetY(index, this.peers.length),
+                })
+            }, (device: DeviceRecord, index: number) => this.chipKey(device) + ':' + index.toString())
           }
           .width('100%')
-          .onClick(() => {
-            this.store.openDeviceSheet(device.id);
-          })
-        }, (device: DeviceRecord, index: number) => device.id + index.toString())
+          .height(300)
+          .transition(arrive(-6))
+        }
       }
-      .width('100%')
     }
-    .cardStyle()
     .width('100%')
-  }
-
-  private peripheralDevices(): DeviceRecord[] {
-    const out: DeviceRecord[] = [];
-    const devices = this.islandDevices();
-    for (let i = 0; i < devices.length; i++) {
-      if (devices[i].id !== this.store.selfDeviceId()) {
-        out.push(devices[i]);
-      }
-    }
-    return out;
-  }
-
-  private peripheralCount(): number {
-    return Math.min(this.peripheralDevices().length, 6);
-  }
-
-  private peripheralIndex(device: DeviceRecord, fallbackIndex: number): number {
-    const devices = this.peripheralDevices();
-    for (let i = 0; i < devices.length && i < 6; i++) {
-      if (devices[i].id === device.id) {
-        return i;
-      }
-    }
-    return fallbackIndex;
+    .alignItems(HorizontalAlign.Start)
+    .transition(arrive())
   }
 
   build() {
     Scroll() {
-      Column({ space: SPACE_5 }) {
-        this.heroSection()
-        Flex({ wrap: FlexWrap.Wrap, justifyContent: FlexAlign.SpaceBetween }) {
-          this.vpnCard()
-          this.meshCard()
-          this.trafficCard()
-          this.securityCard()
-          this.quickActionsCard()
+      Column({ space: SPACE_3 }) {
+        if (this.store.previewMode) {
+          NoticeBar({ text: this.store.t('shell.previewBanner'), tone: 'warn' })
         }
-        .width('100%')
-        this.islandStage()
-        Text(this.store.t('overview.previewNote'))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
+        if (this.store.trustFailureKey.length > 0) {
+          Column({ space: SPACE_2 }) {
+            NoticeBar({ text: this.store.t(this.store.trustFailureKey), tone: 'danger' })
+            InlineButton({
+              label: this.store.t('overview.onboarding'),
+              kind: 'secondary',
+              onTap: () => {
+                this.store.startOnboarding();
+              },
+            })
+          }
           .width('100%')
-          .visibility(this.store.previewMode ? Visibility.Visible : Visibility.None)
+          .alignItems(HorizontalAlign.Start)
+        }
+        this.networkStrip()
+        this.recentComputersSection()
+        if (this.store.devicesLoaded && this.peers.length > 0) {
+          this.islandStage()
+        }
       }
       .width('100%')
-      .padding({ left: this.pagePadding(), right: this.pagePadding(), top: SPACE_4, bottom: 32 })
-      .constraintSize({ maxWidth: 1240 })
+      .padding({ left: this.pagePadding(), right: this.pagePadding(), top: this.shortLandscape() ? 4 : SPACE_4, bottom: this.shortLandscape() ? SPACE_3 : 32 })
+      .constraintSize({ maxWidth: 1120 })
     }
     .width('100%')
     .height('100%')
     .align(Alignment.Top)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .transition(arrive())
   }
-}
-
-@Extend(Column)
-function cardStyle() {
-  .padding(SPACE_5)
-  .backgroundColor($r('app.color.om_surface_card'))
-  .borderRadius(RADIUS_MD)
-  .border({ width: 1, color: $r('app.color.om_border_subtle') })
-  .alignItems(HorizontalAlign.Start)
-  .margin({ bottom: SPACE_4 })
 }

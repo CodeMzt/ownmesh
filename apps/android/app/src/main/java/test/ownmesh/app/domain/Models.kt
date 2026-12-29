@@ -57,6 +57,8 @@ data class DeviceListSnapshot(
     val inventoryRevision: Long? = null,
     val stale: Boolean = false,
     val fetchedAt: Instant,
+    /** HTTP Date, only for the clock warning. Never a trust or session clock. */
+    val serverTime: Instant? = null,
 )
 
 data class BundleEnvelope(

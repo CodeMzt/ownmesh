@@ -1,0 +1,74 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<!-- Mobile home, immersive remote and files surfaces (07 §3.1, §3.6, §3.7). -->
+<resources>
+    <string name="home_title">Computers</string>
+    <string name="home_meshOnly">Mesh only</string>
+    <string name="home_exitOn">Exit on</string>
+    <string name="home_control">Can control</string>
+    <string name="home_view">View only</string>
+    <string name="home_filesOnly">Files only</string>
+    <string name="home_checkAgain">Recheck</string>
+    <string name="home_keyNeeded">Pair this device to open remote desktop and files.</string>
+    <string name="home_keyRegister">Pair this device</string>
+    <string name="home_addAnother">Add another computer</string>
+    <string name="home_loadingComputers">Loading computers…</string>
+    <string name="home_noProfileTitle">Add this phone to your OwnMesh</string>
+    <string name="home_noProfileBody">Ask the operator for an enrollment link or QR code, then import it here.</string>
+    <string name="home_netConnected">Mesh connected</string>
+    <string name="home_netConnectedOverlay">Mesh connected · internet unchanged</string>
+    <string name="home_netConnectedExit">Mesh connected · exit on</string>
+    <string name="home_enableExit">Enable exit</string>
+    <string name="home_disableExit">Disable exit</string>
+    <string name="home_exitUnavailable">Exit failed · mesh only</string>
+    <string name="home_netProfileRejected">Disconnected · profile rejected</string>
+    <string name="home_exitSwitchFailed">Could not switch the exit. Check the network status and try again.</string>
+    <string name="home_netConnecting">Connecting to the mesh…</string>
+    <string name="home_netReconnecting">Reconnecting to the mesh…</string>
+    <string name="home_netUnknown">Mesh status unknown</string>
+    <string name="home_netOff">Not connected to the mesh</string>
+    <string name="home_reconnect">Reconnect</string>
+    <string name="home_connectMesh">Connect mesh</string>
+    <string name="home_statusMeshOff">Connect the mesh to open</string>
+    <string name="home_statusInSession">In session</string>
+    <string name="home_statusOnline">Online</string>
+    <string name="home_backToRemote">Back to session</string>
+    <string name="home_remote">View desktop</string>
+    <string name="home_files">Files</string>
+    <string name="home_emptyTitle">No computers yet</string>
+    <string name="home_emptyBody">Add a computer in Devices, then allow this phone to use it in Access.</string>
+    <string name="home_addComputer">Add computer</string>
+    <string name="home_grantAccess">Access</string>
+
+    <string name="remote_scrollHandle">Drag up or down to scroll</string>
+    <string name="remote_more">More</string>
+    <string name="remote_showTools">Show remote controls</string>
+    <string name="remote_hideTools">Hide remote controls</string>
+    <string name="remote_notConnected">Not connected</string>
+    <string name="remote_notConnectedBody">Connect to see this computer\'s screen.</string>
+    <string name="remote_disconnectedTitle">Disconnected</string>
+    <string name="remote_keyboard">Keyboard</string>
+    <string name="remote_keyboardHide">Hide keyboard</string>
+    <string name="remote_continueControl">Continue control</string>
+    <string name="remote_viewOnlyGrant">View only for this phone</string>
+    <string name="remote_fit">Fit</string>
+    <string name="remote_frame">Frame</string>
+    <string name="remote_fill">Fill</string>
+    <string name="remote_requestedVsAchieved">%1$d/s requested · %2$d fps</string>
+    <string name="remote_gestureHelpTitle">Gestures</string>
+    <string name="remote_gestureHelp">While viewing, double-tap the desktop to zoom in or out. Drag Frame left, release to zoom or slide back to cancel. Pinch zooms locally. In control, slide one finger to move the pointer. Tap to click, tap twice to double-click. Long-press or tap with two fingers to right-click. Tap, then hold and move to drag. Slide two fingers or drag the right-edge handle to scroll. Press right Ctrl to release control.</string>
+    <string name="remote_gestureHintShort">Slide to move · tap to click · long-press for right-click · edge handle or two fingers to scroll</string>
+    <string name="permissions_quickAllowComputer">Allow me to use this computer</string>
+    <string name="remote_passwordPrompt">Enter the desktop password for %1$s.</string>
+    <string name="remote_rememberPassword">Remember password on this device</string>
+    <string name="remote_forgetPassword">Forget saved password</string>
+    <string name="remote_retrySaved">Connection interrupted. Retry with the saved password?</string>
+
+    <string name="files_homeFolder">Home folder</string>
+    <string name="files_targetGone">This computer is no longer available to this phone.</string>
+    <string name="files_uploadHere">Upload here</string>
+    <string name="files_morePending">%1$d more</string>
+    <string name="files_savedAs">Saved as %1$s</string>
+    <string name="files_notice_noViewer">No app on this phone can open this file.</string>
+    <string name="files_error_uploadUnconfirmed">Upload not confirmed. Refresh the destination folder and check the file before uploading again.</string>
+</resources>

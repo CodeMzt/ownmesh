@@ -12,23 +12,27 @@ enum class QualityPreset(val requestedUpdatesPerSecond: Int) {
 
 enum class InputMode { TRACKPAD, TOUCH }
 
+data class DesktopPoint(val x: Int, val y: Int)
+
 enum class InputOwnership { VIEW_ONLY, CONTROLLING }
 
-enum class RemoteError(val wire: String) {
-    PASSWORD_REQUIRED("password_required"),
-    VNC_AUTH_FAILED("vnc_auth_failed"),
-    POLICY_DENIED("policy_denied"),
-    LEASE_EXPIRED("lease_expired"),
-    UNSUPPORTED_PIXEL_FORMAT("unsupported_pixel_format"),
-    UNSUPPORTED_ENCODING("unsupported_encoding"),
-    GRANT_CHANGED("grant_changed"),
-    TARGET_UNAVAILABLE("target_unavailable"),
-    NATIVE_UNAVAILABLE("native_unavailable"),
-    NOT_CONFIGURED("not_configured"),
-    TRANSPORT("transport_failed"),
-    INVALID_INPUT("invalid_input"),
-    INTERNAL("internal_error"),
-    UNKNOWN("unknown"),
+enum class RemoteError(val wire: String, val noticeKey: String) {
+    PASSWORD_REQUIRED("password_required", "remote.error.passwordRequired"),
+    VNC_AUTH_FAILED("vnc_auth_failed", "remote.error.vncAuthFailed"),
+    POLICY_DENIED("policy_denied", "remote.error.policyDenied"),
+    LEASE_EXPIRED("lease_expired", "remote.error.leaseExpired"),
+    UNSUPPORTED_PIXEL_FORMAT("unsupported_pixel_format", "remote.error.unsupportedPixelFormat"),
+    UNSUPPORTED_ENCODING("unsupported_encoding", "remote.error.unsupportedEncoding"),
+    GRANT_CHANGED("grant_changed", "remote.error.grantChanged"),
+    TARGET_UNAVAILABLE("target_unavailable", "remote.error.targetOffline"),
+    NATIVE_UNAVAILABLE("native_unavailable", "errors.remoteNativeUnavailable"),
+    SSH_KEY_UNAVAILABLE("ssh_auth_failed", "remote.error.sshKey"),
+    HOST_UNVERIFIED("host_key_mismatch", "remote.error.targetUnverified"),
+    NOT_CONFIGURED(RemoteCapabilities.NOT_CONFIGURED_CODE, RemoteCapabilities.NOT_CONFIGURED_NOTICE_KEY),
+    TRANSPORT("transport_failed", "remote.error.transport"),
+    INVALID_INPUT("invalid_input", "remote.error.invalidInput"),
+    INTERNAL("internal_error", "errors.generic"),
+    UNKNOWN("unknown", "errors.generic"),
     ;
 
     companion object {
@@ -42,8 +46,12 @@ enum class RemoteError(val wire: String) {
             "grant_changed", "grant_revoked" -> GRANT_CHANGED
             "target_unavailable", "offline", "host_unreachable", "connection_refused" -> TARGET_UNAVAILABLE
             "native_unavailable", "engine_unavailable", "jni_unavailable" -> NATIVE_UNAVAILABLE
+            "invalid_public_key", "sign_failed", "invalid_signature", "ssh_auth_failed" -> SSH_KEY_UNAVAILABLE
+            "host_key_mismatch", "host_key_algorithm_disallowed", "unsupported_host_key_algorithm" -> HOST_UNVERIFIED
             "not_configured" -> NOT_CONFIGURED
-            "transport_failed", "network", "timeout", "connection_lost" -> TRANSPORT
+            "io_error", "first_frame_timeout", "transport_failed", "transport_lost", "network", "timeout", "connection_lost",
+            "ssh_dial_failed", "ssh_handshake_failed", "handshake_timeout", "handshake_failed", "channel_open_failed",
+            "request_failed", "ssh_client_closed", "not_connected", "invalid_handle", "handle_stale", "engine_destroyed" -> TRANSPORT
             "invalid_input" -> INVALID_INPUT
             "internal_error" -> INTERNAL
             else -> UNKNOWN
@@ -51,18 +59,10 @@ enum class RemoteError(val wire: String) {
     }
 }
 
-/**
- * 8.5b remote capability declaration. The shared engine can verify the fixture
- * first frame, but production SSH key/vault injection is not wired into the C
- * ABI yet (zero deps -> invalid_config). Real targets must not look connectable.
- */
+/** A missing SSH backend is distinct from an authentication failure. */
 object RemoteCapabilities {
-    const val REAL_SSH_WIRED = false
-    const val FIXTURE_FIRST_FRAME_ONLY = true
     const val NOT_CONFIGURED_CODE = "not_configured"
     const val NOT_CONFIGURED_NOTICE_KEY = "remote.error.notConfigured"
-
-    fun productionConnectBlocked(): Boolean = !REAL_SSH_WIRED
 }
 
 enum class RemoteStage { IDLE, CONNECTING, WAITING_DESKTOP, CONNECTED, RECONNECTING, ENDED, FAILED }
@@ -78,6 +78,7 @@ data class RemoteSessionState(
     val error: RemoteError? = null,
     val errorCode: String? = null,
     val passwordPromptVisible: Boolean = false,
+    val passwordSaved: Boolean = false,
     val foreground: Boolean = true,
     val nativeAvailable: Boolean = false,
     val firstFrameReceived: Boolean = false,
@@ -90,6 +91,8 @@ data class RemoteSessionState(
     val displayCount: Int = 0,
     val selectedDisplay: Int = 0,
     val title: String? = null,
+    /** One-shot Ctrl/Alt/Shift/Super from the shortcut bar. */
+    val modifiers: ModifierLatch = ModifierLatch.NONE,
 ) {
     val isControlling: Boolean get() = ownership == InputOwnership.CONTROLLING
     val canShowControlToggle: Boolean get() = grant.canControlRemote && stage == RemoteStage.CONNECTED
@@ -105,6 +108,17 @@ data class RemoteSessionState(
 }
 
 object RemoteDesktopPolicy {
+    /** Invert the centered ContentScale.Fit transform. Letterbox taps never reach the host. */
+    fun desktopPoint(x: Float, y: Float, width: Int, height: Int, frameWidth: Int, frameHeight: Int): DesktopPoint? {
+        if (!x.isFinite() || !y.isFinite() || minOf(width, height, frameWidth, frameHeight) <= 0) return null
+        val fittedWidth = minOf(width.toDouble(), height.toDouble() * frameWidth / frameHeight)
+        val fittedHeight = minOf(height.toDouble(), width.toDouble() * frameHeight / frameWidth)
+        val fx = (x - (width - fittedWidth) / 2) * frameWidth / fittedWidth
+        val fy = (y - (height - fittedHeight) / 2) * frameHeight / fittedHeight
+        if (fx < 0 || fx >= frameWidth || fy < 0 || fy >= frameHeight) return null
+        return DesktopPoint(fx.toInt(), fy.toInt())
+    }
+
     /** View-only sessions never send pointer buttons, keys, or clipboard content. */
     fun gateInput(state: RemoteSessionState, nativeReady: Boolean): Boolean =
         state.stage == RemoteStage.CONNECTED &&
@@ -120,7 +134,7 @@ object RemoteDesktopPolicy {
         if (canTakeControl(state)) state.copy(ownership = InputOwnership.CONTROLLING, controlReconfirmRequired = false) else state
 
     fun releaseControl(state: RemoteSessionState): RemoteSessionState =
-        state.copy(ownership = InputOwnership.VIEW_ONLY)
+        state.copy(ownership = InputOwnership.VIEW_ONLY, modifiers = ModifierLatch.NONE)
 
     /**
      * Leaving the foreground releases input ownership (all held keys/buttons get up events in
@@ -139,7 +153,10 @@ object RemoteDesktopPolicy {
     fun onGrantRefresh(state: RemoteSessionState, refreshedGrant: AccessGrant): RemoteSessionState {
         val normalized = refreshedGrant.normalized()
         if (!normalized.canViewRemote) {
-            return state.copy(stage = RemoteStage.ENDED, ownership = InputOwnership.VIEW_ONLY, error = RemoteError.GRANT_CHANGED, errorCode = "grant_changed")
+            return state.copy(
+                stage = RemoteStage.ENDED, ownership = InputOwnership.VIEW_ONLY, passwordPromptVisible = false,
+                error = RemoteError.GRANT_CHANGED, errorCode = "grant_changed",
+            )
         }
         return if (normalized != state.grant.normalized()) {
             state.copy(
@@ -155,6 +172,21 @@ object RemoteDesktopPolicy {
 
     fun gateClipboardReceive(state: RemoteSessionState): ClipboardGate =
         PermissionPolicy.gateClipboardReceive(state.grant, state.ownership == InputOwnership.CONTROLLING && state.foreground)
+
+    fun canRetry(state: RemoteSessionState, targets: List<TargetBinding>): Boolean {
+        if (!state.nativeAvailable || targets.none { it.targetId == state.targetId && it.grant.canViewRemote }) return false
+        val error = state.error ?: state.errorCode?.let(::mapError)
+        return when (state.stage) {
+            RemoteStage.IDLE -> error == null
+            RemoteStage.ENDED -> error == RemoteError.LEASE_EXPIRED
+            RemoteStage.FAILED -> when (error) {
+                RemoteError.TRANSPORT, RemoteError.TARGET_UNAVAILABLE, RemoteError.LEASE_EXPIRED,
+                RemoteError.PASSWORD_REQUIRED, RemoteError.VNC_AUTH_FAILED, RemoteError.SSH_KEY_UNAVAILABLE -> true
+                else -> false
+            }
+            else -> false
+        }
+    }
 
     fun mapError(code: String?): RemoteError = RemoteError.fromCode(code)
 

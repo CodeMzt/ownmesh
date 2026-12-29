@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, within } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from '@testing-library/react';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { RouterProvider } from '@/app/router';
@@ -47,6 +47,9 @@ it('offers keyboard-accessible 60/30/15 request-frequency options after the main
   const main = await screen.findByRole('button', { name: 'View screen' });
   expect(document.querySelector('.desk-bar button')).toBe(main);
 
+  expect(screen.queryByRole('button', { name: 'Motion quality' })).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'More connection options' }));
+  fireEvent.click(screen.getByRole('menuitem', { name: 'Motion quality' }));
   const group = screen.getByRole('radiogroup', {
     name: 'Requested update frequency (updates per second, not actual FPS)',
   });
@@ -62,29 +65,43 @@ it('offers keyboard-accessible 60/30/15 request-frequency options after the main
     expect.any(HTMLElement),
     'dev_target',
     expect.any(Function),
-    { preset: 'balanced' },
+    { preset: 'balanced', onHostVerified: expect.any(Function) },
   );
+  expect(screen.queryByTestId('remote-pacing')).toBeNull();
+  fireEvent.click(screen.getByRole('button', { name: 'Motion quality' }));
   expect(screen.getByTestId('remote-pacing').getAttribute('data-pacing')).toBe('balanced');
 
-  fireEvent.click(low);
+  fireEvent.click(screen.getByRole('radio', { name: 'Low 15/s' }));
   expect(handle.setPacing).toHaveBeenCalledWith('low');
   expect(screen.getByTestId('remote-pacing').getAttribute('data-pacing')).toBe('low');
 
-  fireEvent.keyDown(within(group).getByRole('radio', { name: 'Low 15/s' }), { key: 'ArrowLeft' });
+  fireEvent.keyDown(screen.getByRole('radio', { name: 'Low 15/s' }), { key: 'ArrowLeft' });
   expect(handle.setPacing).toHaveBeenLastCalledWith('balanced');
   expect(screen.getByTestId('remote-pacing').getAttribute('data-pacing')).toBe('balanced');
 });
 
-it('stops the active viewer on disconnect and unmount', async () => {
+it('stops the active viewer on cancel, disconnect, and unmount', async () => {
+  let notifyFn: ((status: 'connected' | 'closed' | 'failed', err?: unknown) => void) | undefined;
+  vi.mocked(openViewer).mockImplementation((_el, _target, notify) => {
+    notifyFn = notify;
+    return handle;
+  });
+
   const { unmount } = show();
   fireEvent.click(await screen.findByRole('button', { name: 'View screen' }));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(handle.stop).toHaveBeenCalledTimes(1);
+
+  fireEvent.click(screen.getByRole('button', { name: 'View screen' }));
+  await waitFor(() => expect(notifyFn).toBeDefined());
+  act(() => notifyFn?.('connected'));
   fireEvent.click(screen.getByRole('button', { name: 'Disconnect' }));
-  expect(handle.stop).toHaveBeenCalledTimes(1);
+  expect(handle.stop).toHaveBeenCalledTimes(2);
   unmount();
-  expect(handle.stop).toHaveBeenCalledTimes(1);
+  expect(handle.stop).toHaveBeenCalledTimes(2);
 
   const second = show();
   fireEvent.click(await screen.findByRole('button', { name: 'View screen' }));
   second.unmount();
-  expect(handle.stop).toHaveBeenCalledTimes(2);
+  expect(handle.stop).toHaveBeenCalledTimes(3);
 });

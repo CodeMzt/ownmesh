@@ -27,20 +27,24 @@ import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
 
+internal fun mobileProfileFixture(): JsonObject {
+    val python = System.getenv("OWNMESH_CONTROL_PYTHON")
+    assumeTrue("Set OWNMESH_CONTROL_PYTHON to the control-plane venv Python", !python.isNullOrBlank())
+    require(File(python!!).isAbsolute)
+    val fixture = File("../../../tools/mobile_profile_fixture.py").canonicalFile
+    val generator = ProcessBuilder(python, "-X", "utf8", fixture.path)
+        .redirectError(File(if (File.separator == "\\") "NUL" else "/dev/null"))
+        .start()
+    val body = generator.inputStream.bufferedReader().use { it.readText() }
+    check(generator.waitFor(30, TimeUnit.SECONDS) && generator.exitValue() == 0) { "fixture generation failed" }
+    // Keep the synthetic credentials out of Gradle output, assertion diagnostics and test reports.
+    return runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: error("invalid fixture")
+}
+
 class MobileProfileContractTest {
     @Test
     fun consumeControlPlaneFixtures() {
-        val python = System.getenv("OWNMESH_CONTROL_PYTHON")
-        assumeTrue("Set OWNMESH_CONTROL_PYTHON to the control-plane venv Python", !python.isNullOrBlank())
-        require(File(python!!).isAbsolute)
-        val fixture = File("../../../tools/mobile_profile_fixture.py").canonicalFile
-        val generator = ProcessBuilder(python, "-X", "utf8", fixture.path)
-            .redirectError(File(if (File.separator == "\\") "NUL" else "/dev/null"))
-            .start()
-        val body = generator.inputStream.bufferedReader().use { it.readText() }
-        check(generator.waitFor(30, TimeUnit.SECONDS) && generator.exitValue() == 0) { "fixture generation failed" }
-        // Keep the synthetic credentials out of Gradle output, assertion diagnostics and test reports.
-        val data = runCatching { Json.parseToJsonElement(body).jsonObject }.getOrNull() ?: error("invalid fixture")
+        val data = mobileProfileFixture()
         verifyProfiles(data, listOf("100.64.0.11", "fd7a:115c:a1e0::11"))
         verifyProfiles(data.getValue("ipv4").jsonObject, listOf("100.64.0.11"))
     }
@@ -122,10 +126,49 @@ class MobileProfileContractTest {
             val instance = field("instance_id")
             fun local(name: String, owner: String = instance): String {
                 val raw = profiles.getValue(name).jsonObject
-                val config = kernelProfile(raw.toString(), owner, id, privateRoot)
-                val parsed = Json.parseToJsonElement(config).jsonObject
+                val context = if (name == "join") join else ctx
+                val valid = (ProfileValidator.validate(raw.toString(), context) as ProfileValidation.Valid).profile
+                val config = kernelProfile(raw.toString(), owner, id, privateRoot, valid)
+                val parsed = Json.parseToJsonElement(config.json).jsonObject
                 assertFalse(parsed.containsKey("profile"))
-                for (key in listOf("dns", "route", "inbounds", "outbounds")) assertTrue(parsed[key] == raw[key])
+                if (name == "join") {
+                    for (key in listOf("dns", "route", "inbounds", "outbounds")) assertTrue(parsed[key] == raw[key])
+                    assertTrue(config.routes.isEmpty())
+                } else {
+                    val route = raw.getValue("route").jsonObject
+                    val mesh = route.getValue("rules").jsonArray[1].jsonObject.getValue("ip_cidr").jsonArray
+                        .map { it.jsonPrimitive.content }.filter { ':' !in it || addresses.size == 2 }
+                    assertFalse(config.useExit)
+                    assertEquals(mesh, config.routes)
+                    assertEquals(addresses.size == 1, config.allowPhysicalIpv6)
+                    val tun = parsed.getValue("inbounds").jsonArray.single().jsonObject
+                    assertEquals(mesh, tun.getValue("route_address").jsonArray.map { it.jsonPrimitive.content })
+                    assertTrue(parsed.getValue("outbounds").jsonArray.single() == raw.getValue("outbounds").jsonArray.first())
+                    val direct = parsed.getValue("route").jsonObject
+                    assertEquals(JsonPrimitive("direct"), direct["final"])
+                    assertEquals(JsonPrimitive("bootstrap-dns"), direct["default_domain_resolver"])
+                    assertEquals(JsonPrimitive(true), direct["auto_detect_interface"])
+                    val dns = parsed.getValue("dns").jsonObject
+                    val originalDns = raw.getValue("dns").jsonObject
+                    assertEquals(JsonPrimitive("bootstrap-dns"), dns["final"])
+                    assertTrue(dns["rules"] == originalDns["rules"])
+                    assertTrue(dns.getValue("servers").jsonArray == originalDns.getValue("servers").jsonArray.take(2))
+                    val local = kernelProfile(raw.toString(), owner, id, privateRoot, valid, physicalDns = true)
+                    val servers = Json.parseToJsonElement(local.json).jsonObject.getValue("dns").jsonObject.getValue("servers").jsonArray
+                    assertEquals(JsonPrimitive("local"), servers.first().jsonObject["type"])
+                    assertTrue(servers[1] == originalDns.getValue("servers").jsonArray[1])
+                    if (valid.egressAvailable) {
+                        val exit = kernelProfile(raw.toString(), owner, id, privateRoot, valid, useExit = true, physicalDns = true)
+                        assertTrue(exit.useExit)
+                        assertFalse(exit.allowPhysicalIpv6)
+                        assertEquals(valid.routes, exit.routes)
+                        val active = Json.parseToJsonElement(exit.json).jsonObject
+                        for (key in listOf("dns", "inbounds", "outbounds")) assertTrue(active[key] == raw[key])
+                        assertTrue(active.getValue("route").jsonObject - "auto_detect_interface" == route)
+                    } else assertThrows(IllegalArgumentException::class.java) {
+                        kernelProfile(raw.toString(), owner, id, privateRoot, valid, useExit = true)
+                    }
+                }
                 val ep = parsed.getValue("endpoints").jsonArray.single().jsonObject
                 val original = raw.getValue("endpoints").jsonArray.single().jsonObject
                 assertTrue(ep - "state_directory" == original - "state_directory")
@@ -137,7 +180,8 @@ class MobileProfileContractTest {
             for (name in listOf("overlay", "hy2", "socks")) assertTrue(joinState == local(name))
             assertFalse(joinState == local("overlay", instance + "-different"))
             assertThrows(IllegalArgumentException::class.java) {
-                kernelProfile(payload("overlay"), instance, "unexpected", privateRoot)
+                val valid = (ProfileValidator.validate(payload("overlay"), ctx) as ProfileValidation.Valid).profile
+                kernelProfile(payload("overlay"), instance, "unexpected", privateRoot, valid)
             }
         } finally {
             privateRoot.deleteRecursively()

@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Secure storage boundary (docs/design/09 §1.3, §3.6).
-//  - Secrets (subscription token, rendered-profile pointer, pinned trust state,
+//  - Secrets (subscription token, confirmed profile and pointer, pinned trust state,
 //    journal locator key, desktop password binding) use the Asset Store with
 //    device-first-unlocked accessibility, never synced, never backed up, and are
 //    never logged. There is NO plaintext Preferences fallback for secrets.
@@ -15,6 +15,7 @@ import { BusinessError } from '@kit.BasicServicesKit';
 import { util } from '@kit.ArkTS';
 
 const ASSET_NOT_FOUND: number = 24000002;
+export const DESKTOP_PREFIX: string = 'desktop.v1.';
 
 export interface SecureStore {
   putSecret(alias: string, value: string): Promise<boolean>;
@@ -41,10 +42,14 @@ export class AssetSecureStore implements SecureStore {
 
   async putSecret(alias: string, value: string): Promise<boolean> {
     try {
-      await this.removeSecret(alias);
       const attrs: asset.AssetMap = new Map();
       attrs.set(asset.Tag.ALIAS, this.aliasBytes(alias));
       attrs.set(asset.Tag.SECRET, encodeUtf8(value));
+      // Keep the current value until Asset Store commits its replacement.
+      attrs.set(asset.Tag.CONFLICT_RESOLUTION, asset.ConflictResolution.OVERWRITE);
+      if (alias.startsWith(DESKTOP_PREFIX)) {
+        attrs.set(asset.Tag.DATA_LABEL_CRITICAL_1, encodeUtf8(DESKTOP_PREFIX));
+      }
       attrs.set(asset.Tag.ACCESSIBILITY, asset.Accessibility.DEVICE_FIRST_UNLOCKED);
       attrs.set(asset.Tag.REQUIRE_PASSWORD_SET, false);
       attrs.set(asset.Tag.AUTH_TYPE, asset.AuthType.NONE);
@@ -53,6 +58,27 @@ export class AssetSecureStore implements SecureStore {
       return true;
     } catch (e) {
       return false;
+    }
+  }
+
+  // Query only opaque names. Reading the secret itself requires a pinned SSH connection.
+  async desktopAliases(): Promise<string[] | null> {
+    try {
+      const query: asset.AssetMap = new Map();
+      query.set(asset.Tag.DATA_LABEL_CRITICAL_1, encodeUtf8(DESKTOP_PREFIX));
+      query.set(asset.Tag.RETURN_TYPE, asset.ReturnType.ATTRIBUTES);
+      const result = await asset.query(query);
+      const aliases: string[] = [];
+      for (const item of result) {
+        const bytes = item.get(asset.Tag.ALIAS);
+        if (bytes instanceof Uint8Array) {
+          const key = decodeUtf8(bytes);
+          if (key.startsWith('ownmesh.' + DESKTOP_PREFIX)) aliases.push(key.substring('ownmesh.'.length));
+        }
+      }
+      return aliases;
+    } catch (e) {
+      return (e as BusinessError)?.code === ASSET_NOT_FOUND ? [] : null;
     }
   }
 
@@ -155,5 +181,5 @@ export class UiPreferences {
   }
 }
 
-export const secureStore: SecureStore = new AssetSecureStore();
+export const secureStore: AssetSecureStore = new AssetSecureStore();
 export const uiPreferences: UiPreferences = new UiPreferences();

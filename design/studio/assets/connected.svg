@@ -1,0 +1,90 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 580 344" fill="none" stroke-linecap="round" stroke-linejoin="round">
+  <title>OwnMesh</title>
+  <style>
+    :root{--paper:#fff;--edge:#b9c4d0;--side:#d9e1e9;--slot:#8294a7;--accent:#0066cc;--grid:#95adc4;--tint:#dbeaff}
+    @media(prefers-color-scheme:dark){
+      :root{--paper:#2b333e;--edge:#53687e;--side:#19232f;--slot:#abbcd0;--accent:#4da3ff;--grid:#597da5;--tint:#273e5d}
+    }
+    .paper{fill:var(--paper);stroke:var(--edge)}
+    .edge{fill:var(--side);stroke:var(--edge)}
+    .trace{stroke:var(--accent);stroke-width:2}
+    .node{fill:var(--paper);stroke:var(--accent);stroke-width:2}
+  </style>
+  <defs>
+    <linearGradient id="glass" x2=".8" y2=".9">
+      <stop stop-color="#cdecff"/><stop offset=".48" stop-color="#6eb1fa"/><stop offset="1" stop-color="#0964da"/>
+    </linearGradient>
+    <linearGradient id="wave" x1=".1" y1=".3" x2=".85" y2=".73">
+      <stop stop-color="#0082f5"/><stop offset="1" stop-color="#013689"/>
+    </linearGradient>
+    <linearGradient id="light" x2=".75" y2=".75">
+      <stop stop-color="#fff" stop-opacity=".95"/><stop offset="1" stop-color="#c7faff" stop-opacity=".04"/>
+    </linearGradient>
+    <radialGradient id="glow">
+      <stop stop-color="var(--accent)" stop-opacity=".15"/><stop offset="1" stop-color="var(--accent)" stop-opacity="0"/>
+    </radialGradient>
+    <pattern id="paper" width="32" height="16" patternUnits="userSpaceOnUse">
+      <g fill="var(--grid)"><circle r=".95" cx="1" cy="1"/><circle r=".95" cx="17" cy="9"/></g>
+    </pattern>
+    <clipPath id="screen"><rect x="6" y="6" width="216" height="135" rx="7"/></clipPath>
+    <g id="drive">
+      <path class="edge" d="M0 0h104v13q0 5-6 8L59 39q-7 3-14 0L6 21q-6-3-6-8Z"/>
+      <path class="paper" d="M5-6 45-24q7-3 14 0L99-6Q109-1 99 4L59 22q-7 3-14 0L5 4Q-5-1 5-6Z"/>
+      <path d="m10 14 16 7" stroke="var(--slot)" stroke-width="2.5"/>
+      <circle cx="84" cy="20" r="2" fill="var(--accent)"/>
+    </g>
+    <path id="cross" d="M-4 0h8M0-4v8"/>
+  </defs>
+  <!-- Half-slope guide lines and the three private links. -->
+  <ellipse cx="293" cy="195" rx="280" ry="134" fill="url(#paper)" opacity=".5"/>
+  <ellipse cx="291" cy="192" rx="239" ry="114" stroke="var(--grid)" stroke-dasharray="2 7" opacity=".65"/>
+  <g stroke="var(--grid)">
+    <use href="#cross" x="86" y="137"/><use href="#cross" x="418" y="64"/>
+    <use href="#cross" x="525" y="160"/><use href="#cross" x="219" y="315"/>
+  </g>
+  <ellipse cx="289" cy="218" rx="204" ry="88" fill="url(#glow)"/>
+  <path class="trace" d="m112 212 128 62q14 7 28 0l203-98"/>
+  <path class="trace" d="m258 276 173 11q12 1 22-4l29-14" stroke-dasharray="3 6" opacity=".55"/>
+  <circle class="node" cx="169" cy="240" r="4"/>
+  <circle class="node" cx="387" cy="217" r="4"/>
+  <circle class="node" cx="254" cy="276" r="7"/>
+  <circle cx="254" cy="276" r="3" fill="var(--accent)"/>
+  <!-- Workstation. The screen and stand share the same projection. -->
+  <path class="edge" d="m224 213 111 6v8l-38 19q-4 2-9 0l-64-26Z"/>
+  <path class="paper" d="m224 213 42-19 69 25-42 20Z"/>
+  <path class="edge" d="m257 146 39 14 2 47 14 11-15 8-41-17 5-6Z"/>
+  <path class="paper" d="m296 160 11-6 2 47 4 17-14-7Z"/>
+  <g transform="matrix(.96 .33 0 1 178 13)">
+    <rect x="7" y="-6" width="228" height="148" rx="12" class="edge"/>
+    <rect width="228" height="148" rx="12" class="paper" stroke-width="1.5"/>
+    <g clip-path="url(#screen)">
+      <rect width="226" height="145" fill="url(#glass)"/>
+      <path d="M-2 97C58 6 129 124 237 15V177H-2Z" fill="url(#light)"/>
+      <path d="M-3 131C90-10 126 163 245 45V163H-3Z" fill="url(#wave)"/>
+      <path d="M-3 141C62 93 131 145 225 43V155H-3Z" fill="url(#light)" opacity=".65"/>
+      <path d="M-3 146C81 105 118 151 225 71V155H-3Z" fill="url(#wave)" opacity=".48"/>
+    </g>
+    <g transform="translate(90 47) scale(1.5)">
+      <circle cx="16" cy="16" r="16" fill="#fff"/>
+      <path d="M25 14.655A9.1 9.1 0 1 1 17.658 7.052" stroke="#141413" stroke-width="2.8"/>
+      <circle cx="22.546" cy="9.679" r="3" fill="#06c"/>
+    </g>
+  </g>
+  <g transform="translate(422 230)">
+    <ellipse cx="53" cy="36" rx="84" ry="40" fill="url(#glow)"/>
+    <use href="#drive"/><use href="#drive" y="-21"/><use href="#drive" y="-42"/>
+    <path d="m33-44 17-8 18 8-17 8Z" fill="var(--tint)" stroke="var(--accent)"/>
+  </g>
+  <ellipse cx="116" cy="236" rx="69" ry="35" fill="url(#glow)"/>
+  <g transform="matrix(.9 -.36 0 1 81 138)">
+    <rect x="-5" y="-5" width="72" height="126" rx="11" class="edge"/>
+    <rect width="72" height="126" rx="11" class="paper" stroke-width="1.5"/>
+    <rect x="4" y="4" width="64" height="118" rx="8" fill="url(#glass)"/>
+    <path d="M4 78Q41 16 68 44V113Q68 122 59 122H13Q4 122 4 113Z" fill="url(#wave)"/>
+    <path d="M4 98Q26 56 68 72V113Q68 122 59 122H13Q4 122 4 113Z" fill="url(#light)"/>
+    <path d="M26 10h20" stroke="#113964" stroke-width="4"/>
+    <path d="M24 115h24" stroke="#fff" stroke-width="2"/>
+    <circle cx="36" cy="54" r="16" fill="#fff"/>
+    <path d="m29 55 5 5 10-12" stroke="#06c" stroke-width="3"/>
+  </g>
+</svg>

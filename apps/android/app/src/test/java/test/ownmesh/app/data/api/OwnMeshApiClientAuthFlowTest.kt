@@ -1,13 +1,22 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.data.api
 
+import android.app.Application
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.ExperimentalCoroutinesApi
+import kotlinx.coroutines.async
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.runBlocking
+import kotlinx.coroutines.test.resetMain
+import kotlinx.coroutines.test.setMain
+import kotlinx.coroutines.withTimeout
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import okhttp3.Cookie
+import okhttp3.HttpUrl.Companion.toHttpUrl
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Protocol
@@ -21,6 +30,9 @@ import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import test.ownmesh.app.AppContainerBindings
+import test.ownmesh.app.RemoteOnlyContainer
+import test.ownmesh.app.data.store.OnboardingRecord
 import test.ownmesh.app.domain.AccessGrant
 import test.ownmesh.app.domain.ApiException
 import test.ownmesh.app.domain.AuthEndpoint
@@ -32,14 +44,18 @@ import test.ownmesh.app.domain.StepUpDialogState
 import test.ownmesh.app.domain.StepUpDispatcher
 import test.ownmesh.app.domain.StepUpReducer
 import test.ownmesh.app.domain.StepUpTransition
+import test.ownmesh.app.nativebridge.FakeRemoteEngine
+import test.ownmesh.app.ui.OwnMeshViewModel
 import java.time.Instant
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 private const val BASE_URL = "https://control.example/api/v1"
 private const val LOGIN_PASSWORD = "synthetic-login-password"
 private const val LOGIN_TOTP = "123456"
 private const val STEPUP_PASSWORD = "synthetic-stepup-password"
 private const val STEPUP_TOTP = "654321"
-private const val SESSION_COOKIE = "ownmesh_session=sess_1"
+private const val SESSION_COOKIE = "mesh_admin_session=sess_1"
 private const val SESSION_CSRF = "csrf_session_1"
 private const val ACTION_PATH = "/api/v1/access/rules/dev_src/dev_dst"
 
@@ -49,6 +65,244 @@ private const val ACTION_PATH = "/api/v1/access/rules/dev_src/dev_dst"
  * dispatcher/reducer used by the management scheduler.
  */
 class OwnMeshApiClientAuthFlowTest {
+    @Test fun startupOnlyReadsAMatchingLiveSessionAndIgnoresAReplacedCookie() = runBlocking {
+        val url = "$BASE_URL/session".toHttpUrl()
+        val cookie = Cookie.Builder().name("mesh_admin_session").value("old").hostOnlyDomain(url.host).secure()
+        var reads = 0
+        lateinit var api: OwnMeshApiClient
+        api = inMemoryApi { request ->
+            assertEquals("/api/v1/session", request.path)
+            assertEquals("GET", request.method)
+            reads++
+            if (reads == 1) {
+                FakeHttpResponse(200, """{"authenticated":true,"csrf":"restored"}""")
+            } else {
+                // A normal login completes while the previous session read is in flight.
+                api.cookieJar.saveFromResponse(url, listOf(cookie.value("new").build()))
+                api.csrfToken = "new-session"
+                FakeHttpResponse(200, """{"authenticated":false}""")
+            }
+        }
+        assertNull(api.restoreSession())
+        api.cookieJar.saveFromResponse(url, listOf(cookie.expiresAt(1L).build()))
+        assertNull(api.restoreSession())
+        assertEquals(0, reads)
+        api.cookieJar.saveFromResponse(url, listOf(cookie.expiresAt(Long.MAX_VALUE).build()))
+        assertTrue(api.restoreSession()?.authenticated == true)
+        assertEquals("restored", api.csrfToken)
+        assertNull(api.restoreSession())
+        assertEquals("new-session", api.csrfToken)
+        assertEquals(2, reads)
+    }
+
+    @Test fun deviceProofWithoutAnAuthenticatedSessionDoesNotBlameOrRetryThePassword() = runBlocking {
+        val requests = mutableListOf<String>()
+        val client = inMemoryApi { request ->
+            requests += "${request.method} ${request.path}"
+            if (request.path == "/api/v1/pairing") FakeHttpResponse(200, "{}")
+            else FakeHttpResponse(200, """{"authenticated":false}""")
+        }
+        val bindings = object : AppContainerBindings by RemoteOnlyContainer(FakeRemoteEngine()) {
+            override val api = client
+        }
+        val vm = OwnMeshViewModel(Application(), bindings, false, { error("no remote") }, false)
+        vm.completeDeviceLogin(buildJsonObject { put("purpose", "login") })
+        val state = vm.state.value
+        assertFalse(state.authenticated)
+        assertFalse(state.login.busy)
+        assertEquals("errors.sessionInvalid", state.login.errorKey)
+        assertEquals(listOf("POST /api/v1/pairing", "GET /api/v1/session"), requests)
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun loginAndResumeUseDeviceDatesWithoutFetchingOverviewOrThePermissionsEditor() = runBlocking {
+        var now = Instant.parse("2025-01-01T00:00:00Z")
+        var date = "Wed, 01 Jan 2025 00:03:00 GMT"
+        val server = AuthFlowServer()
+        val client = inMemoryApi { request ->
+            val response = server.handle(request)
+            if (request.path == "/api/v1/devices") {
+                FakeHttpResponse(200, "[]", listOf("Date" to date))
+            } else response
+        }
+        val bindings = object : AppContainerBindings by RemoteOnlyContainer(FakeRemoteEngine()) {
+            override val api = client
+            override var record: OnboardingRecord? = null
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val vm = OwnMeshViewModel(Application(), bindings, false, { error("no remote") }, false, clock = { now })
+            vm.login(LOGIN_PASSWORD, LOGIN_TOTP)
+            withTimeout(5000) { vm.state.first { it.securityErrorKey != null } }
+            assertEquals(1, server.requests.count { it.path == "/api/v1/devices" })
+            assertFalse(server.requests.any { it.path == "/api/v1/overview" })
+            assertTrue(vm.state.value.clockSkewHint)
+            vm.onAppBackground()
+            now = now.plusSeconds(6)
+            date = "invalid"
+            vm.onAppForeground()
+            val resumed = withTimeout(5000) { vm.state.first { !it.devicesLoading && !it.clockSkewHint } }
+            assertNull(resumed.devicesErrorKey)
+            assertEquals(2, server.requests.count { it.path == "/api/v1/devices" })
+            assertFalse(server.requests.any { it.path == "/api/v1/overview" })
+            assertFalse(server.requests.any { it.path == "/api/v1/access" })
+            vm.loadAccess()
+            assertEquals(1, server.requests.count { it.path == "/api/v1/access" })
+        } finally {
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun blockedDeviceDirectoryCannotDelayOrUndoAnInventoryDenial() = runBlocking {
+        val devices = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = AuthFlowServer()
+        val client = inMemoryApi { request ->
+            when (request.path) {
+                "/api/v1/devices" -> {
+                    if (server.requests.any { it.path == "/api/v1/devices" }) {
+                        devices.countDown()
+                        check(release.await(5, TimeUnit.SECONDS))
+                    } else return@inMemoryApi server.handle(request)
+                    problem(503, "unavailable")
+                }
+                "/api/v1/inventory" -> {
+                    check(devices.await(5, TimeUnit.SECONDS))
+                    problem(403, "restore_quarantined")
+                }
+                else -> server.handle(request)
+            }
+        }
+        val bindings = object : AppContainerBindings by RemoteOnlyContainer(FakeRemoteEngine()) {
+            override val api = client
+            override var record: OnboardingRecord? = null
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val vm = OwnMeshViewModel(Application(), bindings, false, { error("no remote") }, false)
+            vm.login(LOGIN_PASSWORD, LOGIN_TOTP)
+            withTimeout(5000) { vm.state.first { it.securityErrorKey != null } }
+            val before = vm.state.value.devicesErrorKey
+            bindings.record = OnboardingRecord(
+                purpose = "reauth", deviceId = "phone", deviceName = "Phone", deviceKind = "client",
+                instanceId = "demo", origin = "", portalOrigin = "", internalOrigin = "", subscriptionUrl = "",
+                token = "", authorityKeys = emptyList(), fingerprint = "", issuedAt = "", expires = "",
+                bundleConsumed = true,
+            )
+            val refresh = async { vm.loadDevicesAndInventory() }
+            withTimeout(2500) { vm.state.first { it.restoreQuarantined } }
+            release.countDown()
+            refresh.await()
+            assertTrue(vm.state.value.restoreQuarantined)
+            assertEquals(before, vm.state.value.devicesErrorKey)
+        } finally {
+            release.countDown()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    @Test fun foregroundDoesNotSupersedeAnInFlightDenial() = runBlocking {
+        val first = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        val server = AuthFlowServer()
+        val client = inMemoryApi { request ->
+            val response = server.handle(request)
+            if (request.path == "/api/v1/devices" && first.count > 0) {
+                first.countDown()
+                check(release.await(5, TimeUnit.SECONDS))
+                problem(403, "restore_quarantined")
+            } else response
+        }
+        val bindings = object : AppContainerBindings by RemoteOnlyContainer(FakeRemoteEngine()) {
+            override val api = client
+            override var record: OnboardingRecord? = null
+        }
+        var now = Instant.now()
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val vm = OwnMeshViewModel(Application(), bindings, false, { error("no remote") }, false, clock = { now })
+            vm.login(LOGIN_PASSWORD, LOGIN_TOTP)
+            assertTrue(first.await(5, TimeUnit.SECONDS))
+            vm.onAppBackground()
+            now = now.plusSeconds(6)
+            vm.onAppForeground()
+            release.countDown()
+            val result = withTimeout(5000) { vm.state.first { !it.devicesLoading } }
+            assertEquals(1, server.requests.count { it.path == "/api/v1/devices" })
+            assertTrue(result.restoreQuarantined)
+        } finally {
+            release.countDown()
+            Dispatchers.resetMain()
+        }
+    }
+
+    @Test fun savedGrantSurvivesTheMatchingRefreshOnly() = checkGrantFeedback(stepUp = false)
+
+    @Test fun stepUpSaveDoesNotConfirmTheTargetSelectedWhileWaiting() = checkGrantFeedback(stepUp = true)
+
+    @OptIn(ExperimentalCoroutinesApi::class)
+    private fun checkGrantFeedback(stepUp: Boolean) = runBlocking {
+        val server = AuthFlowServer(simulateStepUpErrors = false).apply { fresh = !stepUp }
+        val saving = CountDownLatch(1)
+        val release = CountDownLatch(1)
+        var revision = 1
+        val client = inMemoryApi { request ->
+            if (request.path == "/api/v1/access") {
+                val grant = if (revision == 2) "control" else "view"
+                FakeHttpResponse(200, """{
+                  "sources":[{"name":"dev_src"}],"targets":[{"name":"dev_dst"},{"name":"lab"}],
+                  "rules":[{"source":"dev_src","target":"dev_dst","remote":"$grant","files":"read","clipboard":true}],
+                  "policy_revision":$revision
+                }""")
+            } else server.handle(request).also { response ->
+                if (request.path == ACTION_PATH && response.status == 200) {
+                    saving.countDown()
+                    check(release.await(5, TimeUnit.SECONDS))
+                    revision = 2
+                }
+            }
+        }
+        val bindings = object : AppContainerBindings by RemoteOnlyContainer(FakeRemoteEngine()) {
+            override val api = client
+            override var record: OnboardingRecord? = null
+        }
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val vm = OwnMeshViewModel(Application(), bindings, false, { error("no remote") }, false)
+            vm.login(LOGIN_PASSWORD, LOGIN_TOTP)
+            withTimeout(5000) { vm.state.first { it.authenticated } }
+            vm.refreshAccess()
+            withTimeout(5000) { vm.state.first { it.access?.policyRevision == 1L } }
+            vm.selectSource("dev_src")
+            vm.selectTarget("dev_dst")
+            vm.editRemotePermission(RemoteAccess.CONTROL)
+            vm.editClipboard(true)
+            vm.saveGrant()
+            if (stepUp) {
+                withTimeout(5000) { vm.state.first { it.stepUp.visible } }
+                vm.submitStepUp(STEPUP_PASSWORD, STEPUP_TOTP)
+            }
+            assertTrue(saving.await(5, TimeUnit.SECONDS))
+            if (stepUp) vm.selectTarget("lab")
+            release.countDown()
+            val updated = withTimeout(5000) { vm.state.first { it.access?.policyRevision == 2L } }
+            assertNull(updated.accessMessageKey)
+            if (stepUp) {
+                assertFalse(vm.currentDraft()!!.savedOnce)
+                vm.selectTarget("dev_dst")
+            }
+            assertTrue(vm.currentDraft()!!.savedOnce)
+            revision = 3
+            vm.loadAccess()
+            assertFalse(vm.currentDraft()!!.savedOnce)
+        } finally {
+            release.countDown()
+            Dispatchers.resetMain()
+        }
+    }
+
     @Test
     fun loginFreshStepUpFailuresAndSingleRetryFlow() = runBlocking {
         val server = AuthFlowServer()
@@ -230,7 +484,7 @@ class OwnMeshApiClientAuthFlowTest {
 
     private fun assertSessionPresent(api: OwnMeshApiClient) {
         assertEquals(SESSION_CSRF, api.csrfToken)
-        assertEquals(setOf("ownmesh_session"), api.cookieJar.names())
+        assertEquals(setOf("mesh_admin_session"), api.cookieJar.names())
     }
 
     private fun assertInlineStepUpFailure(
@@ -276,8 +530,8 @@ private fun problem(status: Int, code: String, retryAfterSeconds: Int? = null): 
     return FakeHttpResponse(status, body, listOf("Content-Type" to "application/problem+json"))
 }
 
-private class AuthFlowServer {
-    val requests = mutableListOf<RecordedRequest>()
+private class AuthFlowServer(private val simulateStepUpErrors: Boolean = true) {
+    val requests = java.util.concurrent.CopyOnWriteArrayList<RecordedRequest>()
     var stepUpAttempts = 0
     var actionAttempts = 0
     var fresh = false
@@ -332,8 +586,8 @@ private class AuthFlowServer {
             return it
         }
         stepUpAttempts++
-        if (stepUpAttempts == 1) return problem(403, "step_up_failed")
-        if (stepUpAttempts == 2) return problem(429, "rate_limited", retryAfterSeconds = 30)
+        if (simulateStepUpErrors && stepUpAttempts == 1) return problem(403, "step_up_failed")
+        if (simulateStepUpErrors && stepUpAttempts == 2) return problem(429, "rate_limited", retryAfterSeconds = 30)
         val body = parseObject(request.body)
         return if (body.str("password") == STEPUP_PASSWORD && body.str("code") == STEPUP_TOTP) {
             fresh = true

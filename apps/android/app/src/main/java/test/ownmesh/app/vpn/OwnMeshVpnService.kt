@@ -16,6 +16,7 @@ import android.os.ParcelFileDescriptor
 import android.os.Binder
 import android.os.Process
 import android.os.SystemClock
+import android.system.OsConstants
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import kotlinx.coroutines.CoroutineScope
@@ -28,6 +29,7 @@ import kotlinx.coroutines.runBlocking
 import test.ownmesh.app.MainActivity
 import test.ownmesh.app.R
 import test.ownmesh.app.data.api.PortalFetcher
+import test.ownmesh.app.data.api.physicalNetwork
 import test.ownmesh.app.data.api.physicalPortalNetwork
 import test.ownmesh.app.data.store.FetchPurpose
 import test.ownmesh.app.data.store.FetchStatus
@@ -53,6 +55,25 @@ import java.io.File
 import java.util.concurrent.CopyOnWriteArrayList
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicLong
+
+/** Applies the same effective TUN plan to Android in production and in the offline probe. */
+internal fun VpnService.Builder.applyTun(validated: ValidatedProfile, config: KernelProfile) = apply {
+    setMtu(validated.mtu)
+    setBlocking(false)
+    for (cidr in validated.tunAddresses) {
+        val address = requireNotNull(Ip.parseCidr(cidr))
+        addAddress(Ip.format(address.bytes), address.prefix)
+    }
+    // Android blocks a missing family by default. Keep physical IPv6 for a split tunnel only.
+    if (config.allowPhysicalIpv6) allowFamily(OsConstants.AF_INET6)
+    if (validated.phase == ProfilePhase.FINAL) {
+        for (cidr in config.routes) {
+            val route = requireNotNull(Ip.parseCidr(cidr))
+            addRoute(Ip.format(route.bytes), route.prefix)
+        }
+        for (dns in validated.dnsServers) addDnsServer(Ip.format(requireNotNull(Ip.parseAddress(dns))))
+    }
+}
 
 /**
  * OwnMesh VpnService in its own `:vpn` process (docs/design/09 §4.3, §5.2-§5.3).
@@ -85,6 +106,7 @@ class OwnMeshVpnService : VpnService() {
 
     private val connecting = AtomicBoolean()
     private val generation = AtomicLong()
+    @Volatile private var connectedGeneration = 0L
     @Volatile private var destroyed = false
     private val engine by lazy { createVpnEngine(this) }
     private val mailbox by lazy { ProfileMailbox(filesDir) }
@@ -94,13 +116,17 @@ class OwnMeshVpnService : VpnService() {
         }
     }
     private var activeRevision = 0L
+    private var activeTunnelKey: String? = null
 
     private fun checkCaller() = VpnWire.checkUid(Binder.getCallingUid(), Process.myUid())
 
     private val binder = object : IVpnService.Stub() {
         override fun getSnapshot(): LongArray {
             checkCaller()
-            return VpnWire.encode(this@OwnMeshVpnService.snapshot)
+            val current = this@OwnMeshVpnService.snapshot
+            val validTun = !destroyed && connectedGeneration == generation.get() &&
+                runCatching { tunInterface?.fileDescriptor?.valid() == true }.getOrDefault(false)
+            return VpnWire.encode(current.sampled(System.currentTimeMillis(), validTun))
         }
 
         override fun connect(userInitiated: Boolean, revision: Long): Boolean {
@@ -108,6 +134,15 @@ class OwnMeshVpnService : VpnService() {
             if (revision <= 0 || destroyed) return false
             ensureForeground(getString(R.string.vpn_notification_preparing))
             return startConnect(userInitiated, expected = revision)
+        }
+
+        override fun setExit(enabled: Boolean, revision: Long): Boolean {
+            checkCaller()
+            val live = this@OwnMeshVpnService.snapshot
+            if (revision <= 0 || live.state != VpnSnapshot.CONNECTED || live.phase != "final" ||
+                !live.egressAvailable || live.overlayOnly != enabled || connectedGeneration != generation.get()
+            ) return false
+            return startConnect(userInitiated = true, expected = revision, useExit = enabled)
         }
 
         override fun disconnect() {
@@ -225,16 +260,17 @@ class OwnMeshVpnService : VpnService() {
     }
 
     private fun releaseEngine() {
+        activeTunnelKey = null
         runCatching { engine.stop() }
         closeTun()
     }
 
-    private fun startConnect(userInitiated: Boolean, expected: Long = 0, alwaysOn: Boolean = false): Boolean {
+    private fun startConnect(userInitiated: Boolean, expected: Long = 0, alwaysOn: Boolean = false, useExit: Boolean? = null): Boolean {
         if (destroyed || !connecting.compareAndSet(false, true)) return false
         val ticket = generation.incrementAndGet()
         scope.launch {
             try {
-                if (ticket == generation.get()) connectInternal(userInitiated, ticket, expected, alwaysOn)
+                if (ticket == generation.get()) connectInternal(userInitiated, ticket, expected, alwaysOn, useExit)
             } catch (_: StorageUnavailableException) {
                 if (ticket == generation.get()) fail(VpnSnapshot.REASON_STORAGE_LOCKED, "errors.storageUnavailable", userInitiated)
             } catch (_: Exception) {
@@ -246,15 +282,35 @@ class OwnMeshVpnService : VpnService() {
         return true
     }
 
-    private fun connectInternal(userInitiated: Boolean, ticket: Long, expected: Long, alwaysOn: Boolean) {
+    private fun connectInternal(userInitiated: Boolean, ticket: Long, expected: Long, alwaysOn: Boolean, useExit: Boolean?) {
         activeRevision = expected
         val record = profileRepository.load()
-        if (record != null && !alwaysOn && record.revision != expected) {
-            // A delayed start for an old record cannot tear down a newer working tunnel.
-            if (!snapshot.isRunning) fail("profile_changed", "errors.profileInvalid", userInitiated)
+        if (ticket != generation.get()) return
+        if (record == null || record.revokedOrDisabled || record.profilesPurged || record.needsNewBundle || mailbox.revoked(record)) {
+            fail(VpnSnapshot.REASON_NO_CONFIRMED_PROFILE, "errors.noProfile", userInitiated)
             return
         }
-        activeRevision = record?.revision ?: expected
+        activeRevision = record.revision
+        // The UI may ask to connect while rebinding after sleep. A plain connect
+        // never changes the mode of a healthy final tunnel, including an active exit.
+        val stale = !alwaysOn && record.revision != expected
+        val now = System.currentTimeMillis()
+        val live = if (stale && snapshot.isRunning && snapshot.profileRevision == record.revision) {
+            // An old request must not disturb a newer activation of the current record.
+            snapshot.copy(updatedAtMs = now)
+        } else snapshot.reusedFinal(record, activeTunnelKey, useExit.takeUnless { stale }, now)
+        if (live != null && connectedGeneration == ticket - 1 && tunInterface?.fileDescriptor?.valid() == true &&
+            prepare(this) == null && current(record) && ticket == generation.get()
+        ) {
+            connectedGeneration = ticket
+            publish(live)
+            return
+        }
+        if (ticket != generation.get()) return
+        if (stale) {
+            fail("profile_changed", "errors.profileInvalid", userInitiated)
+            return
+        }
         publish(VpnSnapshot(
             state = VpnSnapshot.PREPARING,
             reason = "preparing_profile",
@@ -263,14 +319,10 @@ class OwnMeshVpnService : VpnService() {
             userInitiated = userInitiated,
             engineVersion = engine.version(),
         ))
-        if (record == null || record.revokedOrDisabled || record.profilesPurged || mailbox.revoked(record)) {
-            fail(VpnSnapshot.REASON_NO_CONFIRMED_PROFILE, "errors.noProfile", userInitiated)
-            return
-        }
-        val problem = activateProfile(record, alwaysOn) { slot, rollback ->
+        val problem = activateProfile(record, alwaysOn, useExit == true) { slot, rollback, exit ->
             if (ticket != generation.get() || !current(record)) return@activateProfile changed()
             releaseEngine()
-            activateSlot(record, slot, rollback, ticket, userInitiated)
+            activateSlot(record, slot, rollback, ticket, userInitiated, exit)
         }
         if (problem != null && ticket == generation.get()) fail(problem.reason, problem.key, userInitiated)
     }
@@ -286,6 +338,7 @@ class OwnMeshVpnService : VpnService() {
         rollback: Boolean,
         ticket: Long,
         userInitiated: Boolean,
+        useExit: Boolean,
     ): ActivationFailure? {
         val invalid = ActivationFailure(VpnSnapshot.REASON_PROFILE_INVALID, "errors.profileInvalid", allowRollback = true)
         val consent = ActivationFailure(VpnSnapshot.REASON_CONSENT_REQUIRED, "errors.vpnConsentRequired")
@@ -312,17 +365,21 @@ class OwnMeshVpnService : VpnService() {
             return ActivationFailure(VpnSnapshot.REASON_LIBBOX_NOT_LINKED, "errors.vpnEngineUnavailable")
         }
         if (!record.isOverlay || record.instanceId.isBlank()) return invalid
-        val config = kernelProfile(slot.rawJson, record.instanceId, record.deviceId, noBackupFilesDir)
-        if (!engine.accepts(config)) return invalid
+        if (useExit && !validated.egressAvailable) return invalid
+        val config = kernelProfile(
+            slot.rawJson, record.instanceId, record.deviceId, noBackupFilesDir, validated,
+            useExit = useExit, physicalDns = !useExit && phase == ProfilePhase.FINAL && hasPhysicalDns(),
+        )
+        if (!engine.accepts(config.json)) return invalid
         if (ticket != generation.get() || !current(record)) return changed()
         val tun = try {
             if (prepare(this) != null) return consent
-            establishTun(validated, phase)
+            establishTun(validated, config)
         } catch (_: SecurityException) {
             return consent
         } catch (_: Exception) {
             null
-        } ?: return ActivationFailure(VpnSnapshot.REASON_ESTABLISH_FAILED, "errors.vpnConflict")
+        } ?: return ActivationFailure(VpnSnapshot.REASON_ESTABLISH_FAILED, "errors.vpnConflict", allowRollback = useExit)
         tunInterface = tun
         if (ticket != generation.get()) return changed()
 
@@ -332,7 +389,7 @@ class OwnMeshVpnService : VpnService() {
                 reason = "starting_engine",
                 phase = phase.wire,
                 egressAvailable = validated.egressAvailable,
-                overlayOnly = validated.overlayOnly,
+                overlayOnly = !config.useExit,
                 profileRevision = record.revision,
                 updatedAtMs = System.currentTimeMillis(),
                 userInitiated = userInitiated,
@@ -342,23 +399,26 @@ class OwnMeshVpnService : VpnService() {
 
         // Hand the TUN fd and validated profile to the kernel boundary. The engine borrows the
         // fd only for the start call; VpnService owns and closes the ParcelFileDescriptor.
-        when (val start = engine.start(config, tun.fd) { fd -> protect(fd) }) {
+        when (val start = engine.start(config.json, tun.fd) { fd -> protect(fd) }) {
             VpnEngineStart.Started -> {
                 if (ticket != generation.get() || !current(record)) {
                     releaseEngine()
                     return changed()
                 }
+                connectedGeneration = ticket
+                activeTunnelKey = record.tunnelKey(slot)
                 publish(
                     VpnSnapshot(
                         state = VpnSnapshot.CONNECTED,
                         reason = when {
+                            rollback && record.candidate == null -> "exit_unavailable"
                             rollback -> "restored_previous"
                             slot === record.candidate -> "candidate_active"
                             else -> null
                         },
                         phase = phase.wire,
                         egressAvailable = validated.egressAvailable,
-                        overlayOnly = validated.overlayOnly,
+                        overlayOnly = !config.useExit,
                         profileRevision = record.revision,
                         engineVersion = engine.version(),
                         updatedAtMs = System.currentTimeMillis(),
@@ -375,31 +435,20 @@ class OwnMeshVpnService : VpnService() {
     }
 
     @Throws(Exception::class)
-    private fun establishTun(validated: ValidatedProfile, phase: ProfilePhase): ParcelFileDescriptor? {
+    private fun establishTun(validated: ValidatedProfile, config: KernelProfile): ParcelFileDescriptor? {
         val builder = Builder()
             .setSession(getString(R.string.app_name))
-            .setMtu(validated.mtu)
-            .setBlocking(false)
             .setConfigureIntent(openAppIntent())
+            .applyTun(validated, config)
         if (Build.VERSION.SDK_INT >= 29) builder.setMetered(isActiveNetworkMetered())
-        for (cidr in validated.tunAddresses) {
-            val prefix = Ip.parseCidr(cidr) ?: throw IllegalArgumentException("bad_address")
-            val addr = Ip.format(prefix.bytes)
-            builder.addAddress(addr, prefix.prefix)
-        }
-        if (phase == ProfilePhase.FINAL) {
-            for (cidr in validated.routes) {
-                val route = requireNotNull(Ip.parseCidr(cidr))
-                builder.addRoute(Ip.format(route.bytes), route.prefix)
-            }
-            for (dns in validated.dnsServers) {
-                val address = requireNotNull(Ip.parseAddress(dns))
-                builder.addDnsServer(Ip.format(address))
-            }
-        }
-        // Join phase: route-less bootstrap TUN with link-only 169.254.0.0/16 address(es) only.
         return builder.establish()
     }
+
+    private fun hasPhysicalDns(): Boolean = runCatching {
+        val cm = getSystemService(ConnectivityManager::class.java) ?: return false
+        val network = cm.physicalNetwork(vpnOwner = true) ?: return false
+        cm.getLinkProperties(network)?.dnsServers?.isNotEmpty() == true
+    }.getOrDefault(false)
 
     private fun isActiveNetworkMetered(): Boolean {
         return try {
@@ -424,6 +473,7 @@ class OwnMeshVpnService : VpnService() {
             VpnSnapshot(
                 state = VpnSnapshot.STOPPED,
                 reason = reason,
+                profileRevision = activeRevision,
                 updatedAtMs = System.currentTimeMillis(),
             ),
         )
@@ -524,7 +574,9 @@ class OwnMeshVpnService : VpnService() {
 
     private fun updateForegroundNotification(snapshot: VpnSnapshot) {
         val text = when (snapshot.state) {
-            VpnSnapshot.CONNECTED -> getString(R.string.vpn_notification_connected)
+            VpnSnapshot.CONNECTED -> getString(
+                if (snapshot.egressAvailable && !snapshot.overlayOnly) R.string.home_netConnectedExit else R.string.vpn_notification_connected
+            )
             VpnSnapshot.CONNECTING -> getString(R.string.vpn_notification_connecting)
             else -> getString(R.string.vpn_notification_preparing)
         }

@@ -112,6 +112,20 @@ test('remotePasteToRemote still enforces input gate and sends valid clipboard te
   assert.deepEqual(valid.sent, [{ sessionId: 'session-1', text: 'hello' }]);
 });
 
+test('delayed clipboard permission cannot send into a replacement or released session', async () => {
+  for (const replaced of [true, false]) {
+    const pending = Promise.withResolvers();
+    const harness = makeHarness(pending.promise);
+    const paste = harness.run();
+    if (replaced) harness.store.remoteEngineId = () => 'session-2';
+    else harness.store.remoteInputGate = () => ({ clipboardSend: false });
+    pending.resolve({ ok: true, text: 'local text' });
+    await paste;
+    assert.deepEqual(harness.sent, []);
+    assert.equal(harness.store.remote.noticeKey, '');
+  }
+});
+
 test('remote.clipboardPermissionRequired is defined bilingually and module.json5 omits READ_PASTEBOARD', () => {
   const en = CATALOG_EN.get('remote.clipboardPermissionRequired');
   const zh = CATALOG_ZH.get('remote.clipboardPermissionRequired');

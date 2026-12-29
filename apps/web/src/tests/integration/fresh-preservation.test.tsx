@@ -43,6 +43,7 @@ describe('Fresh draft and session preservation through step-up', () => {
     const { user, runtime } = await renderApp(backend, '/devices?device=dev-laptop');
 
     const drawer = await screen.findByRole('dialog', { name: 'Studio laptop' });
+    await user.click(within(drawer).getByText('Manage device'));
     await user.click(within(drawer).getByRole('button', { name: 'Revoke device' }));
     const revokeDialog = await screen.findByRole('dialog', { name: 'Revoke “Studio laptop”?' });
     const field = within(revokeDialog).getByLabelText('Type studio-laptop to confirm');

@@ -93,3 +93,16 @@
   color: var(--om-ink-secondary);
   overflow-wrap: anywhere;
 }
+
+.set-advanced {
+  margin-top: var(--om-space-4);
+  border-top: 1px solid var(--om-border-subtle);
+}
+.set-advanced > summary {
+  cursor: pointer;
+  padding-block: var(--om-space-3);
+  color: var(--om-ink-secondary);
+  font-size: var(--om-text-callout-size);
+  font-weight: 600;
+}
+.set-advanced > summary:hover { color: var(--om-accent); }

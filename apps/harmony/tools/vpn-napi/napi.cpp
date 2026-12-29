@@ -234,6 +234,19 @@ napi_value Start(napi_env env, napi_callback_info info) {
     return promise;
 }
 
+napi_value Ready(napi_env env, napi_callback_info info) {
+    size_t count = 1;
+    napi_value arg = nullptr;
+    bool ready = false;
+    if (napi_get_cb_info(env, info, &count, &arg, nullptr, nullptr) == napi_ok && count == 0 &&
+        pthread_mutex_trylock(&g_call_mutex) == 0) {
+        ready = ownmesh_vpn_ready() == 1;
+        pthread_mutex_unlock(&g_call_mutex);
+    }
+    napi_value result = nullptr;
+    return napi_get_boolean(env, ready, &result) == napi_ok ? result : nullptr;
+}
+
 napi_value Stop(napi_env env, napi_callback_info info) {
     size_t count = 0;
     if (napi_get_cb_info(env, info, &count, nullptr, nullptr, nullptr) != napi_ok || count != 0) {
@@ -357,10 +370,11 @@ napi_value TunName(napi_env env, napi_callback_info info) {
 napi_value Initialize(napi_env env, napi_value exports) {
     napi_property_descriptor props[] = {
         {"start", nullptr, Start, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"ready", nullptr, Ready, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"stop", nullptr, Stop, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"tunName", nullptr, TunName, nullptr, nullptr, nullptr, napi_default, nullptr},
     };
-    return napi_define_properties(env, exports, 3, props) == napi_ok ? exports : nullptr;
+    return napi_define_properties(env, exports, sizeof(props) / sizeof(props[0]), props) == napi_ok ? exports : nullptr;
 }
 
 napi_module module = {1, 0, nullptr, Initialize, "ownmeshvpn_napi", nullptr, {0}};

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the unmodified pinned libbox AAR on a Linux or Windows amd64 builder."""
+"""Build libbox from the pinned module and control HTTP patch on Linux or Windows amd64."""
 
 import json
 import os
@@ -12,6 +12,19 @@ import tempfile
 from pathlib import Path
 
 from native import ANDROID, LOCK, OUT, inspect, manifest, ndk_tools, require, sha
+
+
+def patch_control_http(tree, expected_sha256):
+    """Bound the pre-Noise /key request without timing out the long-lived session."""
+    patch = ANDROID.parents[1] / "third_party/patches/sing-box/control-http.patch"
+    endpoint = tree / "protocol/tailscale/endpoint.go"
+    endpoint.chmod(stat.S_IMODE(endpoint.stat().st_mode) | stat.S_IWUSR)
+    # Under build/native Git otherwise discovers the checkout and skips paths outside its prefix.
+    env = dict(os.environ, GIT_CEILING_DIRECTORIES=str(tree.resolve().parent))
+    subprocess.run(["git", "-c", "core.autocrlf=false", "apply", "--no-index",
+                    "--include=protocol/tailscale/endpoint.go", patch],
+                   cwd=tree, env=env, check=True)
+    require(sha(endpoint.read_bytes()) == expected_sha256, "Unexpected patched Tailscale endpoint")
 
 
 def copy_source(source, tree):
@@ -62,6 +75,7 @@ def build():
                            cwd=root, env=env, check=True)
         tree = root / "src"
         copy_source(source["Dir"], tree)
+        patch_control_http(tree, pin["patched_endpoint_sha256"])
         aar = root / "libbox.aar"
         # No legacy SHA-1 TLS fallback, clash control API, runtime plugins or debugging tags.
         ldflags = ("-s -w -buildid= -checklinkname=0 -extldflags=-Wl,-z,max-page-size=16384 "

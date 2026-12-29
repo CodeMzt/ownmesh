@@ -12,6 +12,7 @@
 // reachable outside candidate/current tunnels when the VPN controller is linked.
 
 import { httpRequest, HttpRequestSpec, HttpResult } from './HttpTransport';
+import { VpnAttempt } from '../core/vpnAttempt';
 import { utf8ByteLength } from '../core/sha256';
 import { parseProblem } from '../core/problem';
 import { MAX_BUNDLE_BYTES } from '../core/bundleRules';
@@ -27,6 +28,7 @@ export interface BootstrapFetchResult {
 
 export interface ProfileFetchResult {
   ok: boolean;
+  failedBeforeConnect?: boolean;
   notModified: boolean;
   status: number;
   rawJson: string;
@@ -76,14 +78,17 @@ export async function fetchBootstrapBundle(portalOrigin: string, bootstrapId: st
   return { ok: true, rawJson: result.body, code: 'ok', reason: '', status: 200 };
 }
 
-export async function fetchPortalProfile(subscriptionUrl: string, bootstrapId: string, etag: string): Promise<ProfileFetchResult> {
+export async function fetchPortalProfile(subscriptionUrl: string, bootstrapId: string, etag: string,
+  attempt?: VpnAttempt): Promise<ProfileFetchResult> {
   const headers: Record<string, string> = {};
   headers['Accept'] = 'application/json';
+  // /sub uses a quoted, unpadded base64url SHA-256 of the exact response bytes.
+  const strongTag = /^"[A-Za-z0-9_-]{43}"$/;
+  const condition = bootstrapId.length === 0 && strongTag.test(etag) ? etag : '';
   if (bootstrapId.length > 0) {
     headers['X-OwnMesh-Bootstrap'] = bootstrapId;
-  }
-  if (etag.length > 0) {
-    headers['If-None-Match'] = etag;
+  } else if (condition.length > 0) {
+    headers['If-None-Match'] = condition;
   }
   const spec: HttpRequestSpec = {
     method: 'GET',
@@ -92,23 +97,46 @@ export async function fetchPortalProfile(subscriptionUrl: string, bootstrapId: s
     body: '',
     hasBody: false,
     maxBytes: PROFILE_MAX_BYTES,
+    readEtag: true,
     timeoutMs: TIMEOUT_MS,
     allowRedirects: false,
     useProxy: false,
   };
-  const result: HttpResult = await httpRequest(spec);
-  if (!result.ok) {
-    return { ok: false, notModified: false, status: 0, rawJson: '', etag: '', code: 'network_unreachable' };
+  // Only a foreground, already-paired mesh resume supplies this predicate.
+  // Share one retry budget for DNS, connect and silent reads. Never replay bootstrap or HTTP responses.
+  const resume = bootstrapId.length === 0 && attempt?.keepWaiting?.() === true;
+  const deadline = Date.now() + TIMEOUT_MS;
+  let result = resume ? await httpRequest(spec, attempt, TIMEOUT_MS, TIMEOUT_MS / 2) :
+    await httpRequest(spec, attempt);
+  const preconnectFailed = result.networkCode === 2300006 || result.networkCode === 2300007;
+  if (resume && (preconnectFailed || result.errorCode === 'timeout') && result.headersReceived === false &&
+    attempt && !attempt.cancelled && attempt.keepWaiting?.()) {
+    const remaining = deadline - Date.now();
+    if (remaining > 0) {
+      // A new HTTP request can otherwise reuse the same stalled TCP connection.
+      spec.freshConnection = true;
+      result = await httpRequest(spec, attempt, remaining);
+    }
   }
-  if (result.status === 304 && etag.length > 0) {
-    return { ok: true, notModified: true, status: 304, rawJson: '', etag: etag, code: 'not_modified' };
+  if (!result.ok) {
+    const code = attempt && result.errorCode === 'timeout' ? 'timeout' : 'network_unreachable';
+    return { ok: false, notModified: false, status: 0, rawJson: '', etag: '', code: code,
+      failedBeforeConnect: bootstrapId.length > 0 && preconnectFailed && result.headersReceived === false };
+  }
+  if (result.status === 304) {
+    if (condition.length === 0 || result.etag !== condition) {
+      return { ok: false, notModified: false, status: 304, rawJson: '', etag: '', code: 'profile_invalid' };
+    }
+    return { ok: true, notModified: true, status: 304, rawJson: '', etag: condition, code: 'not_modified' };
   }
   if (result.status === 200) {
     if (result.contentType.split(';')[0].trim().toLowerCase() !== 'application/json' ||
       result.body.length === 0 || utf8ByteLength(result.body) > PROFILE_MAX_BYTES) {
       return { ok: false, notModified: false, status: 200, rawJson: '', etag: '', code: 'profile_invalid' };
     }
-    return { ok: true, notModified: false, status: 200, rawJson: result.body, etag: '', code: 'ok' };
+    const received = result.etag ?? '';
+    return { ok: true, notModified: false, status: 200, rawJson: result.body,
+      etag: strongTag.test(received) ? received : '', code: 'ok' };
   }
   if (result.status === 404) {
     // Disabled/revoked/unknown token: stop polling and require a new bundle.

@@ -3,14 +3,23 @@ package test.ownmesh.app.vpn
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.DnsResolver
 import android.net.LinkProperties
 import android.net.Network
 import android.net.NetworkCapabilities
 import android.net.NetworkRequest
+import android.os.Build
+import android.os.CancellationSignal
 import android.system.OsConstants
 import io.nekohasekai.libbox.*
+import test.ownmesh.app.data.api.physicalNetwork
+import java.net.Inet4Address
+import java.net.Inet6Address
 import java.net.InetAddress
 import java.net.NetworkInterface as SystemInterface
+import java.net.UnknownHostException
+import java.util.concurrent.CompletableFuture
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 
 /** One adapter per native service. No remote control, shell, process lookup or package visibility. */
@@ -140,7 +149,42 @@ internal class AndroidPlatform(
     }
 
     override fun registerMyInterface(name: String?) = Unit
-    override fun localDNSTransport(): LocalDNSTransport? = null
+    // Resolve on the current underlay for every query. A process-wide lookup would send
+    // the request back through this VPN; a cached DNS address would break on Wi-Fi changes.
+    override fun localDNSTransport() = object : LocalDNSTransport {
+        override fun raw() = Build.VERSION.SDK_INT >= 29
+
+        override fun exchange(ctx: ExchangeContext, message: ByteArray) {
+            if (Build.VERSION.SDK_INT < 29) throw UnsupportedOperationException("raw DNS requires Android 10")
+            val network = checkNotNull(connectivity.physicalNetwork(vpnOwner = true))
+            val signal = CancellationSignal()
+            val result = CompletableFuture<ByteArray>()
+            ctx.onCancel { signal.cancel(); result.cancel(false) }
+            try {
+                DnsResolver.getInstance().rawQuery(network, message, DnsResolver.FLAG_EMPTY, { it.run() }, signal,
+                    object : DnsResolver.Callback<ByteArray> {
+                        override fun onAnswer(answer: ByteArray, rcode: Int) { result.complete(answer) }
+                        override fun onError(error: DnsResolver.DnsException) { result.completeExceptionally(error) }
+                    })
+                // libbox calls this synchronously from a worker and may cancel before Android replies.
+                ctx.rawSuccess(result.get(8, TimeUnit.SECONDS))
+            } finally {
+                signal.cancel()
+            }
+        }
+
+        override fun lookup(ctx: ExchangeContext, network: String, domain: String) {
+            val physical = checkNotNull(connectivity.physicalNetwork(vpnOwner = true))
+            try {
+                val matches = physical.getAllByName(domain).filter {
+                    (network == "ip4" && it is Inet4Address) || (network == "ip6" && it is Inet6Address)
+                }
+                ctx.success(matches.joinToString("\n") { it.literal() })
+            } catch (_: UnknownHostException) {
+                ctx.errorCode(3) // NXDOMAIN on Android 8/9, where rawQuery is unavailable.
+            }
+        }
+    }
     override fun clearDNSCache() = Unit
     override fun includeAllNetworks() = false
     override fun underNetworkExtension() = false

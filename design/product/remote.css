@@ -1,0 +1,309 @@
+#remote{
+  --toolbar:52px; --rail:54px; --screen:#e6eaef;
+  display:grid;grid-template-columns:minmax(0,1fr) var(--rail);grid-template-rows:var(--toolbar) minmax(0,1fr) auto;overflow:hidden
+}
+#remote .bar,#remote .owner,#remote .tools,#remote .measure,#remote #keys{display:flex;align-items:center}
+#remote button{min-height:44px;min-width:44px;flex:none;outline-offset:-2px;border-radius:var(--round)}
+#remote button svg{flex:none}
+#remote .bar{grid-column:1/-1;padding:0 12px 0 5px;gap:9px;border-bottom:1px solid var(--line)}
+#remote .owner{gap:11px;min-width:0}
+#remote .owner b{font-size:1rem;font-weight:600;white-space:nowrap;text-overflow:ellipsis;overflow:hidden}
+#remote #mode{position:relative;font-weight:500;color:var(--muted);font-size:.83rem;white-space:nowrap}
+#remote.control #mode{color:var(--accent)}
+#remote.control #mode:after{content:'';position:absolute;left:0;right:0;bottom:-3px;height:5px;box-shadow:inset 0 -1px currentColor,inset -1px 0 currentColor}
+#remote .tools{margin-left:auto;gap:4px}
+#remote .tools button{padding:0 15px;min-height:44px;font-size:.96rem;gap:7px}
+#remote .tools [aria-pressed=true]{color:var(--accent)}
+#remote .tools button.cta{margin-left:6px;min-height:40px;color:var(--accent);background:var(--wash);font-weight:600}
+#remote.control .tools button.cta{color:var(--on-accent);background:var(--accent)}
+#remote #stage{position:relative;min-width:0;min-height:0;overflow:hidden;background:var(--screen);isolation:isolate;touch-action:none;cursor:zoom-in;outline:none}
+#remote.control #stage{cursor:none}
+#remote.framing #stage{cursor:crosshair}
+#remote #cursor{position:absolute;top:0;left:0;filter:drop-shadow(0 2px 2px #0510293d);pointer-events:none;transform-origin:2px 2px}
+#remote .frame{position:absolute;left:0;top:0;width:1280px;height:720px;container-type:inline-size;transform-origin:0 0;overflow:hidden;pointer-events:none;background:white;color:#1c2228;font:15px/1.45 'Noto UI','PingFang SC','Microsoft YaHei',sans-serif}
+#remote .paper{position:absolute;inset:0;display:grid;grid-template-columns:41% 59%;align-items:center}
+#remote .lead{padding:0 4.2cqw 0 5.6cqw;position:relative}
+#remote .source,#remote .measure span{color:#616d79;font-size:1.63cqw;font-weight:400}
+#remote .lead h1{font:600 4.2cqw/1.2 'Noto Lines','Songti SC','STSong','SimSun',serif;letter-spacing:-.065em;white-space:nowrap;margin:1.2cqw 0 2.65cqw}
+#remote .lead p{color:#323f4c;font-size:2.05cqw;line-height:1.88;letter-spacing:.025em}
+#remote .lead p b{font:600 1em Arial;color:#2343bc}
+#remote .plot{border-left:1px solid #dce1ea;padding:0 10.25cqw}
+#remote .measure{font-size:2.2cqw;font-weight:600;justify-content:space-between;margin:0 .7cqw 2.6cqw}
+#remote .chart{display:block;width:100%;overflow:visible}
+#remote .note{position:absolute;top:100%;left:5.6cqw;right:4.2cqw;color:#1f3cb4;font-size:1.86cqw;line-height:1.38;border-left:3px solid currentColor;margin-top:2cqw;padding-left:1cqw;overflow-wrap:anywhere}
+#remote .note:empty{display:none}
+#remote #loupe{position:absolute;pointer-events:none;box-shadow:0 0 0 100vmax #253f8831,0 0 0 1px #556fcd9e,inset 0 0 0 1px #fff;z-index:4}
+#remote #threads{position:absolute;inset:0;width:100%;height:100%;z-index:5;pointer-events:none}
+#remote #threads path{stroke:var(--accent)}
+#remote #threads path:first-child{opacity:.55}
+#remote #threads circle{fill:var(--accent)}
+#remote #callout{position:absolute;z-index:6;pointer-events:none;font:500 12px/23px var(--sans);text-align:center;white-space:nowrap;color:var(--accent);background:var(--bg);min-width:102px;border-radius:var(--round)}
+#remote #gutter{display:flex;align-items:center;justify-content:center;position:relative;gap:10px;flex-direction:column}
+#remote #gutter button:first-child{position:absolute;top:10px;flex-direction:column;gap:6px}
+#remote #scale{font:500 13px Arial}
+#remote :is(#thumb,#thumb-left){height:min(116px,34vh);width:var(--rail);touch-action:none;flex-direction:column;gap:10px;color:var(--accent)}
+#remote :is(#thumb,#thumb-left) i{font:500 11px/1.3 var(--sans)}
+#remote :is(#thumb,#thumb-left) span{display:block;background:currentColor;border-radius:1px;width:4px;height:52%;position:relative;transform:translateX(calc(-6px * var(--pull,0)));box-shadow:0 2px calc(11px * var(--pull,0)) color-mix(in srgb,var(--accent) 36%,transparent)}
+#remote :is(#thumb,#thumb-left) span:before,#remote :is(#thumb,#thumb-left) span:after{content:'';position:absolute;right:0;height:2px;width:9px;background:inherit}
+#remote :is(#thumb,#thumb-left) span:before{top:0}#remote :is(#thumb,#thumb-left) span:after{bottom:0}
+#remote #minimap{position:relative;overflow:hidden;display:none}
+#remote #bounds{position:absolute;border:2px solid var(--accent);box-shadow:0 0 0 1000px #111a3250;z-index:1}
+#remote #keys{grid-column:1/-1;padding:6px 14px;gap:5px;justify-content:center;border-top:1px solid var(--line)}
+#remote #keys input{min-width:0;flex:1;max-width:530px;border:none;border-bottom:1.5px solid var(--accent);height:40px;background:var(--surface);color:var(--ink);font:16px var(--sans);border-radius:0;outline-offset:2px;padding:2px 10px}
+#remote #keys #send{color:var(--accent);padding-inline:5px}
+#remote #keys #send:disabled{color:var(--muted);opacity:.55}
+#remote #reconnect{position:absolute;inset:0;z-index:8;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:20px;background:var(--bg)}
+#remote #reconnect h2{font:600 2rem/1.4 var(--display)}
+#remote.disconnected>:not(#reconnect){visibility:hidden}
+[data-theme=field] #remote{--screen:#0d0f0f}
+[data-theme=field] #remote .bar{padding-inline:7px 13px}
+[data-theme=field] #remote .tools button.cta{background:var(--ink);color:var(--bg);border-radius:8px}
+[data-theme=field] #remote.control .tools button.cta{background:var(--accent)}
+[data-theme=field] #remote.control #mode:after{height:2px;transform:skew(-17deg);background:var(--accent)}
+[data-theme=field] #remote #loupe{box-shadow:0 0 0 100vmax #210b073f,0 0 0 1px #ff8056,inset 0 0 0 1px #fff7dd}
+[data-theme=field] #remote :is(#thumb,#thumb-left) span{background:linear-gradient(transparent,#e45d3c 28%,#ffba85 50%,#e45d3c 72%,transparent);border-radius:100%;height:67%}
+[data-theme=field] #remote :is(#thumb,#thumb-left) span:before,[data-theme=field] #remote :is(#thumb,#thumb-left) span:after{height:76%;width:1px;top:12%;right:7px}
+[data-theme=field] #remote :is(#thumb,#thumb-left) span:after{right:-4px}
+#remote.wide{--toolbar:44px;--rail:0px}
+#remote.wide #gutter{display:none}
+@media(max-width:960px){#remote .tools button{padding-inline:9px}}
+@media(max-width:710px){
+  #remote .tools button:not(.cta) span{display:none}
+  #remote .tools button{padding:0 4px}
+  #remote .tools{gap:0}
+  #remote .tools button.cta{padding-inline:10px}
+}
+@media(max-height:555px) and (orientation:landscape){
+  #remote{--toolbar:44px;--rail:49px}
+  #remote .tools button{padding-inline:10px;gap:5px}
+  #remote .tools button.cta{min-height:36px}
+  #remote #keys{padding-block:1px}
+  #remote :is(#thumb,#thumb-left){height:min(100px,28vh)}
+  #remote #gutter button:first-child{top:4px;gap:2px}
+  #remote.typing :is(#thumb,#thumb-left){transform:translateY(20px)}
+}
+@media(max-width:900px) and (orientation:portrait){
+  #remote{grid-template-columns:minmax(0,1fr);grid-template-rows:52px auto minmax(0,1fr) 52px auto}
+  #remote.global{grid-template-rows:52px minmax(0,1fr) 52px auto}
+  #remote.global #minimap{display:none}
+  #remote #minimap{display:block;aspect-ratio:16/9;width:min(100%,51vh);margin:0 auto 8px;touch-action:none}
+  #remote #gutter{flex-direction:row}
+  #remote #gutter button:first-child{top:4px;left:12px;flex-direction:row}
+  #remote :is(#thumb,#thumb-left){height:46px;width:150px;flex-direction:row}
+  #remote :is(#thumb,#thumb-left) span{height:4px;width:56%;transform:translateY(calc(-5px * var(--pull,0)))}
+  #remote :is(#thumb,#thumb-left) span:before,#remote :is(#thumb,#thumb-left) span:after{height:9px;width:2px;bottom:0;top:auto}
+  #remote :is(#thumb,#thumb-left) span:before{left:0}
+  [data-theme=field] #remote :is(#thumb,#thumb-left) span{background:linear-gradient(90deg,transparent,#e45d3c 28%,#ffba85 50%,#e45d3c 72%,transparent);height:4px}
+  [data-theme=field] #remote :is(#thumb,#thumb-left) span:before,[data-theme=field] #remote :is(#thumb,#thumb-left) span:after{height:1px;width:78%;left:11%;top:-4px}
+  [data-theme=field] #remote :is(#thumb,#thumb-left) span:after{top:7px}
+  #remote.typing,#remote.wide{grid-template-rows:52px minmax(0,1fr) auto}
+  #remote.typing :is(#minimap,#gutter),#remote.wide #minimap{display:none}
+  #remote #keys{padding:3px 36px 3px 8px;gap:2px}
+  #remote #keys input{padding:2px 6px}
+}
+@media(max-width:530px){
+  #remote .owner{flex-direction:column;align-items:start;gap:0}
+  #remote .bar{padding:0 8px 0 3px;gap:3px}
+  #remote .owner b{max-width:100%}
+  #remote .owner b,#remote .owner #mode{font-size:.89rem}
+  #remote .owner #mode{font-size:.73rem}
+  #remote .tools button.cta{margin-left:2px}
+  #remote .tools [data-go=frame]{display:none}
+}
+@media(max-width:354px){
+  #remote .tools button.cta svg{display:none}
+  #remote #keys [data-go=left],#remote #keys [data-go=right]{display:none}
+}
+
+/* Both views are the same fixed desktop. Only remote input scrolls its document. */
+#remote .document-roll{position:absolute;inset:0}
+#remote .observations{position:absolute;left:0;top:100%;width:100%;height:100%;padding:4.2cqw 5.6cqw;background:#fff}
+#remote .observations header{display:flex;align-items:baseline;justify-content:space-between;gap:20px;padding-bottom:3cqw}
+#remote .observations h2{font:600 3.65cqw/1.28 'Noto Lines',serif}
+#remote .observations header span{font-size:1.7cqw;color:#647185}
+#remote .observed{display:grid;grid-template-columns:1fr 1fr;grid-template-rows:repeat(6,6cqw);grid-auto-flow:column;column-gap:7cqw}
+#remote .observed>div{display:flex;align-items:center;justify-content:space-between;border-top:1px solid #d9dfeb;font:400 2.1cqw/1.2 'Noto UI',sans-serif;color:#43516d}
+#remote .observed b{color:#2343bc;font-weight:600}
+#remote #remote-popup{position:absolute;z-index:12;max-width:100%;max-height:100%;overflow:auto;background:var(--surface);color:var(--ink);border:1px solid var(--line);padding:5px;box-shadow:0 9px 30px #06142730;border-radius:var(--round);cursor:auto}
+#remote-popup button{width:100%;justify-content:start;padding:0 14px}
+#remote-popup button:hover{background:var(--wash)}
+#remote.dragging #cursor svg path{fill:#2446bf}
+#remote #thumb-left{display:none}
+#remote.control :is(#thumb,#thumb-left) span{overflow:visible;background:var(--line);height:61%;width:4px;box-shadow:none}
+#remote.control :is(#thumb,#thumb-left) span:before{content:'';position:absolute;top:calc(var(--position,0) * 65%);height:35%;width:100%;left:0;right:auto;background:var(--accent);border-radius:2px}
+#remote.control :is(#thumb,#thumb-left) span:after{display:none}
+@media(max-width:900px) and (orientation:portrait){
+  #remote.control :is(#thumb,#thumb-left) span{width:62%;height:4px}
+  #remote.control :is(#thumb,#thumb-left) span:before{left:calc(var(--position,0) * 65%);width:35%;top:0;height:100%}
+}
+
+/* Phone landscape. Keep the stage a separate hit region, never under a button. */
+#remote[data-dock]{--screen:var(--bg)}
+#remote[data-dock] [data-go=frame]{display:none}
+#remote[data-dock] #keys{padding-right:max(36px,var(--safe-r))}
+#remote[data-dock] #thumb{transform:none}
+#remote[data-dock=sides]{
+  grid-template-columns:var(--pocket) minmax(0,1fr) var(--pocket);
+  grid-template-rows:minmax(44px,1fr) minmax(44px,1fr) minmax(48px,1.9fr) minmax(44px,1.2fr) 36px auto;
+}
+#remote[data-dock=single]{
+  grid-template-columns:minmax(0,1fr) var(--pocket);
+  grid-template-rows:minmax(44px,1fr) auto minmax(44px,1fr) minmax(44px,1fr) minmax(44px,1.7fr) auto minmax(44px,1fr) 36px auto;
+}
+#remote:is([data-dock=single],[data-dock=sides]) :is(.bar,.tools,#gutter){display:contents}
+#remote:is([data-dock=single],[data-dock=sides]) :where(.bar button,#gutter button,.owner){
+  place-self:center;grid-column:-2;width:100%
+}
+#remote:is([data-dock=single],[data-dock=sides]) :is(.bar button,#gutter button,.owner){
+  position:relative;inset:auto;flex-direction:column;gap:2px;margin:0;padding:0;
+  font-size:.8rem;min-width:0
+}
+#remote:is([data-dock=single],[data-dock=sides]) :is(.bar button,#gutter button){min-height:44px}
+#remote:is([data-dock=single],[data-dock=sides]) .tools .cta{
+  width:clamp(44px,calc(var(--pocket) - 14px),58px);
+  height:clamp(44px,14vh,56px);font-size:.9rem;line-height:1.2
+}
+#remote:is([data-dock=single],[data-dock=sides]) .owner :is(b,#mode){
+  max-width:100%;font-size:clamp(.72rem,calc(var(--pocket) * .21),.92rem)
+}
+#remote:is([data-dock=single],[data-dock=sides]) #mode{font-size:.77rem}
+#remote:is([data-dock=single],[data-dock=sides]) :is(#thumb,#thumb-left){
+  width:100%;height:100%;max-height:126px;gap:6px;transition:opacity .18s var(--ease)
+}
+#remote[data-dock=sides] #gutter:has(.om-pressed) :is(#thumb,#thumb-left):not(.om-pressed){opacity:.34}
+#remote[data-dock=sides] #stage{grid-area:1/2/6/3}
+#remote[data-dock=sides] #keys{grid-row:6}
+#remote[data-dock=sides] .bar [data-go=back]{grid-area:1/1}
+#remote[data-dock=sides] .bar .owner{grid-area:2/1}
+#remote[data-dock=sides] #gutter #thumb-left{grid-area:3/1;display:flex}
+#remote[data-dock=sides] #thumb-left span{transform:scaleX(-1) translateX(calc(-6px * var(--pull,0)))}
+#remote[data-dock=sides] .tools [data-go=control]{grid-area:4/1}
+#remote[data-dock=sides] #gutter [data-go=fit]{grid-row:1}
+#remote[data-dock=sides] .tools [data-go=keys]{grid-row:2}
+#remote[data-dock=sides] #thumb{grid-row:3}
+#remote[data-dock=sides] .tools [data-go=files]{grid-row:4}
+
+#remote[data-dock=single] #stage{grid-area:1/1/9/2}
+#remote[data-dock=single] #keys{grid-row:9}
+#remote[data-dock=single] .bar [data-go=back]{grid-row:1}
+#remote[data-dock=single] .bar .owner{grid-row:2}
+#remote[data-dock=single] .tools [data-go=control]{grid-row:3}
+#remote[data-dock=single] #gutter [data-go=fit]{grid-row:4}
+#remote[data-dock=single] #thumb{grid-row:5}
+#remote[data-dock=single] .tools [data-go=keys]{grid-row:6}
+#remote[data-dock=single] .tools [data-go=files]{grid-row:7}
+#remote[data-dock=single].typing [data-go=keys]{display:none}
+#remote[data-dock=single] .tools .cta{height:44px}
+#remote[data-dock=single] #mode:after{display:none}
+#remote[data-dock=single] .owner b{font-size:min(.88rem,calc(var(--pocket)*.24))}
+
+#remote[data-dock=bottom]{
+  --rail:96px;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:minmax(0,1fr) 48px auto
+}
+#remote[data-dock=bottom] #stage{grid-area:1/1/2/-1}
+#remote[data-dock=bottom] .bar{grid-area:2/1;padding-inline:2px 6px;border:0}
+#remote[data-dock=bottom] .tools .cta{min-height:44px}
+#remote[data-dock=bottom] #gutter{grid-area:2/2;flex-direction:row;gap:2px;padding-right:40px}
+#remote[data-dock=bottom] #gutter button:first-child{position:static;flex-direction:row}
+#remote[data-dock=bottom] #thumb{height:44px;flex-direction:row;width:var(--rail);gap:6px}
+#remote[data-dock=bottom] #thumb span{width:52%;height:4px;transform:translateY(calc(-5px * var(--pull,0)))}
+#remote[data-dock=bottom] #thumb span:before,#remote[data-dock=bottom] #thumb span:after{height:8px;width:2px;bottom:0;top:auto}
+#remote[data-dock=bottom] #thumb span:before{left:0}
+[data-theme=field] #remote[data-dock=bottom] #thumb span{background:linear-gradient(90deg,transparent,#ffba85,transparent)}
+[data-theme=field] #remote[data-dock=bottom] #thumb span::before,[data-theme=field] #remote[data-dock=bottom] #thumb span::after{height:1px;width:80%;left:10%;top:-4px}
+[data-theme=field] #remote[data-dock=bottom] #thumb span::after{top:7px}
+#remote[data-dock=bottom].control #thumb span{background:var(--line)}
+#remote[data-dock=bottom].control #thumb span::before{left:calc(var(--position,0)*65%);width:35%;height:100%;top:0}
+#remote[data-dock=bottom] #keys{grid-row:3}
+#remote[data-dock=input]{grid-template-columns:64px minmax(0,1fr);grid-template-rows:minmax(0,1fr) auto}
+#remote[data-dock=input] .bar{grid-area:1/1;flex-direction:column;justify-content:center;gap:9px;padding:0;border:0}
+#remote[data-dock=input] .tools{margin:0}
+#remote[data-dock=input] .bar button:not(.cta),#remote[data-dock=input] #gutter{display:none}
+#remote[data-dock=input] .owner{flex-direction:column;gap:2px;max-width:100%}
+#remote[data-dock=input] .owner b{font-size:.83rem;max-width:100%}
+#remote[data-dock=input] .tools .cta{margin:0;padding:0 5px;min-height:44px;gap:3px;font-size:.85rem}
+#remote[data-dock=input] .cta svg{display:none}
+#remote[data-dock=input] #stage{grid-area:1/2}
+#remote[data-dock=input] #keys{grid-row:2}
+#remote.split-input{grid-template-columns:64px minmax(0,1fr) var(--pocket);grid-template-rows:minmax(0,1fr)}
+#remote.split-input #keys{
+  grid-area:1/3;display:grid;align-content:center;grid-template-columns:repeat(3,44px) 1fr;
+  padding:6px 8px;gap:8px 2px;border:0
+}
+#remote.split-input #text{grid-area:1/1/2/-1}
+#remote.split-input #send{padding-inline:0}
+@media(max-height:350px){
+  #remote[data-dock=single] .owner b{display:none}
+}
+
+/* Password practice replaces the desktop, including its controls and miniature. */
+#remote.locked>:not(#desk-gate){visibility:hidden}
+#desk-gate{position:absolute;inset:0;display:flex;overflow:auto;padding:clamp(12px,5vh,48px) var(--gutter);background:var(--bg)}
+#desk-form{width:min(100%,370px);margin:auto}
+#desk-form .desk-host,#remote #clip-panel header,#remote :is(#desk-form,#clip-panel) footer,.clip-line{
+  display:flex;align-items:center;gap:10px;justify-content:space-between
+}
+#desk-form .desk-host{justify-content:start;color:var(--accent);font-weight:500}
+#desk-host,.clip-line span{overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+#desk-title{margin:16px 0 10px;font:600 clamp(1.6rem,5.5vw,2rem)/1.22 var(--display)}
+#desk-title+p{color:var(--muted)}
+#desk-title+p b{color:var(--ink)}
+.desk-options{display:flex;gap:12px;margin-top:24px}
+.desk-options label{position:relative;display:flex;flex:1;align-items:center;justify-content:center;gap:12px;padding:14px 4px;min-height:46px;cursor:pointer;font:500 1.22rem var(--sans);letter-spacing:.12em;border-radius:var(--round);background:var(--surface);border:1px solid var(--line)}
+.desk-options input{margin:0;width:16px;height:16px;accent-color:var(--accent)}
+.desk-options label:has(:checked){background:var(--wash);color:var(--accent);border-color:currentColor}
+[data-theme=lines] .desk-options label:has(:checked){border-color:transparent;background:linear-gradient(transparent,var(--wash));box-shadow:inset 0 -2px currentColor}
+[data-theme=lines] .desk-options label:has(:checked)::after{content:'';position:absolute;right:0;bottom:0;height:10px;border-right:2px solid currentColor}
+#desk-error,#clip-status{font-size:.88rem;min-height:2.8em;padding-block:6px;color:var(--danger)}
+#remote #desk-form .om-link{color:var(--muted)}
+
+/* Clipboard tools take no screen space until the keyboard is open. */
+#remote #keys [data-go=clipboard]{color:var(--accent);gap:5px;padding-inline:6px}
+@media(max-width:660px){#remote #keys [data-go=clipboard] span{display:none}}
+#remote.split-input [data-go=clipboard]{grid-area:1/1}
+#remote.split-input [data-go=clipboard] span{display:none}
+#remote.split-input #keys:has([data-go=clipboard]:not([hidden])) #text{grid-column:2/-1}
+
+/* Shortcuts occupy the same strip as composition, including beside a short desktop. */
+#remote .tools kbd,#remote #keys:not(.commands) :is(.command,[data-go=shortcuts] svg),
+#remote #keys.commands :is(#text,#send,[data-go=clipboard],[data-go=shortcuts] span){display:none}
+#remote #keys [data-go=shortcuts]{font-size:.86rem;white-space:nowrap;color:var(--accent)}
+#remote #keys .command{flex-direction:column;gap:1px;line-height:1.15;font-size:.89rem;min-width:clamp(44px,8vw,70px);background:var(--wash)}
+#remote #keys .command kbd{font:500 11px/1.1 var(--sans);color:var(--muted)}
+#remote #keys [data-go]:disabled{opacity:.5}
+#remote.split-input #keys{grid-template-columns:44px minmax(0,1fr) minmax(44px,1fr)}
+#remote.split-input #keys.commands [data-go=shortcuts]{grid-area:2/1}
+#remote.split-input #keys .command{min-width:44px}
+#remote.split-input #keys :is([data-go=left],[data-go=right]){display:none}
+@media(max-width:450px){
+ #remote #keys :is([data-go=left],[data-go=right]){display:none}
+ #remote #keys .command{min-width:44px}
+}
+@media(min-width:940px){
+ :root:is([data-platform=desktop],[data-platform=tablet]) #remote.control .tools kbd{display:inline;border:1px solid currentColor;font:500 .76rem/1.55 var(--sans);padding:0 5px;border-radius:3px}
+}
+#remote[data-focus=body] .lead p,#remote[data-focus=plot] .plot{outline:3px solid #315be3;outline-offset:8px}
+#remote[data-focus=plot] .plot{outline-offset:-6px}
+#remote[data-focus=all] .lead > :not(:empty){background:#d7e4ff}
+#clip-panel{width:min(432px,96vw);background:var(--surface);color:var(--ink);padding:15px clamp(14px,4.8vw,24px) 22px;border:1px solid var(--line);border-radius:var(--round);max-height:94dvh;overflow:auto;box-shadow:0 12px 64px #1016282b}
+#clip-panel::backdrop{background:#09122577}
+[data-theme=field] #clip-panel::backdrop{background:#000a}
+#clip-title{font:600 1.42rem/1.25 var(--display)}
+#clip-panel header{margin-right:-8px}
+#clip-panel .om-muted{margin:2px 0 14px}
+.clip-line{border-block-start:1px solid var(--line);min-height:54px}
+.clip-line span{width:4.6em;flex:none;font-size:.89rem;color:var(--muted)}
+.clip-line b{flex:1;font-size:.97rem;font-weight:500;overflow-wrap:anywhere;text-wrap:balance}
+.clip-line button{font-size:.88rem}
+#clip-status{color:var(--ok)}
+#clip-panel footer button{flex:1;gap:6px;padding-inline:4px;white-space:nowrap}
+@media(max-width:380px){#clip-panel footer button{font-size:.94rem}}
+@media(max-height:380px){
+  #desk-gate{padding-block:8px}
+  #desk-title{margin-block:6px}
+  .desk-options{margin-top:12px}
+  .desk-options label{padding-block:8px}
+  #clip-panel{padding-block:6px 12px}
+  #clip-panel .om-muted{margin-bottom:8px}
+  .clip-line{min-height:44px}
+}

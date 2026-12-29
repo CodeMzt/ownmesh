@@ -107,6 +107,7 @@ describe.skipIf(!python)('device lifecycle UI against the real control plane', (
     const { user, runtime, view } = await renderDevices('proxy-spare');
     try {
       let drawer = await screen.findByRole('dialog', { name: 'proxy-spare' });
+      await user.click(within(drawer).getByText('Manage device'));
       expect(within(drawer).getByRole('button', { name: 'Disable' })).toBeInTheDocument();
       expect(within(drawer).queryByRole('button', { name: 'Reset enrollment' })).not.toBeInTheDocument();
 
@@ -231,6 +232,7 @@ describe.skipIf(!python)('device lifecycle UI against the real control plane', (
     const { user, runtime, view } = await renderDevices('revoke-me');
     try {
       let drawer = await screen.findByRole('dialog', { name: 'revoke-me' });
+      await user.click(within(drawer).getByText('Manage device'));
       expect(within(drawer).getByRole('button', { name: 'Disable' })).toBeInTheDocument();
       await user.click(within(drawer).getByRole('button', { name: 'Revoke device' }));
       const revokeDialog = await screen.findByRole('dialog', { name: 'Revoke “revoke-me”?' });

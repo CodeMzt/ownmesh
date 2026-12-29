@@ -263,14 +263,16 @@ check('design tokens: every semantic color role is generated in light and dark',
   assert.deepEqual([...colorNames].sort(), [...darkColorNames].sort());
   const byName = new Map(baseColors.color.map((c) => [c.name, c.value]));
   const darkByName = new Map(darkColors.color.map((c) => [c.name, c.value]));
-  assert.equal(byName.get('om_surface_canvas'), '#FAF9F6');
-  assert.equal(darkByName.get('om_surface_canvas'), '#0F0F10');
-  assert.equal(byName.get('om_accent'), '#0066CC');
-  assert.equal(darkByName.get('om_accent'), '#4DA3FF');
-  assert.equal(byName.get('om_ink_primary'), '#141413');
-  assert.equal(darkByName.get('om_ink_primary'), '#F4F3EF');
-  assert.equal(byName.get('start_window_bg'), '#FAF9F6');
-  assert.equal(darkByName.get('start_window_bg'), '#0F0F10');
+  assert.equal(byName.get('om_surface_canvas'), '#FAFBF9');
+  assert.equal(darkByName.get('om_surface_canvas'), '#141515');
+  assert.equal(byName.get('om_accent'), '#193FB7');
+  assert.equal(darkByName.get('om_accent'), '#FF7955');
+  assert.equal(byName.get('om_ink_onaccent'), '#FFFFFF');
+  assert.equal(darkByName.get('om_ink_onaccent'), '#1F140E');
+  assert.equal(byName.get('om_ink_primary'), '#1B222C');
+  assert.equal(darkByName.get('om_ink_primary'), '#F8F5EB');
+  assert.equal(byName.get('start_window_bg'), '#FAFBF9');
+  assert.equal(darkByName.get('start_window_bg'), '#141515');
   for (const value of [...byName.values(), ...darkByName.values()]) {
     assert.match(value, /^#([0-9A-F]{6}|[0-9A-F]{8})$/, `color value ${value}`);
   }

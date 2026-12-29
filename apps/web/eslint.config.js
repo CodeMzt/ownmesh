@@ -5,7 +5,7 @@ import jsxA11y from 'eslint-plugin-jsx-a11y';
 import tseslint from 'typescript-eslint';
 
 export default tseslint.config(
-  { ignores: ['dist', 'node_modules', 'coverage', 'screenshots', 'src/assets/brand/**', 'src/i18n/catalogs/**'] },
+  { ignores: ['dist', 'node_modules', 'coverage', 'screenshots', 'public/assets/**', 'src/assets/brand/**', 'src/i18n/catalogs/**'] },
   js.configs.recommended,
   ...tseslint.configs.recommended,
   {

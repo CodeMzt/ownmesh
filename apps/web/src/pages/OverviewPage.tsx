@@ -1,7 +1,9 @@
-import { useEffect, useMemo, useState, type ReactNode } from 'react';
+import { type KeyboardEvent, type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { errorMessageKey } from '@/api/errors';
 import { useDevicesQuery, useOverviewQuery } from '@/api/queries';
 import type { NormalizedDevice, Overview } from '@/api/types';
+import { Weave } from '@/components/Weave';
+import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { DeviceGlyph } from '@/components/DeviceGlyph';
 import { Icon, type IconName } from '@/components/icons';
 import { Sparkline } from '@/components/charts/Sparkline';
@@ -11,12 +13,12 @@ import { Button } from '@/components/ui/Button';
 import { CopyButton } from '@/components/ui/CopyButton';
 import { Skeleton, SkeletonRows } from '@/components/ui/Skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/States';
-import { formatBytes, formatClock, formatDateTime, formatRate } from '@/i18n/format';
+import { formatClock, formatDateTime, formatRate } from '@/i18n/format';
 import { useI18n } from '@/i18n';
 import { egressPhaseLabel, egressPhaseTone, serviceStatusLabel } from '@/app/layout/AppShell';
 import { PageHeader } from '@/app/layout/PageHeader';
 import { Link } from '@/app/router';
-import { useLiveTrafficSelector, useLiveTrafficState, useRuntime, useToasts } from '@/app/providers/runtime';
+import { useLiveTrafficState, useRuntime, useToasts } from '@/app/providers/runtime';
 import { ORBIT_COMPACT, ORBIT_DESKTOP, orbitPositions } from '@/lib/orbit';
 import { useMediaQuery } from '@/lib/useMediaQuery';
 import { kindLabelKey } from '@/components/BundlePanel';
@@ -71,34 +73,6 @@ function useLiveSpark(value: number | null, at: string | null, limit = 28): Arra
     });
   }, [value, at, limit]);
   return points;
-}
-
-function RateMetrics({ traffic }: { traffic?: Overview['traffic'] }) {
-  const { t, locale } = useI18n();
-  const live = useLiveTrafficState();
-  const status = liveStatus(live, t);
-  const subtitle = (bytes: number | null | undefined) =>
-    traffic?.available && !traffic.stale && traffic.range === '5m' && bytes != null && live.current && !live.stale
-      ? `${t('traffic.range5m')} · ${formatBytes(bytes, locale)}`
-      : status.label;
-  return (
-    <>
-      <MetricCard
-        label={t('overview.liveDownload')}
-        value={formatRate(live.current?.downloadBps, locale)}
-        sub={subtitle(traffic?.downloadBytes)}
-        icon="arrow-down"
-        tone={live.stale ? 'warn' : 'info'}
-      />
-      <MetricCard
-        label={t('overview.liveUpload')}
-        value={formatRate(live.current?.uploadBps, locale)}
-        sub={subtitle(traffic?.uploadBytes)}
-        icon="arrow-up"
-        tone={status.tone}
-      />
-    </>
-  );
 }
 
 function LiveTrafficCard() {
@@ -284,16 +258,16 @@ function SelectedDeviceCard({ device, onClear }: { device: NormalizedDevice | nu
   }
   const pill = devicePill(device);
   return (
-    <section className="om-card ov-selected" aria-labelledby="ov-selected-title">
+    <section key={device.id} className="om-card ov-selected" aria-labelledby="ov-selected-title">
       <div className="om-card__head">
         <div className="ov-selected__id">
-          <DeviceGlyph kind={device.kind} status={device.status} online={device.online} selected size="md" />
+          <DeviceGlyph kind={device.kind} platform={device.platform} status={device.status} online={device.online} selected size="md" />
           <div className="ov-selected__names">
             <h2 id="ov-selected-title" className="om-card__title om-truncate">
               {device.title}
             </h2>
             <p className="ov-selected__meta om-truncate">
-              {t(kindLabelKey(device.kind))} · {device.name}
+              {t(kindLabelKey(device.kind))}{device.title !== device.name ? ' · ' + device.name : ''}
             </p>
           </div>
         </div>
@@ -331,35 +305,21 @@ function SelectedDeviceCard({ device, onClear }: { device: NormalizedDevice | nu
           <span className="om-btn__label">{t('overview.openDetails')}</span>
           <Icon name="arrow-right" size={14} />
         </Link>
-        <Link to="/permissions" className="om-btn om-btn--secondary om-btn--sm">
-          <span className="om-btn__label">{t('overview.quickPermissions')}</span>
-        </Link>
+        {(device.targetEligible || device.sourceEligible) && device.status === 'active' ? (
+          <Link
+            to={`/permissions?${device.targetEligible ? 'target' : 'source'}=${encodeURIComponent(device.name)}`}
+            className="om-btn om-btn--secondary om-btn--sm"
+          >
+            <span className="om-btn__label">{t('nav.permissions')}</span>
+          </Link>
+        ) : null}
       </div>
     </section>
   );
 }
 
 /* ------------------------------------------------------------------------- */
-/* Metric cards + quick links                                                 */
-/* ------------------------------------------------------------------------- */
-function MetricCard({ label, value, sub, icon, tone = 'neutral', spark }: { label: string; value: string; sub?: string; icon: IconName; tone?: PillTone; spark?: ReactNode }) {
-  return (
-    <div className="om-card ov-metric">
-      <div className="ov-metric__top">
-        <span className="ov-metric__label">{label}</span>
-        <span className={`ov-metric__icon ov-metric__icon--${tone}`} aria-hidden="true">
-          <Icon name={icon} size={16} />
-        </span>
-      </div>
-      <div className="ov-metric__value-row">
-        <span className="ov-metric__value om-num">{value}</span>
-        {spark}
-      </div>
-      {sub ? <p className="ov-metric__sub">{sub}</p> : null}
-    </div>
-  );
-}
-
+/* Management shortcuts */
 const QUICK_LINKS: ReadonlyArray<{ to: string; titleKey: string; bodyKey: string; icon: IconName }> = [
   { to: '/devices', titleKey: 'overview.quickDevices', bodyKey: 'overview.quickDevicesBody', icon: 'monitor' },
   { to: '/permissions', titleKey: 'overview.quickPermissions', bodyKey: 'overview.quickPermissionsBody', icon: 'shield-check' },
@@ -397,18 +357,105 @@ function QuickLinks() {
 /* ------------------------------------------------------------------------- */
 /* Page                                                                       */
 /* ------------------------------------------------------------------------- */
+function DeviceIndex({ devices, selected, onSelect }: {
+  devices: NormalizedDevice[];
+  selected: NormalizedDevice | null;
+  onSelect: (id: string) => void;
+}) {
+  const { t } = useI18n();
+  const list = useRef<HTMLDivElement>(null);
+  const position = devices.findIndex((device) => device.id === selected?.id);
+  function move(event: KeyboardEvent<HTMLButtonElement>, current: number) {
+    if (event.altKey || event.metaKey || event.ctrlKey) return;
+    const count = devices.length;
+    let next: number;
+    switch (event.key) {
+      case 'ArrowDown': case 'ArrowRight': next = (current + 1) % count; break;
+      case 'ArrowUp': case 'ArrowLeft': next = (current + count - 1) % count; break;
+      case 'Home': next = 0; break;
+      case 'End': next = count - 1; break;
+      default: return;
+    }
+    event.preventDefault();
+    onSelect(devices[next].id);
+    list.current?.querySelectorAll<HTMLButtonElement>('[role=radio]')[next]?.focus();
+  }
+
+  return (
+    <>
+      <div ref={list} className="ov-index" role="radiogroup" aria-label={t('overview.deviceIndex')}>
+        {devices.map((d, index) => {
+          const { tone, dot } = devicePill(d);
+          return (
+            <button
+              type="button" key={d.id} className="ov-station" role="radio" aria-checked={selected?.id === d.id}
+              tabIndex={index === Math.max(0, position) ? 0 : -1}
+              onKeyDown={(event) => move(event, index)}
+              onClick={() => onSelect(d.id)}
+            >
+              <span className="ov-station__name om-truncate" title={d.title}>{d.title}</span>
+              <StatusPill tone={tone} dot={dot}>{t(deviceStateKey(d))}</StatusPill>
+            </button>
+          );
+        })}
+      </div>
+      <DeviceConnector list={list} position={position} selectedId={selected?.id} />
+    </>
+  );
+}
+
+// Scrolling only moves the connecting line. Keep per-frame state off the list.
+function DeviceConnector({ list, position, selectedId }: {
+  list: RefObject<HTMLDivElement | null>;
+  position: number;
+  selectedId: string | undefined;
+}) {
+  const [start, setStart] = useState(120);
+  useLayoutEffect(() => {
+    const index = list.current!;
+    const item = index.querySelector<HTMLElement>('[aria-checked=true]');
+    if (!item) return;
+    const measure = () => {
+      const rect = index.getBoundingClientRect();
+      const row = item.getBoundingClientRect();
+      if (rect.height) setStart(Math.min(239, Math.max(1,
+        Math.round(240 * (row.top + row.height / 2 - rect.top) / rect.height),
+      )));
+    };
+    const reveal = () => {
+      if (item.offsetTop < index.scrollTop) index.scrollTop = item.offsetTop;
+      else if (item.offsetTop + item.offsetHeight > index.scrollTop + index.clientHeight) {
+        index.scrollTop = item.offsetTop + item.offsetHeight - index.clientHeight;
+      }
+      measure();
+    };
+    reveal();
+    const observer = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(reveal);
+    observer?.observe(index);
+    index.addEventListener('scroll', measure);
+    return () => {
+      observer?.disconnect();
+      index.removeEventListener('scroll', measure);
+    };
+  }, [list, selectedId, position]);
+
+  return (
+    <div className="ov-connector" data-active={!!selectedId}>
+      <Weave start={start} />
+    </div>
+  );
+}
+
 function OrbitStage({
   devices,
   hubInfo,
   selectedId,
   onSelect,
-  flowing,
 }: {
   devices: NormalizedDevice[];
   hubInfo: { hub: NormalizedDevice | null; roleKey: string };
   selectedId: string | null;
   onSelect: (id: string) => void;
-  flowing: boolean;
 }) {
   const { t } = useI18n();
   const compact = useMediaQuery('(max-width: 839px)');
@@ -437,7 +484,6 @@ function OrbitStage({
                 className={[
                   'ov-link',
                   device.id === selectedId ? 'is-selected' : '',
-                  flowing && device.status === 'active' && device.online ? 'is-flowing' : '',
                 ]
                   .filter(Boolean)
                   .join(' ')}
@@ -477,7 +523,7 @@ function OrbitStage({
               onClick={() => onSelect(device.id)}
               data-testid={`orbit-node-${device.name}`}
             >
-              <DeviceGlyph kind={device.kind} status={device.status} online={device.online} selected={selected} size={compact ? 'sm' : 'md'} />
+              <DeviceGlyph kind={device.kind} platform={device.platform} status={device.status} online={device.online} selected={selected} size={compact ? 'sm' : 'md'} />
               <span className={`ov-node__name om-pill om-pill--${pill.tone} ${selected ? 'is-selected' : ''}`}>
                 <span className={`om-pill__dot ${pill.dot === 'hollow' ? 'om-pill__dot--hollow' : ''}`} aria-hidden="true" />
                 <span className="om-truncate">{device.title}</span>
@@ -497,7 +543,7 @@ function OrbitStage({
                 className={['ov-extra__chip', device.id === selectedId ? 'is-selected' : ''].filter(Boolean).join(' ')}
                 onClick={() => onSelect(device.id)}
               >
-                <DeviceGlyph kind={device.kind} status={device.status} online={device.online} size="sm" />
+                <DeviceGlyph kind={device.kind} platform={device.platform} status={device.status} online={device.online} size="sm" />
                 <span className="om-truncate">{device.title}</span>
               </button>
             ))}
@@ -511,30 +557,19 @@ function OrbitStage({
 function OverviewSkeleton() {
   return (
     <div className="ov-skeleton" aria-busy="true">
-      <div className="ov-summary">
-        {Array.from({ length: 4 }, (_, i) => (
-          <Skeleton key={i} className="om-skel--card" />
-        ))}
-      </div>
-      <div className="ov-layout">
-        <Skeleton className="ov-skel-stage" />
-        <div className="ov-side">
-          <SkeletonRows rows={3} />
-        </div>
-      </div>
+      <Skeleton className="ov-skel-stage" />
+      <SkeletonRows rows={3} />
     </div>
   );
 }
 
-export default function OverviewPage() {
+export default function OverviewPage({ initialMap = false }: { initialMap?: boolean }) {
   const { t, locale } = useI18n();
   const overviewQuery = useOverviewQuery();
   const devicesQuery = useDevicesQuery();
   const { liveTraffic } = useRuntime();
-  const flowing = useLiveTrafficSelector((live) =>
-    !live.stale && live.source !== 'paused' && ((live.current?.downloadBps ?? 0) > 0 || (live.current?.uploadBps ?? 0) > 0),
-  );
-  const [selectedId, setSelectedId] = useState<string | null>(null);
+  const [mode, setMode] = useState<'map' | 'index'>(initialMap ? 'map' : 'index');
+  const [selectedId, setSelectedId] = useState<string | null | undefined>();
   const [focusTick, setFocusTick] = useState(0);
 
   const overview = overviewQuery.data;
@@ -548,12 +583,18 @@ export default function OverviewPage() {
     if (selectedId && !devices.some((d) => d.id === selectedId)) setSelectedId(null);
   }, [devices, selectedId]);
 
-  const selected = devices.find((d) => d.id === selectedId) ?? null;
+  const selected = selectedId === undefined
+    ? devices.find((d) => d.online && d.status === 'active') ?? devices[0] ?? null
+    : devices.find((d) => d.id === selectedId) ?? null;
+  // Pin the initial selection to its identity across status refreshes.
+  const firstId = selected?.id;
+  useEffect(() => {
+    if (firstId) setSelectedId((id) => id === undefined ? firstId : id);
+  }, [firstId]);
   const hubInfo = useMemo(() => pickHub(devices), [devices]);
   const counts = useMemo(() => {
-    const c = { total: devices.length, online: 0, offline: 0, pending: 0, disabled: 0, revoked: 0, proxy: 0 };
+    const c = { online: 0, offline: 0, pending: 0, disabled: 0, revoked: 0 };
     for (const d of devices) {
-      if (d.kind === 'proxy_only') c.proxy += 1;
       if (d.status === 'pending') c.pending += 1;
       else if (d.status === 'disabled') c.disabled += 1;
       else if (d.status === 'revoked') c.revoked += 1;
@@ -566,7 +607,6 @@ export default function OverviewPage() {
   const inventoryStale = Boolean(overview?.inventory.stale || devicesQuery.data?.inventory.stale);
   const initialLoading = (overviewQuery.isLoading && !overview) || (devicesQuery.isLoading && !devicesQuery.data);
   const bothFailed = !overview && !devicesQuery.data && (overviewQuery.isError || devicesQuery.isError);
-  const egressPhase = overview?.egress.phase ?? 'unknown';
 
   const refreshAll = () => {
     void overviewQuery.refetch();
@@ -579,7 +619,12 @@ export default function OverviewPage() {
     <>
       <PageHeader
         title={t('nav.overview')}
-        subtitle={t('overview.subtitle')}
+        subtitle={devices.length ? [
+          t('overview.onlineCount', { count: counts.online }),
+          t('overview.offlineCount', { count: counts.offline }),
+          counts.pending ? t('overview.pendingCount', { count: counts.pending }) : null,
+          counts.disabled ? t('overview.disabledCount', { count: counts.disabled }) : null,
+        ].filter(Boolean).join(' · ') : undefined}
         actions={
           <>
             <Button variant="secondary" icon="refresh" onClick={refreshAll} loading={overviewQuery.isFetching || devicesQuery.isFetching} loadingLabel={t('common.loading')}>
@@ -599,12 +644,12 @@ export default function OverviewPage() {
         <OverviewSkeleton />
       ) : (
         <>
-          {overviewQuery.isError && overview ? (
+          {overviewQuery.isError ? (
             <Notice tone="warn" live action={<Button size="sm" icon="refresh" onClick={() => void overviewQuery.refetch()}>{t('common.retry')}</Button>}>
               {t(errorMessageKey(overviewQuery.error))}
             </Notice>
           ) : null}
-          {devicesQuery.isError && devicesQuery.data ? (
+          {devicesQuery.isError ? (
             <Notice tone="warn" live action={<Button size="sm" icon="refresh" onClick={() => void devicesQuery.refetch()}>{t('common.retry')}</Button>}>
               {t(errorMessageKey(devicesQuery.error))}
             </Notice>
@@ -615,55 +660,25 @@ export default function OverviewPage() {
             </Notice>
           ) : null}
 
-          <section className="ov-summary" aria-label={t('overview.summaryLabel')}>
-            <MetricCard
-              label={t('overview.devicesSummary')}
-              value={String(counts.total)}
-              sub={[
-                t('overview.onlineCount', { count: counts.online }),
-                t('overview.offlineCount', { count: counts.offline }),
-                counts.pending > 0 ? t('overview.pendingCount', { count: counts.pending }) : null,
-                counts.disabled > 0 ? t('overview.disabledCount', { count: counts.disabled }) : null,
-              ]
-                .filter(Boolean)
-                .join(' · ')}
-              icon="monitor"
-              tone={counts.offline > 0 ? 'warn' : 'ok'}
-            />
-            <MetricCard
-              label={t('overview.egressSummary')}
-              value={egressPhaseLabel(egressPhase, t)}
-              sub={overview ? (overview.egress.available ? t('settings.egressAvailable') : t('settings.egressNotAvailable')) : t('overview.servicesUnavailable')}
-              icon="globe"
-              tone={egressPhaseTone(egressPhase)}
-            />
-            <RateMetrics traffic={overview?.traffic} />
-          </section>
-
-          <div className="ov-layout">
-            <section className="om-card ov-stage-card" aria-labelledby="ov-stage-title">
-              <div className="om-card__head">
-                <div>
-                  <h2 id="ov-stage-title" className="om-card__title">
-                    {t('overview.stageTitle')}
-                  </h2>
-                  <p className="om-card__subtitle">
-                    {counts.total > 0
-                      ? [
-                          counts.proxy > 0 ? `${counts.proxy} × ${t('devices.kindProxyOnly')}` : null,
-                          t('overview.onlineCount', { count: counts.online }),
-                          t('overview.offlineCount', { count: counts.offline }),
-                        ]
-                          .filter(Boolean)
-                          .join(' · ')
-                      : t('overview.noDevicesBody')}
-                  </p>
-                </div>
-                {overview?.collectedAt ? (
-                  <span className="ov-stage-card__time om-tertiary">{formatClock(Date.parse(overview.collectedAt), locale)}</span>
-                ) : null}
-              </div>
-              {devices.length === 0 ? (
+          <section className="ov-workspace" aria-label={t('overview.devicesSummary')}>
+            <div className="ov-head">
+              {devices.length ? (
+                <SegmentedControl<'index' | 'map'>
+                  value={mode} onChange={setMode} size="sm" ariaLabel={t('overview.devicesSummary')}
+                  options={[
+                    { value: 'index', label: t('overview.deviceIndex'), icon: 'monitor', count: devices.length },
+                    { value: 'map', label: t('overview.stageTitle'), icon: 'orbit' },
+                  ]}
+                />
+              ) : null}
+              {overview?.collectedAt ? (
+                <span className="ov-stage-card__time om-tertiary">
+                  {t('overview.collectedAt', { time: formatClock(Date.parse(overview.collectedAt), locale) })}
+                </span>
+              ) : null}
+            </div>
+            {!devices.length ? (
+              !devicesQuery.isError && (
                 <EmptyState
                   icon="orbit"
                   title={t('overview.noDevicesTitle')}
@@ -681,19 +696,26 @@ export default function OverviewPage() {
                     </>
                   }
                 />
-              ) : (
-                <OrbitStage devices={devices} hubInfo={hubInfo} selectedId={selectedId} onSelect={setSelectedId} flowing={flowing} />
-              )}
-              {!hubInfo.hub && devices.length > 0 ? <p className="ov-stage-card__note">{t('overview.hubUnavailable')}</p> : null}
-            </section>
+              )
+            ) : (
+              <div className={mode === 'index' ? 'ov-browser' : 'ov-browser ov-browser--map'}>
+                {mode === 'index' ? (
+                  <DeviceIndex devices={devices} selected={selected} onSelect={setSelectedId} />
+                ) : (
+                  <div>
+                    <OrbitStage devices={devices} hubInfo={hubInfo} selectedId={selected?.id ?? null} onSelect={setSelectedId} />
+                    {!hubInfo.hub ? <p className="ov-stage-card__note">{t('overview.hubUnavailable')}</p> : null}
+                  </div>
+                )}
+                <SelectedDeviceCard device={selected} onClear={() => setSelectedId(null)} />
+              </div>
+            )}
+          </section>
 
-            <aside className="ov-side" aria-label={t('overview.selectedDevice')}>
-              <SelectedDeviceCard device={selected} onClear={() => setSelectedId(null)} />
-              <ServiceStatusCard overview={overview} />
-              <LiveTrafficCard />
-            </aside>
+          <div className="ov-side">
+            <ServiceStatusCard overview={overview} />
+            <LiveTrafficCard />
           </div>
-
           <QuickLinks />
           <span className="om-sr-only" aria-live="polite">
             {focusTick > 0 ? t('common.loading') : ''}

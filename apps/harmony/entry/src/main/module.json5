@@ -19,6 +19,7 @@
         "startWindowBackground": "$color:start_window_bg",
         "exported": true,
         "launchType": "singleton",
+        "orientation": "auto_rotation_restricted",
         "skills": [
           {
             "entities": ["entity.system.home"],

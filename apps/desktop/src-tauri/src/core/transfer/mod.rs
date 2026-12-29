@@ -14,6 +14,7 @@ pub mod fileop;
 pub mod framing;
 pub mod queue;
 
+use std::fs::File;
 use std::io::{Read, Seek, SeekFrom};
 use std::sync::{Arc, Mutex};
 use std::time::{Instant, UNIX_EPOCH};
@@ -100,6 +101,11 @@ impl EnqueueRequest {
         }
         validate_relative_file_path(&self.local_rel_path)?;
         validate_relative_file_path(&self.remote_rel_path)?;
+        if is_upload_root(&self.local_root_id)
+            && (self.direction != TransferDirection::Upload || self.local_rel_path.contains('/'))
+        {
+            return Err(TransferError::GrantDenied);
+        }
         if let Some(sha) = &self.expected_sha256 {
             if self.direction != TransferDirection::Download || !framing::is_sha256_hex(sha) {
                 return Err(TransferError::InvalidInput("invalid_expected_sha256"));
@@ -123,6 +129,41 @@ pub fn require_write_access(access: &FileAccess) -> Result<(), TransferError> {
     }
 }
 
+/// A one-file grant never resolves through the persisted directory registry.
+pub(super) fn is_upload_root(id: &str) -> bool {
+    id.starts_with("upload_")
+}
+
+pub trait UploadSource: Send + Sync {
+    fn open_upload(&self, root: &str, relative: &str) -> Result<File, TransferError>;
+}
+
+impl UploadSource for RootRegistry {
+    fn open_upload(&self, root: &str, relative: &str) -> Result<File, TransferError> {
+        if is_upload_root(root) {
+            return Err(TransferError::GrantDenied);
+        }
+        let base = self
+            .resolve(root)
+            .ok_or(TransferError::NeedsReselect("missing_local_root"))?;
+        let (dir, name) = split_rel_dir_and_name(relative)?;
+        let parent = download::resolve_safe_parent_dir(base, &dir)?;
+        download::open_regular_readonly(&parent, &name)
+    }
+}
+
+pub(super) fn upload_metadata(file: &File) -> Result<(i64, i64), TransferError> {
+    let meta = file.metadata().map_err(|_| TransferError::Io("stat_source_failed"))?;
+    let size = i64::try_from(meta.len()).map_err(|_| TransferError::PathRejected)?;
+    let modified = meta
+        .modified()
+        .map_err(|_| TransferError::Io("stat_source_failed"))?
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as i64)
+        .unwrap_or(0);
+    Ok((size, modified))
+}
+
 /// Upload a regular local file inside `local_root_id` using `ownmesh-transfer` v1
 /// (`begin` / `resume` / `write` / `commit` / `abort`).
 #[allow(clippy::too_many_arguments)]
@@ -130,7 +171,7 @@ pub async fn upload_file<S, A, C, P, N>(
     client: &mut TransferClient<S>,
     store: &JournalStore,
     key: &JournalKey,
-    registry: &RootRegistry,
+    source: &dyn UploadSource,
     req: &UploadRequest<'_>,
     limiter: &TokenBucketLimiter,
     mut authorize: A,
@@ -148,25 +189,11 @@ where
     authorize()?;
     let clean_local = validate_relative_file_path(req.local_rel_path)?;
     let clean_remote = validate_relative_file_path(req.remote_rel_path)?;
-    let (local_dir_rel, local_name) = split_rel_dir_and_name(&clean_local)?;
     let (remote_dir_rel, remote_name) = split_rel_dir_and_name(&clean_remote)?;
-
-    let local_root = registry
-        .resolve(req.local_root_id)
-        .ok_or(TransferError::NeedsReselect("missing_local_root"))?
-        .to_path_buf();
-    let parent_dir = download::resolve_safe_parent_dir(&local_root, &local_dir_rel)?;
-    let mut file = download::open_regular_readonly(&parent_dir, &local_name)?;
-    let meta = file
-        .metadata()
-        .map_err(|_| TransferError::Io("stat_source_failed"))?;
-    let total_size = meta.len() as i64;
-    let source_mtime_ns = meta
-        .modified()
-        .map_err(|_| TransferError::Io("stat_source_failed"))?
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos() as i64)
-        .unwrap_or(0);
+    let mut file = source.open_upload(req.local_root_id, &clean_local)?;
+    // A retried native selection shares its file cursor. Runs are serialized by the upload slot.
+    file.rewind().map_err(|_| TransferError::Io("seek_failed"))?;
+    let (total_size, source_mtime_ns) = upload_metadata(&file)?;
 
     let (mut record, host_transfer_id, mut offset, mut hasher) =
         if let Some(jid) = req.resume_journal_id {
@@ -416,6 +443,17 @@ where
         verifying: true,
     });
 
+    // A disconnect or cancellation may arrive during the last write.
+    authorize()?;
+    match check_signal() {
+        LoopSignal::Continue => {}
+        LoopSignal::Pause => return Err(TransferError::Paused),
+        LoopSignal::Cancel => {
+            let _ = client.upload_abort(&host_transfer_id).await;
+            download::remove_journal_file(store, &record.journal_id);
+            return Err(TransferError::Cancelled);
+        }
+    }
     let commit = client.upload_commit(&host_transfer_id).await?;
     let local_sha = download::digest_hex(&hasher);
     if commit.committed_bytes != total_size || commit.sha256 != local_sha {

@@ -5,6 +5,11 @@
 # registers Java_dev_ownmesh_remote_NativeEngine_* symbols by name).
 -keep class dev.ownmesh.remote.NativeEngine { *; }
 -keep class dev.ownmesh.remote.FrameListener { *; }
+-keep interface dev.ownmesh.remote.SshKeyCallback { *; }
+-keepclassmembers class * implements dev.ownmesh.remote.SshKeyCallback {
+    byte[] existingPublicKeySec1();
+    byte[] signSha256P1363(byte[]);
+}
 -keepclassmembers class * implements dev.ownmesh.remote.FrameListener {
     void onEvent(long, java.lang.String);
 }

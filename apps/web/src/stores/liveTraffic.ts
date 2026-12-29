@@ -67,14 +67,15 @@ export class LiveTrafficStore {
   private started = false;
   private generation = 0;
   private streamAbort: AbortController | null = null;
-  private pollTimer: ReturnType<typeof setInterval> | null = null;
+  private pollOnDemand = false;
+  private tickTimer: ReturnType<typeof setInterval> | null = null;
   private reconnectTimer: ReturnType<typeof setTimeout> | null = null;
-  private staleTimer: ReturnType<typeof setInterval> | null = null;
   private pollInFlight: AbortController | null = null;
+  private pollAfter = 0;
   private lastEventId: string | null = null;
   private lastFreshAt: number | null = null;
   private retryMs = 0;
-  private readonly onVisibility = () => this.handleVisibility();
+  private readonly onVisibility = () => this.setVisible(!this.isHidden());
 
   constructor(options: LiveTrafficOptions) {
     this.transport = options.transport;
@@ -88,7 +89,11 @@ export class LiveTrafficStore {
 
   subscribe = (listener: () => void): (() => void) => {
     this.listeners.add(listener);
-    return () => this.listeners.delete(listener);
+    if (this.pollOnDemand && this.listeners.size === 1) this.watchRates();
+    return () => {
+      this.listeners.delete(listener);
+      if (this.pollOnDemand && !this.listeners.size) this.unwatchRates();
+    };
   };
 
   private set(patch: Partial<LiveTrafficState>): void {
@@ -111,11 +116,11 @@ export class LiveTrafficStore {
     return typeof document !== 'undefined' && document.hidden === true;
   }
 
-  start(): void {
+  start({ pollOnDemand = false } = {}): void {
     if (this.started) return;
     this.started = true;
+    this.pollOnDemand = pollOnDemand;
     if (typeof document !== 'undefined') document.addEventListener('visibilitychange', this.onVisibility);
-    this.staleTimer = setInterval(() => this.checkStale(), this.pollIntervalMs);
     if (this.isHidden()) this.set({ source: 'paused' });
     else this.connect();
   }
@@ -124,7 +129,11 @@ export class LiveTrafficStore {
     if (!this.started) return;
     this.started = false;
     if (typeof document !== 'undefined') document.removeEventListener('visibilitychange', this.onVisibility);
-    this.teardownTimers();
+    this.abortStream();
+    this.unwatchRates();
+    if (this.reconnectTimer) clearTimeout(this.reconnectTimer);
+    this.reconnectTimer = null;
+    this.pollAfter = 0;
     this.lastEventId = null;
     this.lastFreshAt = null;
     this.retryMs = 0;
@@ -141,30 +150,31 @@ export class LiveTrafficStore {
     }
   }
 
-  private handleVisibility(): void {
-    if (!this.started) return;
-    if (this.isHidden()) this.pause();
-    else if (this.state.source === 'paused') this.connect();
+  private pause(): void {
+    // Hiding the tab stops I/O, not the server's reconnect deadline.
+    this.abortStream();
+    this.unwatchRates();
+    this.set({ source: 'paused' });
   }
 
-  private pause(): void {
-    this.abortStream();
-    this.clearPolling();
-    this.clearReconnect();
-    this.set({ source: 'paused' });
+  /** Replace a half-open stream, preserving its cursor and any server backoff. */
+  resumeNetwork(): void {
+    if (this.reconnectTimer || this.state.source === 'paused') return;
+    this.cancelFetch();
+    this.connect();
   }
 
   private connect(): void {
     if (!this.started) return;
-    this.clearReconnect();
-    this.abortStream();
-    this.clearPolling();
-    if (this.isHidden()) {
-      this.set({ source: 'paused' });
-      return;
+    if (this.isHidden()) return this.pause();
+    if (this.reconnectTimer) {
+      this.set({ source: 'reconnecting' });
+      return this.watchRates();
     }
+    this.abortStream();
     if (!this.transport.openStream) {
-      this.startPolling('polling');
+      this.set({ source: 'polling' });
+      this.watchRates();
       return;
     }
     const gen = ++this.generation;
@@ -184,8 +194,7 @@ export class LiveTrafficStore {
         this.handleStreamClosed(gen, error);
       },
     );
-    // Fetch an immediate snapshot so rates/charts render without waiting for the first tick.
-    void this.refreshNow();
+    this.watchRates();
   }
 
   private handleStreamClosed(gen: number, error?: unknown): void {
@@ -196,15 +205,14 @@ export class LiveTrafficStore {
       return;
     }
     const attempt = this.state.reconnectAttempt + 1;
-    this.set({ reconnectAttempt: attempt, errorCode: isApiError(error) ? error.code : this.state.errorCode });
-    // Fall back to polling immediately with a visible indicator while SSE reconnects.
-    this.startPolling('reconnecting');
+    this.set({ source: 'reconnecting', reconnectAttempt: attempt, errorCode: isApiError(error) ? error.code : this.state.errorCode });
+    if (!this.state.current || this.state.stale) void this.refreshNow();
     const base = this.reconnectDelaysMs[Math.min(attempt - 1, this.reconnectDelaysMs.length - 1)] ?? 30000;
     const retryAfter = isApiError(error) ? (error.retryAfterS ?? 0) * 1000 : 0;
     const jitter = Math.random() * 500;
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect();
+      if (this.state.source !== 'paused') this.connect();
     }, Math.max(base, this.retryMs, retryAfter) + jitter);
   }
 
@@ -227,7 +235,7 @@ export class LiveTrafficStore {
         const live = normalizeTrafficLive(parsed);
         if (live.uploadBps === null && live.downloadBps === null && !live.at && !live.stale) return;
         if (event.id && /^\d{1,16}$/.test(event.id)) this.lastEventId = event.id;
-        this.clearPolling();
+        this.cancelFetch();
         this.accept(live, true);
         break;
       }
@@ -244,7 +252,7 @@ export class LiveTrafficStore {
       case 'reset':
         this.lastEventId = null;
         this.lastFreshAt = null;
-        this.clearPolling();
+        this.cancelFetch();
         this.set({ current: null, stale: true, lastEventAt: null });
         this.transport.onReset?.();
         void this.refreshNow();
@@ -269,21 +277,25 @@ export class LiveTrafficStore {
     }
   }
 
-  private startPolling(source: 'polling' | 'reconnecting'): void {
-    if (this.pollTimer) {
-      if (this.state.source !== source) this.set({ source });
-      return;
-    }
-    this.set({ source });
-    void this.refreshNow();
-    this.pollTimer = setInterval(() => void this.refreshNow(), this.pollIntervalMs);
+  // SSE also delivers session and permission invalidations. Only the rate
+  // snapshot and its freshness clock belong to mounted charts.
+  private watchRates(): void {
+    if (!this.started || this.state.source === 'paused' || this.isHidden() || (this.pollOnDemand && !this.listeners.size)) return;
+    this.checkStale();
+    this.tickTimer ??= setInterval(() => {
+      this.checkStale();
+      if (!this.streamAbort) void this.refreshNow();
+    }, this.pollIntervalMs);
+    if (this.state.source !== 'sse' || this.state.stale || !this.state.current) void this.refreshNow();
   }
 
-  private clearPolling(): void {
-    if (this.pollTimer) {
-      clearInterval(this.pollTimer);
-      this.pollTimer = null;
-    }
+  private unwatchRates(): void {
+    if (this.tickTimer) clearInterval(this.tickTimer);
+    this.tickTimer = null;
+    this.cancelFetch();
+  }
+
+  private cancelFetch(): void {
     this.pollInFlight?.abort();
     this.pollInFlight = null;
   }
@@ -293,23 +305,6 @@ export class LiveTrafficStore {
     if (this.streamAbort) {
       this.streamAbort.abort();
       this.streamAbort = null;
-    }
-  }
-
-  private clearReconnect(): void {
-    if (this.reconnectTimer) {
-      clearTimeout(this.reconnectTimer);
-      this.reconnectTimer = null;
-    }
-  }
-
-  private teardownTimers(): void {
-    this.abortStream();
-    this.clearPolling();
-    this.clearReconnect();
-    if (this.staleTimer) {
-      clearInterval(this.staleTimer);
-      this.staleTimer = null;
     }
   }
 
@@ -341,7 +336,7 @@ export class LiveTrafficStore {
 
   /** GETs are single-flight; a stream event, pause, or logout cancels any older GET. */
   async refreshNow(): Promise<void> {
-    if (!this.started || this.isHidden() || this.pollInFlight || this.state.source === 'paused') return;
+    if (!this.tickTimer || this.isHidden() || this.pollInFlight || this.now() < this.pollAfter) return;
     const controller = new AbortController();
     this.pollInFlight = controller;
     try {
@@ -350,6 +345,7 @@ export class LiveTrafficStore {
     } catch (error) {
       if (isAbortError(error) || controller.signal.aborted) return;
       if (isApiError(error) && error.isSessionInvalid) return this.expire();
+      if (isApiError(error) && error.retryAfterS) this.pollAfter = this.now() + error.retryAfterS * 1000;
       const code = isApiError(error) ? error.code : 'network_error';
       this.set({
         errorCode: code,

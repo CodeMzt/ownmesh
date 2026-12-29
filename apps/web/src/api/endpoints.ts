@@ -64,6 +64,9 @@ export interface TrafficQuery {
   device?: string;
 }
 
+export type HostPlatform = 'linux' | 'windows';
+export type HostAgentConfig = components['schemas']['HostAgentConfig'];
+
 /**
  * Typed facade over the control-plane API v1 (docs/design/02 §4.2). Every method maps the
  * raw response through a normalizer; errors surface as ApiError with stable machine codes.
@@ -163,6 +166,21 @@ export class OwnMeshApi {
       const raw = await this.req<unknown>(`/devices/${enc(id)}`, { method: 'DELETE', idempotencyKey, signal });
       return normalizeDeviceWriteResponse(raw);
     },
+    /** Ready-to-use host-agent.json for an active computer. Public pins only; never cached. */
+    hostAgentConfig: (
+      id: string,
+      query: { platform: HostPlatform; filesRoot: string },
+      signal?: AbortSignal,
+    ): Promise<components['schemas']['HostAgentConfig']> =>
+      this.req<components['schemas']['HostAgentConfig']>(`/devices/${enc(id)}/host-agent-config`, {
+        signal,
+        query: { platform: query.platform, files_root: query.filesRoot, resolve_internal: '1' },
+      }).then((raw) => {
+        if (!isObj(raw) || typeof raw.target_id !== 'string' || raw.target_id !== id || !isObj(raw.initial_pins)) {
+          throw clientError('invalid_response');
+        }
+        return raw;
+      }),
   };
 
   readonly access = {

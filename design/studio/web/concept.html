@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; style-src 'self' file:; img-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>OwnMesh</title>
+  <link rel="stylesheet" href="access.css">
+  <script defer src="objects.js"></script>
+  <script defer src="access.js"></script>
+</head>
+<body>
+  <header>
+    <div class="wrap mast">
+      <span class="brand">
+        <svg viewBox="5 5 22 22" fill="none" aria-hidden="true"><path d="M25 14.655A9.1 9.1 0 1 1 17.658 7.052" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="22.546" cy="9.679" r="3" fill="var(--copper)"/></svg>OwnMesh
+      </span>
+      <span id="console"></span>
+      <button id="keys" data-act="keys" class="icon"></button>
+      <button id="language" data-act="language"></button>
+      <button id="theme" data-act="theme" class="icon"></button>
+    </div>
+  </header>
+  <main class="wrap">
+    <div class="headline"><h1></h1><button data-act="history" id="jump"></button></div>
+    <div class="workbench">
+      <section id="pair">
+        <div class="linkscape">
+          <div class="object" id="fromArt"></div>
+          <div id="bridge" aria-hidden="true"></div>
+          <div class="object" id="toArt"></div>
+          <div id="state" role="status"></div>
+        </div>
+        <div class="ends">
+          <label>
+            <span class="role" id="fromRole"></span>
+            <span class="selector"><select id="source"></select><span id="fromName"></span></span>
+            <span class="os" id="fromOS"></span>
+          </label>
+          <label>
+            <span class="role" id="toRole"></span>
+            <span class="selector"><select id="target"></select><span id="toName"></span></span>
+            <span class="os" id="toOS"></span>
+          </label>
+        </div>
+      </section>
+      <section id="editor">
+        <div class="section-head"><h2 id="scope"></h2><button id="preset" data-act="preset"></button></div>
+        <div id="options"></div>
+        <div id="tip"></div>
+        <div id="savebar"></div>
+      </section>
+      <section id="grants">
+        <h2 id="liveTitle"></h2>
+        <div id="live"></div>
+      </section>
+    </div>
+  </main>
+  <dialog aria-labelledby="modal-title"></dialog>
+  <div id="notice" role="status"></div>
+</body>
+</html>

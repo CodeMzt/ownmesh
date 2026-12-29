@@ -9,6 +9,8 @@ const META_KEY = 'ownmesh.deviceKey';
 
 export interface DeviceKeyMetadata {
   deviceId: string;
+  /** Issued by this origin after registration. Older local keys may not have one. */
+  registrationId?: string;
   /** base64url of the uncompressed 65-byte P-256 public point. */
   publicKey: string;
   label: string;
@@ -103,6 +105,7 @@ export function readDeviceKeyMetadata(): DeviceKeyMetadata | null {
     }
     return {
       deviceId: parsed.deviceId,
+      registrationId: typeof parsed.registrationId === 'string' ? parsed.registrationId : undefined,
       publicKey: parsed.publicKey,
       label: typeof parsed.label === 'string' ? parsed.label : '',
       createdAt: typeof parsed.createdAt === 'number' ? parsed.createdAt : 0,
@@ -112,33 +115,30 @@ export function readDeviceKeyMetadata(): DeviceKeyMetadata | null {
   }
 }
 
-/**
- * Generates a fresh P-256 key pair for `deviceId`. The private key is re-imported as
- * non-extractable before being stored in IndexedDB; the public point is exported raw.
- */
+/** Create a non-extractable signing key. Only the public point is exported. */
 export async function createDeviceKey(deviceId: string, label: string): Promise<DeviceKeyMetadata> {
   if (!isDeviceKeySupported()) throw new Error('device_key_unsupported');
-  const algorithm: EcKeyGenParams = { name: 'ECDSA', namedCurve: 'P-256' };
-  const temporary = await crypto.subtle.generateKey(algorithm, true, ['sign', 'verify']);
-  const publicRaw = new Uint8Array(await crypto.subtle.exportKey('raw', temporary.publicKey));
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, false, ['sign', 'verify']);
+  const publicRaw = new Uint8Array(await crypto.subtle.exportKey('raw', pair.publicKey));
   if (publicRaw.length !== 65) throw new Error('device_key_invalid_public_point');
-  const pkcs8 = await crypto.subtle.exportKey('pkcs8', temporary.privateKey);
-  const nonExtractable = await crypto.subtle.importKey('pkcs8', pkcs8, algorithm, false, ['sign']);
-  // Best-effort scrub of the temporary PKCS#8 buffer.
-  new Uint8Array(pkcs8).fill(0);
-  await idbPut(deviceId, nonExtractable);
-  const metadata: DeviceKeyMetadata = {
+  await idbPut(deviceId, pair.privateKey);
+  return {
     deviceId,
     publicKey: base64UrlEncode(publicRaw),
     label,
     createdAt: Date.now(),
   };
+}
+
+/** Only an acknowledged registration should offer a sign-in shortcut. */
+export function rememberDeviceKey(metadata: DeviceKeyMetadata, registrationId: string): DeviceKeyMetadata {
+  const saved = { ...metadata, registrationId };
   try {
-    localStorage.setItem(META_KEY, JSON.stringify(metadata));
+    localStorage.setItem(META_KEY, JSON.stringify(saved));
   } catch {
-    /* metadata persistence unavailable: key stays usable for this page session */
+    /* A storage-restricted browser can still forget this registration from this page. */
   }
-  return metadata;
+  return saved;
 }
 
 /** Signs the exact challenge message bytes and returns the raw r||s signature as base64url. */
@@ -160,7 +160,8 @@ export async function deleteDeviceKey(deviceId?: string): Promise<void> {
     }
   }
   try {
-    localStorage.removeItem(META_KEY);
+    // Another tab may have registered a different key during the IndexedDB operation.
+    if (readDeviceKeyMetadata()?.deviceId === id) localStorage.removeItem(META_KEY);
   } catch {
     /* ignore */
   }

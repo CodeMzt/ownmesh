@@ -1,6 +1,9 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui.screens
 
+import test.ownmesh.app.ui.components.Disclosure
+import androidx.compose.animation.animateContentSize
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -57,6 +60,7 @@ fun PermissionsScreen(
     onEditRemote: (RemoteAccess) -> Unit,
     onEditFiles: (FilesAccess) -> Unit,
     onEditClipboard: (Boolean) -> Unit,
+    onQuickPersonalAccess: () -> Unit = {},
     onSave: () -> Unit,
 ) {
     val c = OwnMeshTheme.colors
@@ -65,12 +69,9 @@ fun PermissionsScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.permissions_title), style = OwnMeshType.title1, color = c.inkPrimary)
-                Text(stringResource(R.string.permissions_subtitle), style = OwnMeshType.callout, color = c.inkSecondary)
             }
             TextLink(stringResource(R.string.common_refresh), onClick = onRefresh, enabled = !state.accessLoading)
         }
-        Spacer(Modifier.height(12.dp))
-        Notice(stringResource(R.string.permissions_info), NoticeTone.INFO, icon = OwnIcons.Access)
         Spacer(Modifier.height(12.dp))
         if (state.restoreQuarantined) {
             Notice(stringResource(R.string.quarantine_body), NoticeTone.DANGER, modifier = Modifier.padding(bottom = 10.dp))
@@ -97,7 +98,6 @@ fun PermissionsScreen(
 
         PartySelector(
             title = stringResource(R.string.permissions_sourceTitle),
-            subtitle = stringResource(R.string.permissions_sourceHint),
             parties = sources,
             selectedId = state.selectedSourceId,
             onSelect = onSelectSource,
@@ -107,11 +107,10 @@ fun PermissionsScreen(
         Spacer(Modifier.height(12.dp))
         PartySelector(
             title = stringResource(R.string.permissions_targetTitle),
-            subtitle = stringResource(R.string.permissions_targetHint),
             parties = targets,
             selectedId = state.selectedTargetId,
             onSelect = onSelectTarget,
-            emptyText = if (sources.isEmpty()) stringResource(R.string.permissions_noTargets) else stringResource(R.string.permissions_pickSourceFirst),
+            emptyText = stringResource(R.string.permissions_noTargets),
             disabledId = state.selectedSourceId,
         )
         Spacer(Modifier.height(14.dp))
@@ -130,49 +129,53 @@ fun PermissionsScreen(
                 onEditRemote = onEditRemote,
                 onEditFiles = onEditFiles,
                 onEditClipboard = onEditClipboard,
+                onQuickPersonalAccess = onQuickPersonalAccess,
                 onSave = onSave,
             )
         }
 
         if (matrix.rules.isNotEmpty()) {
             Spacer(Modifier.height(18.dp))
-            Text(stringResource(R.string.permissions_rulesTitle), style = OwnMeshType.title3, color = c.inkPrimary, modifier = Modifier.padding(start = 4.dp, bottom = 8.dp))
-            for (rule in matrix.rules) {
-                val ruleDraftKey = "${rule.sourceId ?: rule.source}->${rule.targetId ?: rule.target}"
-                val liveDraft = state.grantDrafts[ruleDraftKey]
-                val savedGrant = if (liveDraft != null && !liveDraft.dirty) liveDraft.grant else rule.grant.normalized()
-                val dirty = liveDraft?.dirty == true
-                OwnMeshCard(padding = 14.dp, onClick = {
-                    onSelectSource(rule.sourceId ?: matrix.sources.firstOrNull { it.name == rule.source || it.id == rule.source }?.id ?: rule.source)
-                    onSelectTarget(rule.targetId ?: matrix.targets.firstOrNull { it.name == rule.target || it.id == rule.target }?.id ?: rule.target)
-                }) {
-                    Row(verticalAlignment = Alignment.CenterVertically) {
-                        Text("${rule.source} → ${rule.target}", style = OwnMeshType.headline, color = c.inkPrimary, modifier = Modifier.weight(1f))
-                        if (dirty) StatusPill(stringResource(R.string.permissions_unsaved), PillTone.WARN)
-                        Spacer(Modifier.width(8.dp))
-                        Icon(OwnIcons.ChevronRight, contentDescription = null, tint = c.inkTertiary, modifier = Modifier.size(18.dp))
+            OwnMeshCard(padding = 12.dp) {
+                Disclosure(stringResource(R.string.permissions_rulesTitle)) {
+                    for (rule in matrix.rules) {
+                        val ruleDraftKey = "${rule.sourceId ?: rule.source}->${rule.targetId ?: rule.target}"
+                        val liveDraft = state.grantDrafts[ruleDraftKey]
+                        val savedGrant = if (liveDraft != null && !liveDraft.dirty) liveDraft.grant else rule.grant.normalized()
+                        val dirty = liveDraft?.dirty == true
+                        OwnMeshCard(padding = 14.dp, onClick = {
+                            onSelectSource(rule.sourceId ?: matrix.sources.firstOrNull { it.name == rule.source || it.id == rule.source }?.id ?: rule.source)
+                            onSelectTarget(rule.targetId ?: matrix.targets.firstOrNull { it.name == rule.target || it.id == rule.target }?.id ?: rule.target)
+                        }) {
+                            Row(verticalAlignment = Alignment.CenterVertically) {
+                                Text("${rule.source} → ${rule.target}", style = OwnMeshType.headline, color = c.inkPrimary, modifier = Modifier.weight(1f))
+                                if (dirty) StatusPill(stringResource(R.string.permissions_unsaved), PillTone.WARN)
+                                Spacer(Modifier.width(8.dp))
+                                Icon(OwnIcons.ChevronRight, contentDescription = null, tint = c.inkTertiary, modifier = Modifier.size(18.dp))
+                            }
+                            Spacer(Modifier.height(6.dp))
+                            Text(
+                                stringResource(
+                                    R.string.permissions_ruleSummary,
+                                    when (savedGrant.remote) {
+                                        RemoteAccess.DENY -> stringResource(R.string.permissions_deny)
+                                        RemoteAccess.VIEW -> stringResource(R.string.permissions_viewOnly)
+                                        RemoteAccess.CONTROL -> stringResource(R.string.permissions_canControl)
+                                    },
+                                    when (savedGrant.files) {
+                                        FilesAccess.DENY -> stringResource(R.string.permissions_deny)
+                                        FilesAccess.READ -> stringResource(R.string.permissions_readOnly)
+                                        FilesAccess.WRITE -> stringResource(R.string.permissions_readWrite)
+                                    },
+                                    if (savedGrant.effectiveClipboard) stringResource(R.string.common_on) else stringResource(R.string.common_off),
+                                ),
+                                style = OwnMeshType.callout,
+                                color = c.inkSecondary,
+                            )
+                        }
+                        Spacer(Modifier.height(8.dp))
                     }
-                    Spacer(Modifier.height(6.dp))
-                    Text(
-                        stringResource(
-                            R.string.permissions_ruleSummary,
-                            when (savedGrant.remote) {
-                                RemoteAccess.DENY -> stringResource(R.string.permissions_deny)
-                                RemoteAccess.VIEW -> stringResource(R.string.permissions_viewOnly)
-                                RemoteAccess.CONTROL -> stringResource(R.string.permissions_canControl)
-                            },
-                            when (savedGrant.files) {
-                                FilesAccess.DENY -> stringResource(R.string.permissions_deny)
-                                FilesAccess.READ -> stringResource(R.string.permissions_readOnly)
-                                FilesAccess.WRITE -> stringResource(R.string.permissions_readWrite)
-                            },
-                            if (savedGrant.effectiveClipboard) stringResource(R.string.common_on) else stringResource(R.string.common_off),
-                        ),
-                        style = OwnMeshType.callout,
-                        color = c.inkSecondary,
-                    )
                 }
-                Spacer(Modifier.height(8.dp))
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -183,7 +186,6 @@ fun PermissionsScreen(
 @Composable
 private fun PartySelector(
     title: String,
-    subtitle: String,
     parties: List<AccessParty>,
     selectedId: String?,
     onSelect: (String) -> Unit,
@@ -193,8 +195,6 @@ private fun PartySelector(
     val c = OwnMeshTheme.colors
     OwnMeshCard(padding = 16.dp) {
         Text(title, style = OwnMeshType.title3, color = c.inkPrimary)
-        Spacer(Modifier.height(4.dp))
-        Text(subtitle, style = OwnMeshType.caption, color = c.inkSecondary)
         Spacer(Modifier.height(10.dp))
         if (parties.isEmpty()) {
             Text(emptyText, style = OwnMeshType.callout, color = c.inkTertiary)
@@ -203,37 +203,15 @@ private fun PartySelector(
                 for (party in parties) {
                     val disabled = party.id == disabledId
                     ChipButton(
-                        text = partyLabel(party, selected = party.id == selectedId),
+                        text = if (party.title.isBlank() || party.title == party.name) party.name else "${party.title} · ${party.name}",
                         selected = party.id == selectedId,
                         onClick = { onSelect(party.id) },
                         enabled = !disabled,
                     )
                 }
             }
-            Spacer(Modifier.height(8.dp))
-            val selected = parties.firstOrNull { it.id == selectedId }
-            if (selected != null) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    StatusPill(kindName(selected), if (selected.dualRole) PillTone.INFO else PillTone.NEUTRAL)
-                    if (selected.dualRole) {
-                        Spacer(Modifier.width(6.dp))
-                        Text(stringResource(R.string.permissions_dualRole), style = OwnMeshType.caption, color = c.inkTertiary)
-                    }
-                }
-            }
         }
     }
-}
-
-@Composable
-private fun partyLabel(party: AccessParty, selected: Boolean): String = if (party.title != party.name) "${party.title} · ${party.name}" else party.name
-
-@Composable
-private fun kindName(party: AccessParty): String = when (party.kind) {
-    test.ownmesh.app.domain.DeviceKind.CLIENT -> stringResource(R.string.onboarding_kind_client)
-    test.ownmesh.app.domain.DeviceKind.TARGET -> stringResource(R.string.onboarding_kind_target)
-    test.ownmesh.app.domain.DeviceKind.INFRASTRUCTURE -> stringResource(R.string.onboarding_kind_infrastructure)
-    test.ownmesh.app.domain.DeviceKind.PROXY_ONLY -> stringResource(R.string.onboarding_kind_proxy_only)
 }
 
 @Composable
@@ -245,16 +223,24 @@ private fun GrantEditor(
     onEditRemote: (RemoteAccess) -> Unit,
     onEditFiles: (FilesAccess) -> Unit,
     onEditClipboard: (Boolean) -> Unit,
+    onQuickPersonalAccess: () -> Unit,
     onSave: () -> Unit,
 ) {
     val c = OwnMeshTheme.colors
     val grant = draft.grant.normalized()
     val busy = state.accessSaveBusy
     val effectiveClipboard = grant.effectiveClipboard
-    OwnMeshCard(padding = 18.dp) {
-        Text(stringResource(R.string.permissions_editorTitle), style = OwnMeshType.title3, color = c.inkPrimary)
-        Spacer(Modifier.height(4.dp))
+    OwnMeshCard(Modifier.animateContentSize(tween(180)), padding = 18.dp) {
         Text("${source.title.ifBlank { source.name }} → ${target.title.ifBlank { target.name }}", style = OwnMeshType.headline, color = c.accent)
+        if (grant.remote != RemoteAccess.CONTROL || grant.files != FilesAccess.WRITE || !effectiveClipboard) {
+            Spacer(Modifier.height(10.dp))
+            ChipButton(
+                text = stringResource(R.string.permissions_quickAllowComputer),
+                selected = false,
+                onClick = onQuickPersonalAccess,
+                enabled = !busy && !state.restoreQuarantined,
+            )
+        }
         Spacer(Modifier.height(14.dp))
 
         Text(stringResource(R.string.permissions_remoteLabel), style = OwnMeshType.subhead, color = c.inkSecondary, modifier = Modifier.padding(bottom = 6.dp))
@@ -333,18 +319,17 @@ private fun GrantEditor(
         }
         if (state.accessMessageKey != null) {
             Spacer(Modifier.height(10.dp))
-            Notice(
-                keyText(state.accessMessageKey),
-                if (state.accessMessageKey == "permissions.saved") NoticeTone.OK else NoticeTone.DANGER,
-            )
+            Notice(keyText(state.accessMessageKey), NoticeTone.DANGER)
         }
         if (draft.errorKey != null) {
             Spacer(Modifier.height(10.dp))
             Notice(keyText(draft.errorKey), NoticeTone.DANGER)
         }
         Spacer(Modifier.height(12.dp))
-        Notice(stringResource(R.string.permissions_saveHint), NoticeTone.INFO, icon = OwnIcons.Lock)
-        Spacer(Modifier.height(12.dp))
+        if (draft.dirty) {
+            Text(stringResource(R.string.permissions_saveHint), style = OwnMeshType.caption, color = c.inkSecondary)
+            Spacer(Modifier.height(8.dp))
+        }
         PrimaryButton(
             text = stringResource(R.string.permissions_save),
             onClick = onSave,
@@ -352,9 +337,5 @@ private fun GrantEditor(
             loading = busy || draft.saving,
             modifier = Modifier.fillMaxWidth(),
         )
-        if (draft.dirty) {
-            Spacer(Modifier.height(6.dp))
-            Text(stringResource(R.string.permissions_unsavedHint), style = OwnMeshType.caption, color = c.statusWarn)
-        }
     }
 }

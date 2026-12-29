@@ -129,6 +129,9 @@ bool ParseSurfaceId(const std::string& text, uint64_t* id) {
     return true;
 }
 
+// Only the emulator fixture compares the pixels. Keep that full-frame scan
+// out of the window submission path in the app.
+#ifdef OWNMESH_RFB_FIXTURE
 uint32_t Crc32(const uint8_t* data, size_t length) {
     uint32_t crc = 0xffffffffu;
     for (size_t i = 0; i < length; ++i) {
@@ -149,6 +152,8 @@ std::string Hex32(uint32_t value) {
     }
     return out;
 }
+
+#endif
 
 std::string JsonEscape(const std::string& text) {
     std::string out;
@@ -540,10 +545,12 @@ private:
                     info.sequence = sequence;
                     info.width = width;
                     info.height = height;
+#ifdef OWNMESH_RFB_FIXTURE
                     info.crc32 = Crc32(staging.data(), need);
                     const size_t center = (static_cast<size_t>(height / 2) * static_cast<size_t>(width) +
                                            static_cast<size_t>(width / 2)) * 4u;
                     std::memcpy(info.center, staging.data() + center, 4);
+#endif
                     info.copied_bytes = required >= need ? required : need;
                     info.status = sequence > 0x7fffffffULL ? 1 : static_cast<int32_t>(sequence);
                     if (target->stopped.load()) return;
@@ -684,18 +691,22 @@ napi_value RemoteFrameStats(napi_env env, napi_callback_info info) {
     }
     PresenterFrameInfo infoValue;
     if (!PresenterFrameInfoFor(session, &infoValue)) return fail("frame_not_available");
+#ifdef OWNMESH_RFB_FIXTURE
     std::string centerHex(8, '0');
     static const char digits[] = "0123456789abcdef";
     for (int i = 0; i < 4; ++i) {
         centerHex[static_cast<size_t>(i * 2)] = digits[(infoValue.center[i] >> 4) & 0xf];
         centerHex[static_cast<size_t>(i * 2 + 1)] = digits[infoValue.center[i] & 0xf];
     }
+#endif
     std::string payload = "{\"sequence\":" + std::to_string(infoValue.sequence) +
                           ",\"width\":" + std::to_string(infoValue.width) +
                           ",\"height\":" + std::to_string(infoValue.height) +
+#ifdef OWNMESH_RFB_FIXTURE
                           ",\"crc32\":\"" + Hex32(infoValue.crc32) +
-                          "\",\"center\":\"" + centerHex +
-                          "\",\"copied_bytes\":" + std::to_string(infoValue.copied_bytes) +
+                          "\",\"center\":\"" + centerHex + "\"" +
+#endif
+                          ",\"copied_bytes\":" + std::to_string(infoValue.copied_bytes) +
                           ",\"presented\":" + (infoValue.presented ? "true" : "false") +
                           ",\"status\":" + std::to_string(infoValue.status) +
                           ",\"error\":\"" + JsonEscape(infoValue.error) + "\"}";

@@ -26,14 +26,15 @@ import test.ownmesh.app.domain.RemoteStage
 import test.ownmesh.app.domain.TargetBinding
 import test.ownmesh.app.nativebridge.JniRemoteEngine
 import test.ownmesh.app.ui.OwnMeshViewModel
-import test.ownmesh.app.ui.screens.RemoteViewport
+import test.ownmesh.app.ui.screens.RemoteScreen
+import test.ownmesh.app.ui.screens.inertRemoteActions
 import test.ownmesh.app.ui.theme.OwnMeshTheme
 import java.nio.ByteBuffer
 import java.util.zip.CRC32
 
 /**
  * Emulator acceptance through the real OwnMeshViewModel remote flow and the
- * production Compose RemoteViewport: fixture tcp open -> password prompt ->
+ * production Compose RemoteScreen: fixture tcp open -> password prompt ->
  * rfb.open -> first_frame -> ViewModel remoteFrame -> Image rendering.
  */
 class RfbViewModelUiTest {
@@ -136,17 +137,12 @@ class RfbViewModelUiTest {
             assertEquals(48, Color.blue(centerPx))
             assertEquals(255, Color.alpha(centerPx))
 
-            // Compose path: production RemoteViewport consumes vm.state + vm.remoteFrame.
+            // Compose path: production RemoteScreen consumes vm.state + vm.remoteFrame.
             composeRule.setContent {
                 OwnMeshTheme {
                     val state by vm.state.collectAsState()
                     val frame by vm.remoteFrame.collectAsState()
-                    RemoteViewport(
-                        state = state,
-                        frame = frame,
-                        inputAllowed = false,
-                        onPointerRelative = { _, _ -> },
-                    )
+                    RemoteScreen(state = state, frame = { frame }, pointer = { null }, actions = inertRemoteActions())
                 }
             }
             composeRule.waitForIdle()

@@ -1,6 +1,6 @@
 import { invoke } from '@tauri-apps/api/core';
 import type RFB from '../third_party/novnc/dist/novnc/core/rfb.js';
-import { desktop, type RemotePacing } from './bridge';
+import { codeOf, desktop, type RemotePacing } from './bridge';
 
 type Session = Awaited<ReturnType<typeof desktop.openScreen>> & {
   control_allowed?: boolean;
@@ -18,16 +18,19 @@ export interface EffectiveSessionPolicy {
 }
 
 export interface ViewerOptions {
+  passwordAttempt?: string;
   preset?: RemotePacing;
   mode?: RemoteSessionMode;
   clipboard?: boolean;
+  onHostVerified?: () => void;
   onSessionReady?: (policy: EffectiveSessionPolicy) => void;
+  onCaptureChange?: (captured: boolean) => void;
 }
 
 export interface ViewerHandle {
   stop: () => void;
   setPacing: (preset: RemotePacing) => void;
-  setCapture?: (captured: boolean) => Promise<void>;
+  setCapture?: (captured: boolean) => Promise<boolean>;
   sendClipboard?: (text: string) => Promise<number>;
   readClipboard?: () => Promise<string>;
 }
@@ -79,7 +82,7 @@ function wipe(screen: HTMLElement, rfb?: RFB) {
 // used for navigation. Every late response after cancellation is torn down.
 export function openViewer(
   screen: HTMLElement, target: string,
-  notify: (status: 'connected' | 'closed' | 'failed', error?: unknown) => void,
+  notify: (status: 'connected' | 'closed' | 'failed', error?: unknown, transportLost?: Promise<boolean>) => void,
   options: ViewerOptions = {},
 ): ViewerHandle {
   const requestedMode: RemoteSessionMode = options.mode === 'control' ? 'control' : 'view';
@@ -88,10 +91,13 @@ export function openViewer(
   let effectiveMode: RemoteSessionMode = 'view';
   let clipboardGranted = false;
   let captured = false;
+  let captureEpoch = 0;
   let closed = false;
   let session: Session | undefined;
   let rfb: RFB | undefined;
   let timer: number | undefined;
+  let sleepWatch: number | undefined;
+  let lastTick = Date.now();
   let requestedPreset = normalizePacing(options.preset);
   // Rust RemoteManager::connect() starts every session as Balanced. Avoid an
   // unnecessary IPC call on the default path; non-default presets sync through
@@ -100,7 +106,12 @@ export function openViewer(
   let rendererPreset: RemotePacing | undefined;
   let pacingSync: Promise<void> | null = null;
 
+  let passwordAttempt = options.passwordAttempt;
   const closeNative = () => {
+    if (passwordAttempt) {
+      void desktop.cancelPassword(passwordAttempt).catch(() => undefined);
+      passwordAttempt = undefined;
+    }
     const id = session?.session_id;
     const wasCaptured = captured;
     captured = false;
@@ -110,28 +121,88 @@ export function openViewer(
     if (id && wasCaptured) {
       void invoke('remote_set_capture', { session_id: id, captured: false }).catch(() => undefined);
     }
-    if (id) void desktop.closeScreen(id).catch(() => undefined);
+    if (id) return desktop.closeScreen(id)
+      .then(outcome => outcome?.session_id === id && outcome.transport_lost === true)
+      .catch(() => false);
   };
-  const shutdown = (status?: 'closed' | 'failed', error?: unknown) => {
+  const flushInput = () => {
+    if (!rfb) return;
+    // The pinned renderer gates key-up before ungrab in its viewOnly setter.
+    // Flush the drag and held keys while forwarding is still open.
+    if (rfb._mouseButtonMask) {
+      rfb._handleMouseButton?.(rfb._mousePos?.x ?? 0, rfb._mousePos?.y ?? 0, 0);
+    }
+    rfb._keyboard?.ungrab();
+    rfb.viewOnly = true;
+    rfb.focusOnClick = false;
+  };
+  const shutdown = (status?: 'closed' | 'failed', error?: unknown, rendererEnded = false) => {
     if (closed) return;
     closed = true;
     clearTimeout(timer);
+    clearInterval(sleepWatch);
     window.removeEventListener('pagehide', end);
+    window.removeEventListener('blur', releaseCapture);
+    window.removeEventListener('keydown', releaseShortcut, true);
+    window.removeEventListener('offline', onOffline);
     document.removeEventListener('visibilitychange', visibility);
+    // stop() covers Disconnect, changing computers and leaving this route.
+    // Never wait for another round trip or delay clearing a rejected screen.
+    if (!status && captured) {
+      try { flushInput(); } catch { /* Socket already closed. */ }
+    }
     wipe(screen, rfb);
     rfb = undefined;
     rendererPreset = undefined;
-    closeNative();
+    const transportLost = closeNative();
     void unlisten.then(remove => remove()).catch(() => undefined);
-    if (status) notify(status, error);
+    if (rendererEnded) notify('closed', undefined, transportLost);
+    else if (status) notify(status, error);
   };
   const end = () => shutdown('closed');
   const fail = () => shutdown('failed');
   const visibility = () => { if (document.hidden) end(); };
+  const onOffline = () => shutdown('failed', { code: 'NETWORK_OFFLINE' });
+  const releaseCapture = () => {
+    captureEpoch++;
+    if (closed || !captured || !session) return;
+    try {
+      flushInput();
+    } catch {
+      shutdown('failed', { code: 'TRANSPORT_LOST' });
+      return;
+    }
+    captured = false;
+    options.onCaptureChange?.(false);
+    void invoke('remote_set_capture', { session_id: session.session_id, captured: false }).catch(() => undefined);
+  };
+  const releaseShortcut = (event: KeyboardEvent) => {
+    if (!captured || event.code !== 'ControlRight') return;
+    event.preventDefault();
+    event.stopPropagation();
+    releaseCapture();
+  };
   const unlisten = desktop.onDisconnect(id => { if (id === session?.session_id) end(); });
   window.addEventListener('pagehide', end);
+  window.addEventListener('blur', releaseCapture);
+  window.addEventListener('keydown', releaseShortcut, true);
+  window.addEventListener('offline', onOffline);
   document.addEventListener('visibilitychange', visibility);
-  timer = window.setTimeout(fail, 35_000);
+  sleepWatch = window.setInterval(() => {
+    const now = Date.now();
+    if (now - lastTick > 15_000) {
+      shutdown('closed', { code: 'SLEEP_PAUSED' });
+      return;
+    }
+    lastTick = now;
+  }, 2_000);
+  // IPC watchdogs backstop Rust's own deadlines. Each real handoff starts
+  // a fresh budget. Neither pointer activity nor retries can renew a timer.
+  const watchStage = (ms: number) => {
+    clearTimeout(timer);
+    timer = window.setTimeout(() => shutdown('failed', { code: 'TIMEOUT' }), ms);
+  };
+  watchStage(26_000); // SSH authentication and channel setup
 
   // Serialize remote_quality updates and coalesce bursts to the latest user
   // selection. Only apply a preset to the renderer after Rust accepted the same
@@ -196,13 +267,30 @@ export function openViewer(
     }
     effectiveMode = requestedMode === 'control' && session.effective_mode === 'control' ? 'control' : 'view';
     clipboardGranted = effectiveMode === 'control' && requestedClipboard && session.clipboard_allowed === true;
+    watchStage(24_000); // Upstream VncAuth through ServerInit
+    options.onHostVerified?.();
     await syncPacing();
     if (closed) return;
     const activeSession = session;
     if (!activeSession) return fail();
-    const bridge = await desktop.start(activeSession.session_id);
+    const handshake = passwordAttempt
+      ? desktop.start(activeSession.session_id, passwordAttempt)
+      : desktop.start(activeSession.session_id);
+    const bridge = await handshake.catch(err => {
+      // SSH and VncAuth share AUTH_REJECTED. Only a rejection during RFB
+      // startup can be repaired by entering the desktop password again.
+      const code = codeOf(err);
+      if (code === 'AUTH_REJECTED') {
+        const limited = (err as { details?: { reason?: string } })?.details?.reason === 'too_many_auth_failures';
+        throw { code: limited ? 'DESKTOP_PASSWORD_LIMIT' : 'DESKTOP_PASSWORD_REJECTED' };
+      }
+      if (code === 'CREDENTIAL_MISSING') throw { code: 'CREDENTIAL_REQUIRED' };
+      throw err;
+    });
+    passwordAttempt = undefined;
     if (closed) return;
     if (!validateBridge(bridge, activeSession)) return fail();
+    watchStage(6_000); // Local WebSocket only. No upstream frame deadline here.
     const initialPreset = requestedPreset;
     const instance = new Renderer(screen, bridge.ws_url, {
       shared: false,
@@ -212,11 +300,14 @@ export function openViewer(
     rfb = instance;
     rendererPreset = initialPreset;
     void syncPacing();
-    instance.viewOnly = effectiveMode !== 'control';
-    instance.focusOnClick = effectiveMode === 'control';
+    // Always start view-only until explicit capture is granted while focused.
+    instance.viewOnly = true;
+    instance.focusOnClick = false;
     instance.resizeSession = false;
     instance.scaleViewport = true;
-    instance.addEventListener('disconnect', end);
+    // A renderer disconnect alone cannot distinguish a revoked channel from
+    // a lost SSH connection. Clear it immediately and consult native teardown.
+    instance.addEventListener('disconnect', () => shutdown('closed', undefined, true));
     instance.addEventListener('securityfailure', fail);
     instance.addEventListener('credentialsrequired', fail);
     instance.addEventListener('connect', () => {
@@ -237,19 +328,39 @@ export function openViewer(
     void syncPacing();
   };
 
-  const setCapture = async (nextCaptured: boolean): Promise<void> => {
+  const setCapture = async (nextCaptured: boolean): Promise<boolean> => {
     if (closed || !session) {
       throw { code: 'SESSION_NOT_FOUND', message: 'No active session.', retryable: false };
     }
-    if (nextCaptured && effectiveMode !== 'control') {
+    if (!nextCaptured || document.hidden || !document.hasFocus()) {
+      releaseCapture();
+      return false;
+    }
+    if (effectiveMode !== 'control') {
       throw { code: 'GRANT_DENIED', message: 'Input capture requires control mode.', retryable: false };
     }
+    if (captured) return true;
+    const activeSession = session;
+    const epoch = ++captureEpoch;
     const res = await invoke<{ captured: boolean }>('remote_set_capture', {
-      session_id: session.session_id,
-      captured: nextCaptured,
+      session_id: activeSession.session_id,
+      captured: true,
     });
-    if (closed) return;
-    captured = res.captured === true;
+    const granted = res?.captured === true;
+    if (closed || session !== activeSession || epoch !== captureEpoch || document.hidden || !document.hasFocus()) {
+      if (granted) {
+        void invoke('remote_set_capture', { session_id: activeSession.session_id, captured: false }).catch(() => undefined);
+      }
+      return false;
+    }
+    captured = granted;
+    if (rfb && captured) {
+      rfb.viewOnly = false;
+      rfb.focusOnClick = true;
+      rfb.focus({ preventScroll: true });
+    }
+    options.onCaptureChange?.(captured);
+    return captured;
   };
 
   const sendClipboard = async (text: string): Promise<number> => {

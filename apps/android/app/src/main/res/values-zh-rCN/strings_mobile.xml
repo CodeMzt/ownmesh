@@ -1,0 +1,73 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- SPDX-License-Identifier: GPL-3.0-or-later -->
+<resources>
+    <string name="home_title">我的电脑</string>
+    <string name="home_meshOnly">仅组网</string>
+    <string name="home_exitOn">使用出口</string>
+    <string name="home_control">可接管</string>
+    <string name="home_view">仅观看</string>
+    <string name="home_filesOnly">仅文件</string>
+    <string name="home_checkAgain">重新检查</string>
+    <string name="home_keyNeeded">配对本机后，才能远控和打开文件。</string>
+    <string name="home_keyRegister">配对本机</string>
+    <string name="home_addAnother">添加另一台电脑</string>
+    <string name="home_loadingComputers">正在读取电脑列表…</string>
+    <string name="home_noProfileTitle">把这台手机加入 OwnMesh</string>
+    <string name="home_noProfileBody">向管理员要入网链接或二维码，然后在这里导入。</string>
+    <string name="home_netConnected">已连接组网</string>
+    <string name="home_netConnectedOverlay">已连接组网 · 不改变上网出口</string>
+    <string name="home_netConnectedExit">已连接组网 · 已开启出口</string>
+    <string name="home_enableExit">开启出口</string>
+    <string name="home_disableExit">关闭出口</string>
+    <string name="home_exitUnavailable">出口开启失败 · 当前仅组网</string>
+    <string name="home_netProfileRejected">组网已断开 · 配置未通过校验</string>
+    <string name="home_exitSwitchFailed">未能切换出口。请查看当前组网状态并重试。</string>
+    <string name="home_netConnecting">正在连接组网…</string>
+    <string name="home_netReconnecting">正在重新连接组网…</string>
+    <string name="home_netUnknown">组网状态未知</string>
+    <string name="home_netOff">未连接组网</string>
+    <string name="home_reconnect">重新连接</string>
+    <string name="home_connectMesh">连接组网</string>
+    <string name="home_statusMeshOff">连接组网后可用</string>
+    <string name="home_statusInSession">正在远控</string>
+    <string name="home_statusOnline">在线</string>
+    <string name="home_backToRemote">回到远控</string>
+    <string name="home_remote">查看桌面</string>
+    <string name="home_files">文件</string>
+    <string name="home_emptyTitle">还没有可用的电脑</string>
+    <string name="home_emptyBody">先在“设备”里添加电脑，再在“权限”里允许这台手机使用它。</string>
+    <string name="home_addComputer">添加电脑</string>
+    <string name="home_grantAccess">权限</string>
+
+    <string name="remote_scrollHandle">上下拖动以滚动页面</string>
+    <string name="remote_more">更多</string>
+    <string name="remote_showTools">展开远控工具</string>
+    <string name="remote_hideTools">收起远控工具</string>
+    <string name="remote_notConnected">未连接</string>
+    <string name="remote_notConnectedBody">连接后可以看到这台电脑的画面。</string>
+    <string name="remote_disconnectedTitle">连接已断开</string>
+    <string name="remote_keyboard">键盘</string>
+    <string name="remote_keyboardHide">收起键盘</string>
+    <string name="remote_continueControl">继续控制</string>
+    <string name="remote_viewOnlyGrant">这台手机只能查看</string>
+    <string name="remote_fit">适应</string>
+    <string name="remote_frame">取景</string>
+    <string name="remote_fill">铺满</string>
+    <string name="remote_requestedVsAchieved">请求 %1$d 次/秒 · 实际 %2$d 帧</string>
+    <string name="remote_gestureHelpTitle">手势</string>
+    <string name="remote_gestureHelp">只看时，双击画面放大，再双击还原。按住「取景」向左拖，松开放大，拉回原处取消。捏合只缩放本机画面。接管后单指移动指针，轻点左击，连点两下双击。长按或双指轻点右击。轻点后按住移动即可拖动。双指滑动或拖动右侧柄滚动。按右 Ctrl 释放控制。</string>
+    <string name="remote_gestureHintShort">单指移指针 · 轻点左击 · 长按右击 · 双指或右侧柄滚动</string>
+    <string name="permissions_quickAllowComputer">允许我操作这台电脑</string>
+    <string name="remote_passwordPrompt">输入 %1$s 的桌面密码。</string>
+    <string name="remote_rememberPassword">在此设备上记住密码</string>
+    <string name="remote_forgetPassword">忘记已保存的密码</string>
+    <string name="remote_retrySaved">连接已中断。使用已保存的密码重试？</string>
+
+    <string name="files_homeFolder">主目录</string>
+    <string name="files_targetGone">这台手机已不能访问这台电脑。</string>
+    <string name="files_uploadHere">上传到此处</string>
+    <string name="files_morePending">另有 %1$d 项</string>
+    <string name="files_savedAs">已保存为 %1$s</string>
+    <string name="files_notice_noViewer">手机上没有能打开这个文件的应用。</string>
+    <string name="files_error_uploadUnconfirmed">无法确认上传结果。请先刷新目标文件夹，检查文件是否已保存。</string>
+</resources>

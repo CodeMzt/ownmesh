@@ -1,11 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui.components
 
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,11 +44,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
-import androidx.compose.ui.graphics.StrokeCap
-import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.scale
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -70,33 +70,23 @@ import test.ownmesh.app.ui.theme.OwnMeshTheme
 import test.ownmesh.app.ui.theme.OwnMeshType
 import test.ownmesh.app.ui.theme.glassColor
 import androidx.compose.ui.res.stringResource
-import kotlin.math.cos
-import kotlin.math.sin
 
-/** OwnMesh Orbit brand mark drawn natively (open ring + accent node), never an external image. */
+/** Both hands of the mark use the same geometry as the offline design. */
 @Composable
-fun BrandMark(modifier: Modifier = Modifier, size: Dp = 40.dp, inkOverride: Color? = null, accentOverride: Color? = null) {
-    val colors = OwnMeshTheme.colors
-    val ink = inkOverride ?: colors.inkPrimary
-    val accent = accentOverride ?: colors.accent
-    Canvas(modifier.size(size).semantics { contentDescription = "OwnMesh" }) {
-        val stroke = this.size.minDimension * 0.085f
-        val radius = (this.size.minDimension - stroke) / 2f * 0.80f
-        val cx = this.size.width / 2f
-        val cy = this.size.height / 2f
-        drawArc(
-            color = ink,
-            startAngle = -38f,
-            sweepAngle = 300f,
-            useCenter = false,
-            topLeft = Offset(cx - radius, cy - radius),
-            size = Size(radius * 2, radius * 2),
-            style = Stroke(width = stroke, cap = StrokeCap.Round),
-        )
-        val angle = Math.toRadians(-38.0)
-        val nx = cx + radius * cos(angle).toFloat()
-        val ny = cy + radius * sin(angle).toFloat()
-        drawCircle(color = accent, radius = stroke * 1.45f, center = Offset(nx, ny))
+fun BrandMark(modifier: Modifier = Modifier, size: Dp = 40.dp) {
+    val accent = OwnMeshTheme.colors.accent
+    val mark = remember {
+        Path().apply {
+            moveTo(0f, 22f); lineTo(12f, 3f); lineTo(21f, 3f)
+            lineTo(9f, 22f); lineTo(15f, 32f); lineTo(6f, 32f); close()
+            moveTo(36f, 14f); lineTo(24f, 33f); lineTo(15f, 33f)
+            lineTo(27f, 14f); lineTo(21f, 4f); lineTo(30f, 4f); close()
+        }
+    }
+    Canvas(modifier.size(size)) {
+        scale(this.size.minDimension / 36f, pivot = androidx.compose.ui.geometry.Offset.Zero) {
+            drawPath(mark, accent)
+        }
     }
 }
 
@@ -105,7 +95,7 @@ fun BrandLockup(modifier: Modifier = Modifier, markSize: Dp = 34.dp, textStyle: 
     Row(modifier, verticalAlignment = Alignment.CenterVertically) {
         BrandMark(size = markSize)
         Spacer(Modifier.width(10.dp))
-        Text("OwnMesh", style = textStyle, color = OwnMeshTheme.colors.inkPrimary)
+        Text("OwnMesh", maxLines = 1, overflow = TextOverflow.Ellipsis, style = textStyle.copy(fontFamily = androidx.compose.ui.text.font.FontFamily.SansSerif, fontWeight = FontWeight.Bold), color = OwnMeshTheme.colors.inkPrimary)
     }
 }
 
@@ -125,7 +115,7 @@ fun StatusPill(text: String, tone: PillTone, modifier: Modifier = Modifier) {
         modifier
             .heightIn(min = 24.dp)
             .clip(RoundedCornerShape(999.dp))
-            .background(bg)
+            .background(tintTo(bg))
             .padding(horizontal = 10.dp, vertical = 3.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -169,7 +159,7 @@ fun Notice(
         modifier
             .fillMaxWidth()
             .clip(RoundedCornerShape(12.dp))
-            .background(bg)
+            .background(tintTo(bg))
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalAlignment = Alignment.CenterVertically,
     ) {
@@ -184,7 +174,7 @@ fun Notice(
                 color = fg,
                 modifier = Modifier
                     .clip(RoundedCornerShape(8.dp))
-                    .clickable(role = Role.Button, onClick = onAction)
+                    .actionClick(onClick = onAction)
                     .padding(horizontal = 8.dp, vertical = 8.dp),
             )
         }
@@ -200,11 +190,13 @@ fun PrimaryButton(
     loading: Boolean = false,
 ) {
     val c = OwnMeshTheme.colors
+    val source = remember { MutableInteractionSource() }
     Button(
+        interactionSource = source,
         onClick = onClick,
         enabled = enabled && !loading,
-        modifier = modifier.heightIn(min = 50.dp).alpha(if (enabled || loading) 1f else 0.55f),
-        shape = RoundedCornerShape(999.dp),
+        modifier = modifier.pressFeedback(source).heightIn(min = 50.dp).alpha(if (enabled || loading) 1f else 0.55f),
+        shape = RoundedCornerShape(if (c.isDark) 12.dp else 4.dp),
         colors = ButtonDefaults.buttonColors(
             containerColor = c.inverse,
             contentColor = c.inkInverse,
@@ -231,12 +223,14 @@ fun SecondaryButton(
     leadingIcon: ImageVector? = null,
 ) {
     val c = OwnMeshTheme.colors
-    val border = BorderStroke(1.dp, if (destructive) c.borderStrong else c.borderStrong)
+    val border = BorderStroke(1.dp, c.borderStrong)
+    val source = remember { MutableInteractionSource() }
     Button(
+        interactionSource = source,
         onClick = onClick,
         enabled = enabled,
-        modifier = modifier.heightIn(min = 46.dp).alpha(if (enabled) 1f else 0.5f),
-        shape = RoundedCornerShape(999.dp),
+        modifier = modifier.pressFeedback(source).heightIn(min = 46.dp).alpha(if (enabled) 1f else 0.5f),
+        shape = RoundedCornerShape(if (c.isDark) 12.dp else 4.dp),
         border = border,
         colors = ButtonDefaults.buttonColors(
             containerColor = c.card,
@@ -263,7 +257,7 @@ fun TextLink(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, e
         color = (color ?: c.accent).let { if (enabled) it else c.inkDisabled },
         modifier = modifier
             .clip(RoundedCornerShape(8.dp))
-            .clickable(enabled = enabled, role = Role.Button, onClick = onClick)
+            .actionClick(enabled, onClick)
             .padding(horizontal = 6.dp, vertical = 8.dp),
     )
 }
@@ -277,13 +271,13 @@ fun OwnMeshCard(
     content: @Composable ColumnScope.() -> Unit,
 ) {
     val c = OwnMeshTheme.colors
-    val shape = RoundedCornerShape(14.dp)
+    val shape = RoundedCornerShape(if (c.isDark) 14.dp else 4.dp)
     val base = modifier
         .fillMaxWidth()
         .clip(shape)
         .background(containerColor ?: c.card)
         .border(1.dp, c.borderSubtle, shape)
-    val clickable = if (onClick != null) base.clickable(role = Role.Button, onClick = onClick) else base
+    val clickable = if (onClick != null) base.actionClick(onClick = onClick) else base
     Column(clickable.padding(padding), content = content)
 }
 
@@ -394,24 +388,23 @@ fun Segmented(
     enabled: Boolean = true,
 ) {
     val c = OwnMeshTheme.colors
+    val shape = RoundedCornerShape(if (c.isDark) 12.dp else 4.dp)
     Row(
         modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(999.dp))
+            .clip(shape)
             .background(c.subtle)
-            .padding(3.dp),
-        horizontalArrangement = Arrangement.spacedBy(2.dp),
+            .padding(3.dp)
+            .selectionTrack(options.indexOfFirst { it.key == selectedKey }, options.size),
     ) {
         for (option in options) {
             val selected = option.key == selectedKey
             Box(
                 Modifier
                     .weight(1f)
-                    .heightIn(min = 40.dp)
-                    .clip(RoundedCornerShape(999.dp))
-                    .background(if (selected) c.card else Color.Transparent)
-                    .then(if (selected) Modifier.border(1.dp, c.borderStrong, RoundedCornerShape(999.dp)) else Modifier)
-                    .clickable(enabled = enabled, role = Role.RadioButton) { onSelect(option.key) }
+                    .heightIn(min = 44.dp)
+                    .clip(shape)
+                    .selectable(selected, enabled = enabled, role = Role.RadioButton) { onSelect(option.key) }
                     .padding(horizontal = 8.dp, vertical = 8.dp)
                     .alpha(if (enabled) 1f else 0.55f),
                 contentAlignment = Alignment.Center,
@@ -419,7 +412,7 @@ fun Segmented(
                 Text(
                     option.label,
                     style = OwnMeshType.subhead.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-                    color = if (selected) c.inkPrimary else c.inkSecondary,
+                    color = tintTo(if (selected) c.accent else c.inkSecondary),
                     textAlign = TextAlign.Center,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
@@ -437,9 +430,9 @@ fun ChipButton(text: String, selected: Boolean, onClick: () -> Unit, modifier: M
         modifier
             .heightIn(min = 44.dp)
             .clip(shape)
-            .background(if (selected) c.accentSoft else c.card)
-            .border(1.dp, if (selected) c.accent else c.borderSubtle, shape)
-            .clickable(enabled = enabled, role = Role.RadioButton, onClick = onClick)
+            .background(tintTo(if (selected) c.accentSoft else c.card))
+            .border(1.dp, tintTo(if (selected) c.accent else c.borderSubtle), shape)
+            .selectable(selected, enabled = enabled, role = Role.RadioButton, onClick = onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .alpha(if (enabled) 1f else 0.5f),
         contentAlignment = Alignment.Center,
@@ -447,7 +440,7 @@ fun ChipButton(text: String, selected: Boolean, onClick: () -> Unit, modifier: M
         Text(
             text,
             style = OwnMeshType.subhead.copy(fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium),
-            color = if (selected) c.accent else c.inkPrimary,
+            color = tintTo(if (selected) c.accent else c.inkPrimary),
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
         )
@@ -570,7 +563,8 @@ fun StepUpDialog(
                 .padding(horizontal = 18.dp)
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .panelEntry()
+            .clip(RoundedCornerShape(18.dp))
                 .background(c.card)
                 .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))
                 .padding(20.dp),
@@ -667,7 +661,8 @@ fun ConfirmDialog(
                 .padding(horizontal = 18.dp)
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
-                .clip(RoundedCornerShape(18.dp))
+                .panelEntry()
+            .clip(RoundedCornerShape(18.dp))
                 .background(c.card)
                 .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))
                 .padding(20.dp),

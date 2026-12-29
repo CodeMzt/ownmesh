@@ -7,6 +7,7 @@ export interface MenuItem {
   icon?: IconName;
   tone?: 'default' | 'danger';
   disabled?: boolean;
+  checked?: boolean;
   onSelect: () => void;
 }
 
@@ -18,10 +19,11 @@ export interface MenuButtonProps {
   triggerText?: string;
   align?: 'start' | 'end';
   className?: string;
+  panelRef?: (panel: HTMLDivElement | null) => void | (() => void);
 }
 
 /** Dropdown action menu with outside-click/Esc dismissal and arrow-key navigation. */
-export function MenuButton({ label, items, icon = 'more', triggerText, align = 'end', className }: MenuButtonProps) {
+export function MenuButton({ label, items, icon = 'more', triggerText, align = 'end', className, panelRef }: MenuButtonProps) {
   const [open, setOpen] = useState(false);
   const containerRef = useRef<HTMLDivElement>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
@@ -29,9 +31,12 @@ export function MenuButton({ label, items, icon = 'more', triggerText, align = '
 
   useEffect(() => {
     if (!open) return undefined;
-    const firstEnabled = items.findIndex((item) => !item.disabled);
+    const selected = items.findIndex((item) => item.checked && !item.disabled);
+    const firstEnabled = selected < 0 ? items.findIndex((item) => !item.disabled) : selected;
     const timer = window.setTimeout(() => {
-      if (firstEnabled >= 0) itemRefs.current[firstEnabled]?.focus();
+      if (firstEnabled >= 0 && !itemRefs.current.includes(document.activeElement as HTMLButtonElement)) {
+        itemRefs.current[firstEnabled]?.focus({ preventScroll: true });
+      }
     }, 0);
     const onPointerDown = (event: PointerEvent) => {
       if (containerRef.current && !containerRef.current.contains(event.target as Node)) setOpen(false);
@@ -75,7 +80,10 @@ export function MenuButton({ label, items, icon = 'more', triggerText, align = '
   };
 
   return (
-    <div className={['om-menu', className].filter(Boolean).join(' ')} ref={containerRef}>
+    <div className={['om-menu', className].filter(Boolean).join(' ')} ref={containerRef}
+      onBlur={(event) => {
+        if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+      }}>
       <button
         ref={triggerRef}
         type="button"
@@ -96,7 +104,7 @@ export function MenuButton({ label, items, icon = 'more', triggerText, align = '
         )}
       </button>
       {open ? (
-        <div role="menu" aria-label={label} className={`om-menu__panel ${align === 'start' ? 'om-menu__panel--start' : ''}`}>
+        <div ref={panelRef} role="menu" aria-label={label} className={`om-menu__panel ${align === 'start' ? 'om-menu__panel--start' : ''}`}>
           {items.map((item, index) => (
             <button
               key={item.id}
@@ -104,7 +112,8 @@ export function MenuButton({ label, items, icon = 'more', triggerText, align = '
                 itemRefs.current[index] = el;
               }}
               type="button"
-              role="menuitem"
+              role={item.checked === undefined ? 'menuitem' : 'menuitemradio'}
+              aria-checked={item.checked}
               tabIndex={-1}
               disabled={item.disabled}
               className={['om-menu__item', item.tone === 'danger' ? 'om-menu__item--danger' : ''].filter(Boolean).join(' ')}

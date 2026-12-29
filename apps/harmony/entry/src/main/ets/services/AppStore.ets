@@ -5,20 +5,32 @@
 
 import { common } from '@kit.AbilityKit';
 import {
-  SessionView, emptySession, DeviceRecord, OverviewRecord, AccessMatrixRecord, TrustedKeyRecord, SessionRecord,
+  SessionView, emptySession, DeviceRecord, DevicesPayload, OverviewRecord, AccessMatrixRecord, TrustedKeyRecord, SessionRecord,
   BundlePayload, DeviceActionOutcome, ActionFields, emptyActionFields, CreateDeviceRequest, SessionsPayload,
-  TrustedKeysPayload, PairedKeyRecord, actionLabelKey, deviceDisplayName,
+  TrustedKeysPayload, PairedKeyRecord, actionLabelKey, deviceDisplayName, PairingBinding, pairingBinding,
 } from './Models';
 import { ControlApi, HttpControlApi, SessionMemory, ApiResult, newIdempotencyKey } from './ApiClient';
+import {
+  verifyInventoryDetailed, clearVerifiedInventory, InventoryVerifyOutcome, VerifiedInventory, VerifiedTarget,
+} from './VerifiedInventory';
+import {
+  downloadDocument, uploadDocument, retryUploadDocument, closePendingUpload, openSavedDocument,
+  DownloadResult, UploadResult, PendingUpload,
+} from './RemoteDocument';
+import { readRemoteDirectory, RemoteEntry, DirectoryFailure, parentRemotePath } from './RemoteDirectory';
 import { PreviewApi } from './PreviewApi';
-import { getNativeBridge, PostureFrameSink } from './NativeBridge';
-import { parseJsonObject, jsonStr, jsonNum } from './Json';
+import { getNativeBridge, PostureFrameSink, BridgeResult } from './NativeBridge';
+import { parseJsonObject, jsonStr, jsonNum, jsonBool } from './Json';
 import { VpnController, VpnSnapshot, UnlinkedVpnController, PreviewVpnController, ExtensionVpnController } from './VpnController';
+import { VpnAttempt } from '../core/vpnAttempt';
+import { VPN_HEARTBEAT_INTERVAL_MS } from './VpnStatus';
 import { VPN_RUNTIME_LINKED } from './BuildInfo';
+import { ConfirmedProfile } from './ConfirmedProfile';
 import { trustService, TrustVerdict } from './TrustService';
 import { finalProfileBinding, TrustState, trustStateFromBundle } from './StoredTrust';
 import { fetchBootstrapBundle, fetchPortalProfile, BootstrapFetchResult, ProfileFetchResult } from './BootstrapService';
 import { secureStore, uiPreferences } from './SecureStore';
+import { RemotePasswords, desktopAlias } from './RemotePasswords';
 import { StepUpState, ConfirmState, RemoteUiState, FilesUiState } from './OnboardingUi';
 import { LanguageMode, ResolvedLanguage, resolveLanguage, translate, translatePlural, TextParams } from './I18n';
 import { ThemeMode, themeModeOf, applyThemeMode } from './ThemeService';
@@ -29,7 +41,7 @@ import {
 } from '../core/bundleRules';
 import { ParsedLocator, parseLocator } from '../core/bootstrapLocator';
 import {
-  OnboardingState, OnboardingEvent, emptyOnboarding, reduceOnboarding, isOnboardingFinished, OnboardingStage,
+  OnboardingState, OnboardingEvent, emptyOnboarding, reduceOnboarding, isOnboardingFinished, OnboardingStage, canRetryFirstProfile,
 } from '../core/onboardingMachine';
 import {
   ProblemDetails, parseProblem, dispatchProblem, problemMessageKey, isSessionInvalid, ProblemEndpoint,
@@ -59,12 +71,17 @@ import {
 import {
   TransferQueue, TransferItem, TransferMutation, MAX_QUEUE_DEPTH, RATE_LIMIT_OPTIONS_KIB, ConflictDecision,
 } from '../core/transfers';
-import { PollingCoordinator, LIVE_INTERVAL_MS, LIVE_STALE_AFTER_MS, INVENTORY_INTERVAL_MS, INVENTORY_STALE_AFTER_MS } from '../core/polling';
+import { PollingCoordinator, nextBackoffDelay, isSnapshotStale, LIVE_INTERVAL_MS, LIVE_STALE_AFTER_MS, INVENTORY_INTERVAL_MS, INVENTORY_STALE_AFTER_MS } from '../core/polling';
+import {
+  InputQueue, InputOp, textKeysyms, KEYSYM_ALT_L, KEYSYM_BACKSPACE, KEYSYM_CONTROL_L, KEYSYM_DELETE, KEYSYM_DOWN,
+  KEYSYM_ESCAPE, KEYSYM_LEFT, KEYSYM_RETURN, KEYSYM_RIGHT, KEYSYM_SHIFT_L, KEYSYM_TAB, KEYSYM_UP,
+} from '../core/remoteInput';
+import { isValidUploadName } from '../core/fileTransfer';
 import { sha256Hex, utf8ByteLength } from '../core/sha256';
 import { formatClockTime, formatUtcTimestamp } from '../core/format';
 import { MobileProfile, prepareMobileProfile } from '../core/mobileProfile';
 import { verifyPairingChallenge, sanitizePairingLabel } from '../core/pairing';
-import { ensurePairingKeys, getExistingLoginKey, signWithLoginKey } from './HuksPairing';
+import { PairingPublicKeys, ensurePairingKeys, readPairingDigests, readSshPointDigest, renewRevokedKey, getExistingLoginKey, signWithLoginKey } from './HuksPairing';
 
 export const GATE_LOADING: string = 'loading';
 export const GATE_ONBOARDING: string = 'onboarding';
@@ -81,13 +98,11 @@ const ONBOARDING_PREVIEW_TICK_MS: number = 900;
 const FILES_PREVIEW_TICK_MS: number = 500;
 const TOAST_MS: number = 2600;
 
-const KEY_ESCAPE: number = 0xff1b;
-const KEY_TAB: number = 0xff09;
-const KEY_ENTER: number = 0xff0d;
-const KEY_BACKSPACE: number = 0xff08;
-const KEY_CONTROL_L: number = 0xffe3;
-const KEY_ALT_L: number = 0xffe9;
-const KEY_DELETE: number = 0xffff;
+const REMOTE_RECONNECT_DELAY_MS: number = 1500;
+// Native reads have their own shorter deadline. Cover a lost callback too.
+const REMOTE_FIRST_FRAME_TIMEOUT_MS: number = 35000;
+const MAX_RECENT_DEVICES: number = 5;
+
 
 interface RemoteOpenRequest {
   target_id: string;
@@ -101,6 +116,11 @@ interface RemoteOpenRequest {
   desktop_password?: string;
 }
 
+interface PendingReleaseOp {
+  sessionId: string;
+  op: InputOp;
+}
+
 @ObservedV2
 export class AppStore {
   // Shell and preferences.
@@ -108,6 +128,10 @@ export class AppStore {
   @Trace gate: string = GATE_LOADING;
   @Trace route: string = 'overview';
   @Trace widthVp: number = 360;
+  @Trace heightVp: number = 720;
+  @Trace darkAppearance: boolean = false;
+  @Trace reduceMotion: boolean = false;
+  @Trace homeComputerId: string = '';
   @Trace sheet: string = SHEET_NONE;
   @Trace toastKey: string = '';
   @Trace toastIsError: boolean = false;
@@ -122,6 +146,7 @@ export class AppStore {
   @Trace session: SessionView = emptySession();
   @Trace signedIn: boolean = false;
   @Trace quarantined: boolean = false;
+  @Trace trustFailureKey: string = '';
   @Trace trust: TrustState | null = null;
   @Trace gateVersion: number = 0;
   @Trace signInPassword: string = '';
@@ -149,6 +174,22 @@ export class AppStore {
 
   // Devices.
   @Trace devices: DeviceRecord[] = [];
+  @Trace recentDeviceIds: string[] = [];
+  @Trace remoteDirectory: RemoteEntry[] = [];
+  @Trace directoryFailure: DirectoryFailure | null = null;
+  @Trace remotePath: string = '/';
+  @Trace remoteListing: boolean = false;
+  @Trace remoteFileBusy: boolean = false;
+  private transferFd: number = -1;
+  private transferEpoch: number = 0;
+  private pendingUpload: PendingUpload | null = null;
+  private directoryEpoch: number = 0;
+  private directorySessionId: string = '';
+  private listingPath: string | null = null;
+  private parentReadCancelled: boolean = false;
+  private inventoryEpoch: number = 0;
+  private verified: VerifiedInventory | null = null;
+  private expiryTimer: number = -1;
   @Trace devicesLoaded: boolean = false;
   @Trace devicesStale: boolean = false;
   @Trace devicesFetchedAtMs: number = 0;
@@ -173,6 +214,7 @@ export class AppStore {
 
   // Security.
   @Trace access: AccessMatrixRecord = { rules: [], policyRevision: 0, loaded: false };
+  @Trace accessLoading: boolean = false;
   @Trace accessTargetId: string = '';
   @Trace accessDraftRemote: string = 'deny';
   @Trace accessDraftFiles: string = 'deny';
@@ -181,14 +223,20 @@ export class AppStore {
   @Trace accessError: string = '';
   @Trace trustedKeys: TrustedKeyRecord[] = [];
   @Trace trustedKeysLimit: number = 0;
+  @Trace keyBinding: PairingBinding | null = null;
+  @Trace keysLoading: boolean = false;
+  private trustedRead: number = 0;
   @Trace pairingBusy: boolean = false;
   @Trace pairingError: string = '';
   @Trace pairingNotice: string = '';
+  // Only a partially completed, server-confirmed replacement of both aliases.
+  private pendingLoginRenewal: string = '';
   @Trace sessions: SessionRecord[] = [];
   @Trace sessionsTotpEnabled: boolean = false;
 
   // VPN snapshot and remote/files UI state.
   @Trace vpnBusy: boolean = false;
+  @Trace vpnAttempt: VpnAttempt | null = null;
   @Trace vpn: VpnSnapshot = {
     state: 'unavailable', kernelLinked: false, profilePhase: '', egressAvailable: false, addresses: [],
     updatedAtMs: 0, generation: 0, message: '',
@@ -205,6 +253,7 @@ export class AppStore {
   private previewVpn: PreviewVpnController = new PreviewVpnController();
   private extensionVpn: ExtensionVpnController | null = null;
   private vpnController: VpnController = this.unlinkedVpn;
+  private vpnCheckedAtMs: number = 0;
   private queue: TransferQueue = new TransferQueue();
   private cadence: CadenceController = new CadenceController('balanced');
   private polling: PollingCoordinator = new PollingCoordinator();
@@ -221,11 +270,34 @@ export class AppStore {
   private cachedRawProfile: string = '';
   private cachedProfileExpiresMs: number = 0;
   private pollingProfile: boolean = false;
+  private profileCheckAtMs: number = 0;
+  private profileFailures: number = 0;
+  private nextProfile: ConfirmedProfile | null = null;
+  private nextProfileOwner: TrustState | null = null;
   private writeIntents: DeviceWriteIntents = new DeviceWriteIntents();
   private writeEpoch: number = 0;
   private actionGate: DeviceActionGate = new DeviceActionGate();
   private actionUiEpoch: number = 0;
   private remoteSinkInstalled: boolean = false;
+  private inputQueue: InputQueue = new InputQueue();
+  private releaseOps: PendingReleaseOp[] = [];
+  private inputPumping: boolean = false;
+  private lastInputSessionId: string = '';
+  private sentSessionId: string = '';
+  private sentButtons: number = 0;
+  private sentKeys: number[] = [];
+  private expectX: number = -1;
+  private expectY: number = -1;
+  private pointerEpoch: number = 0;
+  private remoteWasConnected: boolean = false;
+  private remoteFirstFrameDeadline: number = 0;
+  private remotePasswords: RemotePasswords = new RemotePasswords();
+  private passwordAlias: string = '';
+  private pendingPassword: string = '';
+  private remoteReconnectAttempted: boolean = false;
+  private remoteReconnectTimer: number = -1;
+  private backgroundedRemoteTargetId: string = '';
+  private remoteBackInterceptor: (() => boolean) | null = null;
   private remoteSessions: RemoteSessionTracker = new RemoteSessionTracker((sessionId: string): void => {
     this.closeRemoteHandle(sessionId);
   });
@@ -267,6 +339,8 @@ export class AppStore {
     this.setLanguage(this.parseLanguage(uiPreferences.getString('language_mode', 'system')));
     this.themeMode = themeModeOf(uiPreferences.getString('theme_mode', 'system'));
     applyThemeMode(context, this.themeMode);
+    this.loadRecentDevices();
+    this.remote.gestureHintVisible = uiPreferences.getString('remote_gesture_hint', 'show') !== 'dismissed';
     const previewPref = uiPreferences.getString('preview_mode', 'off') === 'on';
     this.polling.pauseAll();
     if (previewPref) {
@@ -297,6 +371,13 @@ export class AppStore {
   private onTick(): void {
     const now = Date.now();
     this.nowMs = now;
+    if (this.foreground && this.extensionVpn !== null && (this.vpnActive() || this.vpnCheckedAtMs > 0) &&
+      now - this.vpnCheckedAtMs >= VPN_HEARTBEAT_INTERVAL_MS) {
+      this.refreshFinalVpn();
+      if (this.vpnActive() && !this.vpnBusy && !this.signInBusy && now >= this.profileCheckAtMs) {
+        this.checkRunningProfile();
+      }
+    }
     if (this.stepUp !== null && this.session.fresh && this.session.freshUntilMs > 0 && this.session.freshUntilMs <= now) {
       // Freshness expired: keep drafts, next sensitive action prompts again.
       this.session.fresh = false;
@@ -305,6 +386,18 @@ export class AppStore {
     if (!this.foreground || this.gate !== GATE_SHELL) {
       return;
     }
+    if (this.route === 'remote' && this.remote.sessionState === 'authenticating') {
+      this.checkRemoteFirstFrame(now);
+    }
+    // The frame stream updates the sample window, not the UI. The existing
+    // clock also expires the last measurement when the desktop goes still.
+    if (this.route === 'remote' && this.remote.sessionState === 'connected') {
+      const fps = this.cadence.achievedFps(now);
+      if (fps !== this.remote.achievedFps) this.remote.achievedFps = fps;
+    }
+    // Only the device sheet's exit-node action consumes the overview.
+    const detail = this.sheet === SHEET_DEVICE ? this.deviceDetail() : null;
+    this.polling.setPaused('overview', detail === null || detail.status !== 'active' || detail.kind === 'proxy_only');
     const due: string[] = this.polling.dueKeys(now, 'foreground');
     for (let i = 0; i < due.length; i++) {
       if (due[i] === 'overview') {
@@ -318,17 +411,31 @@ export class AppStore {
   onForeground(): void {
     this.foreground = true;
     this.refreshFinalVpn();
+    // Timers can be suspended with the app. Clear stale grants before resuming work.
+    if (this.verified && this.verified.expiresAtMs <= Date.now()) this.expireInventory();
     this.polling.resumeAll(Date.now());
+    if (this.listingPath !== null && !this.remoteListing && this.route === 'files') {
+      this.listRemoteDirectory(this.listingPath);
+    }
+    const bgTarget = this.backgroundedRemoteTargetId;
+    this.backgroundedRemoteTargetId = '';
+    if (bgTarget.length > 0 && this.route === 'remote' && this.remote.targetId === bgTarget &&
+      this.remote.sessionState === 'idle' && this.isSignedInForData()) {
+      this.remote.resumeControlNotice = true;
+      this.remote.noticeKey = 'remote.reconnectHint';
+    }
   }
 
   onBackground(): void {
     this.foreground = false;
     this.polling.pauseAll();
-    if (this.remote.controlling) {
-      this.remote.controlling = false;
-    }
+    if (this.route === 'files') this.closeDirectorySession(true);
+    this.cancelRemoteReconnect();
+    const activeTarget = this.remote.sessionState !== 'idle' ? this.remote.targetId : '';
+    this.releaseRemoteControl();
     if (this.remote.sessionState !== 'idle') {
       this.endRemoteSession();
+      this.backgroundedRemoteTargetId = activeTarget;
     }
     const paused = this.queue.pauseForBackground();
     if (paused > 0) {
@@ -337,11 +444,193 @@ export class AppStore {
     }
   }
 
-  setWidth(widthVp: number): void {
-    this.widthVp = widthVp;
+  setRemoteBackInterceptor(handler: (() => boolean) | null): void {
+    this.remoteBackInterceptor = handler;
+  }
+
+  handleBackPress(): boolean {
+    if (this.stepUp !== null) {
+      if (!this.stepUp.busy) {
+        this.cancelStepUp();
+      }
+      return true;
+    }
+    if (this.sheet !== SHEET_NONE) {
+      this.closeSheet();
+      return true;
+    }
+    if (this.route === 'remote') {
+      if (this.remoteBackInterceptor !== null && this.remoteBackInterceptor()) {
+        return true;
+      }
+      if (this.remote.controlling) {
+        this.releaseRemoteControl();
+        return true;
+      }
+      if (this.remote.sessionState !== 'idle') {
+        this.endRemoteSession();
+      }
+      this.navigate('overview');
+      return true;
+    }
+    if (this.route === 'files') {
+      if (this.files.uploadConflictName.length > 0) {
+        this.cancelUploadConflict();
+        return true;
+      }
+      if (this.files.conflictItemId.length > 0) {
+        this.filesResolveConflict('cancel');
+        return true;
+      }
+      if (this.files.reselectItemId.length > 0) {
+        this.cancelFilesReselect();
+        return true;
+      }
+      if (this.remoteListing) {
+        this.cancelRemoteListing();
+        return true;
+      }
+      if (!this.previewMode && this.remotePath !== '/' && !this.remoteFileBusy) {
+        const parent = parentRemotePath(this.remotePath);
+        // Back after a failed/cancelled ascent leaves the browser. The Up
+        // and Retry buttons remain explicit ways to read the parent again.
+        if (!this.parentReadCancelled && this.directoryFailure?.path !== parent) {
+          this.listRemoteDirectory(parent);
+          return true;
+        }
+      }
+      this.navigate('overview');
+      return true;
+    }
+    if (this.route !== 'overview') {
+      this.navigate('overview');
+      return true;
+    }
+    return false;
+  }
+
+  private loadRecentDevices(): void {
+    const raw = uiPreferences.getString('recent_devices', '');
+    if (raw.length === 0) {
+      this.recentDeviceIds = [];
+      return;
+    }
+    const parts = raw.split(',');
+    const out: string[] = [];
+    for (let i = 0; i < parts.length && out.length < MAX_RECENT_DEVICES; i++) {
+      const id = parts[i].trim();
+      if (id.length > 0 && out.indexOf(id) < 0) {
+        out.push(id);
+      }
+    }
+    this.recentDeviceIds = out;
+  }
+
+  recordRecentDevice(deviceId: string): void {
+    if (deviceId.length === 0) {
+      return;
+    }
+    this.homeComputerId = deviceId;
+    if (this.recentDeviceIds[0] === deviceId) return;
+    const next: string[] = [deviceId];
+    for (let i = 0; i < this.recentDeviceIds.length && next.length < MAX_RECENT_DEVICES; i++) {
+      if (this.recentDeviceIds[i] !== deviceId) {
+        next.push(this.recentDeviceIds[i]);
+      }
+    }
+    this.recentDeviceIds = next;
+    uiPreferences.setString('recent_devices', next.join(','));
+  }
+
+  recentComputers(): DeviceRecord[] {
+    const selfId = this.selfDeviceId();
+    const candidates: DeviceRecord[] = [];
+    for (let i = 0; i < this.devices.length; i++) {
+      const d = this.devices[i];
+      if (d.status !== 'active' || d.id === selfId) {
+        continue;
+      }
+      if (d.managed || d.targetEligible || canViewRemote(d.access) || canReadFiles(d.access)) {
+        candidates.push(d);
+      }
+    }
+    const ordered: DeviceRecord[] = [];
+    for (let i = 0; i < this.recentDeviceIds.length; i++) {
+      const rid = this.recentDeviceIds[i];
+      for (let j = 0; j < candidates.length; j++) {
+        if (candidates[j].id === rid) {
+          ordered.push(candidates[j]);
+          break;
+        }
+      }
+    }
+    const rest: DeviceRecord[] = [];
+    for (let i = 0; i < candidates.length; i++) {
+      if (this.recentDeviceIds.indexOf(candidates[i].id) < 0) {
+        rest.push(candidates[i]);
+      }
+    }
+    rest.sort((a: DeviceRecord, b: DeviceRecord): number => {
+      if (a.online !== b.online) {
+        return a.online ? -1 : 1;
+      }
+      return deviceDisplayName(a).localeCompare(deviceDisplayName(b));
+    });
+    for (let i = 0; i < rest.length; i++) {
+      ordered.push(rest[i]);
+    }
+    return ordered;
+  }
+
+  openRemoteForDevice(deviceId: string): void {
+    if (deviceId.length === 0) {
+      return;
+    }
+    this.recordRecentDevice(deviceId);
+    const sameActive = this.remote.targetId === deviceId && (this.remote.passwordPrompt || this.remote.reconnecting ||
+      (this.remote.sessionState !== 'idle' && this.remote.sessionState !== 'error'));
+    if (!sameActive) {
+      this.selectRemoteTarget(deviceId);
+    }
+    this.sheet = SHEET_NONE;
+    this.deviceDetailId = '';
+    if (this.route === 'files') this.closeDirectorySession();
+    this.route = 'remote';
+    if (!sameActive && this.remoteTarget() !== null) {
+      this.connectRemote();
+    }
+  }
+
+  openFilesForDevice(deviceId: string): void {
+    if (deviceId.length === 0) {
+      return;
+    }
+    const changed = this.files.targetId !== deviceId;
+    if (changed && this.remoteFileBusy) {
+      this.toast('files.transferInProgress', false);
+      return;
+    }
+    this.recordRecentDevice(deviceId);
+    this.sheet = SHEET_NONE;
+    this.deviceDetailId = '';
+    this.route = 'files';
+    if (changed) {
+      this.selectFilesTarget(deviceId);
+    } else if (!this.previewMode && !this.remoteListing && !this.remoteFileBusy && this.filesTarget() !== null) {
+      this.listRemoteDirectory(this.remotePath);
+    }
+  }
+
+  dismissRemoteGestureHint(): void {
+    this.remote.gestureHintVisible = false;
+    uiPreferences.setString('remote_gesture_hint', 'dismissed');
   }
 
   // ---------- theme / language / preview ----------
+
+  focusTheme(): boolean {
+    return this.themeMode === 'dark' || (this.themeMode === 'system' && this.darkAppearance);
+  }
 
   updateTheme(mode: ThemeMode): void {
     this.themeMode = mode;
@@ -402,7 +691,11 @@ export class AppStore {
     const vpnResult = await this.previewVpn.startFinal('{"phase":"final"}', true);
     this.vpn = this.previewVpn.snapshot();
     this.remote = new RemoteUiState();
+    this.remote.gestureHintVisible = uiPreferences.getString('remote_gesture_hint', 'show') !== 'dismissed';
     this.files = new FilesUiState();
+    this.clearPendingUpload();
+    this.cancelRemoteReconnect();
+    this.backgroundedRemoteTargetId = '';
     this.queue = new TransferQueue();
     this.ensureTargets();
     this.refreshGate();
@@ -442,13 +735,16 @@ export class AppStore {
     this.sessionMemory.origin = stored !== null ? stored.origin : '';
     this.sessionMemory.deviceId = stored !== null ? stored.deviceId : '';
     this.remote = new RemoteUiState();
+    this.remote.gestureHintVisible = uiPreferences.getString('remote_gesture_hint', 'show') !== 'dismissed';
     this.files = new FilesUiState();
+    this.clearPendingUpload();
+    this.cancelRemoteReconnect();
+    this.backgroundedRemoteTargetId = '';
     this.queue = new TransferQueue();
     this.refreshGate();
+    // A live VPN can outlast the UI, but enterRealMode cleared the only session cookie.
+    // Leave login available. New VPN starts still probe the management service.
     this.refreshFinalVpn();
-    if (this.trust !== null && (!VPN_RUNTIME_LINKED || this.vpnActive())) {
-      this.tryRestoreSession();
-    }
   }
 
   canManageVpn(): boolean {
@@ -460,18 +756,122 @@ export class AppStore {
     return this.vpn.state === 'connected' || this.vpn.state === 'overlay_only';
   }
 
+  vpnSessionPending(): boolean {
+    return this.vpnAttempt !== null && this.signInBusy;
+  }
+
+  cancelVpnStart(): void {
+    this.vpnAttempt?.cancel();
+    this.vpnAttempt = null;
+  }
+
   private refreshFinalVpn(): void {
     const controller = this.extensionVpn;
     if (!this.vpnBusy && controller !== null && this.canManageVpn()) {
+      const wasActive = this.vpnActive();
+      // Recheck once after a lost lease. Do not poll while disconnected.
       controller.refreshFinal();
-      this.vpn = controller.snapshot();
+      const next = controller.snapshot();
+      this.vpnCheckedAtMs = wasActive || next.state === 'restarting' ? Date.now() : 0;
+      const replaced = next.generation !== this.vpn.generation;
+      if (replaced) this.profileCheckAtMs = 0;
+      if (!replaced && next.state === this.vpn.state) return;
+      this.vpn = next;
+      const notice = !replaced && next.message === 'vpn_network_changed'
+        ? 'settings.vpnNetworkChanged' : 'overview.vpnReclaimed';
+      if (this.signInError === 'settings.vpnStatusUnknown' || this.signInError === 'overview.vpnReclaimed' ||
+        this.signInError === 'settings.vpnNetworkChanged') {
+        // Tunnel recovery cannot restore a signed-in session.
+        this.signInError = this.vpnActive() ? '' : notice;
+      }
+      if (wasActive && (replaced || !this.vpnActive())) {
+        // Drop remote input, old directory handles and drafts. Keep trust and
+        // the session cookie so the normal final-only retry can revalidate them.
+        this.resetProtectedUi();
+        this.confirm = null;
+        this.sheet = SHEET_NONE;
+        this.route = 'overview';
+        this.refreshGate();
+        if (!this.vpnActive()) this.signInError = notice;
+      }
+      if (next.state === 'restarting') this.signInError = 'settings.vpnStatusUnknown';
+    }
+  }
+
+  // A subscription check never sits between a user tap and a confirmed tunnel.
+  // The existing foreground heartbeat schedules it, including after UI rebind.
+  private async checkRunningProfile(): Promise<void> {
+    const state = this.trust;
+    const controller = this.extensionVpn;
+    const context = this.appContext;
+    const generation = this.vpn.generation;
+    if (!state || !controller || !context || !this.canManageVpn() || !this.vpnActive() ||
+      this.vpnBusy || Date.now() < this.profileCheckAtMs) return;
+    const current = (): boolean => this.trust === state && this.extensionVpn === controller &&
+      this.canManageVpn() && !this.vpnBusy && controller.snapshot().generation === generation &&
+      controller.isFinalRunning(generation);
+    // Reserve one check. A stale reply or a brief lease miss must not
+    // suppress all future checks for this generation.
+    this.profileCheckAtMs = Date.now() + 60000;
+    const saved = await trustService.loadConfirmedProfile(state);
+    if (!current()) return;
+    if (!saved) return;
+    const binding = finalProfileBinding(state);
+    const active = prepareMobileProfile(saved.rawJson, binding, 'final', context.filesDir);
+    if (!active.ok) return;
+    const due = saved.checkedAtMs + active.refreshIntervalMs;
+    if (Date.now() < due) {
+      this.profileCheckAtMs = due;
+      return;
+    }
+    const result = await fetchPortalProfile(state.subscriptionUrl, '', saved.etag);
+    if (!current()) return;
+    if (result.status === 404) {
+      this.vpnBusy = true;
+      try {
+        this.nextProfile = null;
+        this.nextProfileOwner = null;
+        this.sessionMemory.clear();
+        this.resetProtectedUi();
+        this.refreshGate();
+        const stopped = await controller.clearState();
+        const cleared = await trustService.clearConfirmedProfile();
+        this.vpn = controller.snapshot();
+        this.signInError = !stopped ? 'settings.vpnRollbackFailed' :
+          (cleared ? 'onboarding.disabledBody' : 'errors.secureStoreFailed');
+        this.toast(this.signInError, true);
+      } finally {
+        this.vpnBusy = false;
+      }
+      return;
+    }
+    const checkedAtMs = Date.now();
+    if (!result.ok) {
+      this.profileCheckAtMs = checkedAtMs + nextBackoffDelay(++this.profileFailures,
+        { baseMs: 30000, capMs: active.refreshIntervalMs, random: Math.random() });
+      return;
+    }
+    this.profileFailures = 0;
+    this.profileCheckAtMs = checkedAtMs + active.refreshIntervalMs;
+    if (result.notModified || result.rawJson === saved.rawJson) {
+      this.nextProfile = null;
+      this.nextProfileOwner = null;
+      await trustService.saveConfirmedProfile(state, { rawJson: saved.rawJson, etag: result.etag, checkedAtMs });
+      return;
+    }
+    // Only the next explicit connection can promote a replacement. Keep the
+    // last running profile on disk until the new kernel actually starts.
+    const replacement = prepareMobileProfile(result.rawJson, binding, 'final', context.filesDir);
+    if (replacement.ok) {
+      this.nextProfile = { rawJson: result.rawJson, etag: result.etag, checkedAtMs };
+      this.nextProfileOwner = state;
     }
   }
 
   async toggleVpn(useExit: boolean = false): Promise<void> {
     const controller = this.extensionVpn;
     const state = this.trust;
-    if (this.vpnBusy || !this.canManageVpn() || controller === null || state === null || this.appContext === null) return;
+    if (this.vpnBusy || this.signInBusy || !this.canManageVpn() || controller === null || state === null || this.appContext === null) return;
     this.vpnBusy = true;
     this.signInError = '';
     try {
@@ -486,46 +886,100 @@ export class AppStore {
         this.refreshGate();
         return;
       }
+      // Only an attended mesh-only resume may keep waiting for the relay.
+      // An exit changes the default route and must still roll back promptly.
+      const attempt = new VpnAttempt((): boolean => !useExit && this.foreground && this.vpnBusy &&
+        state === this.trust && controller === this.extensionVpn && this.canManageVpn());
+      this.vpnAttempt = attempt;
       const binding = finalProfileBinding(state);
-      const token = await trustService.loadSubscriptionToken();
-      if (!binding || token === null || state.subscriptionUrl !== state.portalOrigin + '/sub/' + token) {
-        this.signInError = 'errors.secureStoreFailed';
-        return;
+      const dir = this.appContext.filesDir;
+      // A confirmed final is tied to this device, trust state and subscription.
+      // Never replay a join profile or turn on an exit without an explicit tap.
+      const saved = this.quarantined ? null : await attempt.wait(trustService.loadConfirmedProfile(state));
+      if (attempt.cancelled || state !== this.trust || !this.canManageVpn()) return;
+      let selected: ConfirmedProfile | null = saved && this.nextProfileOwner === state && this.nextProfile ?
+        this.nextProfile : saved;
+      this.nextProfile = null;
+      this.nextProfileOwner = null;
+      let profile = selected === null ? null : prepareMobileProfile(selected.rawJson, binding, 'final', dir);
+      if (!profile || !profile.ok || (useExit && !profile.egressAvailable)) {
+        const token = await attempt.wait(trustService.loadSubscriptionToken());
+        if (attempt.cancelled || state !== this.trust || !this.canManageVpn()) return;
+        if (!binding || token === null || state.subscriptionUrl !== state.portalOrigin + '/sub/' + token) {
+          this.signInError = 'errors.secureStoreFailed';
+          return;
+        }
+        const result = await fetchPortalProfile(state.subscriptionUrl, '', '', attempt);
+        if (attempt.cancelled || state !== this.trust || !this.canManageVpn()) return;
+        if (!result.ok) {
+          if (result.status === 404) {
+            const cleared = await trustService.clearConfirmedProfile();
+            this.signInError = cleared ? 'onboarding.disabledBody' : 'errors.secureStoreFailed';
+          } else if (result.code === 'profile_invalid') this.signInError = 'onboarding.profileInvalidBody';
+          else if (result.status === 429) this.signInError = 'errors.rateLimited';
+          else if (result.code === 'timeout') this.signInError = 'settings.vpnProfileTimeout';
+          else if (result.status === 401 || result.status === 403) this.signInError = 'settings.vpnProfileRejected';
+          else this.signInError = 'settings.vpnProfileFetchFailed';
+          return;
+        }
+        profile = prepareMobileProfile(result.rawJson, binding, 'final', dir);
+        selected = { rawJson: result.rawJson, etag: result.etag, checkedAtMs: Date.now() };
       }
-      const result = await fetchPortalProfile(state.subscriptionUrl, '', '');
-      if (state !== this.trust || !this.canManageVpn()) return;
-      if (!result.ok) {
-        this.signInError = result.code === 'device_disabled' ? 'onboarding.disabledBody' : 'errors.networkUnreachable';
-        return;
-      }
-      // A resume may use only an already enrolled final profile. Never issue
-      // another join key or retain a bootstrap bundle for reconnects.
-      const profile = prepareMobileProfile(result.rawJson, binding, 'final', this.appContext.filesDir);
-      if (!profile.ok || profile.phase !== 'final') {
-        this.signInError = 'errors.bootstrapInvalid';
+      if (selected === null || !profile.ok || profile.phase !== 'final') {
+        this.signInError = 'onboarding.profileInvalidBody';
         return;
       }
       if (useExit && !profile.egressAvailable) {
         this.signInError = 'settings.vpnExitUnavailable';
         return;
       }
-      controller.setPendingSource(result.rawJson, binding, sha256Hex(binding));
-      const started = await controller.startFinal(profile.kernelJson, useExit);
+      controller.setPendingSource(selected.rawJson, binding, sha256Hex(binding));
+      const started = await controller.startFinal(profile.kernelJson, useExit, attempt);
       if (state !== this.trust || !this.canManageVpn()) {
         if (started.ok) await controller.stop();
         return;
       }
       if (!started.ok) {
-        this.signInError = 'errors.networkUnreachable';
+        if (attempt.cancelled) {
+          if (started.code === 'vpn_rollback_failed') this.signInError = 'settings.vpnRollbackFailed';
+          return;
+        }
+        if (started.code === 'vpn_start_timeout') this.signInError = 'onboarding.vpnTimeoutBody';
+        else if (started.code === 'vpn_network_changed') this.signInError = 'settings.vpnNetworkChanged';
+        else if (started.code === 'vpn_network_failed') this.signInError = 'settings.vpnNetworkUnavailable';
+        else if (started.code === 'vpn_profile_failed') this.signInError = 'onboarding.vpnProfileBody';
+        else if (started.code.startsWith('handoff_') || started.code === 'vpn_handoff_failed') {
+          this.signInError = 'onboarding.vpnHandoffBody';
+        } else this.signInError = 'onboarding.vpnFailedBody';
         return;
       }
-      this.vpn = controller.snapshot();
-      if (!(await this.tryRestoreSession(true))) {
+      // A fresh app has no session to restore. The verified mesh can show
+      // sign-in immediately; only a successful sign-in unlocks the workspace.
+      const snapshot = controller.snapshot();
+      const generation = snapshot.generation;
+      if (!attempt.cancelled && (snapshot.state === 'overlay_only' || snapshot.state === 'connected') &&
+        controller.isFinalRunning(generation)) {
+        this.profileCheckAtMs = selected.checkedAtMs + profile.refreshIntervalMs;
+        if (selected !== saved) await trustService.saveConfirmedProfile(state, selected);
+        if (state !== this.trust || controller.snapshot().generation !== generation) return;
+        if (!attempt.cancelled && !useExit && snapshot.state === 'overlay_only' &&
+          !this.signedIn && !this.quarantined && !this.sessionMemory.hasCookie()) return;
+      }
+      if (attempt.cancelled || !(await this.tryRestoreSession(attempt))) {
         // An accepted TUN fd alone doesn't establish admin reachability.
-        await controller.stop();
-        this.signInError = 'errors.networkUnreachable';
+        if (controller.snapshot().generation !== generation) return;
+        const stopped = await controller.stop();
+        if (state !== this.trust || !this.canManageVpn()) return;
+        if (!stopped.ok) this.signInError = 'settings.vpnRollbackFailed';
+        else if (!attempt.cancelled) {
+          const end = controller.snapshot();
+          if (end.generation === generation && end.message === 'vpn_network_changed') {
+            this.signInError = 'settings.vpnNetworkChanged';
+          } else if (!this.signInError) this.signInError = 'settings.vpnSessionFailed';
+        }
       }
     } finally {
+      this.vpnAttempt = null;
       this.vpn = controller.snapshot();
       this.vpnBusy = false;
     }
@@ -538,7 +992,14 @@ export class AppStore {
     this.actionBusy = false;
     this.signedIn = false;
     this.session = emptySession();
+    this.signInBusy = false;
+    this.signInPassword = '';
+    this.signInCode = '';
+    this.signInError = '';
+    this.trustFailureKey = '';
+    this.installInventory(null);
     this.devices = [];
+    this.homeComputerId = '';
     this.devicesLoaded = false;
     this.devicesStale = false;
     this.devicesFetchedAtMs = 0;
@@ -549,6 +1010,8 @@ export class AppStore {
     this.accessDirty = false;
     this.accessError = '';
     this.trustedKeys = [];
+    this.keyBinding = null;
+    this.keysLoading = false;
     this.pairingBusy = false;
     this.pairingError = '';
     this.pairingNotice = '';
@@ -559,12 +1022,22 @@ export class AppStore {
     this.actionError = '';
     this.actionNotice = '';
     this.remote = new RemoteUiState();
+    this.remote.gestureHintVisible = uiPreferences.getString('remote_gesture_hint', 'show') !== 'dismissed';
     this.files = new FilesUiState();
+    this.clearPendingUpload();
+    this.cancelRemoteReconnect();
+    this.backgroundedRemoteTargetId = '';
   }
 
   private resetDeviceWriteState(): void {
+    if (this.route === 'files') this.closeDirectorySession();
+    this.pendingLoginRenewal = '';
     this.writeIntents.reset();
     this.writeEpoch = this.writeEpoch + 1;
+    this.inventoryEpoch++;
+    this.devicesReading = null;
+    this.accessLoading = false;
+    this.polling.reset();
     this.actionUiEpoch = this.actionUiEpoch + 1;
     this.actionGate.reset();
     this.actionBusy = false;
@@ -591,6 +1064,7 @@ export class AppStore {
     if (this.gate === GATE_SHELL) {
       this.polling.resumeAll(Date.now());
     } else {
+      if (this.route === 'files') this.closeDirectorySession();
       this.polling.pauseAll();
     }
   }
@@ -618,6 +1092,10 @@ export class AppStore {
   }
 
   navigate(route: string): void {
+    if (this.route === 'remote' && route !== 'remote' && this.remote.sessionState !== 'idle') {
+      this.endRemoteSession();
+    }
+    if (this.route === 'files' && route !== 'files') this.closeDirectorySession();
     this.route = route;
     this.sheet = SHEET_NONE;
     this.deviceDetailId = '';
@@ -625,28 +1103,70 @@ export class AppStore {
       this.ensureRemoteTarget();
     } else if (route === 'files') {
       this.ensureFilesTarget();
+      if (!this.previewMode && !this.remoteListing && this.filesTarget() !== null) {
+        this.listRemoteDirectory(this.remotePath);
+      }
     } else if (route === 'security') {
       this.ensureAccessTarget();
+      if (!this.accessDirty) this.refreshAccess();
+      this.refreshSecurity();
     }
   }
 
   // ---------- session ----------
 
-  private async tryRestoreSession(afterVpnStart: boolean = false): Promise<boolean> {
-    const result = await this.api.getSession(afterVpnStart);
+  private async tryRestoreSession(attempt?: VpnAttempt): Promise<boolean> {
+    if (this.signInBusy) return false;
+    const epoch = this.writeEpoch;
+    const owner = this.extensionVpn;
+    const generation = attempt && owner !== null ? owner.snapshot().generation : 0;
+    const state = this.trust;
+    this.signInBusy = true;
+    let result: ApiResult<SessionView>;
+    try {
+      if (attempt) {
+        result = await this.api.getSession((): boolean => !attempt.cancelled && this.vpnAttempt === attempt &&
+          epoch === this.writeEpoch && this.vpnBusy &&
+          state === this.trust && this.canManageVpn() && owner !== null && owner === this.extensionVpn &&
+          owner.isFinalRunning(generation), attempt);
+      } else {
+        result = await this.api.getSession();
+      }
+    } finally {
+      if (attempt && this.vpnAttempt === attempt) this.vpnAttempt = null;
+      if (epoch === this.writeEpoch) this.signInBusy = false;
+    }
+    if (epoch !== this.writeEpoch || attempt?.cancelled) return false;
     if (result.ok && result.value !== null) {
+      this.quarantined = false;
       this.session = result.value;
       if (result.value.authenticated) {
         this.resetDeviceWriteState();
+        if (attempt && this.extensionVpn !== null) this.vpn = this.extensionVpn.snapshot();
         this.signedIn = true;
         this.refreshGate();
-        await this.refreshAll();
+        // The session is established. Directory reads no longer own the VPN
+        // switch or prevent the user from disconnecting.
+        if (attempt) this.refreshAll();
+        else await this.refreshAll();
       }
       return true;
     }
     if (result.problem !== null && result.problem.code === 'restore_quarantined') {
       this.quarantined = true;
       return true;
+    }
+    if (attempt && result.problem !== null) {
+      // A delayed management response does not invalidate an enrolled tunnel.
+      // Keep only this same live mesh. No exit route, login or grant is inferred.
+      if (result.problem.detail === 'timeout' && attempt.keepWaiting?.() &&
+        owner !== null && owner === this.extensionVpn && state === this.trust &&
+        this.canManageVpn() && owner.isFinalRunning(generation) && owner.snapshot().state === 'overlay_only') {
+        this.signInError = 'settings.vpnServicePending';
+        return true;
+      }
+      if (result.problem.status > 0) this.signInError = problemMessageKey(result.problem.code);
+      else if (result.problem.detail === 'timeout') this.signInError = 'settings.vpnSessionTimeout';
     }
     return false;
   }
@@ -665,28 +1185,32 @@ export class AppStore {
   }
 
   async retrySessionCheck(): Promise<void> {
-    if (this.trust === null && !this.previewMode) {
+    if (this.signInBusy || this.vpnBusy || (this.trust === null && !this.previewMode)) return;
+    if (this.signInError !== 'settings.vpnServicePending') {
+      await this.tryRestoreSession();
       return;
     }
-    const result = await this.api.getSession();
-    if (result.ok && result.value !== null) {
-      this.quarantined = false;
-      this.session = result.value;
-      if (result.value.authenticated) {
-        this.resetDeviceWriteState();
-        this.signedIn = true;
-        this.refreshGate();
-        await this.refreshAll();
+    this.refreshFinalVpn();
+    if (!this.canManageVpn() || this.vpn.state !== 'overlay_only' ||
+      this.signInError !== 'settings.vpnServicePending') return;
+    const generation = this.vpn.generation;
+    const attempt = new VpnAttempt((): boolean => this.foreground);
+    this.signInError = '';
+    this.vpnBusy = true;
+    this.vpnAttempt = attempt;
+    try {
+      const confirmed = await this.tryRestoreSession(attempt);
+      if (!confirmed && !this.signInError && this.vpn.generation === generation) {
+        this.signInError = 'settings.vpnServicePending';
       }
-      return;
-    }
-    if (result.problem !== null && result.problem.code === 'restore_quarantined') {
-      this.quarantined = true;
+    } finally {
+      this.vpnBusy = false;
+      this.refreshFinalVpn();
     }
   }
 
   async signIn(): Promise<void> {
-    if (this.signInBusy) {
+    if (this.signInBusy || this.vpnBusy || this.signedIn || (!this.previewMode && this.trust === null)) {
       return;
     }
     if (this.signInPassword.length === 0) {
@@ -697,10 +1221,18 @@ export class AppStore {
     this.signInError = '';
     const password = this.signInPassword;
     const code = this.signInCode;
-    const result = await this.api.loginPassword(password, code);
-    this.signInBusy = false;
-    this.signInPassword = '';
-    this.signInCode = '';
+    const epoch = this.writeEpoch;
+    let result: ApiResult<SessionView>;
+    try {
+      result = await this.api.loginPassword(password, code);
+    } finally {
+      if (epoch === this.writeEpoch) {
+        this.signInBusy = false;
+        this.signInPassword = '';
+        this.signInCode = '';
+      }
+    }
+    if (epoch !== this.writeEpoch) return;
     if (result.ok && result.value !== null) {
       this.resetDeviceWriteState();
       this.session = result.value;
@@ -718,7 +1250,9 @@ export class AppStore {
     if (problem.code === 'restore_quarantined') {
       this.quarantined = true;
     }
-    if (problem.status === 401) {
+    if (problem.detail === 'timeout') {
+      this.signInError = 'auth.loginTimeout';
+    } else if (problem.status === 401) {
       this.signInError = 'errors.invalidCredentials';
     } else {
       this.signInError = problemMessageKey(problem.code);
@@ -730,11 +1264,15 @@ export class AppStore {
   }
 
   private async performSignOut(): Promise<void> {
+    const epoch = this.writeEpoch;
     await this.api.logout();
+    if (this.writeEpoch !== epoch) return;
+    const cleared = this.forgetRemotePassword(true);
     this.sessionMemory.clear();
     this.polling.pauseAll();
     this.resetProtectedUi();
     this.refreshGate();
+    await cleared;
   }
 
   // ---------- step-up dialog ----------
@@ -782,7 +1320,7 @@ export class AppStore {
       const result = await this.api.stepUp(p, c);
       return {
         ok: result.ok && result.value !== null,
-        freshUntilMs: result.value !== null ? result.value.freshUntilMs : 0,
+        freshUntilMs: result.value ?? 0,
         problem: result.problem,
       };
     };
@@ -795,15 +1333,12 @@ export class AppStore {
           deviceName: base.deviceName,
           deviceId: base.deviceId,
           fresh: true,
-          freshUntilMs: freshUntilMs > 0 ? freshUntilMs : Date.now() + 300000,
+          freshUntilMs: freshUntilMs,
           sessionId: base.sessionId,
           expiresAtMs: base.expiresAtMs,
           totpRequired: base.totpRequired,
           https: base.https,
         };
-        if (this.previewMode) {
-          this.previewApi.refreshFreshWindow();
-        }
         this.stepUp = null;
       },
       onInlineProblem: (_problem: ProblemDetails | null, messageKey: string): void => {
@@ -860,10 +1395,15 @@ export class AppStore {
       await this.performSignOut();
     } else if (actionId === 'forget') {
       await this.forgetNetwork();
+    } else if (actionId === 'forget-remote-passwords') {
+      await this.forgetRemotePassword(true, true);
     } else if (actionId === 'clear-vpn') {
       await this.performClearVpn();
     } else if (actionId === 'revoke-key') {
       this.revokeTrustedKeyRequest(targetId, true);
+    } else if (actionId === 'pair-key') {
+      if (this.isFreshNow()) await this.registerDeviceKeyInternal(targetId, true);
+      else this.requireStepUp('auth.registerKey', () => this.registerDeviceKeyInternal(targetId, false));
     } else if (actionId === 'revoke-session') {
       await this.revokeSessionInternal(targetId);
     }
@@ -879,91 +1419,198 @@ export class AppStore {
     if (!this.isSignedInForData()) {
       return;
     }
-    await this.refreshOverview();
-    await this.refreshDevices();
-    await this.refreshAccess();
-    await this.refreshSecurity();
+    const epoch = this.writeEpoch;
+    const onSecurity = this.route === 'security';
+    // User refreshes join a read already in progress. Post-write callers
+    // still use refreshDevices directly to replace pre-write results.
+    await (this.devicesReading ?? this.refreshDevices());
+    if (epoch !== this.writeEpoch || !onSecurity || this.route !== 'security') return;
+    await Promise.all([this.refreshAccess(), this.refreshSecurity()]);
   }
 
-  private async loadOverview(): Promise<boolean> {
-    const result = await this.api.getOverview();
-    if (result.ok && result.value !== null) {
-      this.overview = result.value;
-      this.overviewFetchedAtMs = Date.now();
-      return true;
+  private verifiedTarget(id: string): VerifiedTarget | null {
+    if (this.verified !== null && this.verified.expiresAtMs > Date.now()) {
+      for (const target of this.verified.targets) {
+        if (target.target_id === id && target.addresses.length > 0 &&
+          (target.transport === 'exchange' || target.transport === 'linux-ssh')) {
+          return target;
+        }
+      }
     }
-    this.handleReadProblem(result.problem);
-    return false;
+    return null;
   }
 
-  private async loadDevices(): Promise<boolean> {
-    const result = await this.api.getDevices();
-    if (result.ok && result.value !== null) {
-      this.devices = result.value.devices.slice();
-      this.devicesLoaded = true;
-      this.devicesStale = result.value.inventoryStale;
-      this.devicesFetchedAtMs = Date.now();
-      this.inventoryRevision = result.value.inventoryRevision;
+  private installInventory(next: VerifiedInventory | null): void {
+    if (this.expiryTimer >= 0) {
+      clearTimeout(this.expiryTimer);
+      this.expiryTimer = -1;
+    }
+    const changed = next !== null && (this.verified === null || this.verified.revision !== next.revision);
+    const previous = this.verifiedTarget(this.remote.targetId);
+    const folder = this.verifiedTarget(this.files.targetId);
+    this.verified = next;
+    const current = this.verifiedTarget(this.remote.targetId);
+    const nextFolder = this.verifiedTarget(this.files.targetId);
+    if (previous === null || current === null || previous.ssh_host_fingerprint !== current.ssh_host_fingerprint ||
+      previous.addresses[0] !== current.addresses[0] || previous.transport !== current.transport ||
+      previous.grant.remote !== current.grant.remote || previous.grant.clipboard !== current.grant.clipboard) {
+      this.endRemoteSession();
+    }
+    if (folder === null || nextFolder === null || folder.ssh_host_fingerprint !== nextFolder.ssh_host_fingerprint ||
+      folder.addresses[0] !== nextFolder.addresses[0] || folder.transport !== nextFolder.transport ||
+      nextFolder.grant.files !== folder.grant.files || nextFolder.grant.files === 'deny') {
+      this.clearDirectory();
+    }
+    if (next !== null) {
+      if (changed && this.signedIn && !this.previewMode) this.pruneDesktopPasswords(next);
+      this.expiryTimer = setTimeout(() => {
+        if (this.verified === next) this.expireInventory();
+      }, Math.max(0, next.expiresAtMs - Date.now()));
+    }
+  }
+
+  private expireInventory(): void {
+    // An expired list cannot tell us that the user has no computers.
+    this.devicesStale = true;
+    this.installInventory(null);
+    this.applyVerifiedGrants(this.devices.slice());
+  }
+
+  // The management list supplies names and status only. Connections use the
+  // identity, address, pin and permissions of the signed, subject-bound list.
+  private applyVerifiedGrants(devices: DeviceRecord[]): void {
+    for (const device of devices) {
+      const target = this.verifiedTarget(device.id);
+      device.access = target === null ? denyGrant() :
+        normalizeGrant(target.grant.remote, target.grant.files, target.grant.clipboard);
+    }
+    this.devices = devices;
+    this.ensureTargets();
+  }
+
+  // Only an explicit denial invalidates an unexpired grant. The caller also
+  // fences the other response from this refresh when true is returned.
+  private failedDeviceRead(problem: ProblemDetails | null, poll: boolean): boolean {
+    this.devicesStale = true;
+    if (poll && problem !== null && problem.retryAfterS > 0) {
+      this.devicesRetryAfter = Math.max(this.devicesRetryAfter ?? 0, problem.retryAfterS);
+    }
+    this.handleReadProblem(problem);
+    if (!this.signedIn) return true;
+    const denied = problem !== null && (problem.status === 403 || problem.status === 410 ||
+      problem.code === 'restore_quarantined' || problem.detail === 'tls_verification_failed');
+    if (denied || (this.verified !== null && this.verified.expiresAtMs <= Date.now())) this.expireInventory();
+    return denied;
+  }
+
+  private async loadDevices(poll: boolean = false): Promise<boolean> {
+    const epoch = ++this.inventoryEpoch;
+    const current = (): boolean => epoch === this.inventoryEpoch && this.isSignedInForData();
+    const trust = this.trust;
+    const context = this.appContext;
+    let denied = false;
+    // The name list and signed authorizations are independent. Process a
+    // denial from either response immediately, even if the other read stalls.
+    let namesReady = false;
+    const names = this.api.getDevices().then((result: ApiResult<DevicesPayload>): DevicesPayload | null => {
+      if (!current()) return null;
+      if (!result.ok || result.value === null) {
+        denied = this.failedDeviceRead(result.problem, poll);
+        return null;
+      }
+      namesReady = true;
+      return result.value;
+    });
+    const linked = !this.previewMode && trust !== null && context !== null && getNativeBridge().info().linked;
+    let verified = !linked;
+    if (linked && trust !== null && context !== null) {
+      const signed = await this.api.getInventoryRaw();
+      if (!current()) return false;
+      if (!signed.ok || signed.value === null) {
+        this.failedDeviceRead(signed.problem, poll);
+      } else if (!denied) {
+        const outcome: InventoryVerifyOutcome = await verifyInventoryDetailed(signed.value.rawJson, trust, context.filesDir);
+        if (!current() || denied || outcome.status === 'superseded') return false;
+        if (outcome.status === 'ok' && outcome.inventory !== null) {
+          this.trustFailureKey = '';
+          this.installInventory(outcome.inventory);
+          verified = true;
+        } else if (outcome.status === 'storage_error') {
+          this.toast('errors.secureStoreFailed', true);
+        } else {
+          this.installInventory(null);
+          this.trustFailureKey = 'errors.inventoryTrustFailed';
+          this.toast('errors.inventoryTrustFailed', true);
+        }
+        if (!verified) this.devicesStale = true;
+        // Revoke or renew visible grants now, not after the names arrive.
+        if (!namesReady && this.devices.length > 0) this.applyVerifiedGrants(this.devices.slice());
+      }
+    }
+    const listing = await names;
+    if (!current() || listing === null) return false;
+    if (linked) {
+      this.applyVerifiedGrants(listing.devices.slice());
+    } else {
+      this.devices = listing.devices.slice();
       this.ensureTargets();
-      this.ensureAccessTarget();
-      return true;
     }
-    this.handleReadProblem(result.problem);
-    return false;
-  }
-
-  async refreshOverview(): Promise<void> {
-    if (!this.isSignedInForData()) {
-      return;
-    }
-    await this.loadOverview();
+    this.devicesLoaded = true;
+    this.devicesStale = !verified || listing.inventoryStale;
+    this.devicesFetchedAtMs = Date.now();
+    this.inventoryRevision = listing.inventoryRevision;
+    return verified;
   }
 
   async refreshDevices(): Promise<void> {
-    if (!this.isSignedInForData()) {
-      return;
-    }
-    await this.loadDevices();
+    if (!this.isSignedInForData()) return;
+    // Explicit reads may follow a write, so they must supersede a pre-write
+    // inventory. Reserve the poll slot even on first sign-in to avoid a race
+    // with the next tick while the signed inventory is still being verified.
+    this.polling.begin('devices', true);
+    await this.runDevicesPoll();
   }
 
   private async runOverviewPoll(): Promise<void> {
-    const started = Date.now();
-    const result = await this.api.getOverview();
-    const retryAfter = result.problem !== null && result.problem.retryAfterS > 0 ? result.problem.retryAfterS : null;
-    if (result.ok && result.value !== null) {
-      this.overview = result.value;
-      this.overviewFetchedAtMs = Date.now();
-      this.polling.finish('overview', true, started, null, Math.random());
-      return;
+    const epoch = this.writeEpoch;
+    let ok = false;
+    let retryAfter: number | null = null;
+    try {
+      const result = await this.api.getOverview();
+      if (epoch !== this.writeEpoch || !this.isSignedInForData()) return;
+      if (result.ok && result.value !== null) {
+        this.overview = result.value;
+        this.overviewFetchedAtMs = Date.now();
+        ok = true;
+      } else {
+        retryAfter = result.problem !== null && result.problem.retryAfterS > 0 ? result.problem.retryAfterS : null;
+        if (result.problem?.status === 401 || result.problem?.code === 'restore_quarantined') {
+          this.handleReadProblem(result.problem);
+        }
+      }
+    } finally {
+      if (epoch === this.writeEpoch) {
+        this.polling.finish('overview', ok, Date.now(), retryAfter, Math.random());
+      }
     }
-    if (result.problem !== null && result.problem.status === 401) {
-      this.polling.finish('overview', false, started, null, Math.random());
-      this.sessionExpired();
-      return;
-    }
-    this.polling.finish('overview', false, started, retryAfter, Math.random());
   }
 
+  private devicesRetryAfter: number | null = null;
+  private devicesReading: Promise<boolean> | null = null;
+
   private async runDevicesPoll(): Promise<void> {
-    const started = Date.now();
-    const result = await this.api.getDevices();
-    const retryAfter = result.problem !== null && result.problem.retryAfterS > 0 ? result.problem.retryAfterS : null;
-    if (result.ok && result.value !== null) {
-      this.devices = result.value.devices.slice();
-      this.devicesLoaded = true;
-      this.devicesStale = result.value.inventoryStale;
-      this.devicesFetchedAtMs = Date.now();
-      this.inventoryRevision = result.value.inventoryRevision;
-      this.ensureTargets();
-      this.polling.finish('devices', true, started, null, Math.random());
-      return;
+    this.devicesRetryAfter = null;
+    const read = this.loadDevices(true);
+    this.devicesReading = read;
+    let ok = false;
+    try {
+      ok = await read;
+    } finally {
+      if (this.devicesReading === read) {
+        this.devicesReading = null;
+        this.polling.finish('devices', ok, Date.now(), this.devicesRetryAfter, Math.random());
+      }
     }
-    if (result.problem !== null && result.problem.status === 401) {
-      this.polling.finish('devices', false, started, null, Math.random());
-      this.sessionExpired();
-      return;
-    }
-    this.polling.finish('devices', false, started, retryAfter, Math.random());
   }
 
   private handleReadProblem(problem: ProblemDetails | null): void {
@@ -976,39 +1623,78 @@ export class AppStore {
     }
     if (problem.code === 'restore_quarantined') {
       this.quarantined = true;
+      // Keep the cookie for an explicit status recheck, never the old tasks.
+      this.resetProtectedUi();
+      this.refreshGate();
     }
     this.toast(problemMessageKey(problem.code), true);
   }
 
   private async loadAccess(): Promise<void> {
+    const epoch = this.writeEpoch;
     const result = await this.api.getAccess();
+    if (epoch !== this.writeEpoch) return;
     if (result.ok && result.value !== null) {
+      // A save can finish while a previous rules read is still in flight.
+      if (this.access.loaded && this.access.policyRevision > result.value.policyRevision) return;
+      const firstLoad = !this.access.loaded;
       this.access = result.value;
-      this.ensureAccessTarget();
+      this.ensureAccessTarget(firstLoad);
+      if (!this.accessDirty && this.accessTargetId.length > 0) this.loadAccessDraft();
       return;
     }
     this.handleReadProblem(result.problem);
   }
 
   async refreshAccess(): Promise<void> {
-    if (!this.isSignedInForData()) {
-      return;
+    if (!this.isSignedInForData() || this.accessLoading) return;
+    const epoch = this.writeEpoch;
+    this.accessLoading = true;
+    try {
+      // Only the editor needs the rule matrix. First selection needs the device list.
+      if (!this.devicesLoaded && this.devicesReading) await this.devicesReading;
+      if (epoch === this.writeEpoch) await this.loadAccess();
+    } finally {
+      if (epoch === this.writeEpoch) this.accessLoading = false;
     }
-    await this.loadAccess();
+  }
+
+  private async readTrustedKeys(): Promise<ApiResult<TrustedKeysPayload> | null> {
+    const epoch = this.writeEpoch;
+    const scope = this.deviceWriteScope();
+    const seq = ++this.trustedRead;
+    const current = (): boolean => seq === this.trustedRead && epoch === this.writeEpoch && scope === this.deviceWriteScope();
+    this.keysLoading = true;
+    this.keyBinding = null;
+    try {
+      const result = await this.api.getTrustedDevices();
+      if (!current()) return null;
+      if (!result.ok || result.value === null) return result;
+      const keys = result.value.keys;
+      const local = !this.previewMode && keys.length > 0 && keys[0].publicPointSha256 !== undefined ?
+        await readPairingDigests() : null;
+      if (!current()) return null;
+      this.trustedKeys = keys.slice();
+      this.trustedKeysLimit = result.value.limit;
+      this.keyBinding = this.trust === null ? null : pairingBinding(keys, this.trust.deviceId, local);
+      if (this.keyBinding !== null && (this.keyBinding.missing === 'both' || this.keyBinding.missing === 'ssh_access')) {
+        this.forgetRemotePassword(true);
+      }
+      return result;
+    } finally {
+      if (seq === this.trustedRead) this.keysLoading = false;
+    }
   }
 
   async refreshSecurity(): Promise<void> {
-    if (!this.isSignedInForData()) {
-      return;
-    }
-    const keys = await this.api.getTrustedDevices();
-    if (keys.ok && keys.value !== null) {
-      this.trustedKeys = keys.value.keys.slice();
-      this.trustedKeysLimit = keys.value.limit;
-    } else {
-      this.handleReadProblem(keys.problem);
-    }
+    if (!this.isSignedInForData() || this.pairingBusy) return;
+    const epoch = this.writeEpoch;
+    const keys = await this.readTrustedKeys();
+    if (keys === null || epoch !== this.writeEpoch) return;
+    if (!keys.ok || keys.value === null) this.handleReadProblem(keys.problem);
+    if (epoch !== this.writeEpoch) return;
     const sessions = await this.api.getSessions();
+    if (epoch !== this.writeEpoch) return;
     if (sessions.ok && sessions.value !== null) {
       this.sessions = sessions.value.sessions.slice();
       this.sessionsTotpEnabled = sessions.value.totpEnabled;
@@ -1062,7 +1748,7 @@ export class AppStore {
   // Deep link ownmesh://join/v1?s=...&b=...&f=...: validated locally and shown for
   // explicit review. No network request happens until the user confirms Fetch bundle.
   onDeepLink(uri: string): void {
-    if (this.gate === GATE_LOADING) {
+    if (this.gate === GATE_LOADING || this.onboardingMode === 'applying') {
       return;
     }
     this.startOnboarding();
@@ -1324,13 +2010,25 @@ export class AppStore {
     this.queueBundleForConfirm(validation, verdict, null);
   }
 
+  canRetryProfile(): boolean {
+    return this.onboardingMode === 'result' && canRetryFirstProfile(this.onboarding) &&
+      this.pendingBundle !== null && this.pendingBundle === this.activeOnboardingBundle && !this.previewMode;
+  }
+
   async confirmApplyBundle(): Promise<void> {
+    if ((this.onboardingMode !== 'confirm' || this.onboarding.stage !== 'bundle_confirm') && !this.canRetryProfile()) {
+      return;
+    }
     const validation = this.pendingBundle;
     const verdict = this.pendingTrust;
     if (validation === null || validation.bundle === null || verdict === null || !verdict.ok) {
       return;
     }
     if (!this.previewMode) {
+      if (!(Date.parse(validation.bundle.expires) > Date.now())) {
+        this.handleBundleReject('expired');
+        return;
+      }
       const checked = trustService.verifyBundleForMode(validation, false, this.pendingLocatorBinding, this.trust !== null);
       if (!checked.ok || verdict.preview || checked.signerKid !== verdict.signerKid) {
         this.handleBundleReject('bootstrap_invalid');
@@ -1348,6 +2046,8 @@ export class AppStore {
     }
     this.activeOnboardingBundle = validation;
     this.onboardingMode = 'applying';
+    this.onboardingError = '';
+    this.onboardingReason = '';
     if (this.onboarding.previewSimulation) {
       this.startOnboardingPreviewSimulation(validation.bundle);
       return;
@@ -1421,7 +2121,7 @@ export class AppStore {
     const first = await fetchPortalProfile(view.subscriptionUrl, view.bootstrapId, '');
     if (this.activeOnboardingBundle !== validation) return;
     if (!first.ok) {
-      this.handleApplyFailure(first.code);
+      this.handleApplyFailure(first.code, first.failedBeforeConnect === true);
       return;
     }
     const join = this.onboarding.mode === 'enroll_overlay';
@@ -1438,7 +2138,7 @@ export class AppStore {
       return;
     }
     this.onboarding = reduceOnboarding(this.onboarding, { type: 'final_profile_fetched' });
-    await this.switchToFinalProfile(profile, view, first.rawJson);
+    await this.switchToFinalProfile(profile, view, first.rawJson, first.etag);
   }
 
   private clearCachedProfile(): void {
@@ -1541,7 +2241,7 @@ export class AppStore {
     await this.switchToFinalProfile(profile, view, rawProfile);
   }
 
-  private handleApplyFailure(code: string): void {
+  private handleApplyFailure(code: string, failedBeforeConnect: boolean = false): void {
     if (code === 'bootstrap_consumed') {
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'consumed' });
       this.onboardingError = 'onboarding.consumedBody';
@@ -1553,7 +2253,9 @@ export class AppStore {
       if (stage === 'joining' || stage === 'restarting_vpn' || stage === 'switching') {
         this.onboarding = reduceOnboarding(this.onboarding, { type: 'vpn_fail', reason: code });
       } else {
-        this.onboarding = reduceOnboarding(this.onboarding, { type: 'apply_blocked', errorCode: code, reason: code });
+        this.onboarding = reduceOnboarding(this.onboarding, {
+          type: 'apply_blocked', errorCode: code, reason: code, failedBeforeConnect: failedBeforeConnect,
+        });
       }
       if (code === 'secure_store_failed') {
         this.onboardingError = 'errors.secureStoreFailed';
@@ -1607,7 +2309,7 @@ export class AppStore {
         this.stopOnboardingTimer();
         this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'final', nowMs: now });
         this.onboardingMode = 'applying';
-        await this.switchToFinalProfile(profile, view, result.rawJson);
+        await this.switchToFinalProfile(profile, view, result.rawJson, result.etag);
         return;
       }
       this.onboarding = reduceOnboarding(this.onboarding, { type: 'poll', result: 'join', nowMs: now });
@@ -1637,7 +2339,7 @@ export class AppStore {
     }
   }
 
-  private async switchToFinalProfile(profile: MobileProfile, view: BootstrapBundleView, rawProfile: string = ''): Promise<void> {
+  private async switchToFinalProfile(profile: MobileProfile, view: BootstrapBundleView, rawProfile: string = '', etag: string = ''): Promise<void> {
     const validation = this.activeOnboardingBundle;
     if (!profile.ok || profile.phase !== 'final' || profile.kernelJson.length === 0 ||
       validation === null || validation.bundle !== view || this.previewMode || !this.vpn.kernelLinked) {
@@ -1670,6 +2372,10 @@ export class AppStore {
       return;
     }
     if (this.activeOnboardingBundle !== validation) return;
+    const checkedAtMs = Date.now();
+    await trustService.saveConfirmedProfile(state, { rawJson: rawProfile, etag, checkedAtMs });
+    if (this.activeOnboardingBundle !== validation) return;
+    this.profileCheckAtMs = checkedAtMs + profile.refreshIntervalMs;
     this.trust = state;
     this.sessionMemory.origin = state.origin;
     this.sessionMemory.deviceId = state.deviceId;
@@ -1791,7 +2497,8 @@ export class AppStore {
     return availableActions(this.deviceFacts(device), {
       canManage: this.signedIn,
       resetRecoveryOffered: this.resetRecoveryDeviceId === device.id,
-      egressActive: this.overview !== null && this.overview.egressPhase === 'active',
+      egressActive: this.overview !== null && this.overview.egressPhase === 'active' &&
+        !isSnapshotStale(this.overviewFetchedAtMs, this.nowMs, LIVE_STALE_AFTER_MS),
     });
   }
 
@@ -2080,8 +2787,9 @@ export class AppStore {
   accessSourceDevice(): DeviceRecord | null {
     const selfId = this.selfDeviceId();
     for (let i = 0; i < this.devices.length; i++) {
-      if (this.devices[i].id === selfId) {
-        return this.devices[i];
+      const device = this.devices[i];
+      if (device.id === selfId && device.status === 'active' && device.sourceEligible) {
+        return device;
       }
     }
     return null;
@@ -2091,25 +2799,27 @@ export class AppStore {
     const out: DeviceRecord[] = [];
     for (let i = 0; i < this.devices.length; i++) {
       const d = this.devices[i];
-      if (d.status === 'active' && d.managed && d.id !== this.selfDeviceId()) {
+      if (d.status === 'active' && d.targetEligible && d.id !== this.selfDeviceId()) {
         out.push(d);
       }
     }
     return out;
   }
 
-  private ensureAccessTarget(): void {
+  private ensureAccessTarget(firstLoad: boolean = false): void {
+    if (!firstLoad && !this.accessTargetId) return;
     const targets = this.accessTargets();
-    let valid = false;
-    for (let i = 0; i < targets.length; i++) {
-      if (targets[i].id === this.accessTargetId) {
-        valid = true;
-      }
+    const ready = this.access.loaded && this.accessSourceDevice() !== null;
+    if (!this.accessTargetId) {
+      // Only the first rules response may choose a default. A poll may never redirect a draft.
+      if (ready && targets.length > 0) this.accessTargetId = targets[0].id;
+      return;
     }
-    if (!valid) {
-      this.accessTargetId = targets.length > 0 ? targets[0].id : '';
-      this.loadAccessDraft();
-    }
+    if (ready && targets.some((d: DeviceRecord) => d.id === this.accessTargetId)) return;
+    this.accessTargetId = '';
+    this.loadAccessDraft();
+    this.accessError = 'security.accessDeviceUnavailable';
+    if (this.stepUpScheduler.pendingLabel() === 'permissions.save') this.cancelStepUp();
   }
 
   private loadAccessDraft(): void {
@@ -2133,6 +2843,8 @@ export class AppStore {
   }
 
   selectAccessTarget(targetId: string): void {
+    if (this.accessDirty || !this.access.loaded || this.accessSourceDevice() === null ||
+      !this.accessTargets().some((d: DeviceRecord) => d.id === targetId)) return;
     this.accessTargetId = targetId;
     this.loadAccessDraft();
   }
@@ -2157,6 +2869,7 @@ export class AppStore {
   }
 
   private applyAccessDraft(grant: Grant): void {
+    if (!this.access.loaded || !this.accessTargetId) return;
     this.accessDraftRemote = grant.remote;
     this.accessDraftFiles = grant.files;
     this.accessDraftClipboard = grant.clipboard;
@@ -2168,39 +2881,45 @@ export class AppStore {
     this.loadAccessDraft();
   }
 
+  accessApplyPersonalPreset(): void {
+    this.applyAccessDraft(normalizeGrant('control', 'write', true));
+  }
+
   async accessSave(): Promise<void> {
     if (!this.signedIn) {
       this.accessError = 'security.saveNeedsLogin';
       return;
     }
+    this.ensureAccessTarget();
     const source = this.accessSourceDevice();
-    if (source === null || this.accessTargetId.length === 0) {
+    const targetId = this.accessTargetId;
+    if (!this.access.loaded || source === null || !targetId) {
       this.accessError = 'errors.notFound';
       return;
     }
     if (!this.accessDirty) {
       return;
     }
+    const sourceId = source.id;
+    const grant = this.accessDraftGrant();
     if (!this.isFreshNow()) {
-      this.requireStepUp('permissions.save', () => this.accessSaveInternal(false));
+      this.requireStepUp('permissions.save', () => this.accessSaveInternal(sourceId, targetId, grant, false));
       return;
     }
-    await this.accessSaveInternal(true);
+    await this.accessSaveInternal(sourceId, targetId, grant, true);
   }
 
-  private async accessSaveInternal(allowStepUp: boolean): Promise<void> {
-    const source = this.accessSourceDevice();
-    if (source === null || this.accessTargetId.length === 0) {
-      return;
-    }
+  private async accessSaveInternal(sourceId: string, targetId: string, grant: Grant, allowStepUp: boolean): Promise<void> {
     const epoch = this.writeEpoch;
     const uiEpoch = this.actionUiEpoch;
+    const current = (): boolean => epoch === this.writeEpoch && this.signedIn && !this.quarantined &&
+      this.access.loaded && this.accessDirty && this.accessSourceDevice()?.id === sourceId &&
+      this.accessTargetId === targetId && this.accessTargets().some((d: DeviceRecord) => d.id === targetId) &&
+      this.accessDraftRemote === grant.remote && this.accessDraftFiles === grant.files && this.accessDraftClipboard === grant.clipboard;
     const attempt = async (_allow: boolean): Promise<FreshAttemptResult<AccessMatrixRecord> | null> => {
-      const currentSource = this.accessSourceDevice();
-      if (currentSource === null || this.accessTargetId.length === 0) {
-        return null;
-      }
-      const result = await this.api.saveAccessRule(currentSource.id, this.accessTargetId, this.accessDraftGrant());
+      if (!current()) return null;
+      const result = await this.api.saveAccessRule(sourceId, targetId, grant);
+      if (!current() && result.problem?.status !== 401) return null;
       return {
         ok: result.ok && result.value !== null,
         value: result.value,
@@ -2210,8 +2929,7 @@ export class AppStore {
     const callbacks: FreshRequestCallbacks<AccessMatrixRecord> = {
       onSuccess: async (value: AccessMatrixRecord): Promise<void> => {
         this.access = value;
-        this.accessDirty = false;
-        this.accessError = '';
+        this.loadAccessDraft();
         this.toast('permissions.saved', false);
         await this.refreshDevices();
       },
@@ -2226,26 +2944,34 @@ export class AppStore {
       },
     };
     await this.stepUpScheduler.runFresh<AccessMatrixRecord>('permissions.save', allowStepUp, attempt, callbacks,
-      (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
+      (): boolean => current() && uiEpoch === this.actionUiEpoch);
   }
 
   async signInWithDeviceKey(): Promise<void> {
-    if (this.signInBusy || this.pairingBusy || this.previewMode || this.trust === null) {
+    if (this.signInBusy || this.pairingBusy || this.vpnBusy || this.signedIn || this.previewMode || this.trust === null) {
       return;
     }
     const trust = this.trust;
+    const epoch = this.writeEpoch;
+    const current = (): boolean => epoch === this.writeEpoch && trust === this.trust;
     this.signInBusy = true;
     this.pairingBusy = true;
     this.signInError = '';
+    this.signInPassword = '';
+    this.signInCode = '';
     try {
       const key = await getExistingLoginKey();
+      if (!current()) return;
       if (!key.ok) {
         this.signInError = 'auth.deviceKeyUnavailable';
         return;
       }
       const ch = await this.api.requestPairingChallenge('login', null);
+      if (!current()) return;
       if (!ch.ok || ch.value === null) {
-        this.signInError = ch.problem !== null ? problemMessageKey(ch.problem.code) : 'errors.generic';
+        if (ch.problem?.code === 'restore_quarantined') this.quarantined = true;
+        this.signInError = ch.problem?.detail === 'timeout' ? 'auth.challengeTimeout' :
+          ch.problem !== null ? problemMessageKey(ch.problem.code) : 'errors.generic';
         return;
       }
       const check = verifyPairingChallenge(trust.origin, 'login', trust.deviceId, null,
@@ -2255,12 +2981,16 @@ export class AppStore {
         return;
       }
       const signed = await signWithLoginKey(check.expectedMessage);
+      if (!current()) return;
       if (!signed.ok) {
         this.signInError = 'auth.deviceKeyUnavailable';
         return;
       }
       const result = await this.api.loginWithPairingKey(ch.value.nonce, key.publicPoint, signed.signature);
+      if (!current()) return;
       if (result.ok && result.value !== null) {
+        this.signInBusy = false;
+        this.pairingBusy = false;
         this.resetDeviceWriteState();
         this.session = result.value;
         this.signedIn = true;
@@ -2272,87 +3002,132 @@ export class AppStore {
       if (result.problem !== null && result.problem.code === 'restore_quarantined') {
         this.quarantined = true;
       }
-      this.signInError = result.problem !== null ? problemMessageKey(result.problem.code) : 'errors.generic';
+      this.signInError = result.problem?.detail === 'timeout' ? 'auth.loginTimeout' :
+        result.problem !== null ? problemMessageKey(result.problem.code) : 'errors.generic';
     } finally {
-      this.signInBusy = false;
-      this.pairingBusy = false;
+      if (current()) {
+        this.signInBusy = false;
+        this.pairingBusy = false;
+      }
     }
   }
 
   registerDeviceKeyRequest(): void {
-    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn) {
+    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn || this.quarantined) {
       return;
     }
+    const missing = this.keyBinding === null ? '' : this.keyBinding.missing;
+    if (!missing) return;
     this.pairingError = '';
     this.pairingNotice = '';
-    if (!this.isFreshNow()) {
-      this.requireStepUp('auth.registerKey', () => this.registerDeviceKeyInternal(false));
-      return;
-    }
-    this.registerDeviceKeyInternal(true);
+    const label = missing === 'admin_login' ? 'security.renewLogin' :
+      (missing === 'ssh_access' ? 'security.renewSsh' : 'auth.registerKey');
+    this.openConfirm('pair-key', label, missing === 'both' ? 'security.pairBothBody' : 'security.repairKeyBody',
+      label, missing, false);
   }
 
-  private async registerDeviceKeyInternal(allowStepUp: boolean): Promise<void> {
-    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn) {
+  private async registerDeviceKeyInternal(missing: string, allowStepUp: boolean): Promise<void> {
+    if (this.pairingBusy || this.previewMode || this.trust === null || !this.signedIn || this.quarantined) {
       return;
     }
     const trust = this.trust;
     const epoch = this.writeEpoch;
     const uiEpoch = this.actionUiEpoch;
-    this.pairingBusy = true;
+    const scope = this.deviceWriteScope();
+    const current = (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch &&
+      scope === this.deviceWriteScope() && this.signedIn && !this.quarantined && this.trust === trust &&
+      this.session.deviceId === trust.deviceId;
+    const fresh = (): boolean => current() && this.isFreshNow();
     this.pairingError = '';
     this.pairingNotice = '';
-    try {
-      const keys = await ensurePairingKeys();
-      if (!keys.ok) {
-        this.pairingError = 'auth.registerKeyUnavailable';
-        return;
-      }
-      const attempt = async (_allow: boolean): Promise<FreshAttemptResult<PairedKeyRecord> | null> => {
-        const ch = await this.api.requestPairingChallenge('register', keys.sshPublic);
-        if (!ch.ok || ch.value === null) {
-          return { ok: false, value: null, problem: ch.problem };
+    const unavailable = (): null => {
+      if (current()) this.pairingError = 'auth.registerKeyUnavailable';
+      return null;
+    };
+    const post = async (keys: PairingPublicKeys, loginOnly: boolean): Promise<FreshAttemptResult<PairedKeyRecord> | null> => {
+      if (!fresh()) return null;
+      const ssh: string | null = loginOnly ? null : keys.sshPublic;
+      const ch = await this.api.requestPairingChallenge('register', ssh);
+      if (!fresh()) return null;
+      if (!ch.ok || ch.value === null) return { ok: false, value: null, problem: ch.problem };
+      const check = verifyPairingChallenge(trust.origin, 'register', trust.deviceId, ssh,
+        ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
+      if (!check.ok) return unavailable();
+      const signed = await signWithLoginKey(check.expectedMessage);
+      if (!fresh()) return null;
+      if (!signed.ok) return unavailable();
+      const result = await this.api.registerPairingKey(ch.value.nonce, keys.loginPublic,
+        signed.signature, ssh, sanitizePairingLabel(trust.deviceName));
+      if (!current()) return null;
+      return { ok: result.ok && result.value !== null, value: result.value, problem: result.problem };
+    };
+    const attempt = async (_allow: boolean): Promise<FreshAttemptResult<PairedKeyRecord> | null> => {
+      if (!fresh() || this.pairingBusy) return null;
+      this.pairingBusy = true;
+      try {
+        const latest = await this.readTrustedKeys();
+        if (latest === null || !fresh()) return null;
+        if (!latest.ok || latest.value === null) return { ok: false, value: null, problem: latest.problem };
+        if (this.keyBinding === null || this.keyBinding.missing !== missing) {
+          this.pairingError = 'security.keysChanged';
+          return null;
         }
-        const check = verifyPairingChallenge(trust.origin, 'register', trust.deviceId, keys.sshPublic,
-          ch.value.nonce, ch.value.message, ch.value.expiresAt, Date.now());
-        if (!check.ok) {
-          this.pairingError = 'auth.registerKeyUnavailable';
-          return { ok: false, value: null, problem: null };
-        }
-        const signed = await signWithLoginKey(check.expectedMessage);
-        if (!signed.ok) {
-          this.pairingError = 'auth.registerKeyUnavailable';
-          return { ok: false, value: null, problem: null };
-        }
-        const registered = await this.api.registerPairingKey(ch.value.nonce, keys.loginPublic,
-          signed.signature, keys.sshPublic, sanitizePairingLabel(trust.deviceName));
-        return { ok: registered.ok && registered.value !== null, value: registered.value, problem: registered.problem };
-      };
-      const callbacks: FreshRequestCallbacks<PairedKeyRecord> = {
-        onSuccess: async (_value: PairedKeyRecord): Promise<void> => {
-          this.pairingNotice = 'devices.actionDone';
-          await this.refreshSecurity();
-          this.toast('devices.actionDone', false);
-        },
-        onProblem: async (problem: ProblemDetails | null): Promise<void> => {
-          if (problem !== null) {
-            this.pairingError = problemMessageKey(problem.code);
-          } else if (this.pairingError.length === 0) {
-            this.pairingError = 'errors.generic';
+        let keys = await ensurePairingKeys(missing, fresh);
+        if (!keys.ok) return unavailable();
+        if (!fresh()) return null;
+        const resumeLogin = missing === 'both' && this.pendingLoginRenewal.length > 0 &&
+          this.pendingLoginRenewal === sha256Hex(keys.loginPublic + '.' + keys.sshPublic);
+        if (!resumeLogin) {
+          const first = await post(keys, false);
+          if (first === null || first.ok || first.problem === null || !fresh()) return first;
+          const error = first.problem;
+          if (error.status !== 409 || error.code !== 'duplicate_key' || !error.isProblemJson) return first;
+          if (missing === 'admin_login' && error.recovery === 'register-login-only') return await post(keys, true);
+          const expected = missing === 'both' ? 'renew-both-keys' :
+            (missing === 'admin_login' ? 'renew-login-key' : 'renew-ssh-key');
+          if (error.recovery !== expected) return first;
+          if (missing === 'both') {
+            keys = await renewRevokedKey('ssh_access', keys, fresh);
+            if (!keys.ok) return unavailable();
+            if (current()) this.pendingLoginRenewal = sha256Hex(keys.loginPublic + '.' + keys.sshPublic);
           }
-        },
-        onSessionExpired: (): void => {
-          this.sessionExpired();
-        },
-        onStepUpRequired: (labelKey: string): void => {
-          this.stepUp = new StepUpState(labelKey);
-        },
-      };
-      await this.stepUpScheduler.runFresh<PairedKeyRecord>('auth.registerKey', allowStepUp, attempt, callbacks,
-        (): boolean => epoch === this.writeEpoch && uiEpoch === this.actionUiEpoch);
-    } finally {
-      this.pairingBusy = false;
-    }
+        }
+        // Only the exact conflict above proves ownership and revocation. Never
+        // process another recovery response to the replacement submission.
+        if (!fresh()) return null;
+        keys = await renewRevokedKey(missing === 'ssh_access' ? 'ssh_access' : 'admin_login', keys, fresh);
+        if (!keys.ok) return unavailable();
+        if (current()) this.pendingLoginRenewal = '';
+        return await post(keys, missing === 'admin_login');
+      } finally {
+        if (epoch === this.writeEpoch) this.pairingBusy = false;
+        if (current() && !this.isFreshNow()) this.pairingError = 'errors.freshLoginRequired';
+      }
+    };
+    const callbacks: FreshRequestCallbacks<PairedKeyRecord> = {
+      onSuccess: async (_value: PairedKeyRecord): Promise<void> => {
+        if (!current()) return;
+        this.pendingLoginRenewal = '';
+        this.pairingNotice = 'devices.actionDone';
+        await this.refreshSecurity();
+        if (current()) this.toast('devices.actionDone', false);
+      },
+      onProblem: async (problem: ProblemDetails | null): Promise<void> => {
+        if (!current()) return;
+        if (problem !== null) {
+          this.pairingError = problem.code === 'duplicate_key' ? 'security.checkPairingService' : problemMessageKey(problem.code);
+        } else if (this.pairingError.length === 0) {
+          this.pairingError = 'errors.generic';
+        }
+      },
+      onSessionExpired: (): void => {
+        this.sessionExpired();
+      },
+      onStepUpRequired: (labelKey: string): void => {
+        this.stepUp = new StepUpState(labelKey);
+      },
+    };
+    await this.stepUpScheduler.runFresh<PairedKeyRecord>('auth.registerKey', allowStepUp, attempt, callbacks, current);
   }
 
   revokeTrustedKeyRequest(keyId: string, skipConfirm: boolean): void {
@@ -2428,6 +3203,7 @@ export class AppStore {
   }
 
   private performLocalSignOut(): void {
+    this.forgetRemotePassword(true);
     this.sessionMemory.clear();
     this.polling.pauseAll();
     this.resetProtectedUi();
@@ -2441,8 +3217,15 @@ export class AppStore {
   }
 
   private async performClearVpn(): Promise<void> {
-    await this.vpnController.clearState();
+    this.nextProfile = null;
+    this.nextProfileOwner = null;
+    const stopped = await this.vpnController.clearState();
+    const cleared = this.previewMode || await trustService.clearConfirmedProfile();
     this.vpn = this.vpnController.snapshot();
+    if (!stopped || !cleared) {
+      this.toast(stopped ? 'errors.secureStoreFailed' : 'settings.vpnRollbackFailed', true);
+      return;
+    }
     if (this.previewMode) {
       this.previewVpn.startFinal('{"phase":"final"}', true);
       this.vpn = this.previewVpn.snapshot();
@@ -2451,33 +3234,61 @@ export class AppStore {
   }
 
   requestForgetNetwork(): void {
+    if (this.vpnBusy || this.signInBusy) return;
     this.openConfirm('forget', 'settings.resetLocal', 'settings.resetLocalBody', 'settings.resetLocal', '', true);
   }
 
   private async forgetNetwork(): Promise<void> {
-    if (this.vpnBusy || (!this.previewMode && this.extensionVpn !== null && !(await this.extensionVpn.clearState()))) {
-      this.toast('errors.generic', true);
-      return;
+    if (this.vpnBusy || this.signInBusy) return;
+    this.vpnBusy = true;
+    try {
+      if (!this.previewMode && this.extensionVpn !== null && !(await this.extensionVpn.clearState())) {
+        this.toast('errors.generic', true);
+        return;
+      }
+      await this.forgetRemotePassword(true);
+      this.nextProfile = null;
+      this.nextProfileOwner = null;
+      await trustService.clear();
+      if (!this.previewMode && this.appContext !== null) {
+        clearVerifiedInventory(this.appContext.filesDir);
+      }
+      if (this.previewMode) {
+        await this.updatePreviewMode(false);
+        return;
+      }
+      this.trust = null;
+      this.sessionMemory.clear();
+      this.polling.pauseAll();
+      this.onboardingActive = false;
+      this.resetProtectedUi();
+      this.refreshGate();
+      this.toast('settings.resetDone', false);
+    } finally {
+      this.vpnBusy = false;
     }
-    await trustService.clear();
-    if (this.previewMode) {
-      await this.updatePreviewMode(false);
-      return;
-    }
-    this.trust = null;
-    this.sessionMemory.clear();
-    this.polling.pauseAll();
-    this.onboardingActive = false;
-    this.resetProtectedUi();
-    this.refreshGate();
-    this.toast('settings.resetDone', false);
   }
 
   // ---------- remote desktop ----------
 
   private ensureTargets(): void {
-    this.ensureRemoteTarget();
-    this.ensureFilesTarget();
+    // A refresh may remove a computer, but must never pick a replacement for
+    // an open task (or record an unvisited computer as recently used).
+    if (!this.previewMode) {
+      const lostRemote = this.remote.targetId.length > 0 && this.remoteTarget() === null;
+      const lostFiles = this.files.targetId.length > 0 && this.filesTarget() === null;
+      if (lostRemote) this.selectRemoteTarget('');
+      if (lostFiles) this.selectFilesTarget('');
+      if ((this.route === 'remote' && lostRemote) || (this.route === 'files' && lostFiles)) {
+        if (!this.trustFailureKey && !this.quarantined) {
+          this.toast(this.devicesStale ? 'devices.statusStale' :
+            this.route === 'remote' ? 'remote.grantDenied' : 'files.permissionDenied', true);
+        }
+        this.navigate('overview');
+      }
+    }
+    if (this.previewMode || this.route === 'remote') this.ensureRemoteTarget();
+    if (this.previewMode || this.route === 'files') this.ensureFilesTarget();
     this.ensureAccessTarget();
   }
 
@@ -2493,11 +3304,13 @@ export class AppStore {
   }
 
   remoteTarget(): DeviceRecord | null {
-    const targets = this.remoteTargets();
-    for (let i = 0; i < targets.length; i++) {
-      if (targets[i].id === this.remote.targetId) {
-        return targets[i];
-      }
+    // Input checks the current grant on enqueue and send. Look up that one
+    // device directly rather than rebuilding the whole picker on every move.
+    const id = this.remote.targetId;
+    const devices = this.devices;
+    for (let i = 0; i < devices.length; i++) {
+      const d = devices[i];
+      if (d.id === id) return d.status === 'active' && canViewRemote(d.access) ? d : null;
     }
     return null;
   }
@@ -2505,6 +3318,70 @@ export class AppStore {
   remoteGrant(): Grant {
     const target = this.remoteTarget();
     return target !== null ? target.access : denyGrant();
+  }
+
+  private resetPointerTracking(): void {
+    this.expectX = -1;
+    this.expectY = -1;
+    this.lastInputSessionId = '';
+    this.remote.pointerX = -1;
+    this.remote.pointerY = -1;
+    this.remote.modCtrl = false;
+    this.remote.modAlt = false;
+    this.remote.modShift = false;
+  }
+
+  private cancelRemoteReconnect(): void {
+    if (this.remoteReconnectTimer >= 0) {
+      clearTimeout(this.remoteReconnectTimer);
+      this.remoteReconnectTimer = -1;
+    }
+    this.remote.reconnecting = false;
+  }
+
+  private scheduleRemoteReconnect(targetId: string): void {
+    if (!this.foreground || this.route !== 'remote' || !this.remoteWasConnected || this.remoteReconnectAttempted ||
+      targetId.length === 0 || !this.isSignedInForData()) {
+      return;
+    }
+    this.cancelRemoteReconnect();
+    this.remoteReconnectAttempted = true;
+    this.remote.reconnecting = true;
+    this.remote.noticeKey = 'remote.reconnecting';
+    this.remoteReconnectTimer = setTimeout(() => {
+      this.remoteReconnectTimer = -1;
+      this.runRemoteAutoReconnect(targetId);
+    }, REMOTE_RECONNECT_DELAY_MS);
+  }
+
+  private async runRemoteAutoReconnect(targetId: string): Promise<void> {
+    if (!this.foreground || this.route !== 'remote' || this.remote.targetId !== targetId || !this.isSignedInForData()) {
+      this.remote.reconnecting = false;
+      return;
+    }
+    const epoch = this.remoteSessions.epoch();
+    // A post-write refresh can supersede a poll while we wait. Follow the
+    // latest signed decision without starting another read or undoing Cancel.
+    if (!this.devicesReading) await this.refreshDevices();
+    while (this.devicesReading && this.remote.reconnecting && this.remoteSessions.isCurrent(epoch)) {
+      await this.devicesReading;
+    }
+    // Cancel and a new attempt can both leave us on the same computer.
+    if (!this.remoteSessions.isCurrent(epoch) || !this.remote.reconnecting) return;
+    if (!this.foreground || this.route !== 'remote' || this.remote.targetId !== targetId || !this.isSignedInForData()) {
+      this.remote.reconnecting = false;
+      return;
+    }
+    const target = this.remoteTarget();
+    if (target === null || !canViewRemote(target.access)) {
+      this.remote.reconnecting = false;
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = 'grant_denied';
+      this.remote.errorKey = 'remote.grantDenied';
+      return;
+    }
+    this.remote.resumeControlNotice = true;
+    await this.connectRemote(true);
   }
 
   private ensureRemoteTarget(): void {
@@ -2516,7 +3393,19 @@ export class AppStore {
       }
     }
     if (!valid) {
-      this.selectRemoteTarget(targets.length > 0 ? targets[0].id : '');
+      let preferred = '';
+      for (let i = 0; i < this.recentDeviceIds.length && preferred.length === 0; i++) {
+        for (let j = 0; j < targets.length; j++) {
+          if (targets[j].id === this.recentDeviceIds[i]) {
+            preferred = targets[j].id;
+            break;
+          }
+        }
+      }
+      if (preferred.length === 0 && targets.length > 0) {
+        preferred = targets[0].id;
+      }
+      this.selectRemoteTarget(preferred);
     }
   }
 
@@ -2545,30 +3434,26 @@ export class AppStore {
     this.remote.passwordDraft = '';
     this.remote.passwordError = '';
     this.remote.achievedFps = null;
-    this.remote.displayIndex = 0;
     this.remote.frameWidth = 0;
     this.remote.frameHeight = 0;
     this.remote.frameSequence = 0;
+    this.resetPointerTracking();
     this.remote.title = '';
   }
 
-  private buildRemoteOpenRequest(target: DeviceRecord, grant: Grant, password: string): RemoteOpenRequest {
-    const host = target.ipv4.length > 0 ? target.ipv4 : target.ipv6;
-    // Real-target SSH is outside 8.5b. remoteOpenBlocker() stops this request
-    // before any native call so an empty ssh_host_fingerprint is never sent.
+  private buildRemoteOpenRequest(target: DeviceRecord, grant: Grant): RemoteOpenRequest {
+    const signed = this.verifiedTarget(target.id);
+    const host = signed === null ? '' : signed.addresses[0];
     const request: RemoteOpenRequest = {
       target_id: target.id,
       host: host,
-      port: 0,
+      port: 22380,
       transport: 'ssh',
-      ssh_host_fingerprint: '',
+      ssh_host_fingerprint: signed === null ? '' : signed.ssh_host_fingerprint,
       remote_grant: grant.remote,
       clipboard: effectiveClipboard(grant),
       requested_fps: this.remote.requestedRate,
     };
-    if (password.length > 0) {
-      request.desktop_password = password;
-    }
     return request;
   }
 
@@ -2588,12 +3473,7 @@ export class AppStore {
     const data = parseJsonObject(payload);
     const session = jsonStr(data, 'sessionId', '');
     if (session.length === 0) {
-      if (this.remoteSessions.isCurrent(epoch)) {
-        const code: RemoteErrorCode = normalizeRemoteError('protocol_error');
-        this.remote.sessionState = 'error';
-        this.remote.errorCode = code;
-        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-      }
+      if (this.remoteSessions.isCurrent(epoch)) this.passwordOpenFailed('protocol_error');
       return;
     }
     if (!this.remoteSessions.adopt(epoch, session)) {
@@ -2618,13 +3498,7 @@ export class AppStore {
     const encodings = await bridge.remote().offerEncodings(session, RFB_ALLOWED_ENCODINGS);
     const cadence = await bridge.remote().setRequestedCadence(session, this.remote.requestedRate);
     if (!this.remoteSessions.isCurrent(epoch) || !this.remoteSessions.matches(session)) {
-      // Target switched or the session closed while assertions were in flight.
-      if (this.remoteSessions.matches(session)) {
-        this.remoteSessions.closeActive();
-      }
-      if (this.remote.sessionId === session) {
-        this.remote.sessionId = '';
-      }
+      // Invalidation or a terminal callback already closed the previous handle.
       return;
     }
     if (!pixelFormat.ok || !encodings.ok || !cadence.ok) {
@@ -2632,16 +3506,34 @@ export class AppStore {
       const code: RemoteErrorCode = normalizeRemoteError(failed.code);
       this.remoteSessions.closeIfActive(session);
       this.remote.sessionId = '';
-      if (this.remote.sessionState !== 'connected') {
-        this.remote.sessionState = 'error';
-        this.remote.errorCode = code;
-        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-      }
+      this.releaseRemoteControl();
+      this.remote.sessionState = 'error';
+      this.remote.errorCode = code;
+      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
       return;
     }
     if (this.remote.sessionId === session && this.remote.sessionState !== 'connected') {
       this.remote.sessionState = 'authenticating';
+      this.remoteFirstFrameDeadline = Date.now() + REMOTE_FIRST_FRAME_TIMEOUT_MS;
       this.remote.noticeKey = 'remote.connecting';
+    }
+  }
+
+  private checkRemoteFirstFrame(now: number): void {
+    const id = this.remote.sessionId;
+    if (!this.remoteFirstFrameDeadline || !this.remoteSessions.matches(id)) return;
+    // A static desktop can paint once and send no further events. Check
+    // only while waiting, using the presenter's metadata, never the pixels.
+    const stats = getNativeBridge().remote().frameStats(id);
+    if (stats.ok) {
+      const data = parseJsonObject(stats.payload);
+      if (jsonBool(data, 'presented', false) && jsonNum(data, 'status', 0) > 0 && jsonNum(data, 'sequence', 0) > 0) {
+        this.onRemoteEngineState(id, 'first_frame', stats.payload);
+        return;
+      }
+    }
+    if (now >= this.remoteFirstFrameDeadline) {
+      this.onRemoteEngineState(id, 'error', '{"code":"first_frame_timeout"}');
     }
   }
 
@@ -2670,13 +3562,30 @@ export class AppStore {
       this.remoteSessions.closeIfActive(sessionId);
       this.remote.sessionId = '';
     }
-    this.remote.sessionState = outcome.state.sessionState;
+    if (this.remote.sessionState !== outcome.state.sessionState) this.remote.sessionState = outcome.state.sessionState;
     this.remote.frameSequence = outcome.state.frameSequence;
+    if (outcome.error || outcome.closed) {
+      this.remoteFirstFrameDeadline = 0;
+      this.pendingPassword = '';
+      this.remote.passwordDraft = '';
+      this.remote.rememberPassword = false;
+      this.releaseRemoteControl();
+      this.remote.frameWidth = 0;
+      this.remote.frameHeight = 0;
+      this.remote.frameSequence = 0;
+      this.remote.title = '';
+      this.resetPointerTracking();
+      this.remote.achievedFps = null;
+      this.remote.noticeKey = '';
+    }
     if (outcome.error) {
       const code: RemoteErrorCode = normalizeRemoteError(outcome.state.errorCode);
       this.remote.errorCode = code;
       this.remote.errorKey = remoteErrorSpec(code).i18nKey;
       this.remote.passwordPrompt = false;
+      if (code === 'transport_lost') {
+        this.scheduleRemoteReconnect(this.remote.targetId);
+      }
       return;
     }
     if (outcome.closed) {
@@ -2688,33 +3597,49 @@ export class AppStore {
       return;
     }
     if (outcome.firstFrame) {
+      this.remoteFirstFrameDeadline = 0;
+      if (this.pendingPassword) this.saveDesktopPassword();
+      this.cadence.resetFrames();
+      this.remoteWasConnected = true;
+      this.remote.reconnecting = false;
       this.remote.errorKey = '';
       this.remote.errorCode = '';
       this.remote.passwordPrompt = false;
       this.remote.passwordError = '';
-      if (this.remote.noticeKey === 'remote.connecting') {
+      if (this.remote.resumeControlNotice) {
+        this.remote.noticeKey = 'remote.continueControlHint';
+      } else if (this.remote.noticeKey === 'remote.connecting' || this.remote.noticeKey === 'remote.reconnecting') {
         this.remote.noticeKey = '';
       }
     }
     if (outcome.firstFrame || (outcome.frame && this.remote.sessionState === 'connected')) {
       this.cadence.recordFrame(Date.now());
-      this.remote.achievedFps = this.cadence.achievedFps(Date.now());
     }
-    if (event.width > 0) {
+    if (event.width > 0 && event.width !== this.remote.frameWidth) {
       this.remote.frameWidth = event.width;
     }
-    if (event.height > 0) {
+    if (event.height > 0 && event.height !== this.remote.frameHeight) {
       this.remote.frameHeight = event.height;
     }
   }
 
-  async connectRemote(): Promise<void> {
+  async connectRemote(fromAutoReconnect: boolean = false): Promise<void> {
+    if (!this.foreground || this.route !== 'remote' || this.remote.passwordPrompt ||
+      (this.remote.reconnecting && !fromAutoReconnect) || this.remote.sessionState === 'connecting' ||
+      this.remote.sessionState === 'authenticating' || this.remote.sessionState === 'connected') return;
+    this.cancelRemoteReconnect();
+    if (!fromAutoReconnect) {
+      this.remoteWasConnected = false;
+      this.remoteReconnectAttempted = false;
+      this.remote.resumeControlNotice = false;
+    }
     const target = this.remoteTarget();
     if (target === null) {
       this.remote.sessionState = 'error';
       this.remote.errorKey = 'remote.noTargetsBody';
       return;
     }
+    this.recordRecentDevice(target.id);
     const grant = target.access;
     if (!canViewRemote(grant)) {
       this.remote.sessionState = 'error';
@@ -2722,14 +3647,21 @@ export class AppStore {
       this.remote.errorKey = 'remote.grantDenied';
       return;
     }
-    if (!target.online) {
+    if (!target.online && this.verifiedTarget(target.id) === null) {
       this.remote.sessionState = 'error';
       this.remote.errorKey = 'devices.statusOffline';
       this.remote.errorCode = 'transport_lost';
       return;
     }
-    const bridge = getNativeBridge();
     const epoch = this.remoteSessions.beginAttempt();
+    this.passwordAlias = '';
+    this.pendingPassword = '';
+    this.remote.rememberPassword = false;
+    this.remote.canRememberPassword = false;
+    this.remote.passwordSaved = false;
+    this.remote.passwordDraft = '';
+    this.releaseRemoteControl();
+    this.remote.achievedFps = null;
     this.remote.sessionId = '';
     this.remote.sessionState = 'connecting';
     this.remote.errorKey = '';
@@ -2740,24 +3672,27 @@ export class AppStore {
     this.remote.frameWidth = 0;
     this.remote.frameHeight = 0;
     this.remote.frameSequence = 0;
+    this.resetPointerTracking();
     this.remote.title = '';
-    const request: RemoteOpenRequest = this.buildRemoteOpenRequest(target, grant, '');
+    const pending = await this.openRemoteSlot(epoch, target);
+    if (pending && this.remoteSessions.isCurrent(epoch) && this.remoteSessions.matches(pending)) {
+      await this.handlePasswordChallenge(epoch, pending);
+    }
+  }
+
+  // Even a manual retry after rejection needs a cancellable handle before
+  // any SSH/RFB work starts. Never include a password in the open request.
+  private async openRemoteSlot(epoch: number, target: DeviceRecord): Promise<string> {
+    const bridge = getNativeBridge();
+    const request: RemoteOpenRequest = this.buildRemoteOpenRequest(target, target.access);
     const blocker = remoteOpenBlocker(request);
     if (blocker.length > 0) {
-      // Real-target SSH is outside 8.5b: never call native with an empty
-      // host fingerprint; report not_configured before any native open.
-      const code: RemoteErrorCode = normalizeRemoteError(blocker);
-      this.remote.sessionState = 'error';
-      this.remote.errorCode = code;
-      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-      return;
+      this.passwordOpenFailed(blocker);
+      return '';
     }
     if (!bridge.info().linked) {
-      // Engine not linked: never claim pixels/input; report the honest error state.
-      this.remote.sessionState = 'error';
-      this.remote.errorCode = 'engine_not_linked';
-      this.remote.errorKey = 'remote.engineNotLinkedBody';
-      return;
+      this.passwordOpenFailed('engine_not_linked');
+      return '';
     }
     this.ensureRemoteSink();
     const opened = await bridge.remote().open(JSON.stringify(request));
@@ -2767,124 +3702,252 @@ export class AppStore {
       if (staleSession.length > 0) {
         this.remoteSessions.adopt(epoch, staleSession);
       }
-      return;
+      return '';
     }
     if (!opened.ok) {
       const failurePayload = parseJsonObject(opened.payload);
       const pendingSession = jsonStr(failurePayload, 'sessionId', '');
-      if (pendingSession.length > 0 && this.remoteSessions.adopt(epoch, pendingSession)) {
-        this.remote.sessionId = this.remoteSessions.current();
+      if (opened.code === 'password_required' && this.remoteSessions.adopt(epoch, pendingSession)) {
+        this.remote.sessionId = pendingSession;
+        return pendingSession;
       }
-      const code: RemoteErrorCode = normalizeRemoteError(opened.code);
-      this.remote.sessionState = 'error';
-      this.remote.errorCode = code;
-      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-      if (code === 'password_required') {
-        this.remote.passwordPrompt = true;
-      }
-      return;
+      this.remoteSessions.release(pendingSession);
+      this.passwordOpenFailed(opened.code === 'password_required' ? 'protocol_error' : opened.code);
+      return '';
     }
     await this.activateRemoteSession(epoch, opened.payload);
+    return '';
+  }
+
+  private remotePasswordAllowed(): boolean {
+    const target = this.verifiedTarget(this.remote.targetId);
+    return !this.previewMode && this.foreground && this.route === 'remote' && this.signedIn &&
+      !this.quarantined && this.trust !== null && this.session.authenticated &&
+      this.session.deviceId === this.trust.deviceId && this.session.expiresAtMs > Date.now() &&
+      target !== null && (target.grant.remote === 'control' || target.grant.remote === 'view');
+  }
+
+  private async currentDesktopAlias(): Promise<string> {
+    const digest = await readSshPointDigest();
+    const target = this.verifiedTarget(this.remote.targetId);
+    if (!digest || !this.remotePasswordAllowed() || this.trust === null || target === null) return '';
+    return desktopAlias(this.trust, target, digest);
+  }
+
+  // Only a verified change can revoke a binding. Timeouts and expired reads
+  // still end access as usual but do not erase passwords.
+  private async pruneDesktopPasswords(inventory: VerifiedInventory): Promise<void> {
+    const digest = await readSshPointDigest();
+    if (!digest || this.trust === null || inventory !== this.verified || !this.signedIn) return;
+    const allowed = new Set<string>();
+    for (const target of inventory.targets) {
+      const alias = desktopAlias(this.trust, target, digest);
+      if (alias) allowed.add(alias);
+    }
+    if (!(await this.remotePasswords.retain(allowed))) this.toast('errors.secureStoreFailed', true);
+  }
+
+  requestForgetRemotePasswords(): void {
+    this.openConfirm('forget-remote-passwords', 'remote.forgetAll', 'remote.forgetAllBody', 'remote.forget', '', true);
+  }
+
+  async forgetRemotePassword(all: boolean = false, notify: boolean = !all): Promise<void> {
+    if (this.previewMode) return;
+    const alias = this.passwordAlias;
+    if (!all && !alias) return;
+    this.pendingPassword = '';
+    this.remote.rememberPassword = false;
+    this.remote.passwordSaved = false;
+    const ok = all ? await this.remotePasswords.retain(new Set<string>()) : await this.remotePasswords.remove(alias);
+    if (!ok) this.toast('errors.secureStoreFailed', true);
+    else if (notify) this.toast('remote.passwordForgotten', false);
+  }
+
+  // Pin SSH on the pending handle after the user submits, or just before
+  // reading a saved password. The following RFB handshake gets its own budget.
+  private async prepareRemotePassword(epoch: number, sessionId: string, alias: string): Promise<boolean> {
+    const current = (): boolean => this.remoteSessions.isCurrent(epoch) &&
+      this.remoteSessions.matches(sessionId) && this.remote.sessionId === sessionId;
+    if (!current()) return false;
+    const prepared = await getNativeBridge().remote().preparePassword(sessionId);
+    if (!current()) return false;
+    if (!prepared.ok) {
+      this.passwordOpenFailed(prepared.code);
+      return false;
+    }
+    const binding = await this.currentDesktopAlias();
+    if (!current()) return false;
+    if (!alias || binding !== alias || this.passwordAlias !== alias || !this.remotePasswordAllowed()) {
+      this.endRemoteSession();
+      return false;
+    }
+    return true;
+  }
+
+  private async handlePasswordChallenge(epoch: number, sessionId: string): Promise<void> {
+    const current = (): boolean => this.remoteSessions.isCurrent(epoch) &&
+      this.remoteSessions.matches(sessionId) && this.remote.sessionId === sessionId;
+    const alias = await this.currentDesktopAlias();
+    if (!current()) return;
+    if (!this.remotePasswordAllowed()) {
+      this.endRemoteSession();
+      return;
+    }
+    this.passwordAlias = alias;
+    this.remote.canRememberPassword = alias.length > 0;
+    const known = alias.length > 0 && await this.remotePasswords.known(alias);
+    if (!current()) return;
+    if (!known) {
+      this.showRemotePassword();
+      return;
+    }
+    this.remote.passwordSaved = true;
+    if (!(await this.prepareRemotePassword(epoch, sessionId, alias)) || !current()) return;
+    if (!this.remote.passwordSaved) {
+      this.endRemoteSession();
+      return;
+    }
+    const saved = await secureStore.getSecret(alias);
+    const sameBinding = await this.currentDesktopAlias() === alias;
+    if (!current()) return;
+    if (!sameBinding || !this.remote.passwordSaved) {
+      this.endRemoteSession();
+      return;
+    }
+    if (!saved) {
+      this.remoteSessions.closeActive();
+      this.remote.sessionId = '';
+      this.showRemotePassword();
+      return;
+    }
+    await this.sendRemotePassword(saved, false);
+  }
+
+  private showRemotePassword(error: string = ''): void {
+    this.remote.sessionState = 'error';
+    this.remote.errorCode = 'password_required';
+    this.remote.passwordPrompt = true;
+    this.remote.passwordError = error;
+    this.remote.rememberPassword = false;
+    this.remote.passwordDraft = '';
+  }
+
+  private passwordOpenFailed(raw: string): void {
+    this.remoteSessions.closeActive();
+    this.remote.sessionId = '';
+    this.pendingPassword = '';
+    const code = normalizeRemoteError(raw);
+    const spec = remoteErrorSpec(code);
+    if (spec.clearsPassword) {
+      if (this.remote.passwordSaved) this.forgetRemotePassword(false, false);
+      this.showRemotePassword(spec.i18nKey);
+      return;
+    }
+    this.remote.sessionState = 'error';
+    this.remote.errorCode = code;
+    this.remote.errorKey = spec.i18nKey;
+    this.remote.passwordPrompt = code === 'password_required';
+  }
+
+  private async saveDesktopPassword(): Promise<void> {
+    const alias = this.passwordAlias;
+    const epoch = this.remoteSessions.epoch();
+    if (!alias || !this.pendingPassword || this.remote.sessionState !== 'connected') return;
+    const binding = await this.currentDesktopAlias();
+    if (!this.remoteSessions.isCurrent(epoch)) return;
+    const password = this.pendingPassword;
+    this.pendingPassword = '';
+    if (binding !== alias || !password || this.remote.sessionState !== 'connected') return;
+    this.remote.passwordSaved = true;
+    if (!(await this.remotePasswords.save(alias, password)) && this.remoteSessions.isCurrent(epoch)) {
+      this.remote.passwordSaved = false;
+      this.toast('errors.secureStoreFailed', true);
+    }
   }
 
   async submitRemotePassword(): Promise<void> {
+    if (!this.remote.passwordPrompt) return;
+    if (!this.remotePasswordAllowed()) {
+      this.endRemoteSession();
+      return;
+    }
     if (this.remote.passwordDraft.length === 0) {
       this.remote.passwordError = 'auth.passwordRequired';
       return;
     }
-    // The password is handed to the native engine for VncAuth only; it is never logged.
     const password = this.remote.passwordDraft;
     this.remote.passwordDraft = '';
     this.remote.passwordPrompt = false;
-    this.remote.passwordError = '';
-    const bridge = getNativeBridge();
-    const sessionId = this.remote.sessionId;
-    if (sessionId.length === 0) {
+    this.remote.sessionState = 'connecting';
+    this.remote.errorCode = '';
+    let sessionId = this.remote.sessionId;
+    const epoch = sessionId ? this.remoteSessions.epoch() : this.remoteSessions.beginAttempt();
+    if (!sessionId) {
       const target = this.remoteTarget();
       if (target === null) {
-        this.remote.sessionState = 'error';
-        this.remote.errorKey = 'remote.noTargetsBody';
+        this.passwordOpenFailed('grant_denied');
         return;
       }
-      const epoch = this.remoteSessions.beginAttempt();
-      this.remote.sessionId = '';
-      const request: RemoteOpenRequest = this.buildRemoteOpenRequest(target, target.access, password);
-      this.remote.sessionState = 'connecting';
-      const blocker = remoteOpenBlocker(request);
-      if (blocker.length > 0) {
-        const code: RemoteErrorCode = normalizeRemoteError(blocker);
-        this.remote.sessionState = 'error';
-        this.remote.errorCode = code;
-        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-        return;
-      }
-      if (!bridge.info().linked) {
-        this.remote.noticeKey = 'remote.engineNotLinkedBody';
-        return;
-      }
-      this.ensureRemoteSink();
-      const opened = await bridge.remote().open(JSON.stringify(request));
-      if (!this.remoteSessions.isCurrent(epoch)) {
-        const stalePayload = parseJsonObject(opened.payload);
-        const staleSession = jsonStr(stalePayload, 'sessionId', '');
-        if (staleSession.length > 0) {
-          this.remoteSessions.adopt(epoch, staleSession);
-        }
-        return;
-      }
-      if (!opened.ok) {
-        const failurePayload = parseJsonObject(opened.payload);
-        const pendingSession = jsonStr(failurePayload, 'sessionId', '');
-        if (pendingSession.length > 0 && this.remoteSessions.adopt(epoch, pendingSession)) {
-          this.remote.sessionId = this.remoteSessions.current();
-        }
-        const code: RemoteErrorCode = normalizeRemoteError(opened.code);
-        this.remote.sessionState = 'error';
-        this.remote.errorCode = code;
-        this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-        if (code === 'password_required') {
-          this.remote.passwordPrompt = true;
-        }
-        return;
-      }
-      await this.activateRemoteSession(epoch, opened.payload);
-      return;
+      sessionId = await this.openRemoteSlot(epoch, target);
+      if (!sessionId) return;
     }
-    if (!bridge.info().linked) {
-      this.remote.noticeKey = 'remote.engineNotLinkedBody';
-      return;
-    }
-    this.ensureRemoteSink();
+    if (!(await this.prepareRemotePassword(epoch, sessionId, this.passwordAlias)) ||
+      !this.remoteSessions.isCurrent(epoch) || !this.remoteSessions.matches(sessionId) ||
+      this.remote.sessionId !== sessionId) return;
+    await this.sendRemotePassword(password, this.remote.rememberPassword && this.remote.canRememberPassword);
+  }
+
+  private async sendRemotePassword(password: string, remember: boolean): Promise<void> {
+    this.remote.passwordPrompt = false;
+    this.remote.rememberPassword = false;
+    this.remote.passwordError = '';
+    this.remote.sessionState = 'connecting';
+    this.remote.errorCode = '';
+    this.remote.errorKey = '';
+    const bridge = getNativeBridge();
+    const sessionId = this.remote.sessionId;
     const epoch = this.remoteSessions.epoch();
+    if (!bridge.info().linked || !this.remoteSessions.matches(sessionId) || !this.remotePasswordAllowed()) {
+      this.passwordOpenFailed(!bridge.info().linked ? 'engine_not_linked' : 'grant_denied');
+      return;
+    }
     const result = await bridge.remote().submitPassword(sessionId, password, false);
     if (!this.remoteSessions.isCurrent(epoch) || !this.remoteSessions.matches(sessionId)) {
-      const stalePayload = parseJsonObject(result.payload);
-      const staleSession = jsonStr(stalePayload, 'sessionId', '');
-      if (staleSession.length > 0 && staleSession !== sessionId) {
-        this.remoteSessions.release(staleSession);
-      }
+      const staleSession = jsonStr(parseJsonObject(result.payload), 'sessionId', '');
+      if (staleSession && staleSession !== sessionId) this.remoteSessions.release(staleSession);
       return;
     }
     if (!result.ok) {
-      const code: RemoteErrorCode = normalizeRemoteError(result.code);
-      this.remoteSessions.closeIfActive(sessionId);
-      this.remote.sessionId = '';
-      this.remote.sessionState = 'error';
-      this.remote.errorCode = code;
-      this.remote.errorKey = remoteErrorSpec(code).i18nKey;
-      this.remote.passwordPrompt = false;
+      const pending = jsonStr(parseJsonObject(result.payload), 'sessionId', '');
+      if (pending && pending !== sessionId) this.remoteSessions.release(pending);
+      this.passwordOpenFailed(result.code);
       return;
     }
     await this.activateRemoteSession(epoch, result.payload);
+    if (remember && this.remoteSessions.isCurrent(epoch) && this.remoteSessions.hasActive()) {
+      this.pendingPassword = password;
+      // first_frame may already have arrived during native setup.
+      this.saveDesktopPassword();
+    }
   }
 
   endRemoteSession(): void {
+    this.cancelRemoteReconnect();
+    this.remoteFirstFrameDeadline = 0;
+    this.remoteWasConnected = false;
+    this.remoteReconnectAttempted = false;
+    this.remote.resumeControlNotice = false;
     this.remoteSessions.invalidate();
+    this.passwordAlias = '';
+    this.pendingPassword = '';
+    this.remote.rememberPassword = false;
+    this.remote.canRememberPassword = false;
+    this.remote.passwordSaved = false;
     this.remote.sessionId = '';
     this.remote.sessionState = 'idle';
     this.remote.errorKey = '';
     this.remote.errorCode = '';
-    this.remote.controlling = false;
+    this.releaseRemoteControl();
     this.remote.noticeKey = '';
     this.remote.achievedFps = null;
     this.remote.passwordPrompt = false;
@@ -2893,21 +3956,69 @@ export class AppStore {
     this.remote.frameWidth = 0;
     this.remote.frameHeight = 0;
     this.remote.frameSequence = 0;
+    this.resetPointerTracking();
     this.remote.title = '';
   }
 
   takeRemoteControl(): void {
+    if (this.remote.sessionState !== 'connected' || this.remote.sessionId.length === 0) {
+      return;
+    }
     const grant = this.remoteGrant();
     if (!canControlRemote(grant)) {
       this.remote.noticeKey = 'remote.grantViewOnly';
       return;
     }
     this.remote.controlling = true;
+    this.remote.resumeControlNotice = false;
     this.remote.noticeKey = '';
+    if (this.expectX < 0 && this.remote.frameWidth > 0 && this.remote.frameHeight > 0) {
+      // A fresh native RFB session starts at (0, 0). Place the pointer
+      // with one event so taking control never visits the host's hot corner.
+      this.lastInputSessionId = this.remote.sessionId;
+      const x = Math.floor(this.remote.frameWidth / 2);
+      const y = Math.floor(this.remote.frameHeight / 2);
+      this.inputQueue.moveExact(x, y);
+      this.trackExpected(x, y);
+      this.pumpInput();
+    }
   }
 
+  private enqueueSentReleases(): void {
+    const targetSession = this.sentSessionId.length > 0 ? this.sentSessionId : this.lastInputSessionId;
+    if (targetSession.length === 0) {
+      this.sentButtons = 0;
+      this.sentKeys = [];
+      return;
+    }
+    if (this.sentButtons !== 0) {
+      this.releaseOps.push({
+        sessionId: targetSession,
+        op: { kind: 'pointer', buttons: 0, dx: 0, dy: 0, keysym: 0, down: false, barrier: true },
+      });
+      this.sentButtons = 0;
+    }
+    for (let i = this.sentKeys.length - 1; i >= 0; i--) {
+      this.releaseOps.push({
+        sessionId: targetSession,
+        op: { kind: 'key', buttons: 0, dx: 0, dy: 0, keysym: this.sentKeys[i], down: false, barrier: true },
+      });
+    }
+    this.sentKeys = [];
+  }
+
+  // Releases control and every held button or key on the current handle.
   releaseRemoteControl(): void {
+    this.inputQueue.releaseAll();
+    this.enqueueSentReleases();
     this.remote.controlling = false;
+    this.remote.modCtrl = false;
+    this.remote.modAlt = false;
+    this.remote.modShift = false;
+    this.pointerEpoch++;
+    if (this.releaseOps.length > 0) {
+      this.pumpInput();
+    }
   }
 
   async setRemoteCadence(tier: string): Promise<void> {
@@ -2928,10 +4039,10 @@ export class AppStore {
   remoteInputGate(): InputPermissions {
     return inputGate({
       foreground: this.foreground,
-      visible: true,
+      visible: this.route === 'remote',
       unlocked: true,
       ownsControl: this.remote.controlling,
-      connected: this.remote.sessionState === 'connected',
+      connected: this.remote.sessionState === 'connected' && this.remote.sessionId.length > 0,
       grant: this.remoteGrant(),
     });
   }
@@ -2944,84 +4055,271 @@ export class AppStore {
     return target !== null ? target.id : '';
   }
 
-  // Touchpad gestures (single-finger move, tap click, two-finger scroll) call these
-  // methods; all input is gated by control grant + foreground + connected + explicit
-  // control ownership, and view-only sessions never send buttons/keys/clipboard.
-  async remoteTouchMove(dx: number, dy: number): Promise<void> {
-    const gate = this.remoteInputGate();
-    if (!gate.pointer) {
-      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+  // One serialized sender for every pointer and key event. Release ops run first
+  // and always target the handle that received the original press; everything else
+  // needs the input gate.
+  private async pumpInput(): Promise<void> {
+    if (this.inputPumping) {
       return;
     }
-    const bridge = getNativeBridge();
-    const result = await bridge.remote().pointer(this.remoteEngineId(), 0, Math.round(dx), Math.round(dy));
-    if (!result.ok) {
-      this.remote.noticeKey = 'remote.inputNotSent';
-    }
-  }
-
-  async remoteTouchTap(): Promise<void> {
-    const gate = this.remoteInputGate();
-    if (!gate.pointer) {
-      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
-      return;
-    }
-    const bridge = getNativeBridge();
-    if (!(await bridge.remote().pointer(this.remoteEngineId(), 1, 0, 0)).ok) {
-      this.remote.noticeKey = 'remote.inputNotSent';
-    }
-  }
-
-  async remoteTouchScroll(dy: number): Promise<void> {
-    const gate = this.remoteInputGate();
-    if (!gate.pointer) {
-      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
-      return;
-    }
-    const wheelButtons = dy >= 0 ? 16 : 8;
-    const count = Math.min(4, Math.max(1, Math.round(Math.abs(dy) / 12)));
-    const bridge = getNativeBridge();
-    for (let i = 0; i < count; i++) {
-      if (!(await bridge.remote().pointer(this.remoteEngineId(), wheelButtons, 0, 0)).ok) {
-        this.remote.noticeKey = 'remote.inputNotSent';
-        break;
+    this.inputPumping = true;
+    try {
+      while (true) {
+        const releasing = this.releaseOps.length > 0;
+        let op: InputOp | null = null;
+        let id = '';
+        if (releasing) {
+          const item = this.releaseOps[0];
+          this.releaseOps.splice(0, 1);
+          op = item.op;
+          id = item.sessionId;
+        } else {
+          op = this.inputQueue.take();
+          id = this.remote.sessionId;
+        }
+        if (op === null) {
+          break;
+        }
+        if (id.length === 0) {
+          continue;
+        }
+        const gate = this.remoteInputGate();
+        if (!releasing && !(op.kind === 'pointer' ? gate.pointer : gate.key)) {
+          // Lost the gate mid-stream: drop the rest and release what is held on the host.
+          this.inputQueue.releaseAll();
+          this.enqueueSentReleases();
+          this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+          continue;
+        }
+        if (!releasing) {
+          this.sentSessionId = id;
+          if (op.kind === 'pointer') {
+            this.sentButtons = op.buttons;
+          } else if (op.down) {
+            if (this.sentKeys.indexOf(op.keysym) < 0) {
+              this.sentKeys.push(op.keysym);
+            }
+          } else {
+            const idx = this.sentKeys.indexOf(op.keysym);
+            if (idx >= 0) {
+              this.sentKeys.splice(idx, 1);
+            }
+          }
+        }
+        const remote = getNativeBridge().remote();
+        let result: BridgeResult;
+        try {
+          result = op.kind === 'pointer' ? await remote.pointer(id, op.buttons, op.dx, op.dy) :
+            await remote.key(id, op.keysym, op.down);
+        } catch (e) {
+          result = { ok: false, code: 'native_call_failed', payload: '' };
+        }
+        if (!result.ok) {
+          if (!releasing) {
+            this.remote.noticeKey = 'remote.inputNotSent';
+            this.inputQueue.releaseAll();
+            this.enqueueSentReleases();
+          }
+          continue;
+        }
+        if (op.kind === 'pointer' && id === this.remote.sessionId) {
+          const pos = parseJsonObject(result.payload);
+          const x = jsonNum(pos, 'x', -1);
+          const y = jsonNum(pos, 'y', -1);
+          if (x >= 0 && y >= 0) {
+            this.remote.pointerX = x;
+            this.remote.pointerY = y;
+            if (this.inputQueue.size() === 0) {
+              // The host clamps at the edges; resynchronize when nothing is pending.
+              this.expectX = x;
+              this.expectY = y;
+            }
+          }
+        }
       }
+    } finally {
+      this.inputPumping = false;
     }
+  }
+
+  private releaseSessionId(): string {
+    // A release always targets the handle that received the press. After the
+    // session closed the host drops input state with the connection.
+    return this.remote.sessionId.length > 0 ? this.remote.sessionId : this.lastInputSessionId;
+  }
+
+  private queueInput(): boolean {
+    const gate = this.remoteInputGate();
+    if (!gate.pointer) {
+      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
+      return false;
+    }
+    this.lastInputSessionId = this.remote.sessionId;
+    return true;
+  }
+
+  private trackExpected(x: number, y: number): void {
+    const w = Math.max(1, this.remote.frameWidth);
+    const h = Math.max(1, this.remote.frameHeight);
+    this.expectX = Math.min(w - 1, Math.max(0, x));
+    this.expectY = Math.min(h - 1, Math.max(0, y));
+  }
+
+  // Relative pointer movement in remote pixels (fractions accumulate).
+  remotePointerMove(dx: number, dy: number): void {
+    if (this.queueInput()) {
+      this.inputQueue.move(dx, dy);
+      if (this.expectX >= 0) {
+        this.trackExpected(this.expectX + dx, this.expectY + dy);
+      }
+      // The serialized sender drains coalesced motion after the current write.
+      if (!this.inputPumping && this.inputQueue.size() > 0) this.pumpInput();
+    }
+  }
+
+  // Absolute target in remote pixels (external mouse): sent as a relative delta
+  // from the expected host position.
+  remotePointerTo(x: number, y: number): void {
+    if (!this.queueInput()) {
+      return;
+    }
+    if (this.expectX < 0) {
+      // Unknown position: clamp to the origin first, then move to the target.
+      this.inputQueue.moveExact(-100000, -100000);
+      this.inputQueue.moveExact(x, y);
+    } else {
+      this.inputQueue.move(x - this.expectX, y - this.expectY);
+    }
+    this.trackExpected(x, y);
+    if (!this.inputPumping && this.inputQueue.size() > 0) this.pumpInput();
+  }
+  remoteButtons(mask: number): void {
+    if (this.queueInput()) {
+      this.inputQueue.setButtons(mask);
+      this.pumpInput();
+    }
+  }
+
+  remoteClick(button: number): void {
+    if (this.queueInput()) {
+      this.inputQueue.click(button);
+      this.pumpInput();
+    }
+  }
+
+  remoteWheel(steps: number): void {
+    if (steps !== 0 && this.queueInput()) {
+      this.inputQueue.wheel(steps);
+      this.pumpInput();
+    }
+  }
+
+  // Ends a drag or any held button immediately (finger lifted or gesture cancelled).
+  remoteReleaseButtons(): void {
+    if (this.inputQueue.heldButtons() === 0 && this.sentButtons === 0) {
+      return;
+    }
+    if (this.remoteInputGate().pointer && this.inputQueue.heldButtons() !== 0) {
+      this.inputQueue.setButtons(0);
+    } else if (!this.remoteInputGate().pointer) {
+      this.inputQueue.releaseAll();
+      this.enqueueSentReleases();
+    } else if (this.sentButtons !== 0 && this.inputQueue.size() === 0) {
+      this.enqueueSentReleases();
+    }
+    this.pumpInput();
+  }
+
+  private armedModifiers(): number[] {
+    const out: number[] = [];
+    if (this.remote.modCtrl) {
+      out.push(KEYSYM_CONTROL_L);
+    }
+    if (this.remote.modAlt) {
+      out.push(KEYSYM_ALT_L);
+    }
+    if (this.remote.modShift) {
+      out.push(KEYSYM_SHIFT_L);
+    }
+    return out;
+  }
+
+  // One-shot modifiers from the shortcut bar reset after the next key.
+  remoteToggleModifier(name: string): void {
+    if (name === 'ctrl') {
+      this.remote.modCtrl = !this.remote.modCtrl;
+    } else if (name === 'alt') {
+      this.remote.modAlt = !this.remote.modAlt;
+    } else if (name === 'shift') {
+      this.remote.modShift = !this.remote.modShift;
+    }
+  }
+
+  remoteKeyTap(keysym: number): void {
+    if (!this.queueInput()) {
+      return;
+    }
+    this.inputQueue.tap(keysym, this.armedModifiers());
+    this.remote.modCtrl = false;
+    this.remote.modAlt = false;
+    this.remote.modShift = false;
+    this.pumpInput();
+  }
+
+  // Committed input-method text only; composition never reaches this method.
+  remoteTypeText(text: string): void {
+    const keys = textKeysyms(text);
+    if (keys.length === 0 || !this.queueInput()) {
+      return;
+    }
+    const mods = this.armedModifiers();
+    for (let i = 0; i < keys.length; i++) {
+      this.inputQueue.tap(keys[i], i === 0 ? mods : []);
+    }
+    this.remote.modCtrl = false;
+    this.remote.modAlt = false;
+    this.remote.modShift = false;
+    this.pumpInput();
+  }
+
+  // Physical keyboard: forwards down/up pairs as the system reports them.
+  remotePhysicalKey(keysym: number, down: boolean): boolean {
+    if (keysym <= 0 || !this.remoteInputGate().key) {
+      return false;
+    }
+    this.lastInputSessionId = this.remote.sessionId;
+    this.inputQueue.key(keysym, down);
+    this.pumpInput();
+    return true;
   }
 
   async remoteSpecialKey(name: string): Promise<void> {
-    const gate = this.remoteInputGate();
-    if (!gate.key) {
-      this.remote.noticeKey = gate.reason === 'not_controlling' ? 'remote.touchpadDisabled' : 'remote.inputNotSent';
-      return;
-    }
-    const bridge = getNativeBridge();
-    const id = this.remoteEngineId();
     if (name === 'ctrl-alt-del') {
-      await bridge.remote().key(id, KEY_CONTROL_L, true);
-      await bridge.remote().key(id, KEY_ALT_L, true);
-      const sent = await bridge.remote().key(id, KEY_DELETE, true);
-      await bridge.remote().key(id, KEY_DELETE, false);
-      await bridge.remote().key(id, KEY_ALT_L, false);
-      await bridge.remote().key(id, KEY_CONTROL_L, false);
-      if (!sent.ok) {
-        this.remote.noticeKey = 'remote.inputNotSent';
+      if (this.queueInput()) {
+        this.inputQueue.tap(KEYSYM_DELETE, [KEYSYM_CONTROL_L, KEYSYM_ALT_L]);
+        await this.pumpInput();
       }
       return;
     }
-    let keysym = KEY_ESCAPE;
+    let keysym = KEYSYM_ESCAPE;
     if (name === 'tab') {
-      keysym = KEY_TAB;
+      keysym = KEYSYM_TAB;
     } else if (name === 'enter') {
-      keysym = KEY_ENTER;
+      keysym = KEYSYM_RETURN;
     } else if (name === 'backspace') {
-      keysym = KEY_BACKSPACE;
+      keysym = KEYSYM_BACKSPACE;
+    } else if (name === 'left') {
+      keysym = KEYSYM_LEFT;
+    } else if (name === 'right') {
+      keysym = KEYSYM_RIGHT;
+    } else if (name === 'up') {
+      keysym = KEYSYM_UP;
+    } else if (name === 'down') {
+      keysym = KEYSYM_DOWN;
+    } else if (name === 'delete') {
+      keysym = KEYSYM_DELETE;
     }
-    const down = await bridge.remote().key(id, keysym, true);
-    await bridge.remote().key(id, keysym, false);
-    if (!down.ok) {
-      this.remote.noticeKey = 'remote.inputNotSent';
-    }
+    this.remoteKeyTap(keysym);
   }
 
   async remoteCopyFromRemote(): Promise<void> {
@@ -3031,7 +4329,9 @@ export class AppStore {
       return;
     }
     const bridge = getNativeBridge();
-    const result = await bridge.remote().clipboardReceive(this.remoteEngineId());
+    const id = this.remoteEngineId();
+    const result = await bridge.remote().clipboardReceive(id);
+    if (this.remoteEngineId() !== id || !this.remoteInputGate().clipboardReceive) return;
     if (!result.ok) {
       this.remote.noticeKey = 'remote.inputNotSent';
       return;
@@ -3044,6 +4344,7 @@ export class AppStore {
     // Explicit "Copy from remote": the local clipboard is written only after the engine
     // returns validated text, and the change-count guard is enforced by the engine.
     const copied = await Platform.copyText(result.payload);
+    if (this.remoteEngineId() !== id) return;
     this.remote.noticeKey = copied ? 'remote.clipboardCopied' : 'errors.generic';
   }
 
@@ -3053,7 +4354,9 @@ export class AppStore {
       this.remote.noticeKey = 'remote.clipboardUnavailable';
       return;
     }
+    const id = this.remoteEngineId();
     const read = await Platform.readText();
+    if (this.remoteEngineId() !== id || !this.remoteInputGate().clipboardSend) return;
     if (!read.ok) {
       if (read.reason === 'clipboard_permission_required') {
         this.remote.noticeKey = 'remote.clipboardPermissionRequired';
@@ -3069,7 +4372,8 @@ export class AppStore {
       this.remote.noticeKey = 'remote.clipboardTooLarge';
       return;
     }
-    const result = await getNativeBridge().remote().clipboardSend(this.remoteEngineId(), read.text);
+    const result = await getNativeBridge().remote().clipboardSend(id, read.text);
+    if (this.remoteEngineId() !== id) return;
     this.remote.noticeKey = result.ok ? 'remote.clipboardSent' : 'remote.inputNotSent';
   }
 
@@ -3105,13 +4409,351 @@ export class AppStore {
       }
     }
     if (!valid) {
-      this.selectFilesTarget(targets.length > 0 ? targets[0].id : '');
+      let preferred = '';
+      for (let i = 0; i < this.recentDeviceIds.length && preferred.length === 0; i++) {
+        for (let j = 0; j < targets.length; j++) {
+          if (targets[j].id === this.recentDeviceIds[i]) {
+            preferred = targets[j].id;
+            break;
+          }
+        }
+      }
+      if (preferred.length === 0 && targets.length > 0) {
+        preferred = targets[0].id;
+      }
+      this.selectFilesTarget(preferred);
     }
   }
 
+  private clearPendingUpload(): void {
+    closePendingUpload(this.pendingUpload);
+    this.pendingUpload = null;
+    this.files.uploadConflictName = '';
+    this.files.uploadConflictDraft = '';
+    this.files.uploadConflictError = '';
+  }
+
+  // Only list operations belong to the page. A system picker may put the
+  // app in the background while an independent document transfer owns its FD.
+  private closeDirectorySession(paused: boolean = false): void {
+    if (this.remoteListing) this.directoryEpoch++;
+    this.remoteListing = false;
+    if (!paused) {
+      this.listingPath = null;
+      this.directoryFailure = null;
+    }
+    if (this.directorySessionId.length > 0) {
+      getNativeBridge().files().closeDirectory(this.directorySessionId);
+      this.directorySessionId = '';
+    }
+  }
+
+  private clearDirectory(): void {
+    this.closeDirectorySession();
+    this.cancelRemoteFile();
+    if (this.remoteFileBusy) {
+      // Native cancellation is asynchronous. Detach the previous host now so
+      // the new host can load its directory without waiting on the old FD.
+      // RemoteDocument still owns and closes that descriptor on completion.
+      this.transferEpoch++;
+      this.transferFd = -1;
+      this.remoteFileBusy = false;
+    }
+    this.clearPendingUpload();
+    this.directoryEpoch++;
+    this.remoteDirectory = [];
+    this.remotePath = '/';
+    this.parentReadCancelled = false;
+    this.files.activeFileName = '';
+    this.files.activeDirection = '';
+    this.files.savedUri = '';
+    this.files.savedName = '';
+    this.files.savedFolder = '';
+    this.files.cleanupWarning = false;
+  }
+
   selectFilesTarget(targetId: string): void {
+    this.clearDirectory();
     this.files.targetId = targetId;
     this.files.noticeKey = '';
+    if (targetId.length > 0) {
+      this.recordRecentDevice(targetId);
+    }
+    if (!this.previewMode && this.route === 'files' && targetId.length > 0) {
+      this.listRemoteDirectory('/');
+    }
+  }
+
+  cancelRemoteListing(): void {
+    if (!this.remoteListing) return;
+    // A directory read never owns a picker or a document transfer. Keep the
+    // last successful folder in place, or leave if the first open is pending.
+    if (this.remotePath === '/' && this.remoteDirectory.length === 0) {
+      this.navigate('overview');
+    } else {
+      this.parentReadCancelled = this.remotePath !== '/' && this.listingPath === parentRemotePath(this.remotePath);
+      this.closeDirectorySession();
+    }
+  }
+
+  async listRemoteDirectory(path: string): Promise<void> {
+    if (!this.foreground || this.route !== 'files' || !this.signedIn || this.previewMode || this.quarantined) return;
+    const target = this.verifiedTarget(this.files.targetId);
+    if (target === null || this.remoteListing || this.remoteFileBusy || !this.fileReadAllowed()) {
+      return;
+    }
+    const epoch = ++this.directoryEpoch;
+    this.parentReadCancelled = false;
+    this.directoryFailure = null;
+    this.files.noticeKey = '';
+    this.remoteListing = true;
+    this.listingPath = path;
+    if (this.directorySessionId.length === 0) {
+      const bridge = getNativeBridge().files();
+      const id = await bridge.openDirectory();
+      if (this.directoryEpoch !== epoch) {
+        if (id.length > 0) bridge.closeDirectory(id);
+        return;
+      }
+      if (id.length === 0) {
+        this.closeDirectorySession();
+        this.directoryFailure = { path: path, key: 'files.remotePathUnavailable' };
+        return;
+      }
+      this.directorySessionId = id;
+      if (this.verifiedTarget(this.files.targetId) === null || !this.fileReadAllowed()) {
+        this.clearDirectory();
+        return;
+      }
+    }
+    const entries = await readRemoteDirectory(target, path, this.directorySessionId);
+    if (this.directoryEpoch !== epoch) {
+      return;
+    }
+    this.remoteListing = false;
+    this.listingPath = null;
+    const current = this.verifiedTarget(this.files.targetId);
+    if (current === null || current.ssh_host_fingerprint !== target.ssh_host_fingerprint || !this.fileReadAllowed()) {
+      this.clearDirectory();
+      return;
+    }
+    if (typeof entries === 'string') {
+      this.closeDirectorySession();
+      this.directoryFailure = { path: path, key: entries };
+      return;
+    }
+    this.remoteDirectory = entries;
+    this.remotePath = path;
+  }
+
+  cancelRemoteFile(): void {
+    if (!this.remoteFileBusy) {
+      return;
+    }
+    if (this.transferFd >= 0) {
+      // A commit already in progress cannot be cancelled. Await its actual result.
+      if (!getNativeBridge().files().cancelTransfer(this.transferFd)) this.toast('files.confirmingResult', false);
+    } else {
+      // A system picker may still be open. Reject its late result before native I/O
+      // so RemoteDocument closes the descriptor without starting the transfer.
+      this.transferEpoch++;
+      this.remoteFileBusy = false;
+      this.files.activeFileName = '';
+      this.files.activeDirection = '';
+    }
+  }
+
+  async openLastSavedFile(): Promise<void> {
+    const ctx = this.appContext;
+    if (ctx === null || this.files.savedUri.length === 0) {
+      this.toast('files.openSavedUnavailable', true);
+      return;
+    }
+    const opened = await openSavedDocument(ctx, this.files.savedUri);
+    if (!opened) {
+      this.toast('files.openSavedUnavailable', true);
+    }
+  }
+
+  uploadConflictDraftChanged(value: string): void {
+    this.files.uploadConflictDraft = value;
+    this.files.uploadConflictError = '';
+  }
+
+  cancelUploadConflict(): void {
+    this.clearPendingUpload();
+    this.files.noticeKey = 'files.transferCancelled';
+  }
+
+  async confirmUploadRename(): Promise<void> {
+    const pending = this.pendingUpload;
+    if (pending === null || this.remoteFileBusy || this.remoteListing) {
+      return;
+    }
+    const newName = this.files.uploadConflictDraft.trim();
+    if (newName.length === 0 || newName === pending.originalName) {
+      this.files.uploadConflictError = 'files.conflictBody';
+      return;
+    }
+    if (!isValidUploadName(newName)) {
+      this.files.uploadConflictError = 'files.transferInvalidFile';
+      return;
+    }
+    const target = this.verifiedTarget(this.files.targetId);
+    if (target === null || target.target_id !== pending.target.target_id || !this.fileWriteAllowed()) {
+      this.clearPendingUpload();
+      this.files.noticeKey = 'files.permissionReadOnly';
+      return;
+    }
+    this.pendingUpload = null;
+    this.files.uploadConflictName = '';
+    this.files.uploadConflictError = '';
+    const epoch = ++this.transferEpoch;
+    const directoryEpoch = this.directoryEpoch;
+    const path = this.remotePath;
+    this.remoteFileBusy = true;
+    this.files.activeFileName = newName;
+    this.files.activeDirection = 'upload';
+    this.files.noticeKey = '';
+    const onFd = (fd: number): boolean => {
+      if (this.transferEpoch !== epoch || (fd >= 0 && (this.directoryEpoch !== directoryEpoch ||
+        this.verifiedTarget(target.target_id) === null))) {
+        return false;
+      }
+      this.transferFd = fd;
+      return true;
+    };
+    let result: UploadResult = { outcome: 'failed', messageKey: 'files.transferFailed', conflictName: '', pending: null };
+    try {
+      result = await retryUploadDocument(pending, newName, onFd);
+    } finally {
+      if (epoch === this.transferEpoch) {
+        this.transferFd = -1;
+        this.remoteFileBusy = false;
+        this.files.activeFileName = '';
+        this.files.activeDirection = '';
+      }
+    }
+    if (epoch !== this.transferEpoch || directoryEpoch !== this.directoryEpoch) {
+      closePendingUpload(result.pending);
+      return;
+    }
+    if (result.outcome === 'conflict' && result.pending !== null) {
+      this.pendingUpload = result.pending;
+      this.files.uploadConflictName = result.pending.originalName;
+      this.files.uploadConflictDraft = result.pending.suggestedName;
+      this.files.uploadConflictError = 'files.transferExists';
+      return;
+    }
+    if (result.outcome === 'invalid' && result.pending !== null) {
+      this.pendingUpload = result.pending;
+      this.files.uploadConflictName = result.pending.originalName;
+      this.files.uploadConflictError = 'files.transferInvalidFile';
+      return;
+    }
+    closePendingUpload(result.pending);
+    if (result.outcome === 'done') {
+      await this.listRemoteDirectory(path);
+    }
+    if (epoch === this.transferEpoch && (directoryEpoch === this.directoryEpoch ||
+      (result.outcome === 'done' && this.files.targetId === target.target_id && path === this.remotePath))) {
+      this.files.noticeKey = result.messageKey;
+    }
+  }
+
+  async downloadRemoteFile(file: RemoteEntry): Promise<void> {
+    if (!file.isDirectory && this.fileReadAllowed()) {
+      await this.transferDocument(file);
+    }
+  }
+
+  async uploadRemoteFile(): Promise<void> {
+    if (this.fileWriteAllowed()) {
+      await this.transferDocument(null);
+    }
+  }
+
+  private async transferDocument(file: RemoteEntry | null): Promise<void> {
+    const target = this.verifiedTarget(this.files.targetId);
+    const ctx = this.appContext;
+    if (ctx === null || target === null || this.remoteListing || this.remoteFileBusy) {
+      return;
+    }
+    this.clearPendingUpload();
+    const epoch = ++this.transferEpoch;
+    const directoryEpoch = this.directoryEpoch;
+    const path = this.remotePath;
+    this.remoteFileBusy = true;
+    this.files.activeFileName = file !== null ? file.name : '';
+    this.files.activeDirection = file !== null ? 'download' : 'upload';
+    this.files.noticeKey = '';
+    this.files.cleanupWarning = false;
+    if (file !== null) {
+      this.files.savedUri = '';
+      this.files.savedName = '';
+      this.files.savedFolder = '';
+    }
+    const onFd = (fd: number): boolean => {
+      if (this.transferEpoch !== epoch || (fd >= 0 && (this.directoryEpoch !== directoryEpoch ||
+        this.verifiedTarget(target.target_id) === null))) {
+        return false;
+      }
+      this.transferFd = fd;
+      return true;
+    };
+    let notice = 'files.transferFailed';
+    let uploadOutcome: UploadResult | null = null;
+    let downloadOutcome: DownloadResult | null = null;
+    try {
+      if (file === null) {
+        uploadOutcome = await uploadDocument(ctx, target, path, onFd);
+        notice = uploadOutcome.messageKey;
+      } else {
+        downloadOutcome = await downloadDocument(ctx, target, path, file, onFd);
+        notice = downloadOutcome.cleanupWarning ? 'files.transferCleanupWarning' : downloadOutcome.messageKey;
+      }
+    } finally {
+      if (epoch === this.transferEpoch) {
+        this.transferFd = -1;
+        this.remoteFileBusy = false;
+        this.files.activeFileName = '';
+        this.files.activeDirection = '';
+      }
+    }
+    if (epoch !== this.transferEpoch || directoryEpoch !== this.directoryEpoch) {
+      if (uploadOutcome !== null) {
+        closePendingUpload(uploadOutcome.pending);
+      }
+      if (downloadOutcome !== null && downloadOutcome.cleanupWarning) {
+        this.toast('files.transferCleanupWarning', true);
+      }
+      return;
+    }
+    if (uploadOutcome !== null && uploadOutcome.outcome === 'conflict' && uploadOutcome.pending !== null) {
+      this.pendingUpload = uploadOutcome.pending;
+      this.files.uploadConflictName = uploadOutcome.pending.originalName;
+      this.files.uploadConflictDraft = uploadOutcome.pending.suggestedName;
+      this.files.uploadConflictError = '';
+      return;
+    }
+    if (uploadOutcome !== null) {
+      closePendingUpload(uploadOutcome.pending);
+    }
+    if (downloadOutcome !== null) {
+      this.files.cleanupWarning = downloadOutcome.cleanupWarning;
+      if (downloadOutcome.outcome === 'done') {
+        this.files.savedUri = downloadOutcome.savedUri;
+        this.files.savedName = downloadOutcome.savedName;
+        this.files.savedFolder = downloadOutcome.savedFolder;
+      }
+    }
+    if (notice === 'files.uploadDone') {
+      await this.listRemoteDirectory(path);
+    }
+    if (epoch === this.transferEpoch && (directoryEpoch === this.directoryEpoch ||
+      (notice === 'files.uploadDone' && this.files.targetId === target.target_id && path === this.remotePath))) {
+      this.files.noticeKey = notice;
+    }
   }
 
   setFilesPane(pane: string): void {
@@ -3415,10 +5057,6 @@ export class AppStore {
   }
 
   // ---------- formatting helpers for views ----------
-
-  formatFetched(): string {
-    return formatClockTime(this.overviewFetchedAtMs);
-  }
 
   formatDevicesTime(): string {
     return formatClockTime(this.devicesFetchedAtMs);

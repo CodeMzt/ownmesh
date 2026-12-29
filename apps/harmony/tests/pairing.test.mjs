@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createSign, generateKeyPairSync, verify } from 'node:crypto';
+import { createHash, createSign, generateKeyPairSync, verify } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { CATALOG_EN, CATALOG_ZH } from '../entry/src/main/ets/i18n/catalog.ts';
 import {
   PAIRING_KEY_ALIAS,
   SSH_KEY_ALIAS,
@@ -13,6 +14,7 @@ import {
   derSignatureToRawP1363,
   encodeRawP1363Signature,
   parseP256PublicKeyPointB64Url,
+  pairingPointDigest,
   sanitizePairingLabel,
   verifyPairingChallenge,
 } from '../entry/src/main/ets/core/pairing.ts';
@@ -34,10 +36,15 @@ test('SPKI DER P-256 public key and DER->raw P1363 signature round-trip with nod
   const pointB64 = parseP256PublicKeyPointB64Url(spki);
   assert.match(pointB64, /^[A-Za-z0-9_-]{87}$/);
   assert.equal(pointB64, parseP256PublicKeyPointB64Url(spki.subarray(26, 91)));
+  const digest = createHash('sha256').update(spki.subarray(26)).digest('hex');
+  assert.equal(pairingPointDigest(spki), digest);
+  assert.equal(pairingPointDigest(spki.subarray(26)), digest);
+  assert.equal(pairingPointDigest(spki.subarray(27)), null);
   assert.equal(parseP256PublicKeyPointB64Url(spki.subarray(0, 90)), null);
   const badCurve = new Uint8Array(spki);
   badCurve[20] ^= 1;
   assert.equal(parseP256PublicKeyPointB64Url(badCurve), null);
+  assert.equal(pairingPointDigest(badCurve), null);
 
   const origin = 'https://admin.example.test';
   const deviceId = 'dev_tablet_1';
@@ -81,9 +88,13 @@ test('pairing challenge strictly binds origin, purpose, device, nonce, sshPublic
   const now = Date.parse('2026-12-23T15:00:00Z');
   const future = '2026-12-23T15:01:30Z';
   const regMsg = `OwnMesh v1\n${origin}\nregister\n${deviceId}\n${nonce}\nssh-p256:${ssh}`;
+  const loginOnly = `OwnMesh v1\n${origin}\nregister\n${deviceId}\n${nonce}`;
   const loginMsg = `OwnMesh v1\n${origin}\nlogin\n${deviceId}\n${nonce}`;
 
   assert.ok(verifyPairingChallenge(origin, 'register', deviceId, ssh, nonce, regMsg, future, now).ok);
+  assert.ok(verifyPairingChallenge(origin, 'register', deviceId, null, nonce, loginOnly, future, now).ok);
+  assert.equal(verifyPairingChallenge(origin, 'register', deviceId, ssh, nonce, loginOnly, future, now).ok, false);
+  assert.equal(verifyPairingChallenge(origin, 'register', deviceId, '', nonce, loginOnly, future, now).ok, false);
   assert.ok(verifyPairingChallenge(origin, 'login', deviceId, null, nonce, loginMsg, future, now).ok);
   assert.equal(verifyPairingChallenge('https://evil.example.test', 'login', deviceId, null, nonce, loginMsg, future, now).ok, false);
   assert.equal(verifyPairingChallenge(origin, 'login', 'other', null, nonce, loginMsg, future, now).ok, false);
@@ -111,9 +122,16 @@ test('HUKS pairing service and UI wiring avoid plaintext keys and preserve unver
 
   const signIn = read('entry/src/main/ets/features/SignInView.ets');
   assert.match(signIn, /signInWithDeviceKey\(\)/);
-  assert.match(signIn, /hardware unverified/);
+  assert.match(signIn, /auth\.pairedHint/);
+  assert.match(signIn, /signInWithDeviceKey\(\)[\s\S]*auth\.usePassword[\s\S]*this\.passwordForm\(\)/);
+  assert.match(signIn, /if \(!this\.deviceLogin\(\) \|\| this\.passwordOpen\)/);
+  assert.doesNotMatch(signIn, /auth\.registerKey/);
 
   const security = read('entry/src/main/ets/features/SecurityPage.ets');
   assert.match(security, /registerDeviceKeyRequest\(\)/);
-  assert.match(security, /hardware unverified/);
+  assert.match(security, /security\.keyProtection/);
+  for (const key of ['auth.pairedHint', 'security.keyProtection']) {
+    assert.match(CATALOG_EN.get(key), /HUKS P-256.*hardware.*unverified/i);
+    assert.match(CATALOG_ZH.get(key), /HUKS P-256.*未验证/);
+  }
 });

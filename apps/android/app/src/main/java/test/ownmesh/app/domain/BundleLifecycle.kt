@@ -224,7 +224,7 @@ object BundleLifecycle {
         }
         is OnboardingEvent.Failed -> {
             // Transient network/5xx failures keep polling with backoff until 404/403/terminal.
-            if (event.retryable) {
+            if (event.retryable && event.error != OnboardingError.CONSENT_DENIED) {
                 state.copy(pollAttempts = state.pollAttempts + 1)
             } else {
                 fail(state, event)
@@ -266,6 +266,7 @@ object BundleLifecycle {
     }
 
     private fun reduceApplyingFinal(state: OnboardingState, event: OnboardingEvent): OnboardingState = when (event) {
+        OnboardingEvent.Cancel -> stopped(state)
         is OnboardingEvent.ApplyResult -> if (event.ok) {
             state.copy(
                 stage = OnboardingStage.RUNNING,

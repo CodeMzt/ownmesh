@@ -1,0 +1,153 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1600" height="1000" viewBox="0 0 1600 1000">
+  <title>书房电脑 · 模拟工作区</title>
+  <defs>
+    <linearGradient id="ocean" x1=".1" y1="0" x2=".85" y2="1">
+      <stop stop-color="#112263"/><stop offset=".54" stop-color="#164B98"/><stop offset="1" stop-color="#061743"/>
+    </linearGradient>
+    <linearGradient id="current" x2=".45" y2=".8">
+      <stop stop-color="#62C4EA"/><stop offset=".25" stop-color="#3787DA"/>
+      <stop offset=".67" stop-color="#2653CD"/><stop offset="1" stop-color="#0A2B86"/>
+    </linearGradient>
+    <linearGradient id="fold" x1=".35" y1="0" x2=".54" y2=".75">
+      <stop stop-color="#9BD9F9"/><stop offset=".34" stop-color="#3887EC"/>
+      <stop offset=".68" stop-color="#15449F"/><stop offset="1" stop-color="#0D2054"/>
+    </linearGradient>
+    <linearGradient id="ink" x2=".72" y2=".85">
+      <stop stop-color="#1B3396"/><stop offset=".52" stop-color="#0C54AD"/><stop offset="1" stop-color="#020E36"/>
+    </linearGradient>
+    <linearGradient id="bay" x1="0" y1="1" x2=".25" y2="0">
+      <stop stop-color="#1645D5"/><stop offset=".57" stop-color="#137AC8"/><stop offset="1" stop-color="#73E1E4"/>
+    </linearGradient>
+    <linearGradient id="butter" x2=".25" y2="1"><stop stop-color="#FFDC77"/><stop offset="1" stop-color="#F2AE2F"/></linearGradient>
+    <g id="folder">
+      <path d="M0 3q0-3 3-3h11l4 4h17q3 0 3 3v21q0 3-3 3H3q-3 0-3-3Z" fill="#D38D21"/>
+      <path fill="#FFF6CF" d="M2 7h34v12H2z"/>
+      <rect y="9" width="38" height="23" rx="3" fill="url(#butter)"/>
+    </g>
+    <g id="photo">
+      <rect width="38" height="32" rx="4" fill="#7CBED9"/>
+      <circle cx="27" cy="9" r="5" fill="#FFF5C0"/>
+      <path d="M0 16h38v12q0 4-4 4H4q-4 0-4-4Z" fill="#086998"/>
+      <path d="m0 9 23 14H0Z" fill="#235A57"/>
+      <path d="M0 25c12 6 21 4 38-5v8q0 4-4 4H4q-4 0-4-4Z" fill="#F3D8A1"/>
+    </g>
+    <g id="document">
+      <path d="M3 0h17l8 8v25q0 3-3 3H3q-3 0-3-3V3q0-3 3-3Z" fill="#F9FBFF" stroke="#A9B9D2"/>
+      <path d="M20 0v8h8" fill="#D3DDEF"/>
+      <path d="M6 14h16M6 20h16M6 26h11" fill="none" stroke="#889CBC" stroke-width="2"/>
+    </g>
+    <path id="chevron" d="m0 0 6 6-6 6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round" fill="none"/>
+    <g id="grid" fill="currentColor"><rect width="9" height="9" rx="2"/><rect x="14" width="9" height="9" rx="2"/><rect y="14" width="9" height="9" rx="2"/><rect x="14" y="14" width="9" height="9" rx="2"/></g>
+    <g id="search" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round"><circle cx="9" cy="9" r="8"/><path d="m15 15 7 7"/></g>
+    <g id="more" fill="#5F6E84"><circle r="2.4"/><circle cx="9" r="2.4"/><circle cx="18" r="2.4"/></g>
+    <g id="trash" stroke="currentColor" stroke-width="2" fill="none"><path d="M0 6h24M8 6V2h8v4M3 6l2 18h14l2-18M10 11v8m4-8v8"/></g>
+  </defs>
+
+  <rect width="1600" height="1000" fill="url(#ocean)"/>
+  <path d="M-60 168C308 385 420-108 1216-60 884 32 483 808-60 624Z" fill="url(#current)"/>
+  <path d="M-60 378C263 361 523-168 1224-60 626-91 144 763-60 670Z" fill="url(#fold)"/>
+  <path d="M-100 780C143 875 674 70 1149-68 639 1 276 594-100 472Z" fill="url(#ink)"/>
+  <path d="M-30 481C512 761 724 997 1729 14L1644 770 545 1065H-30Z" fill="url(#current)"/>
+  <path d="M1649 32C1398 735 856 480 302 1033H-15C775 517 1272 684 1649 32Z" fill="url(#bay)"/>
+  <path d="M1640 61C1415 763 652 498 363 1065H-88C521 545 1414 744 1640 61Z" fill="url(#fold)"/>
+  <path d="M1611 517C1228 837 691 668 373 1026h1240Z" fill="url(#ink)"/>
+  <path d="M-20 728C390 778 424 778 1198 348 633 743 160 778-22 946Z" fill="url(#fold)"/>
+
+  <g font-family="Microsoft YaHei, PingFang SC, sans-serif" font-size="19">
+    <g fill="white" text-anchor="middle">
+      <use href="#folder" transform="translate(51 47) scale(1.42)"/>
+      <text x="78" y="125">工作区</text>
+      <g transform="translate(56 169) scale(1.75)" color="#F0F7FF"><use href="#trash"/></g>
+      <text x="78" y="244">回收站</text>
+    </g>
+
+    <g transform="translate(225 122)">
+      <rect x="-9" y="4" width="1168" height="734" rx="26" fill="#071330" opacity=".10"/>
+      <rect x="-4" y="9" width="1158" height="715" rx="21" fill="#071330" opacity=".18"/>
+      <rect width="1150" height="708" rx="18" fill="#FEFEFF"/>
+      <path d="M18 0h1114q18 0 18 18v42H0V18Q0 0 18 0Z" fill="#E7ECF5"/>
+      <path d="M14 60V22q0-10 10-10h253q10 0 10 10v38Z" fill="#FEFEFF"/>
+      <use href="#folder" transform="translate(34 25) scale(.7)"/>
+      <text x="76" y="43" fill="#1C2940">工作区</text>
+      <g fill="none" stroke="#344157" stroke-width="2.2" stroke-linecap="round">
+        <path d="m251 30 12 12m0-12-12 12M311 36h18m-9-9v18M970 31h18M1107 23l16 16m0-16-16 16"/>
+        <rect x="1038" y="23" width="16" height="16" rx="2"/>
+      </g>
+      <g fill="#F1F4F8">
+        <rect x="174" y="76" width="658" height="48" rx="10"/>
+        <rect x="848" y="76" width="282" height="48" rx="10"/>
+      </g>
+      <g color="#3B4862" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round">
+        <path d="M47 100H25l10-10m0 20-10-10M134 112V89l-10 10m20 0-10-10"/>
+        <path d="M70 100h22L82 90m0 20 10-10" opacity=".36"/>
+        <path d="M196 108h24V90h-24zm5 5h14m-7-5v5" stroke-width="2"/>
+      </g>
+      <text x="236" y="107" fill="#455570">书房电脑</text>
+      <use href="#chevron" x="336" y="94" color="#77839A"/>
+      <text x="363" y="107" fill="#1D293D" font-weight="600">工作区</text>
+      <use href="#search" x="866" y="89" color="#77849C"/>
+      <text x="902" y="107" fill="#728098">搜索工作区</text>
+      <path d="M0 141h1150M0 664h1150M220 141v523M220 204h930" stroke="#DEE5EF"/>
+      <g fill="#324157">
+        <rect x="15" y="292" width="189" height="49" rx="10" fill="#E3EEFE"/>
+        <path d="M16 305v22" stroke="#2568D4" stroke-width="5" stroke-linecap="round"/>
+        <g color="#465975" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linejoin="round">
+          <path d="m39 183 12-10 12 10v12h-8v-7h-8v7h-8Z"/>
+          <circle cx="51" cy="243" r="11"/><path d="M51 236v8l6 3"/>
+          <path d="M51 372v18l-8-8m8 8 8-8M40 391v4h22v-4"/>
+        </g>
+        <text x="81" y="193">主页</text><text x="81" y="251">最近使用</text>
+        <path d="M26 280h164" stroke="#E1E5EF"/>
+        <use href="#grid" x="40" y="305" color="#2568D4"/>
+        <text x="81" y="324" fill="#1654BA" font-weight="600">工作区</text>
+        <text x="81" y="390">下载</text>
+        <use href="#document" transform="translate(41 431) scale(.73)"/>
+        <text x="81" y="452">文档</text>
+        <use href="#photo" transform="translate(38 496) scale(.7)"/>
+        <text x="81" y="515">图片</text>
+      </g>
+      <g fill="#617089" font-size="18">
+        <text x="257" y="182">名称</text><path d="m309 177 5-5 5 5" stroke="#657491" fill="none" stroke-width="2"/>
+        <text x="660" y="182">修改时间</text>
+        <text x="1026" y="182" text-anchor="end">大小</text>
+      </g>
+      <rect x="234" y="215" width="900" height="66" rx="8" fill="#EAF3FF"/>
+      <g transform="translate(258 232)">
+        <use href="#folder"/>
+        <use href="#folder" y="78"/>
+        <rect x="3" y="154" width="32" height="36" rx="5" fill="#DE4F50"/>
+        <text x="19" y="177" text-anchor="middle" font-size="13" fill="white" font-weight="700">PDF</text>
+        <use href="#photo" y="234"/>
+        <use href="#document" x="5" y="310"/>
+        <g fill="#1E2D47" font-size="21">
+          <text x="60" y="24">项目资料</text><text x="60" y="102">图像归档</text>
+          <text x="60" y="180">需求草案.pdf</text><text x="60" y="258">海边.jpg</text>
+          <text x="60" y="336">会议记录.txt</text>
+        </g>
+        <g fill="#50617E">
+          <text x="402" y="24">今天 10:18</text><text x="402" y="102">今天 09:42</text>
+          <text x="402" y="180">昨天 16:20</text><text x="402" y="258">昨天 14:32</text>
+          <text x="402" y="336">周二 11:26</text>
+          <g text-anchor="end">
+            <text x="768" y="24">—</text><text x="768" y="102">—</text><text x="768" y="180">628 KB</text>
+            <text x="768" y="258">3.2 MB</text><text x="768" y="336">18 KB</text>
+          </g>
+        </g>
+        <use href="#more" x="830" y="16"/><use href="#more" x="830" y="94"/><use href="#more" x="830" y="172"/><use href="#more" x="830" y="250"/><use href="#more" x="830" y="328"/>
+      </g>
+      <text x="23" y="693" fill="#687891" font-size="17">5 个项目</text>
+      <path d="M1101 681h22m-22 6h22m-22 6h22" stroke="#667890" stroke-width="2"/>
+    </g>
+
+    <rect y="928" width="1600" height="72" fill="#0D1B3A" opacity=".94"/>
+    <use href="#grid" x="30" y="953" color="#E7EEFF"/>
+    <use href="#search" x="99" y="953" color="#E8F3FF"/>
+    <path d="M166 946v38" stroke="#8696BE" opacity=".4"/>
+    <use href="#folder" x="205" y="948"/>
+    <path d="M214 990h20" stroke="#70B9FF" stroke-width="4" stroke-linecap="round"/>
+    <use href="#photo" x="280" y="948"/>
+    <use href="#document" x="359" y="946"/>
+    <path d="m1400 957 20-14 20 14m-34 6 14-10 14 10m-20 6 6-4 6 4" fill="none" stroke="#DCE8FA" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+    <text x="1568" y="971" text-anchor="end" font-size="22" fill="#F5F9FF">10:24</text>
+  </g>
+</svg>

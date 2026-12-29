@@ -18,7 +18,9 @@ data class VpnSnapshot(
     val errorKey: String? = null,
     val profileRevision: Long = 0,
     val phase: String? = null,
+    /** Capability from the original validated profile, independent of the active mode. */
     val egressAvailable: Boolean = false,
+    /** Runtime mode. Even an exit-capable profile starts with this set. */
     val overlayOnly: Boolean = false,
     val engineVersion: String? = null,
     val updatedAtMs: Long = 0,
@@ -32,7 +34,7 @@ data class VpnSnapshot(
      */
     fun effectiveState(nowMs: Long, bindingLost: Boolean = false): String {
         val active = state == CONNECTED || state == RECONNECTING || state == CONNECTING || state == PREPARING
-        if (active && (bindingLost || nowMs - updatedAtMs > Freshness.VPN_SNAPSHOT_STALE_AFTER_MS)) return UNKNOWN
+        if (active && (bindingLost || nowMs - updatedAtMs !in 0..Freshness.VPN_SNAPSHOT_STALE_AFTER_MS)) return UNKNOWN
         return state
     }
 
@@ -42,6 +44,13 @@ data class VpnSnapshot(
             nowMs - updatedAtMs in 0..Freshness.VPN_SNAPSHOT_STALE_AFTER_MS
 
     val isRunning: Boolean get() = state == CONNECTED || state == RECONNECTING
+
+    /** Only the live service can confirm its TUN. Reading the on-disk snapshot must never renew it. */
+    internal fun sampled(nowMs: Long, tunOpen: Boolean): VpnSnapshot = when {
+        state != CONNECTED -> this
+        !tunOpen -> copy(state = UNKNOWN)
+        else -> copy(updatedAtMs = nowMs)
+    }
 
     companion object {
         const val IDLE = "idle"
@@ -90,6 +99,8 @@ data class VpnUiState(
     val state: String get() = snapshot.effectiveState(nowMs, bindingLost = !binding)
     val isUnknown: Boolean get() = state == VpnSnapshot.UNKNOWN
     val isConnected: Boolean get() = state == VpnSnapshot.CONNECTED
+    val isFinalRunning: Boolean get() = isConnected && snapshot.phase == "final"
+    val exitActive: Boolean get() = isFinalRunning && snapshot.egressAvailable && !snapshot.overlayOnly
 }
 
 /** Error key mapping for VPN failure reasons. */

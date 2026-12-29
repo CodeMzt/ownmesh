@@ -452,6 +452,24 @@ async fn remote_own_target_revocation_closes_existing_channel() {
 }
 
 #[tokio::test]
+async fn remote_distinguishes_lost_transport_from_channel_eof() {
+    let (harness, fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    core.inventory_verify(&fx.base_spec.envelope()).await.unwrap();
+    for drop in [DropOnData::Channel, DropOnData::Connection] {
+        let sid = core.remote_connect(TARGET_ID, "view").await.unwrap().session_id;
+        let started = core.remote_start_rfb(&sid).await.unwrap();
+        let ws = ws_connect(&started.ws_url, Some(TAURI_ORIGIN)).await.unwrap();
+        let mut reader = ws_rfb_handshake(ws).await;
+        *fx.agent.shared.drop_on_data.lock().unwrap() = Some(drop);
+        reader.send(&canonical_set_pixel_format_message()).await.unwrap();
+        assert!(reader.expect_closed().await);
+        let out = core.remote_disconnect(&sid).await.unwrap();
+        assert_eq!(out.transport_lost, matches!(drop, DropOnData::Connection));
+    }
+}
+
+#[tokio::test]
 async fn remote_view_session_never_allows_input_and_disconnect_cleans_up() {
     let (harness, fx) = fixture(TEST_PASSPHRASE).await;
     let core = &harness.core;
@@ -492,8 +510,67 @@ async fn remote_view_session_never_allows_input_and_disconnect_cleans_up() {
     let out = core.remote_disconnect(&session_id).await.unwrap();
     assert!(out.disconnected);
     assert!(out.bridge_closed);
+    assert!(!out.transport_lost, "a policy violation must stay disconnected");
     assert!(core.session_state().remote_sessions.is_empty());
     assert_eq!(core.remote_disconnect(&session_id).await.unwrap_err().code, "SESSION_NOT_FOUND");
+}
+
+#[tokio::test]
+async fn remote_connect_survives_cached_poll_and_timely_renewal_during_ssh() {
+    let (harness, mut fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    let spec = &mut fx.base_spec;
+    spec.expires = now_s() + 60;
+    let cached = spec.envelope();
+    core.inventory_verify(&cached).await.unwrap();
+    let connecting = core.remote_connect(TARGET_ID, "view");
+    tokio::pin!(connecting);
+    tokio::select! {
+        biased;
+        _ = &mut connecting => panic!("SSH completed before refresh"),
+        _ = std::future::ready(()) => {}
+    }
+    core.inventory_verify(&cached).await.unwrap();
+    spec.sequence += 1;
+    spec.issued_at = now_s();
+    spec.expires = now_s() + 900;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    harness.clock.advance(61);
+    let conn = connecting.await.unwrap();
+    assert_eq!(conn.effective_mode, "view");
+    assert!(!conn.control_allowed && !conn.clipboard_allowed);
+    core.remote_disconnect(&conn.session_id).await.unwrap();
+}
+
+#[tokio::test]
+async fn remote_connect_rejects_late_renewal_and_revocation_during_ssh() {
+    let (harness, mut fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    let spec = &mut fx.base_spec;
+    spec.expires = now_s() + 60;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    for revoke in [false, true] {
+        let connecting = core.remote_connect(TARGET_ID, "control");
+        tokio::pin!(connecting);
+        tokio::select! {
+            biased;
+            _ = &mut connecting => panic!("SSH completed before authorization changed"),
+            _ = std::future::ready(()) => {}
+        }
+        if revoke {
+            spec.revision += 1;
+            spec.revoked.push(TARGET_ID.to_string());
+        } else {
+            // A later renewal of the same revision cannot bridge a gap in authorization.
+            harness.clock.advance(61);
+        }
+        spec.sequence += 1;
+        spec.issued_at = core.now();
+        spec.expires = core.now() + 900;
+        core.inventory_verify(&spec.envelope()).await.unwrap();
+        assert_eq!(connecting.await.unwrap_err().code, "GRANT_DENIED");
+        assert!(core.session_state().remote_sessions.is_empty());
+    }
 }
 
 #[tokio::test]
@@ -514,6 +591,35 @@ async fn logout_during_ssh_authentication_does_not_publish_a_session() {
     assert!(core.session_state().remote_sessions.is_empty());
     assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_REQUIRED");
     assert!(core.inventory_verify_for_session(&fx.base_spec.envelope()).await.is_err());
+}
+
+#[tokio::test]
+async fn verified_renewal_keeps_existing_remote_alive_until_the_replacement_expires() {
+    let (harness, mut fx) = fixture(TEST_PASSPHRASE).await;
+    let core = &harness.core;
+    let spec = &mut fx.base_spec;
+    spec.expires = now_s() + 2;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    let session = core.remote_connect(TARGET_ID, "view").await.unwrap();
+    spec.sequence += 1;
+    spec.issued_at = now_s();
+    spec.expires = now_s() + 60;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    harness.clock.advance(2);
+    tokio::time::sleep(Duration::from_millis(2200)).await;
+    assert_eq!(core.session_state().remote_sessions[0].session_id, session.session_id);
+
+    // A shorter, newer authorization takes effect even if the renderer stops
+    // polling. Replaying it cannot extend its monotonic deadline.
+    spec.sequence += 1;
+    spec.issued_at = now_s() + 2;
+    spec.expires = now_s() + 3;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    core.inventory_verify(&spec.envelope()).await.unwrap();
+    tokio::time::sleep(Duration::from_millis(650)).await;
+    assert!(core.session_state().remote_sessions.is_empty());
+    assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_EXPIRED");
 }
 
 #[tokio::test]
@@ -541,13 +647,10 @@ async fn remote_wrong_credential_is_auth_rejected_and_never_starts_bridge() {
     let err = core.remote_start_rfb(&conn.session_id).await.unwrap_err();
     assert_eq!(err.code, "AUTH_REJECTED");
     assert_eq!(err.details.as_ref().unwrap()["reason"], "auth_rejected");
-    // No bridge is created on auth failure; session can be disconnected cleanly.
-    let state = core.session_state();
-    assert_eq!(state.remote_sessions.len(), 1);
-    assert!(!state.remote_sessions[0].bridge_running);
-    let out = core.remote_disconnect(&conn.session_id).await.unwrap();
-    assert!(out.disconnected);
-    assert!(!out.bridge_closed);
+    // A failed handshake consumes the channel. Retry must work without a cleanup IPC.
+    assert!(core.session_state().remote_sessions.is_empty());
+    let retry = core.remote_connect(TARGET_ID, "control").await.unwrap();
+    core.remote_disconnect(&retry.session_id).await.unwrap();
 }
 
 #[tokio::test]

@@ -34,6 +34,7 @@ pub enum TransferError {
     Host { reason: &'static str, code: String },
     Protocol(&'static str),
     TransportLost,
+    UploadUnconfirmed,
     InvalidInput(&'static str),
     PathRejected,
     TooLarge(&'static str),
@@ -93,6 +94,7 @@ impl TransferError {
             TransferError::Host { .. } => "TRANSFER_ERROR",
             TransferError::Protocol(_) => "TRANSFER_PROTOCOL_ERROR",
             TransferError::TransportLost => "TRANSPORT_LOST",
+            TransferError::UploadUnconfirmed => "UPLOAD_UNCONFIRMED",
             TransferError::InvalidInput(_) => "INVALID_INPUT",
             TransferError::PathRejected => "PATH_REJECTED",
             TransferError::TooLarge(_) => "INPUT_TOO_LARGE",
@@ -125,6 +127,7 @@ impl TransferError {
             | TransferError::RestartRequired(r)
             | TransferError::Io(r) => r,
             TransferError::TransportLost => "transport_lost",
+            TransferError::UploadUnconfirmed => "upload_unconfirmed",
             TransferError::PathRejected => "path_rejected",
             TransferError::DestinationExists => "destination_exists",
             TransferError::SourceChanged => "source_changed",
@@ -157,6 +160,9 @@ impl TransferError {
             TransferError::DestinationExists => {
                 CommandError::new(self.code(), "The destination already exists.", false)
             }
+            TransferError::UploadUnconfirmed => CommandError::new(
+                self.code(), "Check the destination before uploading again.", false,
+            ),
             TransferError::SourceChanged => {
                 CommandError::new(self.code(), "The source file changed during transfer.", false)
             }
@@ -636,10 +642,16 @@ impl<S: AsyncRead + AsyncWrite + Unpin> TransferClient<S> {
         if !is_transfer_id(transfer_id) {
             return Err(TransferError::InvalidInput("invalid_transfer_id"));
         }
-        let res: UploadCommitResult = self.call("commit", TransferIdParams { transfer_id }).await?;
+        // If the connection drops after sending commit, the file may already
+        // exist. Preserve explicit host rejections; never replay a lost receipt.
+        let res: UploadCommitResult = self.call("commit", TransferIdParams { transfer_id }).await
+            .map_err(|err| match err {
+                TransferError::TransportLost | TransferError::Protocol(_) => TransferError::UploadUnconfirmed,
+                other => other,
+            })?;
         if res.transfer_id != transfer_id || res.committed_bytes < 0 || !is_sha256_hex(&res.sha256)
         {
-            return Err(TransferError::Protocol("invalid_commit_result"));
+            return Err(TransferError::UploadUnconfirmed);
         }
         Ok(res)
     }

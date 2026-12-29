@@ -58,6 +58,7 @@ export interface RemoteBridge {
   // The NAPI layer sends unified `open` then `rfb.open`.
   open(requestJson: string): Promise<BridgeResult>;
   close(sessionId: string): void;
+  preparePassword(sessionId: string): Promise<BridgeResult>;
   submitPassword(sessionId: string, password: string, remember: boolean): Promise<BridgeResult>;
   setPixelFormatCanonical(sessionId: string): Promise<BridgeResult>;
   offerEncodings(sessionId: string, encodings: number[]): Promise<BridgeResult>;
@@ -86,7 +87,13 @@ export interface FilesBridge {
   commitUpload(transferId: string): BridgeResult;
   abortUpload(transferId: string): BridgeResult;
   transferStatus(transferId: string): BridgeResult;
-  listRemote(requestJson: string): BridgeResult;
+  // Read-only SFTP directory listing via files.list (async napi_async_work).
+  openDirectory(): Promise<string>;
+  closeDirectory(sessionId: string): void;
+  listRemote(sessionId: string, requestJson: string): Promise<BridgeResult>;
+  downloadToFd(requestJson: string, fd: number): Promise<BridgeResult>;
+  uploadFromFd(requestJson: string, fd: number): Promise<BridgeResult>;
+  cancelTransfer(fd: number): boolean;
 }
 
 export interface NativeBridge {
@@ -114,6 +121,7 @@ export interface OwnMeshNativeModule {
   remoteClipboardSend(sessionId: string, text: string): Promise<string>;
   remoteClipboardReceive(sessionId: string): Promise<string>;
   remoteSelectDisplay(sessionId: string, displayIndex: number): Promise<string>;
+  remotePreparePassword(sessionId: string): Promise<string>;
   remoteSubmitPassword(sessionId: string, password: string, remember: boolean): Promise<string>;
   registerCallbacks(onState: (sessionId: string, state: string, detailJson: string) => void,
     onClipboard: (sessionId: string, text: string) => void): void;
@@ -126,7 +134,11 @@ export interface OwnMeshNativeModule {
   filesCommitUpload(transferId: string): Promise<string>;
   filesAbortUpload(transferId: string): Promise<string>;
   filesTransferStatus(transferId: string): Promise<string>;
-  filesListRemote(requestJson: string): Promise<string>;
+  filesOpenDirectory(): Promise<string>;
+  filesListRemote(sessionId: string, requestJson: string): Promise<string>;
+  filesDownload(requestJson: string, fd: number): Promise<string>;
+  filesUpload(requestJson: string, fd: number): Promise<string>;
+  filesCancelTransfer(fd: number): boolean;
 }
 
 const NOT_LINKED_PAYLOAD: string = '';
@@ -172,6 +184,10 @@ class NotLinkedRemoteBridge implements RemoteBridge {
   }
 
   close(_sessionId: string): void {
+  }
+
+  async preparePassword(_sessionId: string): Promise<BridgeResult> {
+    return bridgeFail(NOT_LINKED_CODE);
   }
 
   async submitPassword(_sessionId: string, _password: string, _remember: boolean): Promise<BridgeResult> {
@@ -256,7 +272,26 @@ class NotLinkedFilesBridge implements FilesBridge {
     return bridgeFail(NOT_LINKED_CODE);
   }
 
-  listRemote(_requestJson: string): BridgeResult {
+  async downloadToFd(_requestJson: string, _fd: number): Promise<BridgeResult> {
+    return bridgeFail(NOT_LINKED_CODE);
+  }
+
+  async uploadFromFd(_requestJson: string, _fd: number): Promise<BridgeResult> {
+    return bridgeFail(NOT_LINKED_CODE);
+  }
+
+  cancelTransfer(_fd: number): boolean {
+    return false;
+  }
+
+  async openDirectory(): Promise<string> {
+    return '';
+  }
+
+  closeDirectory(_sessionId: string): void {
+  }
+
+  async listRemote(_sessionId: string, _requestJson: string): Promise<BridgeResult> {
     return bridgeFail(NOT_LINKED_CODE);
   }
 }
@@ -288,7 +323,13 @@ export class NotLinkedNativeBridge implements NativeBridge {
   }
 }
 
-class UnsupportedFilesBridge implements FilesBridge {
+class NapiFilesBridge implements FilesBridge {
+  private module: OwnMeshNativeModule;
+
+  constructor(module: OwnMeshNativeModule) {
+    this.module = module;
+  }
+
   beginUpload(_requestJson: string): BridgeResult {
     return bridgeFail('unsupported');
   }
@@ -309,8 +350,49 @@ class UnsupportedFilesBridge implements FilesBridge {
     return bridgeFail('unsupported');
   }
 
-  listRemote(_requestJson: string): BridgeResult {
-    return bridgeFail('unsupported');
+  async downloadToFd(requestJson: string, fd: number): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.filesDownload(requestJson, fd));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  async uploadFromFd(requestJson: string, fd: number): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.filesUpload(requestJson, fd));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
+  }
+
+  cancelTransfer(fd: number): boolean {
+    try {
+      return this.module.filesCancelTransfer(fd);
+    } catch (e) {
+      return false;
+    }
+  }
+
+  async openDirectory(): Promise<string> {
+    try {
+      const res = parseBridgeEnvelope(await this.module.filesOpenDirectory());
+      return res.ok && res.code === 'ok' ? res.payload : '';
+    } catch (e) {
+      return '';
+    }
+  }
+
+  closeDirectory(sessionId: string): void {
+    this.module.remoteClose(sessionId);
+  }
+
+  async listRemote(sessionId: string, requestJson: string): Promise<BridgeResult> {
+    try {
+      return parseBridgeEnvelope(await this.module.filesListRemote(sessionId, requestJson));
+    } catch (e) {
+      return bridgeFail('native_call_failed');
+    }
   }
 }
 
@@ -372,6 +454,10 @@ class NapiRemoteBridge implements RemoteBridge {
     if (sessionId.length > 0) {
       this.module.remoteClose(sessionId);
     }
+  }
+
+  async preparePassword(sessionId: string): Promise<BridgeResult> {
+    return this.finish(this.module.remotePreparePassword(sessionId));
   }
 
   async submitPassword(sessionId: string, password: string, remember: boolean): Promise<BridgeResult> {
@@ -475,12 +561,13 @@ export class NapiNativeBridge implements NativeBridge {
   private module: OwnMeshNativeModule;
   private trustBridge: TrustBridge;
   private remoteBridge: RemoteBridge;
-  private filesBridge: FilesBridge = new UnsupportedFilesBridge();
+  private filesBridge: FilesBridge;
 
   constructor(module: OwnMeshNativeModule) {
     this.module = module;
     this.trustBridge = new NapiTrustBridge(module);
     this.remoteBridge = new NapiRemoteBridge(module);
+    this.filesBridge = new NapiFilesBridge(module);
   }
 
   info(): EngineInfo {

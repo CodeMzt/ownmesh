@@ -2,12 +2,28 @@
 // Shared leaf UI primitives styled with generated OwnMesh design tokens
 // (contracts/design/tokens.json -> resources/*/element/color.json + theme/Tokens.ts).
 
+import { arrive, settle } from './Motion';
+import { appStore, AppStore } from '../services/AppStore';
 import {
   SPACE_2, SPACE_3, SPACE_4, SPACE_5, RADIUS_SM, RADIUS_MD, RADIUS_LG, RADIUS_PILL, FONT_CAPTION, FONT_SUBHEAD,
-  FONT_BODY, FONT_HEADLINE, FONT_TITLE3, FONT_MONO, PRIMARY_BUTTON_HEIGHT, FONT_FAMILY_MONO, FONT_CALLOUT,
+  FONT_BODY, FONT_HEADLINE, FONT_TITLE3, FONT_MONO, PRIMARY_BUTTON_HEIGHT, FONT_FAMILY_MONO, FONT_CALLOUT, BREAKPOINT_MEDIUM,
 } from '../theme/Tokens';
 
 const FONT_CALLOUT_SIZE: number = FONT_CALLOUT;
+
+// A short landscape window has room beside the content, not above and below it.
+export function useNavigationRail(width: number, height: number): boolean {
+  return width >= BREAKPOINT_MEDIUM || (width >= 520 && height > 0 && height < 440);
+}
+
+// Keep all color and corner changes in place so switching the theme preserves focus and drafts.
+export function surfaceRadius(size: number = RADIUS_MD): number {
+  return appStore.focusTheme() ? Math.min(12, size) : 2;
+}
+
+export function displayFamily(): string {
+  return appStore.focusTheme() ? 'HarmonyOS Sans' : 'serif';
+}
 
 @ComponentV2
 export struct StatusPill {
@@ -64,15 +80,17 @@ export struct StatusPill {
 
   build() {
     Row({ space: 6 }) {
-      Row().width(6).height(6).backgroundColor(this.dotColor()).borderRadius(3)
+      Row().width(6).height(6).backgroundColor(this.dotColor()).borderRadius(3).animation(settle())
       Text(this.text)
         .fontSize(FONT_CAPTION)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.textColor())
+        .animation(settle())
     }
     .padding({ left: 8, right: 10, top: 4, bottom: 4 })
     .backgroundColor(this.bgColor())
-    .borderRadius(RADIUS_PILL)
+    .animation(settle())
+    .borderRadius(surfaceRadius())
     .alignItems(VerticalAlign.Center)
   }
 }
@@ -116,7 +134,8 @@ export struct NoticeBar {
       .width('100%')
       .padding({ left: 12, right: 12, top: 10, bottom: 10 })
       .backgroundColor(this.bg())
-      .borderRadius(12)
+      .borderRadius(surfaceRadius())
+      .transition(arrive(3))
   }
 }
 
@@ -125,12 +144,13 @@ export struct OmButton {
   @Param label: string = '';
   @Param kind: string = 'primary';
   @Param active: boolean = true;
+  @Local pressed: boolean = false;
   @Param busy: boolean = false;
   @Event onTap: () => void = () => {};
 
   private bg(): ResourceColor {
     if (this.kind === 'primary') {
-      return $r('app.color.om_surface_inverse');
+      return $r('app.color.om_accent');
     }
     if (this.kind === 'secondary') {
       return $r('app.color.om_surface_subtle');
@@ -143,7 +163,7 @@ export struct OmButton {
 
   private fg(): ResourceColor {
     if (this.kind === 'primary') {
-      return $r('app.color.om_ink_inverse');
+      return $r('app.color.om_ink_onaccent');
     }
     if (this.kind === 'danger') {
       return $r('app.color.om_status_danger');
@@ -155,18 +175,25 @@ export struct OmButton {
   }
 
   build() {
-    Button({ type: ButtonType.Capsule }) {
+    Button({ type: ButtonType.Normal }) {
       Text(this.label)
         .fontSize(FONT_BODY)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.fg())
+        .translate({ y: this.pressed && !appStore.reduceMotion ? 1 : 0 })
+        .animation(settle())
     }
     .width('100%')
     .height(PRIMARY_BUTTON_HEIGHT)
     .backgroundColor(this.bg())
-    .borderRadius(RADIUS_PILL)
+    .borderRadius(surfaceRadius())
     .enabled(this.active && !this.busy)
     .opacity(this.active && !this.busy ? 1 : 0.45)
+    .scale({ x: this.pressed && !appStore.reduceMotion ? 0.98 : 1, y: this.pressed && !appStore.reduceMotion ? 0.96 : 1 })
+    .animation(settle())
+    .onTouch((event: TouchEvent) => {
+      if (event.type !== TouchType.Move) this.pressed = event.type === TouchType.Down;
+    })
     .onClick(() => {
       if (this.active && !this.busy) {
         this.onTap();
@@ -180,11 +207,12 @@ export struct InlineButton {
   @Param label: string = '';
   @Param kind: string = 'secondary';
   @Param active: boolean = true;
+  @Local pressed: boolean = false;
   @Event onTap: () => void = () => {};
 
   private bg(): ResourceColor {
     if (this.kind === 'primary') {
-      return $r('app.color.om_surface_inverse');
+      return $r('app.color.om_accent');
     }
     if (this.kind === 'danger') {
       return $r('app.color.om_status_danger_soft');
@@ -197,7 +225,7 @@ export struct InlineButton {
 
   private fg(): ResourceColor {
     if (this.kind === 'primary') {
-      return $r('app.color.om_ink_inverse');
+      return $r('app.color.om_ink_onaccent');
     }
     if (this.kind === 'danger') {
       return $r('app.color.om_status_danger');
@@ -209,23 +237,63 @@ export struct InlineButton {
   }
 
   build() {
-    Button({ type: ButtonType.Capsule }) {
+    Button({ type: ButtonType.Normal }) {
       Text(this.label)
         .fontSize(FONT_SUBHEAD)
         .fontWeight(FontWeight.Medium)
         .fontColor(this.fg())
+        .translate({ y: this.pressed && !appStore.reduceMotion ? 1 : 0 })
+        .animation(settle())
     }
-    .height(36)
-    .padding({ left: 14, right: 14 })
+    .height(44)
+    .padding({ left: 12, right: 12 })
     .backgroundColor(this.bg())
-    .borderRadius(RADIUS_PILL)
+    .borderRadius(surfaceRadius())
     .enabled(this.active)
     .opacity(this.active ? 1 : 0.45)
+    .scale({ x: this.pressed && !appStore.reduceMotion ? 0.98 : 1, y: this.pressed && !appStore.reduceMotion ? 0.96 : 1 })
+    .animation(settle())
+    .onTouch((event: TouchEvent) => {
+      if (event.type !== TouchType.Move) this.pressed = event.type === TouchType.Down;
+    })
     .onClick(() => {
       if (this.active) {
         this.onTap();
       }
     })
+  }
+}
+
+@ComponentV2
+export struct Disclosure {
+  @Param label: string = '';
+  @Param expanded: boolean = false;
+  @Event onToggle: () => void = () => {};
+
+  build() {
+    Button({ type: ButtonType.Normal }) {
+      Row({ space: SPACE_2 }) {
+        Text(this.label)
+          .fontSize(FONT_BODY)
+          .fontWeight(FontWeight.Medium)
+          .fontColor(this.expanded ? $r('app.color.om_accent') : $r('app.color.om_ink_primary'))
+          .animation(settle())
+          .layoutWeight(1)
+        Text('›')
+          .fontSize(FONT_HEADLINE)
+          .fontColor($r('app.color.om_ink_secondary'))
+          .rotate({ angle: this.expanded ? 90 : 0 })
+          .animation(settle())
+      }.width('100%')
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 44 })
+    .padding({ left: SPACE_3, right: SPACE_3 })
+    .backgroundColor(this.expanded ? $r('app.color.om_accent_soft') : $r('app.color.om_surface_subtle'))
+    .borderRadius(surfaceRadius())
+    .animation(settle())
+    .accessibilityText(this.label + ' · ' + appStore.t(this.expanded ? 'common.collapse' : 'common.expand'))
+    .onClick(() => { this.onToggle(); })
   }
 }
 
@@ -238,26 +306,94 @@ export struct SegmentedTabs {
   @Event onPick: (value: string) => void = (value: string) => {};
 
   build() {
-    Row({ space: 4 }) {
-      ForEach(this.options, (item: string, index: number) => {
-        Text(index < this.labels.length ? this.labels[index] : item)
-          .fontSize(this.compactMode ? FONT_CAPTION : FONT_SUBHEAD)
-          .fontWeight(this.selected === item ? FontWeight.Medium : FontWeight.Regular)
-          .fontColor(this.selected === item ? $r('app.color.om_ink_inverse') : $r('app.color.om_ink_secondary'))
-          .textAlign(TextAlign.Center)
-          .padding({ left: 10, right: 10, top: 7, bottom: 7 })
-          .layoutWeight(1)
-          .backgroundColor(this.selected === item ? $r('app.color.om_surface_inverse') : Color.Transparent)
-          .borderRadius(RADIUS_PILL)
-          .onClick(() => {
-            this.onPick(item);
-          })
-      }, (item: string) => item)
+    Stack({ alignContent: Alignment.BottomStart }) {
+      Row() {
+        ForEach(this.options, (item: string, index: number) => {
+          Text(index < this.labels.length ? this.labels[index] : item)
+            .fontSize(this.compactMode ? FONT_CAPTION : FONT_SUBHEAD)
+            .fontWeight(this.selected === item ? FontWeight.Medium : FontWeight.Regular)
+            .fontColor(this.selected === item ? $r('app.color.om_accent') : $r('app.color.om_ink_secondary'))
+            .textAlign(TextAlign.Center)
+            .padding({ left: 6, right: 6, top: 7, bottom: 7 })
+            .constraintSize({ minHeight: 40 })
+            .layoutWeight(1)
+            .backgroundColor(this.selected === item ? $r('app.color.om_accent_soft') : Color.Transparent)
+            .borderRadius(surfaceRadius())
+            .animation(settle())
+            .accessibilitySelected(this.selected === item)
+            .onClick(() => {
+              this.onPick(item);
+            })
+        }, (item: string) => item)
+      }
+      .width('100%')
+      if (this.options.indexOf(this.selected) >= 0) {
+        Row()
+          .width((100 / this.options.length).toString() + '%')
+          .height(2)
+          .borderRadius(1)
+          .backgroundColor($r('app.color.om_accent'))
+          .translate({ x: (100 * this.options.indexOf(this.selected)).toString() + '%' })
+          .animation(settle())
+          .hitTestBehavior(HitTestMode.None)
+      }
     }
     .width('100%')
     .padding(3)
     .backgroundColor($r('app.color.om_surface_subtle'))
-    .borderRadius(RADIUS_PILL)
+    .borderRadius(surfaceRadius())
+  }
+}
+
+// Manual refresh should acknowledge the tap and ignore repeats until it settles.
+// Periodic background polls should never make the button flicker.
+@ComponentV2
+export struct RefreshDevices {
+  @Param store: AppStore = appStore;
+  @Param retry: boolean = false;
+  @Local pending: boolean = false;
+
+  private async refresh(): Promise<void> {
+    if (this.pending) return;
+    this.pending = true;
+    try {
+      await this.store.refreshAll();
+    } finally {
+      this.pending = false;
+    }
+  }
+
+  build() {
+    InlineButton({
+      label: this.store.t(this.pending ? 'common.working' : this.retry ? 'common.retry' : 'common.refresh'),
+      kind: this.retry ? 'secondary' : 'ghost',
+      active: !this.pending,
+      onTap: () => { this.refresh(); },
+    })
+  }
+}
+
+// A failed read and an empty list need different actions, on every route.
+@ComponentV2
+export struct DeviceListStatus {
+  @Param store: AppStore = appStore;
+
+  build() {
+    Row({ space: SPACE_3 }) {
+      if (!this.store.devicesStale && !this.store.reduceMotion) {
+        LoadingProgress().width(18).height(18).color($r('app.color.om_accent'))
+      }
+      Text(this.store.t(this.store.devicesStale ? 'overview.loadFailed' : 'overview.loadingComputers'))
+        .fontSize(FONT_CALLOUT)
+        .fontColor($r('app.color.om_ink_secondary'))
+        .layoutWeight(1)
+      if (this.store.devicesStale) {
+        RefreshDevices({ store: this.store, retry: true })
+      }
+    }
+    .width('100%')
+    .constraintSize({ minHeight: 60 })
+    .transition(arrive(3))
   }
 }
 
@@ -306,8 +442,9 @@ export struct BigTitle {
   build() {
     Column({ space: SPACE_2 }) {
       Text(this.title)
+        .fontFamily(displayFamily())
         .fontSize(28)
-        .fontWeight(FontWeight.Bold)
+        .fontWeight(appStore.focusTheme() ? FontWeight.Bold : FontWeight.Medium)
         .fontColor($r('app.color.om_ink_primary'))
         .width('100%')
       if (this.subtitle.length > 0) {
@@ -339,7 +476,7 @@ export struct Card {
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }

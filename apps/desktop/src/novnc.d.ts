@@ -8,6 +8,7 @@ declare module '*/novnc/core/rfb.js' {
     scaleViewport: boolean;
     resizeSession: boolean;
     focusOnClick: boolean;
+    focus(options?: FocusOptions): void;
     disconnect(): void;
     setClipboardGranted(granted: boolean): void;
     readonly clipboardGranted: boolean;
@@ -17,6 +18,10 @@ declare module '*/novnc/core/rfb.js' {
     readonly requestedUpdatesPerSecond: number;
     _url: string | null;
     _canvas?: HTMLCanvasElement;
+    _keyboard?: { ungrab(): void };
+    _mouseButtonMask?: number;
+    _mousePos?: { x?: number; y?: number };
+    _handleMouseButton?(x: number, y: number, mask: number): void;
     _display?: { _backbuffer?: HTMLCanvasElement; _renderQ?: unknown[] };
   }
 }

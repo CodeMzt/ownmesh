@@ -144,10 +144,13 @@ export function applyRemoteEngineEvent(current: RemoteEventState, event: RemoteE
     frameSequence: current.frameSequence,
   };
   if (event.state === 'first_frame' || event.state === 'frame') {
-    if (event.sequence > 0) {
+    if (event.sequence > next.frameSequence) {
       next.frameSequence = event.sequence;
     }
-    const first = event.state === 'first_frame';
+    // NAPI posts are nonblocking. A later published frame is also proof of
+    // real pixels if the first_frame notification was lost.
+    const first = (current.sessionState === 'connecting' || current.sessionState === 'authenticating') &&
+      (event.state === 'first_frame' || (event.sequence > 0 && event.width > 0 && event.height > 0));
     if (first) {
       next.sessionState = 'connected';
       next.errorCode = '';
@@ -157,7 +160,9 @@ export function applyRemoteEngineEvent(current: RemoteEventState, event: RemoteE
       firstFrame: first, frame: !first, error: false, closed: false,
     };
   }
-  if (event.state === 'error') {
+  // The engine posts error followed by closed with the same reason. Either
+  // one may be the only notification to reach ArkTS.
+  if (event.state === 'error' || (event.state === 'closed' && event.code.length > 0)) {
     next.sessionState = 'error';
     next.errorCode = event.code;
     next.sessionId = '';

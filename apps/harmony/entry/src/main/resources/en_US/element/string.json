@@ -1,6 +1,10 @@
 {
   "string": [
     {
+      "name": "auth_challengeTimeout",
+      "value": "The sign-in service didn’t respond. Try again."
+    },
+    {
       "name": "auth_codeLabel",
       "value": "Verification code"
     },
@@ -26,11 +30,23 @@
     },
     {
       "name": "auth_deviceKeyUnavailable",
-      "value": "Device sign-in failed. Sign in with your password and check the device key under Security."
+      "value": "Use your password to sign in, then check Device sign-in under Permissions and security."
+    },
+    {
+      "name": "auth_deviceSignIn",
+      "value": "Sign in with this device"
+    },
+    {
+      "name": "auth_loginTimeout",
+      "value": "Sign-in wasn’t confirmed in time. Try again."
     },
     {
       "name": "auth_or",
       "value": "or"
+    },
+    {
+      "name": "auth_pairedHint",
+      "value": "Already paired? Use your device key. To set up this device, sign in with your password and register the key under Security. HUKS P-256, hardware unverified."
     },
     {
       "name": "auth_passwordLabel",
@@ -43,6 +59,10 @@
     {
       "name": "auth_passwordRequired",
       "value": "Enter your admin password."
+    },
+    {
+      "name": "auth_passwordSignIn",
+      "value": "Sign in with password"
     },
     {
       "name": "auth_previewNote",
@@ -82,7 +102,7 @@
     },
     {
       "name": "auth_totpHint",
-      "value": "6-digit code from your authenticator app"
+      "value": "If two-factor authentication is enabled, enter the six-digit code from your authenticator."
     },
     {
       "name": "auth_usePassword",
@@ -201,6 +221,10 @@
       "value": "Device bundle"
     },
     {
+      "name": "common_advanced",
+      "value": "Advanced"
+    },
+    {
       "name": "common_back",
       "value": "Back"
     },
@@ -215,6 +239,10 @@
     {
       "name": "common_close",
       "value": "Close"
+    },
+    {
+      "name": "common_collapse",
+      "value": "Collapse"
     },
     {
       "name": "common_confirm",
@@ -251,6 +279,10 @@
     {
       "name": "common_done",
       "value": "Done"
+    },
+    {
+      "name": "common_expand",
+      "value": "Expand"
     },
     {
       "name": "common_loadingNetwork",
@@ -390,15 +422,15 @@
     },
     {
       "name": "devices_enrollResetHint",
-      "value": "Device returned to pending. Issue an enrollment bundle next."
+      "value": "Ready to join again. Get a new setup file for this device."
     },
     {
       "name": "devices_freshHint",
-      "value": "This action needs a Fresh session. You'll be asked to confirm your password."
+      "value": "You may need to confirm your password."
     },
     {
       "name": "devices_groupManaged",
-      "value": "Managed hosts"
+      "value": "Computers"
     },
     {
       "name": "devices_groupOther",
@@ -406,7 +438,7 @@
     },
     {
       "name": "devices_groupSources",
-      "value": "Sources & clients"
+      "value": "Clients"
     },
     {
       "name": "devices_identity",
@@ -414,7 +446,7 @@
     },
     {
       "name": "devices_issueBundle",
-      "value": "Issue bundle"
+      "value": "Get setup file"
     },
     {
       "name": "devices_kindClient",
@@ -474,7 +506,7 @@
     },
     {
       "name": "devices_pendingNoBundle",
-      "value": "No bundle is available. Issue one from actions."
+      "value": "Get a new setup file from device details."
     },
     {
       "name": "devices_platformLabel",
@@ -686,7 +718,7 @@
     },
     {
       "name": "errors_freshLoginRequired",
-      "value": "Confirm your admin password and verification code to continue."
+      "value": "Verify your identity to continue."
     },
     {
       "name": "errors_generic",
@@ -715,6 +747,10 @@
     {
       "name": "errors_invalidRequest",
       "value": "The request wasn't valid. Check the form and try again."
+    },
+    {
+      "name": "errors_inventoryTrustFailed",
+      "value": "Server trust changed or the instance was restored — import a new bundle."
     },
     {
       "name": "errors_maintenanceInProgress",
@@ -786,7 +822,7 @@
     },
     {
       "name": "errors_unavailable",
-      "value": "The control plane is unavailable right now. Try again shortly."
+      "value": "Service temporarily unavailable. Try again later."
     },
     {
       "name": "errors_unknown",
@@ -817,12 +853,20 @@
       "value": "Choose a folder"
     },
     {
+      "name": "files_confirmingResult",
+      "value": "Waiting for the transfer result…"
+    },
+    {
       "name": "files_conflictBody",
       "value": "OwnMesh never overwrites an existing file. Rename the new file, skip it, or cancel the transfer."
     },
     {
       "name": "files_conflictRename",
       "value": "Rename"
+    },
+    {
+      "name": "files_conflictRenameHint",
+      "value": "%s already exists. Choose a new name or cancel; the existing file stays untouched."
     },
     {
       "name": "files_conflictRenameLabel",
@@ -841,16 +885,36 @@
       "value": "Waiting for your decision"
     },
     {
+      "name": "files_directoryEmpty",
+      "value": "This directory is empty."
+    },
+    {
+      "name": "files_directoryInterrupted",
+      "value": "Reading this folder was interrupted. Try again."
+    },
+    {
+      "name": "files_directoryNotFound",
+      "value": "Folder not found. Refresh the parent folder."
+    },
+    {
       "name": "files_download",
       "value": "Download"
     },
     {
+      "name": "files_downloadDone",
+      "value": "File downloaded."
+    },
+    {
+      "name": "files_downloadingFile",
+      "value": "Downloading %s…"
+    },
+    {
       "name": "files_engineNotLinked",
-      "value": "Transfer engine not linked"
+      "value": "File transfer unavailable"
     },
     {
       "name": "files_engineNotLinkedBody",
-      "value": "Browsing and transfers need the Go remote-go files module and the host ownmesh-transfer subsystem. This build shows queue and policy state only; no bytes are moved."
+      "value": "Install a version with file transfer support."
     },
     {
       "name": "files_folderChosen",
@@ -863,6 +927,10 @@
     {
       "name": "files_hostSemantics",
       "value": "Uploads use host ownmesh-transfer (begin / resume / write / commit / abort / status). The host allocates the opaque transfer ID; the app never sends or shows host temp paths."
+    },
+    {
+      "name": "files_loadingDirectory",
+      "value": "Loading remote directory…"
     },
     {
       "name": "files_local",
@@ -878,11 +946,19 @@
     },
     {
       "name": "files_noTargetBody",
-      "value": "A target appears here when the signed inventory grants file access to an online managed host."
+      "value": "Check file access for this device in Permissions and security."
     },
     {
       "name": "files_noTargetTitle",
-      "value": "No file target"
+      "value": "No shared folders available"
+    },
+    {
+      "name": "files_openSaved",
+      "value": "Open"
+    },
+    {
+      "name": "files_openSavedUnavailable",
+      "value": "Could not open this file directly. Check the saved location."
     },
     {
       "name": "files_path",
@@ -925,12 +1001,16 @@
       "value": "Unlimited"
     },
     {
+      "name": "files_readOnlyBrowseNotice",
+      "value": "Read-only remote directory browsing is enabled. Uploads, downloads, and transfers are not available yet; no bytes are transferred."
+    },
+    {
       "name": "files_remote",
       "value": "Remote"
     },
     {
       "name": "files_remotePathUnavailable",
-      "value": "Remote browsing isn't available until the engine is linked."
+      "value": "Could not read this folder. Try again."
     },
     {
       "name": "files_remove",
@@ -981,6 +1061,14 @@
       "value": "Projects"
     },
     {
+      "name": "files_savedAt",
+      "value": "Saved to"
+    },
+    {
+      "name": "files_singleTransferNotice",
+      "value": "Use the system picker to upload one file to the current directory or save a download. Interrupted transfers must restart."
+    },
+    {
       "name": "files_stateCanceled",
       "value": "Canceled"
     },
@@ -1025,8 +1113,56 @@
       "value": "Files"
     },
     {
+      "name": "files_transferCancelled",
+      "value": "Transfer canceled."
+    },
+    {
+      "name": "files_transferCleanupWarning",
+      "value": "Download stopped. Check the save location for an empty file before trying again."
+    },
+    {
+      "name": "files_transferExists",
+      "value": "A file with that name already exists. Choose a different name or location."
+    },
+    {
+      "name": "files_transferFailed",
+      "value": "File transfer failed."
+    },
+    {
+      "name": "files_transferInProgress",
+      "value": "Finish or cancel the current transfer before switching computers."
+    },
+    {
+      "name": "files_transferInterrupted",
+      "value": "Transfer interrupted. Check the destination before retrying."
+    },
+    {
+      "name": "files_transferInvalidFile",
+      "value": "Choose a regular file with a valid name."
+    },
+    {
+      "name": "files_transferring",
+      "value": "Choosing or transferring a file…"
+    },
+    {
+      "name": "files_up",
+      "value": "Up"
+    },
+    {
       "name": "files_upload",
       "value": "Upload"
+    },
+    {
+      "name": "files_uploadDone",
+      "value": "File uploaded."
+    },
+    {
+      "name": "files_uploadHere",
+      "value": "Upload here"
+    },
+    {
+      "name": "files_uploadingFile",
+      "value": "Uploading %s…"
     },
     {
       "name": "module_desc",
@@ -1517,6 +1653,18 @@
       "value": "Tunnel startup timed out"
     },
     {
+      "name": "overview_closeNetwork",
+      "value": "Hide details"
+    },
+    {
+      "name": "overview_control",
+      "value": "Control"
+    },
+    {
+      "name": "overview_deviceMap",
+      "value": "Device map"
+    },
+    {
       "name": "overview_devicesEmpty",
       "value": "No devices yet"
     },
@@ -1549,6 +1697,14 @@
       "value": "Updated %s"
     },
     {
+      "name": "overview_filesOnly",
+      "value": "Files only"
+    },
+    {
+      "name": "overview_hideTopology",
+      "value": "Hide topology"
+    },
+    {
       "name": "overview_islandHint",
       "value": "Open Devices to manage every device."
     },
@@ -1561,6 +1717,26 @@
       "value": "This device"
     },
     {
+      "name": "overview_loadFailed",
+      "value": "Couldn’t refresh devices."
+    },
+    {
+      "name": "overview_loadingComputers",
+      "value": "Loading devices…"
+    },
+    {
+      "name": "overview_networkDetails",
+      "value": "Network details"
+    },
+    {
+      "name": "overview_noComputersBody",
+      "value": "Add a computer or check what this device can access."
+    },
+    {
+      "name": "overview_noComputersTitle",
+      "value": "No computers yet"
+    },
+    {
       "name": "overview_onboarding",
       "value": "Set up or re-authorize"
     },
@@ -1570,7 +1746,7 @@
     },
     {
       "name": "overview_openSecurity",
-      "value": "Open security"
+      "value": "Permissions"
     },
     {
       "name": "overview_previewNote",
@@ -1579,6 +1755,10 @@
     {
       "name": "overview_quickActions",
       "value": "Quick actions"
+    },
+    {
+      "name": "overview_recentComputers",
+      "value": "My computers"
     },
     {
       "name": "overview_securityFresh",
@@ -1613,8 +1793,12 @@
       "value": "Set up this device"
     },
     {
+      "name": "overview_showTopology",
+      "value": "Show topology"
+    },
+    {
       "name": "overview_stale",
-      "value": "Stale"
+      "value": "List not refreshed"
     },
     {
       "name": "overview_staleAsOf",
@@ -1633,6 +1817,14 @@
       "value": "No samples yet"
     },
     {
+      "name": "overview_viewDesktop",
+      "value": "View desktop"
+    },
+    {
+      "name": "overview_viewOnly",
+      "value": "View only"
+    },
+    {
       "name": "overview_vpnConnected",
       "value": "Connected"
     },
@@ -1642,7 +1834,7 @@
     },
     {
       "name": "overview_vpnFailed",
-      "value": "Tunnel stopped with an error"
+      "value": "Connection failed"
     },
     {
       "name": "overview_vpnJoin",
@@ -1650,7 +1842,7 @@
     },
     {
       "name": "overview_vpnNotLinked",
-      "value": "VPN kernel not linked in this build"
+      "value": "VPN unavailable in this build"
     },
     {
       "name": "overview_vpnOverlayOnly",
@@ -1662,7 +1854,7 @@
     },
     {
       "name": "overview_vpnReclaimed",
-      "value": "Connection interrupted — reconnect to continue"
+      "value": "Disconnected. Reconnect to continue."
     },
     {
       "name": "overview_vpnStopped",
@@ -1845,6 +2037,14 @@
       "value": "Connecting to %s…"
     },
     {
+      "name": "remote_continueControl",
+      "value": "Continue control"
+    },
+    {
+      "name": "remote_continueControlHint",
+      "value": "Reconnected in view-only mode. Tap Continue control to send input."
+    },
+    {
       "name": "remote_controlling",
       "value": "Controlling"
     },
@@ -1853,24 +2053,40 @@
       "value": "Control is required for input and clipboard."
     },
     {
-      "name": "remote_display",
-      "value": "Display"
-    },
-    {
-      "name": "remote_displayOne",
-      "value": "Display %s"
+      "name": "remote_diagnostics",
+      "value": "Diagnostics"
     },
     {
       "name": "remote_endSession",
       "value": "End session"
     },
     {
+      "name": "remote_endShort",
+      "value": "End"
+    },
+    {
       "name": "remote_engineNotLinked",
-      "value": "Remote engine not linked"
+      "value": "Remote desktop unavailable"
     },
     {
       "name": "remote_engineNotLinkedBody",
-      "value": "This is the real session surface, but frames and input need the Go remote-go engine (libownmeshremote.so via NAPI), which isn't linked in this build. No remote pixels are shown or claimed."
+      "value": "Install a version with remote desktop support."
+    },
+    {
+      "name": "remote_errConnectFailed",
+      "value": "Couldn’t connect to this computer. Try again."
+    },
+    {
+      "name": "remote_errConnectTimeout",
+      "value": "The computer didn’t respond in time. Try again."
+    },
+    {
+      "name": "remote_errDesktopUnavailable",
+      "value": "Couldn’t open the desktop. Check the remote access service on the computer."
+    },
+    {
+      "name": "remote_errDeviceAuthFailed",
+      "value": "The computer couldn’t verify this device. Check its pairing and try again."
     },
     {
       "name": "remote_errLeaseExpired",
@@ -1890,7 +2106,7 @@
     },
     {
       "name": "remote_errTransportLost",
-      "value": "The connection to the host agent dropped."
+      "value": "Lost connection to the computer."
     },
     {
       "name": "remote_errUnsupportedPixelFormat",
@@ -1901,6 +2117,46 @@
       "value": "That desktop password didn't work."
     },
     {
+      "name": "remote_fillScreen",
+      "value": "Fill"
+    },
+    {
+      "name": "remote_fitScreen",
+      "value": "Fit screen"
+    },
+    {
+      "name": "remote_fitShort",
+      "value": "Fit"
+    },
+    {
+      "name": "remote_followSystem",
+      "value": "Follow system"
+    },
+    {
+      "name": "remote_forget",
+      "value": "Clear"
+    },
+    {
+      "name": "remote_forgetAll",
+      "value": "Clear saved desktop passwords"
+    },
+    {
+      "name": "remote_forgetAllBody",
+      "value": "Clear all desktop passwords saved on this device? You’ll need to enter them again when connecting."
+    },
+    {
+      "name": "remote_forgetPassword",
+      "value": "Forget this computer’s password"
+    },
+    {
+      "name": "remote_gestureHintControl",
+      "value": "Slide to move pointer, tap to click, long-press to right-click, double-tap and hold to drag."
+    },
+    {
+      "name": "remote_gestureHintView",
+      "value": "Pinch to zoom, drag to pan, double-tap to fit."
+    },
+    {
       "name": "remote_grantDenied",
       "value": "Your grant doesn't allow remote access to this target."
     },
@@ -1909,8 +2165,12 @@
       "value": "Your grant for this target is view-only."
     },
     {
+      "name": "remote_imePlaceholder",
+      "value": "Type text or Chinese…"
+    },
+    {
       "name": "remote_inputNotSent",
-      "value": "Input wasn't sent: the remote engine isn't linked."
+      "value": "Could not send input. Check the connection and control permission."
     },
     {
       "name": "remote_keyBackspace",
@@ -1918,6 +2178,10 @@
     },
     {
       "name": "remote_keyboard",
+      "value": "Keys"
+    },
+    {
+      "name": "remote_keyboardShort",
       "value": "Keys"
     },
     {
@@ -1937,20 +2201,36 @@
       "value": "Tab"
     },
     {
+      "name": "remote_landscape",
+      "value": "Use landscape"
+    },
+    {
+      "name": "remote_more",
+      "value": "More"
+    },
+    {
       "name": "remote_noTargetsBody",
-      "value": "Targets appear here after the signed inventory grants remote access to an online managed host."
+      "value": "Check remote access for this device in Permissions and security."
     },
     {
       "name": "remote_noTargetsTitle",
-      "value": "No reachable targets"
+      "value": "No computers available"
     },
     {
       "name": "remote_notConfigured",
-      "value": "Real-target SSH is not connected in this build. Only the loopback RFB fixture first frame is verified."
+      "value": "The verified host address or SSH fingerprint is missing. Refresh the device list and try again."
+    },
+    {
+      "name": "remote_orientationUnavailable",
+      "value": "This window couldn't change orientation. Try again in full screen."
+    },
+    {
+      "name": "remote_passwordForgotten",
+      "value": "Saved desktop password cleared."
     },
     {
       "name": "remote_passwordHint",
-      "value": "Asked for by %s. Stored only if you choose to save it."
+      "value": "Enter the desktop password for %s."
     },
     {
       "name": "remote_passwordLabel",
@@ -1973,8 +2253,20 @@
       "value": "After a transport drop, reconnecting checks the signed inventory again and asks you to take control."
     },
     {
+      "name": "remote_reconnecting",
+      "value": "Reconnecting…"
+    },
+    {
       "name": "remote_releaseControl",
       "value": "Release control"
+    },
+    {
+      "name": "remote_releaseShort",
+      "value": "Release"
+    },
+    {
+      "name": "remote_rememberPassword",
+      "value": "Remember password on this device"
     },
     {
       "name": "remote_requestedCadence",
@@ -1983,6 +2275,18 @@
     {
       "name": "remote_retryConnect",
       "value": "Connect again"
+    },
+    {
+      "name": "remote_rightClick",
+      "value": "Right click"
+    },
+    {
+      "name": "remote_scrollHandle",
+      "value": "Drag up or down to scroll"
+    },
+    {
+      "name": "remote_selected",
+      "value": "Selected"
     },
     {
       "name": "remote_selectTarget",
@@ -2025,6 +2329,10 @@
       "value": "Take control"
     },
     {
+      "name": "remote_takeShort",
+      "value": "Control"
+    },
+    {
       "name": "remote_title",
       "value": "Remote desktop"
     },
@@ -2053,6 +2361,10 @@
       "value": "Connect to start a session"
     },
     {
+      "name": "security_accessDeviceUnavailable",
+      "value": "The original device is unavailable. Choose a computer again to edit permissions."
+    },
+    {
       "name": "security_activeSessions",
       "value": "Active sessions"
     },
@@ -2061,8 +2373,16 @@
       "value": "Added %s"
     },
     {
+      "name": "security_advancedLogin",
+      "value": "Advanced · Device sign-in"
+    },
+    {
       "name": "security_allSystemsNormal",
       "value": "All systems normal"
+    },
+    {
+      "name": "security_checkPairingService",
+      "value": "Could not confirm which key to restore. Refresh the key list and check that your server supports key recovery."
     },
     {
       "name": "security_currentSession",
@@ -2077,12 +2397,20 @@
       "value": "Deny"
     },
     {
+      "name": "security_dirtyLockHint",
+      "value": "Save or discard your changes before switching targets."
+    },
+    {
+      "name": "security_discard",
+      "value": "Discard"
+    },
+    {
       "name": "security_draftKept",
       "value": "Save the rule to apply it. Sensitive changes ask for password confirmation."
     },
     {
       "name": "security_freshUntil",
-      "value": "Fresh until %s"
+      "value": "Sensitive-action verification valid until %s"
     },
     {
       "name": "security_grantHint",
@@ -2090,7 +2418,35 @@
     },
     {
       "name": "security_keyId",
-      "value": "Key %s"
+      "value": "ID %s"
+    },
+    {
+      "name": "security_keyProtection",
+      "value": "OwnMesh uses HUKS P-256 keys for sign-in and SSH access. Hardware protection is unverified."
+    },
+    {
+      "name": "security_keyPurposeLogin",
+      "value": "Sign-in key"
+    },
+    {
+      "name": "security_keyPurposeSsh",
+      "value": "SSH access key"
+    },
+    {
+      "name": "security_keysChanged",
+      "value": "The key list has changed. Review it before continuing."
+    },
+    {
+      "name": "security_keysPartialHint",
+      "value": "Only the missing key will be registered. The active key stays in place."
+    },
+    {
+      "name": "security_keysRegistered",
+      "value": "This device's keys are registered"
+    },
+    {
+      "name": "security_keysRegisteredHint",
+      "value": "Both keys are registered. Revoking one leaves the other in place."
     },
     {
       "name": "security_keyTypeDevice",
@@ -2101,8 +2457,12 @@
       "value": "Last used %s"
     },
     {
+      "name": "security_loginCheckFailed",
+      "value": "Device sign-in needs attention. Open Advanced for details."
+    },
+    {
       "name": "security_noAccessBody",
-      "value": "Access rules come from the control plane. Connect to the admin origin to review them."
+      "value": "Connect to your network to view permissions."
     },
     {
       "name": "security_noAccessRules",
@@ -2118,7 +2478,7 @@
     },
     {
       "name": "security_notFresh",
-      "value": "Not Fresh — sensitive actions will ask for verification."
+      "value": "Sensitive actions require verification."
     },
     {
       "name": "security_noTrustedDevices",
@@ -2129,8 +2489,28 @@
       "value": "Your grants"
     },
     {
+      "name": "security_pairBothBody",
+      "value": "Register sign-in and remote access keys on this device. If both previous keys were revoked, generate two new keys here."
+    },
+    {
       "name": "security_policyRevision",
       "value": "Policy revision %s"
+    },
+    {
+      "name": "security_quickGrantPersonal",
+      "value": "Allow me to operate this computer"
+    },
+    {
+      "name": "security_renewLogin",
+      "value": "Restore sign-in key"
+    },
+    {
+      "name": "security_renewSsh",
+      "value": "Restore remote and file access key"
+    },
+    {
+      "name": "security_repairKeyBody",
+      "value": "After verification, register a new key for the missing role. The other key and your computer permissions stay in place."
     },
     {
       "name": "security_revoke",
@@ -2138,11 +2518,11 @@
     },
     {
       "name": "security_revokeKeyBody",
-      "value": "The key and every session bound to it stop working immediately."
+      "value": "Only this key is revoked; your other key stays active. Revoking a sign-in key ends its sessions immediately; revoking an SSH access key updates access policy."
     },
     {
       "name": "security_revokeKeyTitle",
-      "value": "Revoke trusted device?"
+      "value": "Revoke this key?"
     },
     {
       "name": "security_revokeSessionBody",
@@ -2165,8 +2545,16 @@
       "value": "Service status"
     },
     {
+      "name": "security_sessionNeedsVerify",
+      "value": "Needs verification"
+    },
+    {
       "name": "security_sessionsSubtitle",
-      "value": "Sessions on this account. Session cookies live in memory only."
+      "value": "Active sessions for this account. Session state stays in memory only."
+    },
+    {
+      "name": "security_sessionVerified",
+      "value": "Verified"
     },
     {
       "name": "security_signOutSession",
@@ -2189,6 +2577,10 @@
       "value": "offline"
     },
     {
+      "name": "security_thisDevice",
+      "value": "This device"
+    },
+    {
       "name": "security_title",
       "value": "Security"
     },
@@ -2198,7 +2590,7 @@
     },
     {
       "name": "security_trustedKeysSubtitle",
-      "value": "Keys allowed to sign in to this account."
+      "value": "Sign-in and SSH access keys registered for this account."
     },
     {
       "name": "security_unsignedBuild",
@@ -2358,7 +2750,7 @@
     },
     {
       "name": "settings_signOutBody",
-      "value": "Signing out ends this session on the control plane and clears the in-memory cookie."
+      "value": "This ends the current session and signs out this device."
     },
     {
       "name": "settings_subtitle",
@@ -2370,11 +2762,11 @@
     },
     {
       "name": "settings_themeDark",
-      "value": "Dark"
+      "value": "Focus"
     },
     {
       "name": "settings_themeLight",
-      "value": "Light"
+      "value": "Lines"
     },
     {
       "name": "settings_themeSystem",
@@ -2386,7 +2778,7 @@
     },
     {
       "name": "settings_unsignedBody",
-      "value": "This package was built without release signing. Official HAPs are signed offline in the protected signing environment; a release-tag HAP build is mandatory and missing tag-build evidence is BLOCKED."
+      "value": "This build has no release signature. Use it for testing only."
     },
     {
       "name": "settings_unsignedTitle",
@@ -2399,6 +2791,10 @@
     {
       "name": "settings_vpn",
       "value": "VPN"
+    },
+    {
+      "name": "settings_vpnCheckingService",
+      "value": "Connecting to the management service…"
     },
     {
       "name": "settings_vpnClear",
@@ -2433,6 +2829,46 @@
       "value": "Exit routing is unavailable. Connect to the mesh only."
     },
     {
+      "name": "settings_vpnNetworkChanged",
+      "value": "Your network changed or disconnected. Reconnect to the mesh."
+    },
+    {
+      "name": "settings_vpnNetworkUnavailable",
+      "value": "Couldn’t start the mesh. Check your connection or try another network."
+    },
+    {
+      "name": "settings_vpnProfileFetchFailed",
+      "value": "Couldn't fetch the network configuration. Try again later."
+    },
+    {
+      "name": "settings_vpnProfileRejected",
+      "value": "The service denied the configuration request. Check device authorization."
+    },
+    {
+      "name": "settings_vpnProfileTimeout",
+      "value": "Couldn’t load the configuration on this network. Try another network. No need to pair again."
+    },
+    {
+      "name": "settings_vpnRollbackFailed",
+      "value": "Couldn't confirm the session or stop the tunnel. Check VPN status in system settings."
+    },
+    {
+      "name": "settings_vpnServicePending",
+      "value": "Mesh connected. The management service hasn’t responded. Retry without reconnecting."
+    },
+    {
+      "name": "settings_vpnSessionFailed",
+      "value": "Can't reach the management service. Reconnect to the mesh."
+    },
+    {
+      "name": "settings_vpnSessionTimeout",
+      "value": "The management service didn't respond in time. Try connecting again."
+    },
+    {
+      "name": "settings_vpnStatusUnknown",
+      "value": "Waiting for the network status to update."
+    },
+    {
       "name": "shell_notLinked",
       "value": "Not linked in this build"
     },
@@ -2446,7 +2882,7 @@
     },
     {
       "name": "stepUp_body",
-      "value": "Enter your admin password and verification code to continue. Your draft is kept."
+      "value": "Confirm your admin password. Your draft will be kept."
     },
     {
       "name": "stepUp_cancel",

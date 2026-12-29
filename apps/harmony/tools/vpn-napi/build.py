@@ -10,7 +10,7 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))
-from ohos_build import inspect_elf, require  # noqa: E402
+from ohos_build import inspect_elf, require
 
 ARCHS = (
     ("arm64-v8a", "aarch64-linux-ohos", "AArch64"),
@@ -70,7 +70,7 @@ def build_vpn_napi(sdk: Path, vpn_lib_dir: Path, out_dir: Path, abis: tuple[str,
         info = inspect_elf(elf, shim, machine, {"libace_napi.z.so", "libownmeshvpn.so", "libc.so"})
         imports = set(re.findall(r"\bUND\s+(\w+)\s*$", info, re.MULTILINE))
         require(
-            {"ownmesh_vpn_start", "ownmesh_vpn_stop", "napi_module_register", "napi_create_async_work"} <= imports,
+            {"ownmesh_vpn_start", "ownmesh_vpn_ready", "ownmesh_vpn_stop", "napi_module_register", "napi_create_async_work"} <= imports,
             f"missing expected imports in {shim}",
         )
         require("(INIT_ARRAY)" in info, f"missing module constructor in {shim}")

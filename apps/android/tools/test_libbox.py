@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Regression test for libbox build-tree permissions; no Go, SDK, device or network."""
+"""Regression tests for the libbox build tree and patch, using only Python and Git."""
 
 import os
 import stat
@@ -22,6 +22,15 @@ class LibboxCopySourceTest(unittest.TestCase):
         (self.source / "go.mod").write_text("module example.invalid/libbox\n", "utf-8")
         (self.source / "go.sum").write_text("", "utf-8")
         (self.source / "nested" / "deep" / "main.go").write_text("package deep\n", "utf-8")
+        self.endpoint = Path("protocol/tailscale/endpoint.go")
+        (self.source / self.endpoint).parent.mkdir(parents=True)
+        (self.source / self.endpoint).write_bytes(
+            b"\t\t\tDNS: &dnsConfigurtor{},\n"
+            b"\t\t\tHTTPClient: &http.Client{\n"
+            b"\t\t\t\tTransport: &http.Transport{\n"
+            b"\t\t\t\t\tForceAttemptHTTP2: true,\n"
+            b"\t\t\t\t\tDialContext: func(ctx context.Context, network, address string) (net.Conn, error) {\n"
+        )
         self.addCleanup(self._make_source_writable)
         for path in sorted(self.source.rglob("*"), reverse=True):
             path.chmod(0o555 if path.is_dir() else 0o444)
@@ -30,6 +39,24 @@ class LibboxCopySourceTest(unittest.TestCase):
     def _make_source_writable(self):
         for path in [self.source, *self.source.rglob("*")]:
             path.chmod(0o755 if path.is_dir() else 0o644)
+
+    def test_control_patch_only_changes_copy_and_checks_result(self):
+        original = (self.source / self.endpoint).read_bytes()
+        expected = original.replace(b"\t\t\t\tTransport:", b"\t\t\t\tTimeout: C.TCPTimeout,\n\t\t\t\tTransport:")
+        expected = expected.replace(b"\t\t\t\t\tForceAttemptHTTP2:",
+                                    b"\t\t\t\t\tTLSHandshakeTimeout: 10 * time.Second,\n\t\t\t\t\tForceAttemptHTTP2:")
+        # Like build/native, the copy is underneath the checkout, not a standalone Git root.
+        directory = tempfile.TemporaryDirectory(dir=libbox.ANDROID)
+        self.addCleanup(directory.cleanup)
+        tree = Path(directory.name) / "patched"
+        libbox.copy_source(self.source, tree)
+        libbox.patch_control_http(tree, libbox.sha(expected))
+        self.assertEqual((tree / self.endpoint).read_bytes(), expected)
+        self.assertEqual((self.source / self.endpoint).read_bytes(), original)
+        other = self.root / "mismatch"
+        libbox.copy_source(self.source, other)
+        with self.assertRaisesRegex(SystemExit, "Unexpected patched"):
+            libbox.patch_control_http(other, libbox.sha(original))
 
     def test_readonly_cache_copy_keeps_source_and_exec_bits(self):
         before = {path: stat.S_IMODE(path.lstat().st_mode)

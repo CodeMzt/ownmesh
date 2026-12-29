@@ -2,17 +2,15 @@ import { useCallback, useEffect, useMemo, useState } from 'react';
 import { errorMessageKey, isApiError } from '@/api/errors';
 import { invalidateAccessQueries, useAccessQuery, useDevicesQuery, useRestoreStatusQuery } from '@/api/queries';
 import type { AccessRule, FilesPermission, NormalizedDevice, RemotePermission } from '@/api/types';
-import { DeviceGlyph } from '@/components/DeviceGlyph';
 import { Icon } from '@/components/icons';
 import { Notice } from '@/components/ui/Alert';
 import { Badge, StatusPill } from '@/components/ui/Badge';
 import { Button } from '@/components/ui/Button';
 import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
-import { SelectField, Switch } from '@/components/ui/Field';
+import { Checkbox, SelectField } from '@/components/ui/Field';
 import { SegmentedControl } from '@/components/ui/SegmentedControl';
 import { SkeletonRows } from '@/components/ui/Skeleton';
 import { EmptyState, ErrorState } from '@/components/ui/States';
-import { kindLabelKey } from '@/components/BundlePanel';
 import { useI18n } from '@/i18n';
 import {
   clipboardEnabled,
@@ -22,6 +20,7 @@ import {
   eligibleTargets,
   findRule,
   isAllDeny,
+  matchesParty,
   normalizeDraft,
   sameDevice,
   setClipboard,
@@ -31,7 +30,7 @@ import {
 } from '@/features/permissions/logic';
 import { PageHeader } from '@/app/layout/PageHeader';
 import { useRouter, useSearchParams } from '@/app/router';
-import { useRuntime, useStepUpRunner, useToasts } from '@/app/providers/runtime';
+import { useAuthState, useRuntime, useStepUpRunner, useToasts } from '@/app/providers/runtime';
 import { isStepUpCancelled } from '@/stores/stepUp';
 import { Link } from '@/app/router';
 import './permissions.css';
@@ -81,6 +80,7 @@ export default function PermissionsPage() {
 
   const devices = useMemo(() => devicesQuery.data?.devices ?? [], [devicesQuery.data]);
   const rules = useMemo(() => accessQuery.data?.rules ?? [], [accessQuery.data]);
+  const viewer = useAuthState().session?.device;
   const sources = useMemo(() => eligibleSources(devices), [devices]);
   const targets = useMemo(() => eligibleTargets(devices), [devices]);
 
@@ -88,6 +88,7 @@ export default function PermissionsPage() {
   const targetParam = params.get('target');
   const source = sources.find((d) => d.name === sourceParam || d.id === sourceParam) ?? null;
   const target = targets.find((d) => d.name === targetParam || d.id === targetParam) ?? null;
+  const selectionUnavailable = (sourceParam !== null && !source) || (targetParam !== null && !target);
 
   const [draft, setDraft] = useState<PermissionDraft | null>(null);
   const [busy, setBusy] = useState(false);
@@ -111,21 +112,20 @@ export default function PermissionsPage() {
     [navigate, params],
   );
 
-  // Default / repair selection: pick the first eligible source and a different eligible target.
+  // Only fill omitted fields. A stale link must never edit a different pair.
   useEffect(() => {
-    if (!loaded) return;
-    const validSource = source !== null;
-    const validTarget = target !== null && source !== null && !sameDevice(source, target);
-    if (validSource && validTarget) return;
-    const defaultSource = source ?? sources.find((d) => eligibleTargets(devices).some((tg) => !sameDevice(tg, d))) ?? sources[0];
+    if (!loaded || selectionUnavailable || (source && target)) return;
+    const candidates = sources.filter((d) =>
+      target ? !sameDevice(d, target) : targets.some((tg) => !sameDevice(d, tg)),
+    );
+    const defaultSource = source ??
+      candidates.find((d) => viewer?.id ? d.id === viewer.id : d.name === viewer?.name) ??
+      candidates[0];
     if (!defaultSource) return;
-    const preferredTarget =
-      target !== null && !sameDevice(defaultSource, target)
-        ? target
-        : targets.find((tg) => !sameDevice(tg, defaultSource)) ?? null;
+    const preferredTarget = target ?? targets.find((tg) => !sameDevice(tg, defaultSource));
     if (!preferredTarget) return;
     goPair(defaultSource.name, preferredTarget.name, true);
-  }, [loaded, source, target, sources, targets, devices, goPair]);
+  }, [loaded, selectionUnavailable, source, target, sources, targets, viewer, goPair]);
 
   // A pair change discards any unpushed draft and transient errors.
   useEffect(() => {
@@ -229,8 +229,8 @@ export default function PermissionsPage() {
   };
 
   const editRule = (rule: AccessRule) => {
-    const from = sources.find((d) => d.name === rule.source || d.id === rule.sourceId || d.title === rule.source);
-    const to = targets.find((d) => d.name === rule.target || d.id === rule.targetId || d.title === rule.target);
+    const from = sources.find((d) => matchesParty(d, rule.sourceId, rule.source));
+    const to = targets.find((d) => matchesParty(d, rule.targetId, rule.target));
     if (!from || !to || sameDevice(from, to)) return;
     requestPair(from.name, to.name);
   };
@@ -246,12 +246,13 @@ export default function PermissionsPage() {
     { value: 'write', label: t('permissions.readWrite') },
   ];
   const clipboardAllowed = clipboardEnabled(effective.remote);
+  const fullControlApplied =
+    effective.remote === 'control' && effective.files === 'write' && effective.clipboard === true;
 
   return (
     <>
       <PageHeader
         title={t('permissions.title')}
-        subtitle={t('permissions.subtitle')}
         actions={
           <Button
             variant="secondary"
@@ -280,12 +281,14 @@ export default function PermissionsPage() {
         <div className="om-card">
           <SkeletonRows rows={5} label={t('common.loading')} />
         </div>
-      ) : sources.length === 0 || targets.length === 0 || targetChoices.length === 0 ? (
+      ) : selectionUnavailable || sources.length === 0 || targets.length === 0 || targetChoices.length === 0 ? (
         <div className="om-card">
           <EmptyState
             icon="shield-check"
-            title={sources.length === 0 ? t('permissions.noEligibleSource') : t('permissions.noEligibleTarget')}
-            body={t('permissions.emptyBody')}
+            title={selectionUnavailable
+              ? t('permissions.selectionUnavailable')
+              : t(sources.length === 0 ? 'permissions.noEligibleSource' : 'permissions.noEligibleTarget')}
+            body={t(selectionUnavailable ? 'permissions.noPairBody' : 'permissions.emptyBody')}
             action={
               <Link to="/devices" className="om-btn om-btn--primary">
                 <Icon name="monitor" size={16} />
@@ -310,16 +313,7 @@ export default function PermissionsPage() {
           <div className="perm-layout">
             <section className="om-card perm-editor" aria-labelledby="perm-rule-title">
               <div className="om-card__head">
-                <div>
-                  <h2 id="perm-rule-title" className="om-card__title">
-                    {t('permissions.ruleTitle')}
-                  </h2>
-                  <p className="om-card__subtitle">
-                    {pairReady && source && target
-                      ? t('permissions.ruleSubtitle', { source: deviceLabel(source), target: deviceLabel(target) })
-                      : t('permissions.noPairTitle')}
-                  </p>
-                </div>
+                <h2 id="perm-rule-title" className="om-card__title">{t('permissions.ruleTitle')}</h2>
                 {dirty ? (
                   <StatusPill tone="warn" dot="solid">
                     {t('permissions.dirty')}
@@ -334,7 +328,6 @@ export default function PermissionsPage() {
               <div className="perm-pickers">
                 <SelectField
                   label={t('permissions.source')}
-                  hint={t('permissions.sourceHint')}
                   value={source?.name ?? ''}
                   onChange={(event) => onSourceChange(event.target.value)}
                   disabled={targetLocked}
@@ -350,7 +343,6 @@ export default function PermissionsPage() {
                 </div>
                 <SelectField
                   label={t('permissions.target')}
-                  hint={t('permissions.targetHint')}
                   value={target && !sameDevice(source, target) ? target.name : ''}
                   onChange={(event) => onTargetChange(event.target.value)}
                   disabled={targetLocked}
@@ -363,39 +355,30 @@ export default function PermissionsPage() {
                   ))}
                 </SelectField>
               </div>
-              {dirty ? (
-                <p className="perm-locked-hint">
-                  <Icon name="lock" size={13} /> {t('permissions.lockedWhileDirty')}
-                </p>
-              ) : null}
-
               {!pairReady ? (
                 <div className="perm-pair-empty">
                   <EmptyState icon="shield-check" title={t('permissions.noPairTitle')} body={samePair ? t('permissions.sameDevice') : t('permissions.noPairBody')} />
                 </div>
               ) : (
                 <>
-                  {source && target ? (
-                    <div className="perm-pair-summary">
-                      <span className="perm-pair-part">
-                        <DeviceGlyph kind={source.kind} status={source.status} online={source.online} size="sm" />
-                        <span className="perm-pair-name om-truncate">{source.title}</span>
-                        <span className="om-tertiary">{t(kindLabelKey(source.kind))}</span>
-                      </span>
-                      <Icon name="arrow-right" size={16} className="om-tertiary" />
-                      <span className="perm-pair-part">
-                        <DeviceGlyph kind={target.kind} status={target.status} online={target.online} size="sm" />
-                        <span className="perm-pair-name om-truncate">{target.title}</span>
-                        <span className="om-tertiary">{t(kindLabelKey(target.kind))}</span>
-                      </span>
-                    </div>
-                  ) : null}
+                  <div className="perm-quick">
+                    <Button
+                      variant="secondary"
+                      size="sm"
+                      icon="shield-check"
+                      disabled={busy || fullControlApplied}
+                      onClick={() => updateDraft({ remote: 'control', files: 'write', clipboard: true })}
+                      data-testid="perm-quick-control"
+                    >
+                      {t('permissions.quickControl')}
+                    </Button>
+                    <span className="perm-quick__hint">{t('permissions.quickControlHint')}</span>
+                  </div>
 
-                  <div className="perm-controls">
+                  <div key={[source?.id, target?.id].join(':')} className="perm-controls">
                     <div className="perm-control">
                       <div className="perm-control__head">
                         <span className="perm-control__label">{t('permissions.remoteDesktop')}</span>
-                        <span className="perm-control__hint">{t('permissions.remoteDesktopHint')}</span>
                       </div>
                       <SegmentedControl
                         ariaLabel={t('permissions.remoteDesktop')}
@@ -418,15 +401,14 @@ export default function PermissionsPage() {
                     </div>
 
                     <div className="perm-control perm-control--switch">
-                      <Switch
+                      <Checkbox
                         checked={effective.clipboard && clipboardAllowed}
-                        onChange={(checked) => updateDraft(setClipboard(effective, checked))}
+                        onChange={(event) => updateDraft(setClipboard(effective, event.target.checked))}
                         disabled={!clipboardAllowed || busy}
                         label={t('permissions.clipboardSharing')}
-                        description={clipboardAllowed ? t('permissions.clipboardHint') : t('permissions.clipboardHint')}
                       />
+                      {!clipboardAllowed && <span className="perm-control__hint">{t('permissions.clipboardHint')}</span>}
                     </div>
-                    <p className="perm-deny-hint">{t('permissions.denyHint')}</p>
                   </div>
                 </>
               )}
@@ -444,7 +426,7 @@ export default function PermissionsPage() {
 
               <div className="perm-editor__foot">
                 <span className="perm-editor__status">
-                  {dirty ? t('permissions.dirty') : savedRule ? t('permissions.savedState') : t('permissions.defaultDeny')}
+                  {source && target && t('permissions.ruleSubtitle', { source: source.name, target: target.name })}
                 </span>
                 <div className="perm-editor__actions">
                   <Button variant="secondary" onClick={() => setDraft(null)} disabled={!dirty || busy}>
@@ -464,12 +446,6 @@ export default function PermissionsPage() {
                   </Button>
                 </div>
               </div>
-              <p className="perm-fresh-hint">
-                <Icon name="lock" size={13} /> {t('permissions.freshHint')}
-              </p>
-              {accessQuery.data?.policyRevision !== null && accessQuery.data?.policyRevision !== undefined ? (
-                <p className="perm-policy-rev">{t('permissions.policyRevision', { revision: String(accessQuery.data.policyRevision) })}</p>
-              ) : null}
             </section>
 
             <section className="om-card perm-list" aria-labelledby="perm-list-title">
@@ -487,8 +463,8 @@ export default function PermissionsPage() {
                 <ul className="perm-rules">
                   {rules.map((rule) => {
                     const isCurrent = savedRule !== null && rule.source === savedRule.source && rule.target === savedRule.target;
-                    const editable = sources.some((d) => d.name === rule.source || d.id === rule.sourceId || d.title === rule.source) &&
-                      targets.some((d) => d.name === rule.target || d.id === rule.targetId || d.title === rule.target);
+                    const editable = sources.some((d) => matchesParty(d, rule.sourceId, rule.source)) &&
+                      targets.some((d) => matchesParty(d, rule.targetId, rule.target));
                     return (
                       <li key={`${rule.source}->${rule.target}`} className={['perm-rule', isCurrent ? 'is-current' : ''].filter(Boolean).join(' ')}>
                         <div className="perm-rule__head">

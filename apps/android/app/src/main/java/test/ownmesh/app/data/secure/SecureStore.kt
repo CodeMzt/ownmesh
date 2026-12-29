@@ -6,6 +6,7 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import androidx.security.crypto.EncryptedSharedPreferences
 import androidx.security.crypto.MasterKey
+import dev.ownmesh.remote.SshKeyCallback
 import java.io.File
 import java.math.BigInteger
 import java.nio.file.Files
@@ -88,7 +89,7 @@ class AndroidSecretStore(context: Context) : SecretStore {
 
     override fun remove(key: String) {
         try {
-            prefs.edit().remove(key).commit()
+            if (!prefs.edit().remove(key).commit()) throw StorageUnavailableException("secret_store_remove_failed")
         } catch (e: Exception) {
             throw StorageUnavailableException("secret_store_remove_failed", e)
         }
@@ -101,7 +102,10 @@ interface FileCipher {
     fun decrypt(ciphertext: ByteArray): ByteArray
 }
 
-class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_store_v1") : FileCipher {
+class AndroidKeystoreFileCipher(
+    private val alias: String = "ownmesh_profile_store_v1",
+    private val aad: ByteArray? = null,
+) : FileCipher {
     private val keyStore: KeyStore by lazy {
         try {
             KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -135,6 +139,7 @@ class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_sto
         return try {
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+            if (aad != null) cipher.updateAAD(aad)
             val iv = cipher.iv
             val sealed = cipher.doFinal(plaintext)
             byteArrayOf(FORMAT_V1) + byteArrayOf(iv.size.toByte()) + iv + sealed
@@ -154,6 +159,7 @@ class AndroidKeystoreFileCipher(private val alias: String = "ownmesh_profile_sto
             val sealed = ciphertext.copyOfRange(2 + ivLen, ciphertext.size)
             val cipher = Cipher.getInstance("AES/GCM/NoPadding")
             cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, iv))
+            if (aad != null) cipher.updateAAD(aad)
             cipher.doFinal(sealed)
         } catch (e: StorageUnavailableException) {
             throw e
@@ -292,10 +298,10 @@ internal fun validateP256P1363(sig: ByteArray): ByteArray {
  * [signSha256P1363] expects a pre-hashed 32-byte SHA-256 digest and returns
  * validated 64-byte IEEE P1363 (r||s).
  */
-interface SshKeySigner {
+interface SshKeySigner : SshKeyCallback {
     val algorithm: String
+    /** Explicit pairing is the only operation allowed to create a missing key. */
     fun publicKeySec1(): ByteArray
-    fun signSha256P1363(digest: ByteArray): ByteArray
     fun deleteKey()
 }
 
@@ -304,9 +310,8 @@ interface SshKeySigner {
  * (signs pre-hashed RFC 4252 SHA-256 digests with NONEwithECDSA to avoid
  * double-hashing), distinct alias from [AndroidKeystoreSigner].
  *
- * Ready for JNI/C ABI injection once packages/remote-go exposes an SSHKey
- * callback surface and lifts ownmesh_no_ssh; RemoteCapabilities.REAL_SSH_WIRED
- * remains false until then.
+ * JNI may only use the existing key. In particular, a stale handshake cannot
+ * recreate an alias after local deletion or revocation.
  */
 class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeySigner {
     override val algorithm: String = ALGORITHM
@@ -319,12 +324,14 @@ class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeyS
         }
     }
 
-    private fun keyPair(): java.security.KeyPair {
+    @Synchronized
+    private fun keyPair(create: Boolean): java.security.KeyPair {
         try {
             val existing = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             if (existing != null) {
                 return java.security.KeyPair(existing.certificate.publicKey, existing.privateKey)
             }
+            if (!create) throw StorageUnavailableException("ssh_key_missing")
             val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
             generator.initialize(
                 KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN)
@@ -339,8 +346,12 @@ class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeyS
         }
     }
 
-    override fun publicKeySec1(): ByteArray {
-        val pub = keyPair().public as? ECPublicKey ?: throw StorageUnavailableException("ssh_key_invalid")
+    override fun publicKeySec1(): ByteArray = publicPoint(create = true)
+
+    override fun existingPublicKeySec1(): ByteArray = publicPoint(create = false)
+
+    private fun publicPoint(create: Boolean): ByteArray {
+        val pub = keyPair(create).public as? ECPublicKey ?: throw StorageUnavailableException("ssh_key_invalid")
         return encodeSec1Uncompressed(pub)
     }
 
@@ -348,7 +359,7 @@ class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeyS
         validateP256Digest(digest)
         return try {
             val signer = Signature.getInstance("NONEwithECDSA")
-            signer.initSign(keyPair().private)
+            signer.initSign(keyPair(create = false).private)
             signer.update(digest)
             validateP256P1363(EcdsaDer.toP1363(signer.sign(), 32))
         } catch (e: StorageUnavailableException) {
@@ -360,6 +371,7 @@ class AndroidKeystoreSshKey(private val alias: String = DEFAULT_ALIAS) : SshKeyS
         }
     }
 
+    @Synchronized
     override fun deleteKey() {
         try {
             if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)
@@ -387,12 +399,14 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
         }
     }
 
-    private fun keyPair(): java.security.KeyPair {
+    @Synchronized
+    private fun keyPair(create: Boolean): java.security.KeyPair {
         try {
             val existing = keyStore.getEntry(alias, null) as? KeyStore.PrivateKeyEntry
             if (existing != null) {
                 return java.security.KeyPair(existing.certificate.publicKey, existing.privateKey)
             }
+            if (!create) throw StorageUnavailableException("pairing_key_missing")
             val generator = KeyPairGenerator.getInstance(KeyProperties.KEY_ALGORITHM_EC, "AndroidKeyStore")
             generator.initialize(
                 KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_SIGN or KeyProperties.PURPOSE_VERIFY)
@@ -408,8 +422,8 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
     }
 
     /** Uncompressed SEC1 point: 0x04 || X(32) || Y(32). */
-    fun publicKeyUncompressed(): ByteArray {
-        val pub = keyPair().public as? ECPublicKey ?: throw StorageUnavailableException("pairing_key_invalid")
+    fun publicKeyUncompressed(create: Boolean = true): ByteArray {
+        val pub = keyPair(create).public as? ECPublicKey ?: throw StorageUnavailableException("pairing_key_invalid")
         return encodeSec1Uncompressed(pub)
     }
 
@@ -417,7 +431,7 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
     fun signDer(data: ByteArray): ByteArray {
         return try {
             val signer = Signature.getInstance("SHA256withECDSA")
-            signer.initSign(keyPair().private)
+            signer.initSign(keyPair(create = false).private)
             signer.update(data)
             signer.sign()
         } catch (e: StorageUnavailableException) {
@@ -429,6 +443,7 @@ class AndroidKeystoreSigner(private val alias: String = "ownmesh_pairing_p256_v1
 
     fun signP1363(data: ByteArray): ByteArray = EcdsaDer.toP1363(signDer(data))
 
+    @Synchronized
     fun deleteKey() {
         try {
             if (keyStore.containsAlias(alias)) keyStore.deleteEntry(alias)

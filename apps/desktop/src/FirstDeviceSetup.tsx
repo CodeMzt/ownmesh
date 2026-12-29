@@ -3,12 +3,14 @@ import { Button } from '@/components/ui/Button';
 import { Notice } from '@/components/ui/Alert';
 import { useI18n } from '@/i18n';
 import { codeOf, desktop, type FirstDevicePreview, type FirstDeviceStatus } from './bridge';
+import { CancelReconnect } from './NetworkReconnect';
 
 type BusyAction = 'pick' | 'confirm' | 'cancel' | 'resume' | null;
+type Waiting = { kind: 'waiting'; status: FirstDeviceStatus; checkedAgain: boolean };
 type Step =
   | { kind: 'idle' }
-  | { kind: 'preview'; preview: FirstDevicePreview }
-  | { kind: 'waiting'; origin: string; checkedAgain: boolean };
+  | { kind: 'preview'; preview: FirstDevicePreview; previous?: Waiting }
+  | Waiting;
 
 function nonEmptyString(value: unknown): string | null {
   return typeof value === 'string' && value.trim().length > 0 ? value : null;
@@ -29,7 +31,15 @@ export function pickPreview(value: unknown): FirstDevicePreview | null {
   const name = dev ? nonEmptyString(dev.name) : null;
   const kind = dev ? nonEmptyString(dev.kind) : null;
   if (!fingerprint || !instance_id || !origin || !portal_origin || !expires || !id || !name || !kind) return null;
-  return { fingerprint, instance_id, origin, portal_origin, device: { id, name, kind }, expires };
+  return {
+    fingerprint,
+    instance_id,
+    origin,
+    portal_origin,
+    device: { id, name, kind },
+    expires,
+    isolated: raw.isolated === true,
+  };
 }
 
 export function pickStatus(value: unknown): FirstDeviceStatus | null {
@@ -37,12 +47,38 @@ export function pickStatus(value: unknown): FirstDeviceStatus | null {
   const raw = value as Record<string, unknown>;
   const origin = nonEmptyString(raw.origin);
   if (!origin || (raw.phase !== 'waiting_for_network' && raw.phase !== 'ready')) return null;
-  return { phase: raw.phase, origin };
+  return {
+    phase: raw.phase,
+    origin,
+    isolated: raw.isolated === true,
+    reconnect: raw.reconnect === true,
+    network_joined: raw.network_joined === true,
+    can_replace: raw.can_replace === true,
+  };
 }
 
-function errorMessage(code: string, zh: boolean): string {
+function fingerprintGroups(value: string): string[] {
+  const groups: string[] = [];
+  for (let i = 0; i < value.length; i += 8) groups.push(value.slice(i, i + 8));
+  return groups;
+}
+
+function setupErrorCode(err: unknown): string {
+  const code = codeOf(err);
+  if (code === 'BUNDLE_INVALID') {
+    const reason = (err as { details?: { reason?: unknown } }).details?.reason;
+    if (reason === 'bundle_expired') return 'BUNDLE_EXPIRED';
+    if (reason === 'desktop_enrollment_required') return 'DESKTOP_ENROLLMENT_REQUIRED';
+  }
+  return code || 'UNKNOWN';
+}
+
+function errorMessage(code: string, zh: boolean, isolated = false): string {
   switch (code) {
     case 'NETWORK_IN_USE':
+      if (isolated) return zh
+        ? '应用内组网与当前设备记录不符，已停止连接。请在管理台核对这台电脑。'
+        : 'The app network does not match this device’s registration. Connection blocked. Check this computer in the console.';
       return zh
         ? '本机 Tailscale 已有其他连接或绑定。已保留原有连接，请使用未绑定设备。'
         : 'Local Tailscale already has an existing connection or binding. The existing connection was preserved; use an unbound device.';
@@ -50,14 +86,29 @@ function errorMessage(code: string, zh: boolean): string {
       return zh
         ? '未检测到可用的本机 Tailscale 服务，请安装并启动 Tailscale 后重试。'
         : 'Local Tailscale service is unavailable. Please install and start Tailscale, then try again.';
-    case 'NETWORK_JOIN_FAILED':
+    case 'NETWORK_OPERATOR_REQUIRED':
       return zh
-        ? '加入覆盖网络未成功，请确认服务权限与网络后重试。'
+        ? 'Linux 需要 Tailscale 运维者权限，请完成授权后重试。'
+        : 'Linux requires Tailscale operator permission. Grant operator access and try again.';
+    case 'NETWORK_ENGINE_UNAVAILABLE':
+      return zh
+        ? '专用组网引擎暂不可用，请确认安装包完整后重试。'
+        : 'The dedicated networking engine is unavailable. Check your installation and try again.';
+    case 'NETWORK_JOIN_FAILED':
+      if (isolated) return zh
+        ? '未能加入应用内组网。请重试，若仍失败，请在管理台核对设备状态。'
+        : 'Could not join the app network. Try again or check the device status in the console.';
+      return zh
+        ? '组网连接失败，请确认服务权限与网络后重试。'
         : 'Could not join the overlay network. Check service permissions and network connectivity, then try again.';
     case 'NETWORK_PROFILE_INVALID':
       return zh
-        ? '网络配置校验未通过，请重新选择受信任的引导包或稍后重试。'
-        : 'Network profile validation failed. Select a trusted setup bundle or try again later.';
+        ? '网络配置校验未通过，请核对管理台的设备信息后重试。'
+        : 'Network profile validation failed. Check the device in the console and retry.';
+    case 'SETUP_BUNDLE_REJECTED':
+      return zh
+        ? '配置包已失效。请从管理台获取新的配置包。'
+        : 'This setup bundle is no longer valid. Get a new one from the console.';
     case 'VAULT_UNAVAILABLE':
       return zh
         ? '本机安全存储暂不可用，请确认系统凭据服务正常后重试。'
@@ -65,35 +116,60 @@ function errorMessage(code: string, zh: boolean): string {
     case 'INVALID_INPUT':
     case 'INVALID_BUNDLE':
     case 'BUNDLE_INVALID':
+      return zh
+        ? '配置包校验未通过。请选择从“设备”下载的配置包。host-agent.json 仅供主机程序使用。'
+        : 'Choose a valid setup bundle from Devices. The host-agent.json file is only for the host agent.';
+    case 'DESKTOP_ENROLLMENT_REQUIRED':
+      return zh
+        ? '请选择“访问设备”或“受管主机”的首次入网配置包。轮换令牌生成的配置包不能用于首次入网。'
+        : 'Use a new Access device or Managed host setup bundle. A token rotation bundle cannot enroll this computer.';
     case 'INVALID_SIGNATURE':
     case 'INVALID_RESPONSE':
       return zh
-        ? '引导信息校验未通过，请重新选择受信任的引导包重试。'
+        ? '配置包校验未通过，请重新选择受信任的配置包重试。'
         : 'Setup verification failed. Select a trusted setup bundle and try again.';
     case 'EXPIRED':
     case 'BUNDLE_EXPIRED':
       return zh
-        ? '引导包已过期，请重新签发并选择新的引导包。'
-        : 'This setup bundle has expired. Issue a new bundle and try again.';
+        ? '配置包已过期。请在管理台重新签发，或向管理员索取新配置包。'
+        : 'This setup bundle has expired. Issue a new one in the console or ask your administrator for one.';
     case 'FINGERPRINT_MISMATCH':
       return zh
-        ? '指纹校验不一致，已阻止导入。请核对后重新选择引导包。'
+        ? '指纹校验不一致，已阻止导入。请核对后重新选择配置包。'
         : 'Fingerprint verification did not match. Import was blocked; select the bundle again.';
     case 'INPUT_TOO_LARGE':
       return zh
-        ? '所选引导包超出允许大小，请确认文件后重试。'
+        ? '所选配置包超出允许大小，请确认文件后重试。'
         : 'The selected setup bundle exceeds the allowed size. Check the file and try again.';
     case 'ALREADY_CONFIGURED':
+    case 'INSTANCE_ALREADY_CONFIGURED':
     case 'STATE_CONFLICT':
       return zh
         ? '本机状态已变更，请点击“重新检查”刷新当前状态。'
         : 'Device state has changed. Select "Check again" to refresh.';
-    case 'NETWORK_UNAVAILABLE':
-    case 'TIMEOUT':
-    case 'UNAVAILABLE':
+    case 'BUSY':
+      return zh ? '已有操作正在进行，请稍后再试。' : 'An operation is already in progress. Try again shortly.';
+    case 'TLS_UNAVAILABLE':
       return zh
-        ? '暂时无法连接 OwnMesh 覆盖网络，请确认已连接后重试。'
-        : 'Could not reach the OwnMesh overlay network. Confirm it is connected and try again.';
+        ? '无法加载系统信任的证书，请检查系统证书设置。'
+        : 'Could not load trusted certificates. Check your system certificate settings.';
+    case 'TLS_PIN_MISMATCH':
+      return zh
+        ? '服务证书与本机信任记录不符，已停止连接。请向管理员核实证书。'
+        : 'The server certificate does not match the trusted certificate. Connection blocked. Check with your administrator.';
+    case 'TRANSPORT_TIMEOUT':
+    case 'TIMEOUT':
+      return zh ? '连接管理服务超时，请重试。' : 'The connection to the management service timed out. Try again.';
+    case 'TRANSPORT_LOST':
+    case 'NETWORK_UNAVAILABLE':
+      return zh ? '暂时连不上管理服务，请稍后重试。' : 'Cannot reach the management service. Try again shortly.';
+    case 'UNAVAILABLE':
+      return zh ? '管理服务暂时无法处理请求，请稍后重试。' : 'The management service is busy or unavailable. Try again shortly.';
+    case 'NETWORK_SERVICE_RESPONSE_INVALID':
+    case 'RESPONSE_TOO_LARGE':
+      return zh
+        ? '管理服务返回了异常响应，请向管理员核对服务地址。'
+        : 'Unexpected response from the management service. Verify the service address with your administrator.';
     default:
       return zh
         ? '操作未完成，请稍后重试或重新检查本机状态。'
@@ -104,25 +180,26 @@ function errorMessage(code: string, zh: boolean): string {
 function formatExpiry(expires: string, locale: string): string {
   const ms = Date.parse(expires);
   if (!Number.isFinite(ms)) return expires;
-  return `${new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'medium' }).format(ms)} (${expires})`;
+  return new Intl.DateTimeFormat(locale, { dateStyle: 'medium', timeStyle: 'long' }).format(ms);
 }
 
 export interface FirstDeviceSetupProps {
   initialStatus: FirstDeviceStatus | null;
+  initialErrorCode?: string | null;
   onReady: () => void;
   onRecheck: () => void;
 }
 
-export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDeviceSetupProps) {
+export function FirstDeviceSetup({ initialStatus, initialErrorCode = null, onReady, onRecheck }: FirstDeviceSetupProps) {
   const { locale } = useI18n();
   const zh = locale === 'zh-CN';
   const [step, setStep] = useState<Step>(() =>
     initialStatus?.phase === 'waiting_for_network'
-      ? { kind: 'waiting', origin: initialStatus.origin, checkedAgain: false }
+      ? { kind: 'waiting', status: initialStatus, checkedAgain: false }
       : { kind: 'idle' },
   );
   const [busy, setBusy] = useState<BusyAction>(null);
-  const [errorCode, setErrorCode] = useState<string | null>(null);
+  const [errorCode, setErrorCode] = useState<string | null>(initialErrorCode);
   const aliveRef = useRef(true);
   const busyRef = useRef<BusyAction>(null);
 
@@ -154,7 +231,7 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
       onReady();
       return;
     }
-    setStep({ kind: 'waiting', origin: status.origin, checkedAgain: fromResume });
+    setStep({ kind: 'waiting', status, checkedAgain: fromResume });
   };
 
   const handlePick = async () => {
@@ -167,38 +244,32 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
         setErrorCode('INVALID_RESPONSE');
         return;
       }
-      setStep({ kind: 'preview', preview });
+      setStep({ kind: 'preview', preview, previous: step.kind === 'waiting' ? step : undefined });
     } catch (err) {
-      if (aliveRef.current) setErrorCode(codeOf(err) || 'UNKNOWN');
+      if (aliveRef.current) setErrorCode(setupErrorCode(err));
     } finally {
       end();
     }
   };
 
+  const refreshAfterFailure = async (err: unknown) => {
+    if (!aliveRef.current) return;
+    setErrorCode(setupErrorCode(err));
+    try {
+      const status = pickStatus(await desktop.firstDeviceStatus());
+      if (aliveRef.current && status) handleStatus(status, false);
+    } catch {
+      // Preserve the original failure and retry action.
+    }
+  };
+
   const handleConfirm = async () => {
     if (step.kind !== 'preview' || !begin('confirm')) return;
-    const { fingerprint } = step.preview;
     try {
-      const status = await desktop.firstDeviceConfirm(fingerprint);
-      if (!aliveRef.current) return;
-      handleStatus(status, false);
+      const status = await desktop.firstDeviceConfirm(step.preview.fingerprint);
+      if (aliveRef.current) handleStatus(status, false);
     } catch (err) {
-      if (!aliveRef.current) return;
-      const code = codeOf(err) || 'UNKNOWN';
-      setErrorCode(code);
-      try {
-        const rawStatus = await desktop.firstDeviceStatus();
-        if (!aliveRef.current || rawStatus === null) return;
-        const status = pickStatus(rawStatus);
-        if (!status) return;
-        if (status.phase === 'ready') {
-          onReady();
-          return;
-        }
-        setStep({ kind: 'waiting', origin: status.origin, checkedAgain: false });
-      } catch {
-        // Keep the original confirm error visible so the user can retry.
-      }
+      await refreshAfterFailure(err);
     } finally {
       end();
     }
@@ -209,7 +280,7 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
     try {
       await desktop.firstDeviceCancel();
       if (!aliveRef.current) return;
-      setStep({ kind: 'idle' });
+      setStep(step.previous ?? { kind: 'idle' });
     } catch (err) {
       if (aliveRef.current) setErrorCode(codeOf(err) || 'UNKNOWN');
     } finally {
@@ -224,36 +295,50 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
       if (!aliveRef.current) return;
       handleStatus(status, true);
     } catch (err) {
-      if (aliveRef.current) setErrorCode(codeOf(err) || 'UNKNOWN');
+      if (codeOf(err) !== 'CANCELLED') await refreshAfterFailure(err);
     } finally {
       end();
     }
   };
 
+  const isolated = step.kind === 'waiting' ? step.status.isolated : step.kind === 'preview' && step.preview.isolated;
   const errorBanner = errorCode ? (
-    <Notice tone="danger" live>{errorMessage(errorCode, zh)}</Notice>
+    <Notice tone="danger" live>{step.kind === 'waiting' && step.status.network_joined && errorCode === 'TRANSPORT_TIMEOUT'
+      ? (zh ? '服务没有及时响应。组网已保留，重试即可。' : 'The service timed out. Your network is still connected. Try again.')
+      : errorMessage(errorCode, zh, isolated)}</Notice>
   ) : null;
 
   if (step.kind === 'preview') {
     const { preview } = step;
+    const kind = preview.device.kind;
     return (
       <section className="om-card desk-setup" aria-labelledby="first-device-title">
-        <h1 id="first-device-title">{zh ? '确认导入首次设备' : 'Confirm first-device import'}</h1>
+        <h1 id="first-device-title">{zh ? '核对设备信息' : 'Verify this device'}</h1>
         <p className="desk-setup__lead">
           {zh
-            ? '本机已验证引导包签名。请与签发控制台逐字核对完整指纹与以下身份信息，确认无误后再导入。'
-            : 'The bundle signature has been verified locally. Compare the full fingerprint and identity below with the issuing console before confirming.'}
+            ? '配置包签名有效。请对照管理台，核对完整指纹和设备信息。'
+            : 'Signature verified. Match the full fingerprint and device details with the console.'}
         </p>
         <Notice tone="info">
-          {zh
-            ? '将使用本机未登录的 Tailscale 服务加入该网络，不接管默认出口。'
-            : 'This will join the network using the local signed-out Tailscale service without taking over the default exit route.'}
+          {preview.isolated === true
+            ? (zh
+              ? '应用内组网不改系统网络。要远控本机，请改用“受管主机”配置包。'
+              : 'App-only networking leaves system settings unchanged. To accept connections here, use a managed host bundle.')
+            : (zh
+              ? '将通过本机未登录的 Tailscale 加入系统组网，默认出口不变。要接受远控，还需启动主机程序。'
+              : 'Joining uses the signed-out system Tailscale service and keeps your default route. Start the host agent separately to accept connections.')}
         </Notice>
         {errorBanner}
         <dl className="desk-setup__dl">
           <div>
             <dt>{zh ? '完整指纹' : 'Full fingerprint'}</dt>
-            <dd><code className="desk-setup__mono">{preview.fingerprint}</code></dd>
+            <dd>
+              <code className="desk-setup__mono desk-setup__fp" data-testid="setup-fingerprint">
+                {fingerprintGroups(preview.fingerprint).map((group, idx) => (
+                  <span key={idx} className="desk-setup__fp-group">{group}</span>
+                ))}
+              </code>
+            </dd>
           </div>
           <div>
             <dt>{zh ? '设备名称' : 'Device name'}</dt>
@@ -264,8 +349,9 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
             <dd><code className="desk-setup__mono">{preview.device.id}</code></dd>
           </div>
           <div>
-            <dt>{zh ? '设备类型' : 'Device kind'}</dt>
-            <dd>{preview.device.kind}</dd>
+            <dt>{zh ? '设备类型' : 'Device type'}</dt>
+            <dd>{kind === 'client' ? (zh ? '访问设备' : 'Access device')
+              : kind === 'target' ? (zh ? '受管主机' : 'Managed host') : kind}</dd>
           </div>
           <div>
             <dt>{zh ? '实例 ID' : 'Instance ID'}</dt>
@@ -281,7 +367,7 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
           </div>
           <div>
             <dt>{zh ? '过期时间' : 'Expires'}</dt>
-            <dd>{formatExpiry(preview.expires, locale)}</dd>
+            <dd><time dateTime={preview.expires} title={preview.expires}>{formatExpiry(preview.expires, locale)}</time></dd>
           </div>
         </dl>
         <div className="desk-setup__actions">
@@ -289,11 +375,11 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
             variant="primary"
             icon="check-circle"
             loading={busy === 'confirm'}
-            loadingLabel={zh ? '正在导入…' : 'Importing…'}
+            loadingLabel={zh ? '正在导入并连接…' : 'Importing and connecting…'}
             disabled={busy !== null}
             onClick={() => void handleConfirm()}
           >
-            {zh ? '确认导入' : 'Confirm import'}
+            {step.previous ? (zh ? '替换未完成的配置' : 'Replace unfinished setup') : (zh ? '确认导入' : 'Confirm import')}
           </Button>
           <Button
             variant="secondary"
@@ -310,42 +396,52 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
   }
 
   if (step.kind === 'waiting') {
+    const { can_replace, origin } = step.status;
+    const paired = isolated && step.status.reconnect && !can_replace;
+    const reconnecting = busy === 'resume' && isolated && step.status.reconnect;
     return (
       <section className="om-card desk-setup" aria-labelledby="first-device-title">
-        <h1 id="first-device-title">{zh ? '等待连接覆盖网络' : 'Waiting for overlay network'}</h1>
-        <p className="desk-setup__lead">
-          {zh
-            ? '设备身份已确认。请检查本机是否已连接到 OwnMesh 覆盖网络，并确认可访问以下管理来源后点击“检查连接”。仅在就绪后才会进入管理台。'
-            : 'Device identity is confirmed. Check that this device is connected to the OwnMesh overlay network and can reach the admin origin below, then select "Check connection". The console opens only once ready.'}
-        </p>
+        <h1 id="first-device-title">{can_replace ? (zh ? '重新导入配置包' : 'Import a new setup bundle')
+          : reconnecting ? (zh ? '重新连接这台电脑' : 'Reconnect this computer')
+          : paired ? (zh ? '本机已配对' : 'This computer is paired')
+          : (zh ? '等待组网连接' : 'Waiting for overlay network')}</h1>
+        {(can_replace || (!paired && !errorCode && !busy && !step.checkedAgain)) && <p className="desk-setup__lead">
+          {can_replace
+            ? (zh ? '首次入网未完成。请核对新配置包的指纹，确认后才会替换旧配置。'
+              : 'Setup is incomplete. Verify the new bundle fingerprint before confirming the replacement.')
+            : isolated
+              ? (zh ? '点击“检查连接”继续入网。' : 'Select “Check connection” to continue setup.')
+              : (zh ? '请检查本机的 Tailscale 服务与网络连接，然后重试。'
+                : 'Check the local Tailscale service and the OwnMesh overlay network, then retry.')}
+        </p>}
         {errorBanner}
-        {step.checkedAgain && !errorCode ? (
+        {step.checkedAgain && !busy && !errorCode && !can_replace ? (
           <Notice tone="info" live>
-            {zh
-              ? '仍未检测到可用连接。请检查已连接的 OwnMesh 覆盖网络后再次点击“检查连接”。'
-              : 'Still waiting for a connection. Check the connected OwnMesh overlay network and try again.'}
+            {zh ? '仍未检测到可用连接。请稍后重试。' : 'Connection unavailable. Try again shortly.'}
           </Notice>
         ) : null}
-        <dl className="desk-setup__dl">
+        {!paired && <dl className="desk-setup__dl">
           <div>
             <dt>{zh ? '管理来源' : 'Admin origin'}</dt>
-            <dd><code className="desk-setup__mono">{step.origin}</code></dd>
+            <dd><code className="desk-setup__mono">{origin}</code></dd>
           </div>
-        </dl>
+        </dl>}
         <div className="desk-setup__actions">
-          <Button
-            variant="primary"
+          {can_replace && (
+            <Button variant="primary" loading={busy === 'pick'} disabled={busy !== null} onClick={() => void handlePick()}>
+              {zh ? '选择新配置包' : 'Choose new bundle'}
+            </Button>
+          )}
+          {reconnecting ? <CancelReconnect /> : <Button
+            variant={can_replace ? 'secondary' : 'primary'}
             icon="refresh"
             loading={busy === 'resume'}
-            loadingLabel={zh ? '正在检查…' : 'Checking…'}
+            loadingLabel={zh ? '正在连接组网…' : 'Connecting to the network…'}
             disabled={busy !== null}
             onClick={() => void handleResume()}
           >
-            {zh ? '检查连接' : 'Check connection'}
-          </Button>
-          <Button variant="secondary" disabled={busy !== null} onClick={onRecheck}>
-            {zh ? '重新检查' : 'Check again'}
-          </Button>
+            {paired ? (zh ? '重新连接组网' : 'Reconnect network') : (zh ? '检查连接' : 'Check connection')}
+          </Button>}
         </div>
       </section>
     );
@@ -353,11 +449,11 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
 
   return (
     <section className="om-card desk-setup" aria-labelledby="first-device-title">
-      <h1 id="first-device-title">{zh ? '此设备尚未绑定' : 'No instance configured'}</h1>
+      <h1 id="first-device-title">{zh ? '连接这台电脑' : 'Connect this computer'}</h1>
       <p className="desk-setup__lead">
         {zh
-          ? '请导入由受信任 OwnMesh 实例签发的引导包完成首次绑定，或重新检查本机状态。'
-          : 'Import a setup bundle issued by a trusted OwnMesh instance to complete first-time setup, or check device status again.'}
+          ? '向管理员索取配置包，或在管理台“设备”中添加这台电脑并下载配置包。'
+          : 'Ask your administrator for a setup bundle, or add this computer under Devices in the console and download its bundle.'}
       </p>
       {errorBanner}
       <div className="desk-setup__actions">
@@ -368,11 +464,13 @@ export function FirstDeviceSetup({ initialStatus, onReady, onRecheck }: FirstDev
           disabled={busy !== null}
           onClick={() => void handlePick()}
         >
-          {zh ? '导入引导包' : 'Import setup bundle'}
+          {zh ? '导入配置包' : 'Import setup bundle'}
         </Button>
-        <Button variant="secondary" icon="refresh" disabled={busy !== null} onClick={onRecheck}>
-          {zh ? '重新检查' : 'Check again'}
-        </Button>
+        {errorCode && (
+          <Button variant="secondary" icon="refresh" disabled={busy !== null} onClick={onRecheck}>
+            {zh ? '重新检查' : 'Check again'}
+          </Button>
+        )}
       </div>
     </section>
   );

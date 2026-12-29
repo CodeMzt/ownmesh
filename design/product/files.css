@@ -1,0 +1,117 @@
+#files{overflow:hidden}
+#fs-view{height:100%;max-width:1140px;margin:auto;display:flex;flex-direction:column;padding-inline:var(--gutter)}
+#fs-view>header,#fs-tools,#fs-meta,.fs-row,.fs-select,.fs-job,.fs-job-actions,#fs-dialog :is(header,footer){display:flex;align-items:center}
+#fs-view>header{gap:8px;min-height:clamp(60px,9svh,84px);flex:none;margin-inline:-9px}
+#fs-route{flex:1;min-width:0;text-overflow:ellipsis;overflow:hidden;white-space:nowrap;color:var(--muted);font-size:.97rem}
+#fs-tools{gap:9px;font-size:.95rem}
+#fs-tools .om-link{color:var(--ink);padding-inline:8px}
+#fs-tools .om-icon{width:18px}
+#fs-meta{gap:18px;justify-content:space-between;min-height:62px;flex:none;margin:clamp(7px,2.9svh,42px) 0 clamp(17px,3svh,34px)}
+#fs-meta h1{font-size:clamp(1.81rem,8.6vw,2.85rem);overflow-wrap:anywhere;display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+#fs-create{flex:none}
+#fs-create .om-primary{padding-inline:16px}
+#fs-list{flex:1;overflow:auto;min-height:0;scrollbar-width:thin;scrollbar-color:var(--line) transparent;overscroll-behavior:contain}
+.fs-row,.fs-job{position:relative;min-height:clamp(74px,10.6vh,103px);gap:7px;flex:none;border-top:1px solid var(--line)}
+#fs-list>:last-child{border-bottom:1px solid var(--line)}
+#fs-list button{outline-offset:-2px}
+.fs-name{flex:1;display:flex;min-width:0;flex-direction:column;justify-content:center;gap:6px;text-align:left}
+.fs-name strong{font:500 1.03rem/1.32 var(--sans);word-break:break-word;overflow-wrap:anywhere}
+.fs-name span{color:var(--muted);font-size:.85rem;line-height:1.4;overflow-wrap:anywhere}
+.fs-name span:empty{display:none}
+.fs-kind{flex:none;display:flex;align-items:center;justify-content:center;color:var(--muted);width:29px;height:34px}
+.fs-kind.dir{color:var(--accent)}
+.fs-kind .om-icon{width:23px;height:23px;stroke-width:1.55}
+.fs-select{gap:16px;align-self:stretch;justify-content:flex-start;min-width:0;min-height:56px;flex:1;padding-block:9px}
+.fs-download{padding-inline:9px;gap:9px;flex:none;font-weight:500}
+.fs-download .om-icon{width:18px;height:18px}
+.fs-empty{padding-block:25px;line-height:1.8;border-top:1px solid var(--line);color:var(--muted)}
+.fs-job-actions{gap:8px;flex:none}
+.fs-job-actions .om-link{font-size:.94rem;padding-inline:7px;min-width:44px}
+.fs-job .fs-cancel{color:var(--muted)}
+.fs-job progress{position:absolute;bottom:0;left:0;width:100%;height:3px;border:0;border-radius:3px;background:var(--line);appearance:none;accent-color:var(--accent)}
+.fs-job progress::-webkit-progress-bar{background:var(--line)}
+.fs-job progress::-webkit-progress-value{background:var(--accent);transition:width 125ms linear}
+.fs-job[data-state=complete] .fs-name span{color:var(--ok)}
+.fs-job[data-state=denied] .fs-name span{color:var(--danger)}
+.fs-job[data-state=paused] progress::-webkit-progress-value{background:var(--muted)}
+#fs-bar{padding-bottom:16px;padding-right:15px}
+#fs-bar .fs-kind{color:var(--accent)}
+#fs-bar .fs-job{min-height:78px}
+#fs-bar .fs-name strong{overflow:hidden;white-space:nowrap;text-overflow:ellipsis}
+#fs-view[data-mode=transfers] .fs-job{min-height:100px}
+#fs-dialog{position:fixed;background:var(--surface);color:var(--ink);padding:22px 26px 26px;border:0;border-radius:var(--round);width:min(440px,95vw);max-height:91dvh;overflow:auto;box-shadow:0 16px 56px #06143320}
+#fs-dialog::backdrop{background:#161c2b60}
+#fs-dialog :is(header,footer){justify-content:space-between;gap:16px}
+#fs-dialog header{margin-right:-10px}
+#fs-dialog header h2{font:600 1.42rem/1.34 var(--display);min-width:0;overflow-wrap:anywhere}
+#fs-dialog footer{margin-top:24px}
+#fs-dialog form>p{font-size:.94rem;color:var(--muted);overflow-wrap:anywhere;line-height:1.66;margin:8px 0}
+#fs-dialog form>p:empty{display:none}
+#fs-dialog #fs-error{color:var(--danger)}
+#fs-dialog .fs-label{display:block;margin-top:20px}
+#fs-dialog .om-input{margin-top:8px}
+.fs-options{margin-top:18px}
+.fs-options button{width:100%;gap:16px;padding:12px 3px;min-height:58px;justify-content:start;border-top:1px solid var(--line)}
+.fs-options button .om-icon{color:var(--accent)}
+.fs-options .fs-name strong{font-size:1rem}
+#fs-dialog table{width:100%;text-align:left;border-collapse:collapse;margin-top:18px;font-variant-numeric:tabular-nums}
+#fs-dialog :is(caption,td,th){padding:9px 2px;border-bottom:1px solid var(--line)}
+#fs-dialog caption{font:600 1.2rem var(--display);color:var(--accent)}
+[data-theme=lines] #fs-view #fs-create .om-primary{background:linear-gradient(transparent,var(--wash));color:var(--accent);border-radius:0;border-bottom:2px solid currentColor}
+[data-theme=lines] #fs-create .om-primary:before{content:'';position:absolute;right:0;bottom:0;height:9px;border-left:2px solid currentColor}
+[data-theme=field] #fs-view h1{display:flex;align-items:center;gap:17px}
+[data-theme=field] #fs-view h1:before{content:'';width:5px;margin:0 6px;transform:skew(-16deg);height:.91em;flex:none;background:var(--accent);box-shadow:8px 0 0 var(--accent)}
+[data-theme=field] #fs-bar .fs-job progress::-webkit-progress-value{background:linear-gradient(90deg,#712a1b,#ff744b 70%,#ffdaa8)}
+[data-theme=field] #fs-create .om-primary{color:var(--bg);background:var(--ink)}
+[data-theme=field] #fs-dialog::backdrop{background:#000b}
+@media(hover:hover){.fs-select:hover .fs-name strong,.fs-options button:hover strong{color:var(--accent)}}
+@media(min-width:800px){
+  #fs-list .fs-name,#fs-bar .fs-name{display:grid;grid-template-columns:minmax(170px,1.4fr) minmax(120px,1fr);align-items:center;gap:16px}
+  #fs-list .fs-name strong{font-size:1.08rem}
+  #fs-list .fs-kind{margin-right:7px}
+}
+@media(max-width:660px){
+  #fs-view>header{gap:2px}
+  #fs-view #fs-tools{gap:3px}
+  #fs-list .fs-select,#fs-bar .fs-select{gap:10px}
+  .fs-row,.fs-job{gap:3px}
+  .fs-job .fs-job-actions{gap:3px}
+  .fs-job [data-action=cancel] span,.fs-job [data-action=pause] span{display:none}
+  .fs-job-actions .om-icon{width:19px}
+  .fs-name strong{font-size:.99rem}
+  .fs-name span{font-size:.83rem}
+  .fs-download{padding-inline:5px;font-size:.93rem}
+  #fs-dialog{inset:auto 0 0;width:100%;margin:0 auto;max-height:91dvh;padding:19px var(--gutter) calc(26px + var(--safe-b));border-radius:var(--round) var(--round) 0 0}
+  #fs-dialog[open]{animation:fs-arrive .22s var(--ease)}
+}
+@keyframes fs-arrive{from{transform:translateY(36px);clip-path:inset(0 0 50%)}to{transform:none;clip-path:inset(0)}}
+@media(max-height:530px){
+  #fs-dialog:has(table){padding-block:12px}
+  #fs-dialog table{margin-top:6px}
+  #fs-dialog :is(caption,td,th){padding-block:clamp(2px,4dvh - 10px,8px)}
+  #fs-view{display:grid;align-items:center;grid-template-columns:34% minmax(0,1fr);grid-template-rows:46px minmax(0,1fr) auto;column-gap:28px}
+  #fs-view>header{grid-column:1/-1;min-height:44px}
+  #fs-meta{flex-direction:column;gap:20px;justify-content:start;align-items:start;align-self:start;padding:8px 0}
+  #fs-meta h1{font-size:1.76rem}
+  #fs-list{height:100%}
+  #fs-view #fs-list .fs-row,#fs-view #fs-list .fs-job{min-height:60px}
+  #fs-list .fs-name strong{font-size:.97rem}
+  #fs-list .fs-name span{font-size:.81rem}
+  #fs-view #fs-bar{grid-column:1/-1;padding-bottom:6px}
+  #fs-view #fs-bar .fs-job{min-height:58px}
+  #fs-bar .fs-name{display:flex;flex-direction:row;align-items:center;justify-content:start;gap:15px}
+  #fs-meta h1:before{display:none}
+}
+@media(max-width:380px){
+  .fs-download span,.fs-job .fs-kind,.fs-pending svg{display:none}
+  .fs-job-actions .om-link:not([data-action=pause],[data-action=cancel],[data-action=reselect]) .om-icon:not(:only-child){display:none}
+}
+.fs-pending{padding-inline:8px;color:var(--accent);font-size:.9rem}
+.fs-row[data-pending] .fs-kind{color:var(--accent)}
+.fs-row[data-pending] strong{font-weight:600}
+.fs-retract{position:absolute;left:0;bottom:0;height:3px;background:var(--accent);transform-origin:left}
+#fs-view{position:relative}
+#fs-trace{position:absolute;inset:0;width:100%;height:100%;fill:none;stroke:var(--accent);stroke-width:1.3;stroke-dasharray:1;pointer-events:none}
+#fs-trace[data-state=paused]{stroke:var(--muted)}
+[data-theme=field] #fs-trace{stroke-width:.8;stroke-linecap:round;opacity:.78}
+[data-theme=field] #fs-trace path:nth-child(3){stroke:#ffe0be}

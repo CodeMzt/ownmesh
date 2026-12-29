@@ -14,11 +14,12 @@ export const queryKeys = {
 };
 
 /** Public restore status; available even while quarantined. Missing endpoint degrades quietly. */
-export function useRestoreStatusQuery() {
+export function useRestoreStatusQuery(options: { enabled?: boolean } = {}) {
   const api = useApi();
   const { queryClient } = useRuntime();
   return useQuery(queryClient, {
     queryKey: queryKeys.restore,
+    enabled: options.enabled,
     queryFn: ({ signal }) => api.restore.status(signal),
     staleTime: 15000,
     refetchInterval: 30000,

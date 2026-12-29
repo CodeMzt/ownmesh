@@ -15,7 +15,7 @@ import { formatDateTime, formatFingerprintGroups, formatFingerprintFull } from '
 import { useI18n } from '@/i18n';
 import { AddDeviceDialog } from '@/features/devices/AddDeviceDialog';
 import { PageHeader } from '@/app/layout/PageHeader';
-import { Link } from '@/app/router';
+import { Link, useRouter } from '@/app/router';
 import { useRuntime } from '@/app/providers/runtime';
 import { bootstrapFingerprint, parseLocator, type ParsedLocator } from '@/lib/locator';
 import './onboarding.css';
@@ -194,6 +194,7 @@ function LookupCard() {
 
 export default function OnboardingPage() {
   const { t } = useI18n();
+  const { navigate } = useRouter();
   const devicesQuery = useDevicesQuery();
   const devices = devicesQuery.data?.devices ?? [];
   const pendingDevices = devices.filter((d) => d.status === 'pending');
@@ -203,6 +204,15 @@ export default function OnboardingPage() {
   const [bundleClosed, setBundleClosed] = useState(false);
 
   const pendingPreview = pendingDevices.slice(0, 4);
+
+  const finishEnrollment = (hostId?: string) => {
+    setAddOpen(false);
+    setBundle(null);
+    if (hostId) {
+      void devicesQuery.refetch();
+      navigate(`/devices?device=${encodeURIComponent(hostId)}`);
+    } else if (bundle) setBundleClosed(true);
+  };
 
   return (
     <>
@@ -322,7 +332,7 @@ export default function OnboardingPage() {
 
       <AddDeviceDialog
         open={addOpen}
-        onClose={() => setAddOpen(false)}
+        onClose={finishEnrollment}
         onBundleReady={(envelope, device) => {
           setAddOpen(false);
           setBundleClosed(false);
@@ -335,10 +345,7 @@ export default function OnboardingPage() {
         open={bundle !== null}
         envelope={bundle?.envelope ?? null}
         deviceName={bundle?.device?.title ?? null}
-        onClose={() => {
-          setBundle(null);
-          setBundleClosed(true);
-        }}
+        onClose={finishEnrollment}
       />
     </>
   );

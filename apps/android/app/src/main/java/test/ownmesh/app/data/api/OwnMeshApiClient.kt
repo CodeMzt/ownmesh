@@ -44,6 +44,7 @@ import javax.net.ssl.SSLException
 class InMemoryCookieJar : CookieJar {
     private val byHost = LinkedHashMap<String, MutableList<Cookie>>()
 
+    @Synchronized
     override fun saveFromResponse(url: HttpUrl, cookies: List<Cookie>) {
         val list = byHost.getOrPut(url.host) { ArrayList() }
         for (cookie in cookies) {
@@ -52,15 +53,24 @@ class InMemoryCookieJar : CookieJar {
         }
     }
 
+    @Synchronized
     override fun loadForRequest(url: HttpUrl): List<Cookie> =
-        byHost[url.host]?.filter { it.matches(url) } ?: emptyList()
+        byHost[url.host]?.filter { it.expiresAt > System.currentTimeMillis() && it.matches(url) } ?: emptyList()
 
+    @Synchronized
     fun clear() = byHost.clear()
 
+    @Synchronized
     fun names(): Set<String> = byHost.values.flatten().map { it.name }.toSet()
 }
 
-data class ApiRawResponse(val status: Int, val body: String, val etag: String?, val replayed: Boolean = false)
+data class ApiRawResponse(
+    val status: Int,
+    val body: String,
+    val etag: String?,
+    val replayed: Boolean = false,
+    val serverTime: Instant? = null,
+)
 
 /**
  * Control-plane API v1 client (docs/design/02 §4.1-§4.2).
@@ -130,8 +140,6 @@ class OwnMeshApiClient private constructor(
     }
 
     val baseUrl: String? get() = normalizeBase(baseUrlProvider())
-
-    fun hasBaseUrl(): Boolean = baseUrl != null
 
     private fun normalizeBase(value: String?): String? {
         val trimmed = value?.trim()?.trimEnd('/') ?: return null
@@ -241,7 +249,8 @@ class OwnMeshApiClient private constructor(
         }
         if (status in 200..299) {
             return ApiRawResponse(status, text, res.header("ETag"),
-                res.header("Idempotent-Replayed").equals("true", ignoreCase = true))
+                res.header("Idempotent-Replayed").equals("true", ignoreCase = true),
+                res.headers.getInstant("Date"))
         }
         val problem = Problem.parse(status, text, res.header("Retry-After"))
         throw ApiException(problem = problem)
@@ -283,9 +292,26 @@ class OwnMeshApiClient private constructor(
 
     // ------------------------------------------------------------------ session
 
-    suspend fun getSession(): SessionDto {
+    // Only an in-process UI restart can carry a session across startup.
+    internal suspend fun restoreSession(): SessionDto? {
+        val base = baseUrl ?: return null
+        val url = "$base/session".toHttpUrlOrNull() ?: return null
+        fun currentCookie() = cookieJar.loadForRequest(url).firstOrNull { it.name == "mesh_admin_session" && it.value.isNotEmpty() }
+        val saved = currentCookie() ?: return null
+        val dto = readSession()
+        // A concurrent login or logout owns its own CSRF state.
+        if (base != baseUrl || saved !== currentCookie()) return null
+        return applySession(dto)
+    }
+
+    suspend fun getSession(): SessionDto = applySession(readSession())
+
+    private suspend fun readSession(): SessionDto {
         val res = request("GET", "/session", endpoint = AuthEndpoint.ADMIN_API)
-        val dto = normalizeSession(parseObject(res.body))
+        return normalizeSession(parseObject(res.body))
+    }
+
+    private fun applySession(dto: SessionDto): SessionDto {
         if (dto.authenticated) {
             if (dto.csrf != null) csrfToken = dto.csrf
         } else {
@@ -332,13 +358,13 @@ class OwnMeshApiClient private constructor(
 
     suspend fun getDevices(): DeviceListSnapshot {
         val now = Instant.now()
-        val text = request("GET", "/devices").body
+        val response = request("GET", "/devices")
         val element = try {
-            ApiJson.json.parseToJsonElement(text)
+            ApiJson.json.parseToJsonElement(response.body)
         } catch (e: Exception) {
             throw ApiException(transport = TransportError.INVALID_RESPONSE, cause = e)
         }
-        return normalizeDeviceList(element, now)
+        return normalizeDeviceList(element, now, response.serverTime)
     }
 
     suspend fun deviceAction(

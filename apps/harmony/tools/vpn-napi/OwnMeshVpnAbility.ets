@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // This entry replaces the disabled extension only in builds that package the VPN kernel.
+import { hilog } from '@kit.PerformanceAnalysisKit';
 import { VpnExtensionAbility } from '@kit.NetworkKit';
 import { Want } from '@kit.AbilityKit';
 import { fileIo as fs } from '@kit.CoreFileKit';
@@ -12,12 +13,15 @@ import { isValidGeneration } from '../core/vpnHandoff';
 import { prepareMobileProfile } from '../core/mobileProfile';
 import { jsonObj, jsonObjArr, jsonNum, jsonStr, jsonStrArr, parseJsonObject } from '../services/Json';
 import { pendingVpnGeneration, takeVpnRequest } from '../services/VpnHandoff';
-import { VpnLease, VPN_HEARTBEAT_INTERVAL_MS } from '../services/VpnStatus';
+import { VpnLease, VPN_HEARTBEAT_INTERVAL_MS, VPN_START_TIMEOUT_MS, VPN_RESUME_TIMEOUT_MS } from '../services/VpnStatus';
 
 export default class OwnMeshVpnAbility extends VpnExtensionAbility {
   private lease: VpnLease | null = null;
   private platform: VpnPlatform | null = null;
   private heartbeat: number = -1;
+  private readyPoll: number = -1;
+  private checkingNetwork: boolean = false;
+  private networkChanged: boolean = false;
   private generation: number = 0;
   private destroyed: boolean = false;
   private starting: Promise<void> | null = null;
@@ -31,10 +35,14 @@ export default class OwnMeshVpnAbility extends VpnExtensionAbility {
     if (!lease.acquire()) return;
     this.lease = lease;
     this.generation = generation;
+    // A cancellation can arrive before the first heartbeat. Identify the
+    // lease owner now, without reporting a working tunnel.
+    lease.publish(generation, 'starting', '', false, []);
     this.starting = this.start(generation, lease);
   }
 
   private async start(generation: number, lease: VpnLease): Promise<void> {
+    const startedAt = Date.now();
     let running = false;
     let phase = '';
     let failure = 'vpn_handoff_failed';
@@ -47,7 +55,8 @@ export default class OwnMeshVpnAbility extends VpnExtensionAbility {
       // Initial install uses the exact signed bundle verified by the UI.
       // A resume must instead match the pinned public subset in our own
       // Asset Store, with no membership key and no join phase.
-      if (phase === 'final' && sha256Hex(req.bundleJson) === req.fingerprint) {
+      const resume = phase === 'final' && sha256Hex(req.bundleJson) === req.fingerprint;
+      if (resume) {
         const stored = await new StoredTrust(secureStore).loadTrustState();
         if (!stored || finalProfileBinding(stored) !== req.bundleJson) return;
       } else {
@@ -85,10 +94,9 @@ export default class OwnMeshVpnAbility extends VpnExtensionAbility {
       this.platform = platform;
       if (this.destroyed || !await platform.start(profile.kernelJson, work, addresses, dns,
         jsonNum(tun, 'mtu', 0), routes, egress ? jsonStr(parseJsonObject(req.bundleJson), 'portal_origin', '') : '') || this.destroyed) return;
-      lease.publish(generation, 'running', phase, egress, ips);
-      this.heartbeat = setInterval(() => {
-        if (!this.destroyed) lease.publish(generation, 'running', phase, egress, ips);
-      }, VPN_HEARTBEAT_INTERVAL_MS);
+      // Keep orphan cleanup bounded even if the UI dies while waiting.
+      const timeout = resume && !req.useExit ? VPN_RESUME_TIMEOUT_MS : VPN_START_TIMEOUT_MS;
+      this.startHeartbeat(platform, lease, phase, egress, ips, startedAt + timeout);
       running = true;
     } catch (_) {
       // Neither the request nor a platform error may appear in logs or status.
@@ -97,9 +105,54 @@ export default class OwnMeshVpnAbility extends VpnExtensionAbility {
     }
   }
 
+  private startHeartbeat(platform: VpnPlatform, lease: VpnLease, phase: string,
+    egress: boolean, ips: string[], deadline: number): void {
+    const join = phase === 'join';
+    const generation = this.generation;
+    let online = join;
+    const publish = (): void => {
+      lease.publish(generation, online ? 'running' : 'starting', phase, egress, ips);
+    };
+    publish();
+    this.heartbeat = setInterval(() => {
+      if (this.destroyed || this.lease !== lease) return;
+      publish();
+      if (!join) this.checkNetwork(platform, lease);
+    }, VPN_HEARTBEAT_INTERVAL_MS);
+    if (join) return;
+
+    // Readiness itself advances the initial starting heartbeat. The UI still
+    // checks generation, lock and two timestamps before probing the service.
+    this.readyPoll = setInterval(() => {
+      if (this.destroyed || this.lease !== lease) return;
+      if (Date.now() >= deadline) {
+        // Also bound a cold start if the UI disappeared while waiting.
+        this.shutdown('failed', phase, 'vpn_start_timeout');
+      } else if (platform.ready()) {
+        clearInterval(this.readyPoll);
+        this.readyPoll = -1;
+        online = true;
+        publish();
+      }
+    }, 400);
+  }
+
+  private async checkNetwork(platform: VpnPlatform, lease: VpnLease): Promise<void> {
+    if (this.checkingNetwork) return;
+    this.checkingNetwork = true;
+    const changed = await platform.physicalNetworkChanged();
+    this.checkingNetwork = false;
+    if (this.destroyed || this.lease !== lease) return;
+    // Require two consecutive observations. A handover can briefly report no networks.
+    const confirmed = changed && this.networkChanged;
+    this.networkChanged = changed;
+    if (!confirmed) return;
+    hilog.info(0, 'OwnMeshProbe', 'physical network change confirmed');
+    await this.shutdown('failed', 'final', 'vpn_network_changed');
+  }
+
   onDestroy(): void {
     this.destroyed = true;
-    if (this.heartbeat >= 0) clearInterval(this.heartbeat);
     this.finish();
   }
 
@@ -115,6 +168,10 @@ export default class OwnMeshVpnAbility extends VpnExtensionAbility {
     const lease = this.lease;
     if (lease === null) return;
     this.lease = null;
+    if (this.heartbeat >= 0) clearInterval(this.heartbeat);
+    if (this.readyPoll >= 0) clearInterval(this.readyPoll);
+    this.heartbeat = -1;
+    this.readyPoll = -1;
     try {
       await this.platform?.stop();
       lease.publish(this.generation, state, phase, false, [], failure);

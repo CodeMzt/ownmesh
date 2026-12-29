@@ -6,6 +6,7 @@
 
 import { Grant, normalizeGrant, denyGrant } from '../core/grants';
 import { DeviceFacts, DeviceAction } from '../core/devices';
+import { PairingDigests } from '../core/pairing';
 import { JsonObject, jsonStr, jsonNum, jsonBool, jsonObj, jsonObjArr, jsonStrArr } from './Json';
 
 export interface SessionView {
@@ -133,6 +134,7 @@ export interface TrustedKeyRecord {
   device: string;
   deviceId: string;
   kind: string;
+  publicPointSha256?: string;
   label: string;
   createdAtMs: number;
   lastUsedAtMs: number;
@@ -358,16 +360,65 @@ export function parseAccessMatrix(json: JsonObject | null): AccessMatrixRecord {
   return { rules: rules, policyRevision: jsonNum(json, 'policy_revision', 0), loaded: json !== null };
 }
 
-export function parseTrustedKeys(json: JsonObject | null): TrustedKeysPayload {
+export interface PairingBinding {
+  missing: string;
+  loginId: string;
+  sshId: string;
+}
+
+// The device may also have browser logins. This only selects the UI action.
+// Replacing an alias always requires a separate signed pairing exchange.
+export function pairingBinding(keys: TrustedKeyRecord[], deviceId: string, local: PairingDigests | null): PairingBinding | null {
+  if (!deviceId) return null;
+  const legacy = keys.length === 0 || keys[0].publicPointSha256 === undefined;
+  const ids = new Set<string>();
+  const digests = new Set<string>();
+  let login = '';
+  let ssh = '';
+  for (const key of keys) {
+    if (!key.id || key.id.trim() !== key.id || key.deviceId !== deviceId || ids.has(key.id)) return null;
+    ids.add(key.id);
+    if (key.kind !== 'admin_login' && key.kind !== 'ssh_access') return null;
+    const point = key.publicPointSha256;
+    if (legacy) {
+      if (point !== undefined) return null;
+    } else {
+      if (local === null || point === undefined || !/^[0-9a-f]{64}$/.test(point) || digests.has(point)) return null;
+      digests.add(point);
+      if (key.kind === 'ssh_access') {
+        if (point !== local.ssh) return null;
+      } else {
+        if (point === local.ssh) return null;
+        if (point !== local.login) continue;
+      }
+    }
+    if (key.kind === 'admin_login') {
+      if (login) return null;
+      login = key.id;
+    } else {
+      if (ssh) return null;
+      ssh = key.id;
+    }
+  }
+  const missing = login ? (ssh ? '' : 'ssh_access') : (ssh ? 'admin_login' : 'both');
+  return { missing: missing, loginId: legacy ? '' : login, sshId: legacy ? '' : ssh };
+}
+
+export function parseTrustedKeys(json: JsonObject | null): TrustedKeysPayload | null {
+  if (json === null) return null;
+  const entries = json['keys'];
+  if (!Array.isArray(entries)) return null;
   const keys: TrustedKeyRecord[] = [];
   const raw = jsonObjArr(json, 'keys');
+  if (raw.length !== entries.length) return null;
   for (let i = 0; i < raw.length; i++) {
     const k = raw[i];
     keys.push({
       id: jsonStr(k, 'id', ''),
       device: jsonStr(k, 'device', ''),
       deviceId: jsonStr(k, 'device_id', ''),
-      kind: jsonStr(k, 'kind', 'device'),
+      kind: jsonStr(k, 'kind', ''),
+      publicPointSha256: k['public_point_sha256'] === undefined ? undefined : jsonStr(k, 'public_point_sha256', ''),
       label: jsonStr(k, 'label', ''),
       createdAtMs: parseTimeMs(jsonStr(k, 'created_at', '')),
       lastUsedAtMs: parseTimeMs(jsonStr(k, 'last_used_at', '')),

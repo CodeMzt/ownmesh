@@ -1,3 +1,4 @@
+import { useSelectionMarker } from './useSelectionMarker';
 import { useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 
 export interface TabItem {
@@ -25,6 +26,7 @@ export interface TabListProps {
 
 /** WAI-ARIA tablist with roving tabindex + arrow keys; pair with role="tabpanel". */
 export function TabList({ tabs, value, onChange, ariaLabel, idBase, className }: TabListProps) {
+  const marker = useSelectionMarker();
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
   const select = (index: number) => {
     const tab = tabs[index];
@@ -62,6 +64,7 @@ export function TabList({ tabs, value, onChange, ariaLabel, idBase, className }:
             onClick={() => onChange(tab.id)}
             onKeyDown={(event) => onKeyDown(event, index)}
           >
+            {active && marker}
             <span>{tab.label}</span>
             {tab.count !== undefined ? <span className="om-tab__count">{tab.count}</span> : null}
           </button>

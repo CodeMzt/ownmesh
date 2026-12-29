@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; img-src 'self' file:; style-src 'self' file: 'unsafe-inline'; connect-src 'none'">
+  <title>OwnMesh · Linux</title>
+  <link rel="stylesheet" href="./concept.css">
+  <script defer src="./concept.js"></script>
+</head>
+<body>
+  <svg aria-hidden="true" width="0" height="0" style="position:absolute">
+    <symbol id="screen" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M9 21h6m-3-3v3"/></symbol>
+    <symbol id="laptop" viewBox="0 0 24 24"><path d="M4 16V6q0-1 1-1h14q1 0 1 1v10M2 18h20l-1 2H3z"/></symbol>
+    <symbol id="searchIcon" viewBox="0 0 24 24"><circle cx="10.3" cy="10.3" r="6.9"/><path d="m15.3 15.4 5 5"/></symbol>
+    <symbol id="menuIcon" viewBox="0 0 24 24"><path d="M4 6h16M4 12h16M4 18h16"/></symbol>
+    <symbol id="rail" viewBox="0 0 24 24"><rect x="2.5" y="4" width="19" height="16" rx="2"/><path d="M10 5v14M6 8h1m-1 3h1"/></symbol>
+    <symbol id="folder" viewBox="0 0 24 24"><path d="M2 6q0-1.5 1.5-1.5h6l2.5 3h8q1.5 0 1.5 1.5v9q0 1.5-1.5 1.5H3.5Q2 19.5 2 18ZM2 10h19"/></symbol>
+    <symbol id="connected" viewBox="0 0 24 24"><path d="m9 15 6-6m-8 1-3 3a5 5 0 0 0 7 7l3-3m-4-10 3-3a5 5 0 0 1 7 7l-3 3"/></symbol>
+    <symbol id="caret" viewBox="0 0 24 24"><path d="m7 10 5 5 5-5"/></symbol>
+    <symbol id="cross" viewBox="0 0 24 24"><path d="M6 6 18 18M6 18 18 6"/></symbol>
+    <symbol id="back" viewBox="0 0 24 24"><path d="M11 5 4 12l7 7M4 12h16"/></symbol>
+    <symbol id="play" viewBox="0 0 24 24"><path d="m7 4 13 8-13 8Z" fill="currentColor"/></symbol>
+    <symbol id="expand" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+    <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v12m-5-5 5 5 5-5M4 16v4h16v-4"/></symbol>
+    <symbol id="keyboard" viewBox="0 0 24 24"><rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.1m3.8 0h.1m4 0h.1m3.8 0h.1M6 12h.1m3.8 0h.1m4 0h.1m3.8 0h.1M9 15h6"/></symbol>
+    <symbol id="cursor" viewBox="0 0 24 24"><path d="m4 3 15 7-7 2-2 7zm9 10 7 7"/></symbol>
+  </svg>
+
+  <main id="window">
+    <aside>
+      <header>
+        <button class="flat" id="find" data-hint="搜索电脑|Search computers" aria-keyshortcuts="Control+f"><svg><use href="#searchIcon"/></svg></button>
+        <h1>OwnMesh</h1>
+        <button class="flat" id="menu" popovertarget="appmenu" data-hint="主菜单|Main menu"><svg><use href="#menuIcon"/></svg></button>
+      </header>
+      <div id="filter" hidden><svg><use href="#searchIcon"/></svg><input id="search" type="search" autocomplete="off" spellcheck="false"></div>
+      <div class="side">
+        <h2 data-t="电脑|Computers"></h2>
+        <div id="hosts" role="listbox" data-hint="电脑|Computers"></div>
+        <p hidden id="empty" data-t="没有匹配的电脑|No matching computers"></p>
+      </div>
+      <div class="linkState"><svg><use href="#connected"/></svg><span data-t="组网已连接|Mesh connected"></span></div>
+    </aside>
+    <section class="detail">
+      <header>
+        <button class="flat" id="sidebar" aria-expanded="true" data-hint="切换侧栏|Toggle sidebar"><svg><use href="#rail"/></svg></button>
+        <h1 data-t="远程桌面|Remote Desktop"></h1>
+        <button class="flat" id="shortcuts" data-hint="键盘快捷键|Keyboard shortcuts"><svg><use href="#keyboard"/></svg></button>
+      </header>
+      <div id="scroll">
+        <div class="center">
+          <div class="art"><img src="workstation.svg" alt=""><span></span></div>
+          <h2 id="name"></h2>
+          <p class="subtitle" role="status"></p>
+          <div class="launch">
+            <button class="suggested" id="connect"><svg><use href="#play"/></svg><span></span></button>
+            <button id="files"><svg><use href="#folder"/></svg><span data-t="浏览文件|Files"></span></button>
+          </div>
+          <div class="prefs">
+            <label>
+              <span data-t="画面大小|Display size"></span>
+              <span class="choice"><select id="scale"><option value="fit" data-t="适应窗口|Fit to window"></option><option value="actual" data-t="原始大小|Actual size"></option></select><svg><use href="#caret"/></svg></span>
+            </label>
+            <label>
+              <span data-t="连接时隐藏工具栏|Hide toolbar on connect"></span>
+              <input type="checkbox" id="focus" role="switch">
+            </label>
+          </div>
+        </div>
+      </div>
+    </section>
+  </main>
+  <section id="viewer" hidden>
+    <header>
+      <div>
+        <button id="leave" class="flat" data-hint="结束会话|Disconnect"><svg><use href="#back"/></svg></button>
+        <button id="size" class="flat" data-hint="适应窗口|Fit to window"><svg><use href="#expand"/></svg></button>
+      </div>
+      <h1><span id="title"></span><small id="mode" role="status"></small></h1>
+      <div>
+        <button id="take"><svg><use href="#cursor"/></svg><span></span></button>
+        <button id="hide" class="flat" data-hint="隐藏工具栏|Hide toolbar" aria-keyshortcuts="F11"><svg><use href="#caret"/></svg></button>
+      </div>
+    </header>
+    <div id="viewport" tabindex="0"><img alt="" draggable="false"><span id="pointer" hidden></span></div>
+    <button id="reveal" hidden data-hint="显示工具栏|Show toolbar"><svg><use href="#caret"/></svg><span></span></button>
+  </section>
+  <section popover id="appmenu">
+    <button id="keyboardMenu"><span data-t="键盘快捷键|Keyboard shortcuts"></span><kbd>Ctrl + ?</kbd></button>
+    <button id="theme" data-t="切换深浅外观|Toggle dark mode"></button>
+    <button id="lang" data-t="English|简体中文"></button>
+    <hr>
+    <button id="fail" data-t="模拟连接中断|Simulate connection loss"></button>
+  </section>
+  <dialog>
+    <header><h1></h1><button id="close" data-hint="关闭|Close"><svg><use href="#cross"/></svg></button></header>
+    <div id="body"></div>
+    <small id="info" role="status"></small>
+  </dialog>
+</body>
+</html>

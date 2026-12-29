@@ -167,7 +167,7 @@ export function SearchField({ value, onChange, label, placeholder, clearLabel, i
         spellCheck={false}
       />
       {value !== '' ? (
-        <button type="button" className="om-search__clear" aria-label={clearLabel} title={clearLabel} onClick={() => onChange('')}>
+        <button type="button" className="om-search__clear" aria-label={clearLabel} title={clearLabel} onClick={() => { onChange(''); ref.current?.focus(); }}>
           <Icon name="x" size={14} />
         </button>
       ) : null}

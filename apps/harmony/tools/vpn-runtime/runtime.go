@@ -17,6 +17,8 @@ import (
 	"unicode/utf8"
 
 	"github.com/sagernet/sing-box/experimental/libbox"
+	"github.com/sagernet/sing-box/protocol/tailscale"
+	"github.com/sagernet/tailscale/ipn"
 	"github.com/sagernet/tailscale/net/dnscache"
 )
 
@@ -249,6 +251,40 @@ func startVPN(cfg string, tunFd int, workDir, iface, tunName string, netID int) 
 	}
 	running = server
 	return rcOK
+}
+
+// Starting the TUN does not mean the overlay has joined. Inspect only the
+// local backend and its own addresses, never a peer list or a network probe.
+func vpnReady() bool {
+	if !lifecycle.TryLock() {
+		return false
+	}
+	defer lifecycle.Unlock()
+	if running == nil {
+		return false
+	}
+	instance := running.Instance()
+	if instance == nil || instance.Box() == nil {
+		return false
+	}
+	endpoint, _ := instance.Box().Endpoint().Get("overlay")
+	overlay, ok := endpoint.(*tailscale.Endpoint)
+	if !ok || overlay == nil || overlay.Server() == nil {
+		return false
+	}
+	server := overlay.Server()
+	backend := server.ExportLocalBackend()
+	if backend == nil {
+		return false
+	}
+	// Running requires an existing live peer or relay. Once control has
+	// supplied our address, the first management dial can bring that path
+	// up. The app still requires a successful authenticated-origin probe.
+	if state := backend.State(); state != ipn.Starting && state != ipn.Running {
+		return false
+	}
+	ip4, _ := server.TailscaleIPs()
+	return ip4.Is4() && !ip4.IsUnspecified()
 }
 
 func stopVPN() {

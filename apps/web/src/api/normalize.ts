@@ -520,6 +520,7 @@ export function normalizeTrustedDevices(raw: unknown): TrustedDevicesResponse {
         device: firstStr(k, 'device') ?? (dev ? firstStr(dev, 'name') : null),
         deviceId: firstStr(k, 'device_id') ?? (dev ? firstStr(dev, 'id') : null),
         kind: firstStr(k, 'kind'),
+        ...(typeof k.public_point_sha256 === 'string' ? { publicPointSha256: k.public_point_sha256 } : {}),
         label: firstStr(k, 'label', 'name'),
         createdAt: timestamp(k.created_at),
         lastUsedAt: timestamp(k.last_used_at),

@@ -13,6 +13,7 @@ interface VpnNapiBridge {
     tunName: string,
     netId: number,
   ): Promise<boolean>;
+  ready(): boolean;
   stop(): Promise<void>;
   tunName(fd: number, ipv4: string, ipv6: string): string;
 }
@@ -188,18 +189,32 @@ async function physicalAddresses(handle: connection.NetHandle, host: string): Pr
 // A single-host deployment can block egress connections back to itself.
 // Limit direct access to the pinned portal origin, requiring both its physical
 // address and its TLS name. Other sites on the same IP keep using the exit.
-async function routePortal(origin: string, handle: connection.NetHandle, route: JsonObject): Promise<void> {
+async function routePortal(origin: string, handle: connection.NetHandle, route: JsonObject, dns: JsonObject,
+  predefined: Record<string, string[]>): Promise<void> {
   const match = /^https:\/\/([a-z0-9.-]+)(?::([0-9]+))?$/.exec(origin);
   if (!match) throw new Error('invalid portal origin');
+  const host = match[1];
+  // A literal has no TLS server name. Keep the normal exit policy for it.
+  if (isValidIpv4(host)) return;
   const port = match[2] ? Number(match[2]) : 443;
-  const ips = await physicalAddresses(handle, match[1]);
+  const ips = predefined[host] ?? await physicalAddresses(handle, host);
   if (ips.length === 0) throw new Error('portal lookup failed');
+  // A tunnel DNS answer may differ from these /32s. Reuse this lookup for
+  // the UI's portal DNS, after the signed management rules and before final.
+  predefined[host] = ips;
+  const dnsRules = jsonObjArr(dns, 'rules');
+  const portal: JsonObject = {};
+  portal['domain'] = [host];
+  portal['action'] = 'route';
+  portal['server'] = 'physical-control';
+  dnsRules.push(portal);
+  dns['rules'] = dnsRules;
   const dest: JsonObject = {};
   dest['ip_cidr'] = ips.map((ip: string) => ip + '/32');
   dest['network'] = 'tcp';
   dest['port'] = port;
   const tls: JsonObject = {};
-  tls['domain'] = [match[1]];
+  tls['domain'] = [host];
   const sniff: JsonObject = {};
   sniff['action'] = 'sniff';
   sniff['sniffer'] = ['tls'];
@@ -233,11 +248,11 @@ async function platformConfig(config: string, handle: connection.NetHandle, useE
   const predefined: Record<string, string[]> = {};
   predefined[host] = ips;
   if (useExit) {
-    await routePortal(portalOrigin, handle, route);
+    await routePortal(portalOrigin, handle, route, dns, predefined);
     for (const outbound of jsonObjArr(root, 'outbounds')) {
       if (jsonStr(outbound, 'type', '') !== 'hysteria2') continue;
       const server = jsonStr(outbound, 'server', '');
-      const resolved = server === host ? ips : await physicalAddresses(handle, server);
+      const resolved = predefined[server] ?? await physicalAddresses(handle, server);
       if (resolved.length === 0) continue;
       predefined[server] = resolved;
       outbound['domain_resolver'] = 'physical-control';
@@ -273,6 +288,7 @@ export class VpnPlatform {
   private readonly context: vpnExtension.VpnExtensionContext;
   private conn?: vpnExtension.VpnConnection;
   private bridge?: VpnNapiBridge;
+  private boundNetwork?: connection.NetHandle;
   private coreStarted: boolean = false;
   private busy: boolean = false;
 
@@ -361,6 +377,7 @@ export class VpnPlatform {
         await this.cleanup();
         return false;
       }
+      this.boundNetwork = physical.handle;
       return true;
     } catch (_) {
       await this.cleanup();
@@ -370,8 +387,42 @@ export class VpnPlatform {
     }
   }
 
+  ready(): boolean {
+    try {
+      return this.coreStarted && this.bridge?.ready() === true;
+    } catch (_) {
+      return false;
+    }
+  }
+
   async stop(): Promise<void> {
     await this.cleanup();
+  }
+
+  // The core binds all dials to this handle for its entire lifetime. A VPN
+  // becoming the OS default is normal and does not replace that physical link.
+  async physicalNetworkChanged(): Promise<boolean> {
+    const bound = this.boundNetwork;
+    if (bound === undefined) return false;
+    try {
+      let caps: connection.NetCapabilities;
+      try {
+        caps = await connection.getNetCapabilities(bound);
+      } catch (_) {
+        // An expired handle and a transient service error can both throw.
+        const nets = await connection.getAllNets();
+        return !nets.some((net: connection.NetHandle) => net.netId === bound.netId);
+      }
+      if (caps.bearerTypes.includes(connection.NetBearType.BEARER_VPN) ||
+        (caps.networkCap !== undefined && !caps.networkCap.includes(connection.NetCap.NET_CAPABILITY_INTERNET))) return true;
+      const current = await connection.getDefaultNet();
+      if (current.netId <= 0 || current.netId === bound.netId) return false;
+      const preferred = await connection.getNetCapabilities(current);
+      return !preferred.bearerTypes.includes(connection.NetBearType.BEARER_VPN) &&
+        preferred.networkCap?.includes(connection.NetCap.NET_CAPABILITY_INTERNET) === true;
+    } catch (_) {
+      return false;
+    }
   }
 
   private async cleanup(): Promise<void> {
@@ -380,6 +431,7 @@ export class VpnPlatform {
     const started: boolean = this.coreStarted;
     this.bridge = undefined;
     this.conn = undefined;
+    this.boundNetwork = undefined;
     this.coreStarted = false;
     try {
       if (started && bridge !== undefined) {

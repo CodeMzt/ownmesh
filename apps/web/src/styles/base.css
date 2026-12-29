@@ -3,6 +3,24 @@
  * Consumes generated --om-* tokens only (contracts/design/tokens.json).
  * ========================================================================== */
 
+:root {
+  --om-font-display: Georgia, "Songti SC", "Noto Serif CJK SC", "Noto Serif SC", SimSun, serif;
+  --om-radius-xs: 2px;
+  --om-radius-sm: 4px;
+  --om-radius-md: 5px;
+  --om-radius-lg: 8px;
+  --om-action-radius: 3px;
+}
+
+:root[data-theme='dark'] {
+  --om-font-display: var(--om-font-family);
+  --om-radius-xs: 6px;
+  --om-radius-sm: 9px;
+  --om-radius-md: 12px;
+  --om-radius-lg: 16px;
+  --om-action-radius: 10px;
+}
+
 *,
 *::before,
 *::after {

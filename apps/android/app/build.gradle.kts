@@ -13,6 +13,7 @@ plugins {
 // Explicit opt-in keeps stale local artifacts out of ordinary source-only builds.
 val nativeMode = providers.gradleProperty("ownmeshNative").orElse("none").get()
 require(nativeMode in setOf("none", "remote", "full")) { "Unknown ownmeshNative mode" }
+val withLibbox = nativeMode == "full"
 val offlineTun = providers.gradleProperty("ownmeshOfflineTun").orNull == "true"
 if (offlineTun) {
     require(nativeMode == "full" && providers.gradleProperty("ownmeshMobileFixtures").orNull != "true")
@@ -21,7 +22,7 @@ val nativeDir = rootProject.file("build/native")
 val fixtureDir = rootProject.file("build/native-fixture")
 val fixtureManifest = fixtureDir.resolve("remote.json")
 val fixtureEnabled: Boolean = run {
-    if (!fixtureManifest.isFile) false else {
+    if (nativeMode == "none" || !fixtureManifest.isFile) false else {
         val record = runCatching { JsonSlurper().parse(fixtureManifest) as? Map<*, *> }.getOrNull()
         record?.get("tags")?.toString() == "rfbfixture"
     }
@@ -40,7 +41,8 @@ fun sha256Digest(file: File): String {
     return hash.digest().joinToString("") { "%02x".format(it) }
 }
 
-val expectedLibs = setOf("arm64-v8a", "x86_64").map { "jniLibs/$it/libmeshremote.so" }.toSet()
+val remoteAbis = setOf("arm64-v8a", "x86_64")
+val expectedLibs = remoteAbis.map { "jniLibs/$it/libmeshremote.so" }.toSet()
 
 fun presentNativeLibs(dir: File): Set<String> =
     dir.resolve("jniLibs").walkTopDown().filter { it.isFile && it.extension == "so" }
@@ -55,6 +57,9 @@ fun verifyNativeManifest(dir: File, name: String, paths: Set<String>, expectedTa
         check(record.containsKey("tags") && record["tags"] == expectedTags) {
             "Unexpected native build tags for $name: expected '$expectedTags', got '${record["tags"]}'"
         }
+        check(record["ssh"] == expectedTags.isEmpty()) {
+            "Stale JNI capabilities in ${dir.name}. Rebuild with python tools/native.py remote"
+        }
     }
     val hashes = record["sha256"] as Map<*, *>
     check(hashes.keys == paths && paths.all { hashes[it] == sha256Digest(dir.resolve(it)) }) {
@@ -65,33 +70,21 @@ fun verifyNativeManifest(dir: File, name: String, paths: Set<String>, expectedTa
 val verifyNative by tasks.registering {
     doLast {
         check(presentNativeLibs(nativeDir) == expectedLibs) {
-            "Expected exactly the two JNI libraries. Run python tools/native.py remote"
+            "Expected JNI libraries for $remoteAbis. Run python tools/native.py remote"
         }
         verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
-        if (nativeMode == "full") verifyNativeManifest(nativeDir, "libbox", setOf("libbox.aar"), null)
+        if (withLibbox) verifyNativeManifest(nativeDir, "libbox", setOf("libbox.aar"), null)
     }
 }
 
 val verifyNativeDebug by tasks.registering {
     doLast {
-        if (nativeMode == "none") return@doLast
-        verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
         if (fixtureEnabled) {
             check(presentNativeLibs(fixtureDir) == expectedLibs) {
                 "Expected exactly the two fixture JNI libraries in build/native-fixture"
             }
             verifyNativeManifest(fixtureDir, "remote", expectedLibs, "rfbfixture")
         }
-    }
-}
-
-val verifyNativeRelease by tasks.registering {
-    doLast {
-        if (nativeMode == "none") return@doLast
-        check(presentNativeLibs(nativeDir) == expectedLibs) {
-            "Expected exactly the two production JNI libraries. Run python tools/native.py remote"
-        }
-        verifyNativeManifest(nativeDir, "remote", expectedLibs, "")
     }
 }
 
@@ -108,12 +101,12 @@ android {
         versionName = "1.0.0"
         vectorDrawables { useSupportLibrary = true }
         buildConfigField("boolean", "BUNDLED_REMOTE", (nativeMode != "none").toString())
-        buildConfigField("boolean", "BUNDLED_LIBBOX", (nativeMode == "full").toString())
+        buildConfigField("boolean", "BUNDLED_LIBBOX", withLibbox.toString())
         testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
     }
 
-    sourceSets["main"].java.srcDir(if (nativeMode == "full") "src/libbox/java" else "src/noLibbox/java")
-    if (nativeMode == "full") sourceSets["androidTest"].java.srcDir("src/libboxAndroidTest/java")
+    sourceSets["main"].java.srcDir(if (withLibbox) "src/libbox/java" else "src/noLibbox/java")
+    if (withLibbox) sourceSets["androidTest"].java.srcDir("src/libboxAndroidTest/java")
     sourceSets["androidTest"].assets.srcDir("src/test/resources/vectors")
     sourceSets["androidTest"].assets.srcDir(rootProject.file("../../packages/remote-go/internal/rfb/testdata/vectors"))
     if (offlineTun) {
@@ -147,7 +140,7 @@ android {
         if (fixtureEnabled) sourceSets["debug"].jniLibs.srcDir(fixtureDir.resolve("jniLibs"))
         tasks.named("preBuild").configure { dependsOn(verifyNative) }
         tasks.matching { it.name == "mergeDebugJniLibFolders" }.configureEach { dependsOn(verifyNativeDebug) }
-        tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach { dependsOn(verifyNativeRelease) }
+        tasks.matching { it.name == "mergeReleaseJniLibFolders" }.configureEach { dependsOn(verifyNative) }
     }
 
     buildTypes {
@@ -187,7 +180,9 @@ android {
     androidResources { localeFilters += listOf("en", "zh-rCN") }
 
     packaging {
-        jniLibs.useLegacyPackaging = false
+        // Full self-hosted APKs compress native libraries for installer extraction.
+        // Their ELF PT_LOAD segments must still support 16 KiB pages.
+        jniLibs.useLegacyPackaging = withLibbox
         resources {
             excludes += setOf(
                 "/META-INF/{AL2.0,LGPL2.1}",
@@ -234,7 +229,7 @@ tasks.withType<Test>().configureEach {
 }
 
 dependencies {
-    if (nativeMode == "full") implementation(files(nativeDir.resolve("libbox.aar")))
+    if (withLibbox) implementation(files(nativeDir.resolve("libbox.aar")))
     androidTestImplementation(libs.androidx.test.runner)
     androidTestImplementation(libs.junit)
     androidTestImplementation(platform(libs.androidx.compose.bom))

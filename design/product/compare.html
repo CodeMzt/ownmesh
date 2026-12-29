@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN"><head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; frame-src 'self' about: file:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+<title>OwnMesh · 双主题试用</title>
+<style>
+*{box-sizing:border-box} html{color:#1d232c;background:#e9ebee;font:14px/1.4 "Segoe UI","PingFang SC","Microsoft YaHei",sans-serif}body{margin:0;display:grid;grid-template-rows:auto minmax(0,1fr);grid-template-columns:minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}
+header,nav,.pair,section,aside,button{display:flex;align-items:center} header{background:#fcfcfc;justify-content:space-between;gap:14px;padding:0 clamp(10px,2.5vw,48px);border-bottom:1px solid #12181d19}
+nav{gap:13px}b{letter-spacing:-.7px;font-size:19px}svg{width:18px;height:18px;stroke:currentColor;stroke-width:1.65;fill:none;stroke-linecap:round;stroke-linejoin:round;pointer-events:none}b svg{height:22px;width:24px;fill:currentColor;stroke:none;vertical-align:-4px;margin-right:7px}
+select,button{background:none;color:#4a5360;font:inherit;cursor:pointer;min-height:44px;border:none;padding:0 6px;position:relative;gap:5px;justify-content:center;touch-action:manipulation}
+button:is(:hover,:active),select:hover{color:#193fb7}button[aria-pressed=true]{color:#101820;font-weight:600}button[aria-pressed=true]::after{content:"";position:absolute;inset:auto 5px 0;height:2px;background:currentColor}header button{height:56px;min-width:42px}
+button:focus-visible,select:focus-visible{outline:2px solid #193fb7;outline-offset:-2px}button:disabled{opacity:.38;cursor:default}
+main{min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto}
+.pair{min-width:0;min-height:0;justify-content:center;gap:var(--gap);align-items:center;position:relative;margin:0 12px}
+section{flex:none;flex-direction:column;width:var(--w)}aside{justify-content:space-between;height:40px;width:100%;font-size:13px;font-weight:600;gap:8px}
+aside span{color:#54616b;margin-left:auto;letter-spacing:.025em;font-size:12px;font-weight:400;font-variant-numeric:tabular-nums}
+aside i{width:13px;height:2px;display:block;background:#1e42be}section:last-child i{background:#e65736}
+article{position:relative;isolation:isolate;width:var(--w);height:var(--h);outline:1px solid #1e24331a;background:white;overflow:hidden}
+iframe{border:none;position:absolute;top:0;left:0;width:var(--width);height:var(--height);transform:scale(var(--k));transform-origin:0 0}
+section[inert]{position:absolute;visibility:hidden;pointer-events:none;z-index:-1}
+footer{color:#515e68;text-align:center;font-size:12px;min-height:32px;padding:8px 20px 12px}
+[hidden]{display:none!important}
+@media(max-width:1030px){header{padding:0 12px;gap:8px}nav{gap:5px}b{font-size:0}b svg{margin-right:0}}
+@media(max-width:800px){b,header button span{display:none}nav{gap:0}header button{height:48px}footer{min-height:24px;padding:5px 10px}}
+@media(max-width:590px){header{gap:0;padding:0 3px}header button{height:45px}header button[data-view]{padding:0 5px;font-size:13px;min-width:38px}header button[data-view=both],aside,footer{display:none}select{max-width:106px;font-size:13px;padding:0 2px}header button:not([data-view]){min-width:34px}.pair{margin:0}}
+@media(max-height:510px){aside,footer{display:none}header button{height:42px;min-height:42px}header select{min-height:42px}.pair{margin:0 3px}}
+</style></head>
+<body>
+<header>
+ <b><svg viewBox="0 0 36 36" aria-hidden="true"><path d="M0 22 12 3h9L9 22l6 10H6zM36 14 24 33h-9l12-19-6-10h9z"/></svg>OwnMesh</b>
+ <nav aria-label="对照方式"><button data-view="both">并排</button><button data-view="lines">行间</button><button data-view="field">焦域</button></nav>
+ <nav aria-label="切换示例">
+  <select id="os" aria-label="使用平台，切换将重开样例">
+    <option value="android">Android</option><option value="harmony">鸿蒙</option>
+    <option value="tablet">平板</option><option value="windows">Windows</option>
+    <option value="linux">Linux</option><option value="web">浏览器</option>
+  </select>
+  <select id="scene" aria-label="从此处开始，切换将重开样例">
+    <option value="overview">概览</option><option value="remote">远控</option><option value="files">文件</option><option value="transfers">传输</option>
+    <option value="devices">设备</option><option value="host">主机</option><option value="permissions">授权</option><option value="security">安全</option>
+    <option value="network">组网</option><option value="traffic">流量</option><option value="settings">设置</option>
+    <option value="first">入网</option><option value="login">登录</option><option value="quarantined">恢复隔离</option>
+  </select>
+ </nav>
+ <nav aria-label="画幅">
+  <button id="turn" title="切换横竖屏" aria-label="切换横竖屏"><svg viewBox="0 0 24 24"><rect x="3" y="10" width="14" height="10" rx="2"/><path d="M10 3h7a4 4 0 0 1 4 4v6m-8-7-3-3 3-3"/></svg><span>转屏</span></button>
+  <button id="reset" title="重开当前示例" aria-label="重开当前示例"><svg viewBox="0 0 24 24"><path d="M3 11a9 9 0 1 1 1 5m-1-5V5m0 6h6"/></svg><span>重开</span></button>
+ </nav>
+</header>
+<main>
+ <div class="pair">
+ <section data-skin="lines"><aside><i></i>行间<span></span></aside><article><iframe title="行间"></iframe></article></section>
+ <section data-skin="field"><aside><i></i>焦域<span></span></aside><article><iframe title="焦域"></iframe></article></section>
+ </div>
+ <footer>两边可独立操作。转屏保留当前进度，切换平台或示例会重开。仅使用样例数据。</footer>
+</main>
+<template id="preview-source"><!--INSERT--></template>
+<script>
+const $=s=>document.querySelector(s), cells=[...document.querySelectorAll('section')];
+const pair=$('.pair'), platform=$('#os'), scene=$('#scene'),turn=$('#turn');
+const layouts={android:['phone',390,844],harmony:['phone',360,800],tablet:['tablet',1080,768],windows:['desktop',1210,774],linux:['desktop',980,660],web:['web',1200,800]};
+let side='both', flipped=false;
+const sample=$('#preview-source').content.textContent;
+function layout(){
+  const [,a,b]=layouts[platform.value],width=flipped?b:a, height=flipped?a:b;
+  const mode=side==='both' && innerWidth<=590?'lines':side;
+  const n=mode==='both'?2:1,gap=innerWidth>1100?32:14;
+  const availableW=pair.clientWidth-(n-1)*gap,availableH=pair.clientHeight-$('aside').offsetHeight;
+  const k=Math.min(availableW/(width*n),availableH/height,1.3);
+  pair.style.setProperty('--gap',gap+'px');
+  pair.style.setProperty('--width',width+'px');pair.style.setProperty('--height',height+'px');
+  pair.style.setProperty('--w',width*k+'px');pair.style.setProperty('--h',height*k+'px');
+  pair.style.setProperty('--k',k);
+  for(const el of cells){
+    el.inert=mode!=='both'&&el.dataset.skin!==mode;
+    el.querySelector('aside span').textContent=width+' × '+height;
+  }
+  for(const b of document.querySelectorAll('[data-view]')) b.setAttribute('aria-pressed',b.dataset.view===mode);
+}
+function start(){
+ const system=platform.value,[kind]=layouts[system];
+ turn.disabled=!['phone','tablet'].includes(kind);
+ for(const item of scene.options)item.disabled=system==='web'&&['remote','files','transfers','first'].includes(item.value);
+ if(scene.selectedOptions[0].disabled)scene.value='overview';
+ layout();
+ for(const el of cells){
+   const params=new URLSearchParams({theme:el.dataset.skin,platform:kind,system:system==='tablet'?'harmony':system,route:scene.value});
+   if(['quarantined','first'].includes(scene.value)){params.set('route','overview');params.set('state',scene.value)}
+   if(scene.value==='host')params.set('id','study');
+   const target=el.querySelector('iframe');
+   if(sample)target.srcdoc=sample.replace('data-theme="lines"','data-theme="lines" data-preview="'+params.toString().replaceAll('&','&amp;')+'"');
+   else target.src='index.html?'+params;
+ }
+}
+for(const b of document.querySelectorAll('[data-view]'))b.onclick=()=>{side=b.dataset.view;layout()};
+turn.onclick=()=>{flipped=!flipped;layout()};
+platform.onchange=()=>{flipped=false;start()};
+scene.onchange=$('#reset').onclick=start;
+window.addEventListener('resize',layout);
+start();
+</script>
+</body></html>

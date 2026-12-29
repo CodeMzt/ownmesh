@@ -54,8 +54,8 @@ export const MOTION_BASE: number = 220;
 export const MOTION_SLOW: number = 300;
 
 // Glass blur radii (px).
-export const GLASS_NAV_BLUR: number = 20;
-export const GLASS_FLOAT_BLUR: number = 24;
+export const GLASS_NAV_BLUR: number = 12;
+export const GLASS_FLOAT_BLUR: number = 12;
 
 // Breakpoints (vp), docs/design/06 §5.4.
 export const BREAKPOINT_MEDIUM: number = 600;

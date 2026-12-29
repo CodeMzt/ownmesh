@@ -12,6 +12,7 @@ export interface MobileProfile {
   phase: string;
   egressAvailable: boolean;
   kernelJson: string;
+  refreshIntervalMs: number;
 }
 
 type Dict = Record<string, unknown>;
@@ -254,9 +255,10 @@ export function prepareMobileProfile(
     const mtu = integer(vpn.mtu, 1280, 1500);
     const dns4 = list(vpn.dns4, join ? 0 : 1, join ? 0 : 1);
     const control = join ? '' : text(dns4[0]);
+    const refreshSeconds = integer(p.refresh_interval_seconds, 900, 86400);
     same(p, {
       schema_version: 1, kind: 'mobile', device_id: id, phase, egress_available: enabled,
-      refresh_interval_seconds: integer(p.refresh_interval_seconds, 900, 86400),
+      refresh_interval_seconds: refreshSeconds,
       vpn: { ipv4_cidr: v4, ipv6_cidr: v6, dns4, dns6: [], mtu },
     });
     const endpoint: Dict = {
@@ -317,8 +319,8 @@ export function prepareMobileProfile(
     const kernelJson = expected === 'poll' && join ? '' : JSON.stringify({
       dns: root.dns, endpoints: [endpoint], inbounds: [tun], outbounds: root.outbounds, route: root.route,
     });
-    return { ok: true, code: 'ok', phase, egressAvailable: enabled, kernelJson };
+    return { ok: true, code: 'ok', phase, egressAvailable: enabled, kernelJson, refreshIntervalMs: refreshSeconds * 1000 };
   } catch {
-    return { ok: false, code: 'profile_invalid', phase: '', egressAvailable: false, kernelJson: '' };
+    return { ok: false, code: 'profile_invalid', phase: '', egressAvailable: false, kernelJson: '', refreshIntervalMs: 0 };
   }
 }

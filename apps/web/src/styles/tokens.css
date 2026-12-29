@@ -10,38 +10,39 @@
   color-scheme: light;
 
   /* ---- color.semantic (light; first theme in tokens.json.themes) ---- */
-  --om-surface-canvas: #FAF9F6;
+  --om-surface-canvas: #FAFBF9;
   --om-surface-card: #FFFFFF;
   --om-surface-elevated: #FFFFFF;
-  --om-surface-subtle: #F2F0EB;
-  --om-surface-hover: #F6F5F1;
-  --om-surface-inverse: #141413;
-  --om-ink-inverse: #FAF9F6;
-  --om-ink-primary: #141413;
-  --om-ink-secondary: #575651;
-  --om-ink-tertiary: #75726B;
-  --om-ink-disabled: #A9A6A0;
-  --om-border-subtle: rgba(20,20,19,.085);
-  --om-border-strong: rgba(20,20,19,.16);
-  --om-scrim: rgba(20,20,19,.28);
-  --om-skeleton-base: #EAE8E2;
-  --om-skeleton-highlight: #DEDBD3;
-  --om-accent: #0066CC;
-  --om-accent-hover: #005BBF;
-  --om-accent-soft: rgba(0,102,204,.09);
-  --om-focus-ring: rgba(0,102,204,.28);
-  --om-data-download: #0066CC;
-  --om-data-upload: #167647;
-  --om-data-neutral: #7B8A99;
-  --om-status-ok: #167647;
-  --om-status-ok-dot: #28A745;
-  --om-status-ok-soft: #EFF9F3;
-  --om-status-warn: #B45309;
-  --om-status-warn-soft: #FEF7EC;
-  --om-status-danger: #D92D20;
-  --om-status-danger-soft: #FEF2F2;
-  --om-status-info: #0066CC;
-  --om-status-info-soft: #EEF6FF;
+  --om-surface-subtle: #EFF2F6;
+  --om-surface-hover: #F2F5FA;
+  --om-surface-inverse: #1B222C;
+  --om-ink-inverse: #FFFFFF;
+  --om-ink-primary: #1B222C;
+  --om-ink-secondary: #505C68;
+  --om-ink-tertiary: #606C77;
+  --om-ink-disabled: #9DA6B1;
+  --om-border-subtle: rgba(27,34,44,.12);
+  --om-border-strong: rgba(27,34,44,.28);
+  --om-scrim: rgba(21,27,37,.34);
+  --om-skeleton-base: #E4E8EE;
+  --om-skeleton-highlight: #DADFE7;
+  --om-accent: #193FB7;
+  --om-accent-hover: #102D94;
+  --om-accent-soft: #E9EFFE;
+  --om-focus-ring: #193FB7;
+  --om-data-download: #193FB7;
+  --om-data-upload: #086E64;
+  --om-data-neutral: #626D79;
+  --om-status-ok: #086E64;
+  --om-status-ok-dot: #08796C;
+  --om-status-ok-soft: #E6F7F3;
+  --om-status-warn: #935106;
+  --om-status-warn-soft: #FFF6E6;
+  --om-status-danger: #AA333F;
+  --om-status-danger-soft: #FFF0F2;
+  --om-status-info: #193FB7;
+  --om-status-info-soft: #E9EFFE;
+  --om-ink-on-accent: #FFFFFF;
 
   /* ---- color.component (references semantic tokens) ---- */
   --om-button-primary-bg: var(--om-surface-inverse);
@@ -58,16 +59,16 @@
   --om-chart-neutral: var(--om-data-neutral);
 
   /* ---- glass (light) ---- */
-  --om-glass-nav-bg: rgba(255,255,255,.78);
-  --om-glass-nav-blur: 20px;
+  --om-glass-nav-bg: rgba(250,251,249,.94);
+  --om-glass-nav-blur: 12px;
   --om-glass-nav-saturate: 180%;
-  --om-glass-float-bg: rgba(255,255,255,.88);
-  --om-glass-float-blur: 24px;
+  --om-glass-float-bg: rgba(255,255,255,.97);
+  --om-glass-float-blur: 12px;
   --om-glass-edge-bg: rgba(255,255,255,.86);
   --om-glass-edge-inset: 1px;
 
   /* ---- shadow (light) ---- */
-  --om-shadow-card: 0 1px 3px rgba(20,20,19,.04), 0 8px 24px rgba(20,20,19,.03);
+  --om-shadow-card: 0 1px 2px rgba(27,34,44,.025);
   --om-shadow-float: 0 12px 36px rgba(20,20,19,.10), 0 2px 8px rgba(20,20,19,.05);
   --om-shadow-hover: 0 10px 28px rgba(20,20,19,.09);
 
@@ -189,46 +190,47 @@
 
 :root[data-theme="dark"] {
   color-scheme: dark;
-  --om-surface-canvas: #0F0F10;
-  --om-surface-card: #18181A;
-  --om-surface-elevated: #202023;
-  --om-surface-subtle: #242428;
-  --om-surface-hover: #202024;
-  --om-surface-inverse: #F2F0EA;
-  --om-ink-inverse: #141413;
-  --om-ink-primary: #F4F3EF;
-  --om-ink-secondary: #A3A29D;
-  --om-ink-tertiary: #8C8B86;
-  --om-ink-disabled: #5C5B57;
-  --om-border-subtle: rgba(255,255,255,.08);
-  --om-border-strong: rgba(255,255,255,.16);
-  --om-scrim: rgba(0,0,0,.56);
-  --om-skeleton-base: #232327;
-  --om-skeleton-highlight: #2C2C31;
-  --om-accent: #4DA3FF;
-  --om-accent-hover: #74B8FF;
-  --om-accent-soft: rgba(77,163,255,.14);
-  --om-focus-ring: rgba(77,163,255,.30);
-  --om-data-download: #4DA3FF;
-  --om-data-upload: #44D082;
-  --om-data-neutral: #8A99AD;
-  --om-status-ok: #44D082;
-  --om-status-ok-dot: #34C759;
-  --om-status-ok-soft: #132A1F;
-  --om-status-warn: #F5B041;
-  --om-status-warn-soft: #2B2214;
-  --om-status-danger: #FF6961;
-  --om-status-danger-soft: #2E1A1B;
-  --om-status-info: #4DA3FF;
-  --om-status-info-soft: #14263B;
-  --om-glass-nav-bg: rgba(26,26,29,.76);
-  --om-glass-nav-blur: 20px;
+  --om-surface-canvas: #141515;
+  --om-surface-card: #202121;
+  --om-surface-elevated: #282928;
+  --om-surface-subtle: #292A29;
+  --om-surface-hover: #2C2D2B;
+  --om-surface-inverse: #F8F5EB;
+  --om-ink-inverse: #141515;
+  --om-ink-primary: #F8F5EB;
+  --om-ink-secondary: #BEBFB9;
+  --om-ink-tertiary: #AEAFAA;
+  --om-ink-disabled: #777A77;
+  --om-border-subtle: rgba(248,245,235,.14);
+  --om-border-strong: rgba(248,245,235,.29);
+  --om-scrim: rgba(0,0,0,.58);
+  --om-skeleton-base: #262727;
+  --om-skeleton-highlight: #333430;
+  --om-accent: #FF7955;
+  --om-accent-hover: #FF987B;
+  --om-accent-soft: #39251F;
+  --om-focus-ring: #FF987B;
+  --om-data-download: #FF7955;
+  --om-data-upload: #84D2B7;
+  --om-data-neutral: #A1ABA9;
+  --om-status-ok: #84D2B7;
+  --om-status-ok-dot: #84D2B7;
+  --om-status-ok-soft: #17302A;
+  --om-status-warn: #F7CB7C;
+  --om-status-warn-soft: #372C1A;
+  --om-status-danger: #FFA58F;
+  --om-status-danger-soft: #3D2026;
+  --om-status-info: #FF916F;
+  --om-status-info-soft: #39251F;
+  --om-ink-on-accent: #1F140E;
+  --om-glass-nav-bg: rgba(20,21,21,.94);
+  --om-glass-nav-blur: 12px;
   --om-glass-nav-saturate: 160%;
-  --om-glass-float-bg: rgba(32,32,36,.88);
-  --om-glass-float-blur: 24px;
+  --om-glass-float-bg: rgba(32,33,33,.97);
+  --om-glass-float-blur: 12px;
   --om-glass-edge-bg: rgba(255,255,255,.11);
   --om-glass-edge-inset: 1px;
-  --om-shadow-card: 0 1px 2px rgba(0,0,0,.36), 0 8px 24px rgba(0,0,0,.22);
+  --om-shadow-card: 0 2px 6px rgba(0,0,0,.10);
   --om-shadow-float: 0 16px 48px rgba(0,0,0,.54), 0 2px 10px rgba(0,0,0,.30);
   --om-shadow-hover: 0 12px 32px rgba(0,0,0,.44);
 }
@@ -247,7 +249,7 @@
     --om-text-micro-size: 11px;
     --om-text-metric-size: 28px;
     --om-text-mono-size: 13px;
-    --om-control-field: 48-52px;
+    --om-control-field: 50px;
     --om-segmented-h: 38px;
   }
 }

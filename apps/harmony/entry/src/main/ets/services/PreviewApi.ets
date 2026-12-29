@@ -206,14 +206,14 @@ export class PreviewApi implements ControlApi {
     return apiOk<SessionView>(this.session);
   }
 
-  async stepUp(password: string, code: string): Promise<ApiResult<SessionView>> {
+  async stepUp(password: string, code: string): Promise<ApiResult<number>> {
     if (password.length === 0 || code.length === 0) {
       // Preview simulation of the inline step-up failure path.
-      return this.fail<SessionView>('step_up_failed', 403, '');
+      return this.fail<number>('step_up_failed', 403, '');
     }
     this.session.fresh = true;
-    this.session.freshUntilMs = Date.now() + 300000;
-    return apiOk<SessionView>(this.session);
+    this.refreshFreshWindow();
+    return apiOk<number>(this.session.freshUntilMs);
   }
 
   async logout(): Promise<ApiResult<boolean>> {
@@ -405,7 +405,7 @@ export class PreviewApi implements ControlApi {
     return this.fail<PairingChallengeRecord>('native_not_linked', 0, '');
   }
 
-  async registerPairingKey(_nonce: string, _publicPoint: string, _signature: string, _sshPublic: string, _label: string): Promise<ApiResult<PairedKeyRecord>> {
+  async registerPairingKey(_nonce: string, _publicPoint: string, _signature: string, _sshPublic: string | null, _label: string): Promise<ApiResult<PairedKeyRecord>> {
     return this.fail<PairedKeyRecord>('native_not_linked', 0, '');
   }
 

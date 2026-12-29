@@ -1,4 +1,4 @@
-import { render, screen, waitFor, within } from '@testing-library/react';
+import { act, render, screen, waitFor, within } from '@testing-library/react';
 import userEvent from '@testing-library/user-event';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import App from '@/app/App';
@@ -62,6 +62,45 @@ async function fillAndVerifyStepUp(
 }
 
 describe('sign-in and overview', () => {
+  it('replaces a hung read and resumes SSE once per network change for the same session', async () => {
+    const backend = makeBackend({ authenticated: true });
+    const runtime = createRuntime({ fetchImpl: backend.fetchImpl });
+    const stream = vi.spyOn(runtime.api.trafficStream, 'open');
+    const session = await runtime.api.session.get();
+    runtime.authStore.setSession(session);
+    const view = render(<RuntimeProvider runtime={runtime}>{null}</RuntimeProvider>);
+    await waitFor(() => expect(runtime.liveTraffic.getState().source).toBe('sse'));
+    const key = ['devices'];
+    const id = JSON.stringify(key);
+    const client = runtime.queryClient;
+    client.snapshotOf(key);
+    const leave = client.subscribe(id, () => undefined);
+    let complete!: (data: string) => void;
+    const pending = new Promise<string>(resolve => { complete = resolve; });
+    const queryFn = vi.fn(async () => 'current').mockReturnValueOnce(pending);
+    client.activate(id, () => ({ queryFn, staleTime: 30000, retry: () => false }), { queryKey: key });
+    const online = () => window.dispatchEvent(new Event('online'));
+    const offline = () => window.dispatchEvent(new Event('offline'));
+    online();
+    expect(stream).toHaveBeenCalledTimes(1);
+    offline();
+    online();
+    online();
+    await waitFor(() => expect(client.snapshotOf(key).data).toBe('current'));
+    expect(stream).toHaveBeenCalledTimes(2);
+    expect(stream.mock.calls[0][0]?.signal?.aborted).toBe(true);
+    expect(stream.mock.calls[1][0]?.lastEventId).toBe('1');
+    complete('obsolete');
+    await pending;
+    expect(client.snapshotOf(key).data).toBe('current');
+    offline();
+    act(() => runtime.authStore.setSession({ ...session, session: { id: 'other', expiresAt: null } }));
+    online();
+    expect(stream).toHaveBeenCalledTimes(2);
+    leave();
+    view.unmount();
+  });
+
   it('signs in with password, keeps wrong-credential errors inline, returns to returnTo and renders the orbit overview', async () => {
     const backend = makeBackend({ authenticated: false, totpRequired: false });
     const { user } = await renderApp(backend, { url: '/devices' });
@@ -69,7 +108,7 @@ describe('sign-in and overview', () => {
     // Unauthenticated deep link → /login?returnTo=/devices with the brand hero.
     expect(await screen.findByRole('heading', { level: 2, name: 'Welcome back' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/login');
-    expect(screen.getByRole('heading', { level: 1, name: 'Your private mesh, owned by you.' })).toBeInTheDocument();
+    expect(screen.getByRole('heading', { level: 1, name: 'Your private network' })).toBeInTheDocument();
 
     const form = screen.getByTestId('login-form');
     await user.type(within(form).getByLabelText('Admin password'), 'wrong-password');
@@ -92,7 +131,23 @@ describe('sign-in and overview', () => {
     expect(await screen.findByRole('heading', { level: 1, name: 'Overview' })).toBeInTheDocument();
     expect(window.location.pathname).toBe('/overview');
 
-    // Orbit stage lists all six fixture devices (max 8 slots) with hub + service status.
+    const deviceList = await screen.findByRole('radiogroup', { name: 'My devices' });
+    const targets = within(deviceList).getAllByRole('radio');
+    expect(targets).toHaveLength(6);
+    expect(targets.filter((target) => target.tabIndex === 0)).toHaveLength(1);
+    await user.click(targets[0]);
+    await user.keyboard('{ArrowDown}');
+    expect(targets[1]).toHaveFocus();
+    expect(targets[1]).toHaveAttribute('aria-checked', 'true');
+    await user.tab();
+    expect(deviceList.contains(document.activeElement)).toBe(false);
+    await user.click(within(deviceList).getByRole('radio', { name: /Studio laptop/ }));
+    expect(within(screen.getByRole('region', { name: 'Studio laptop' })).getByRole('link', { name: 'Permissions' })).toHaveAttribute('href', '/permissions?source=studio-laptop');
+    await user.click(screen.getByRole('button', { name: /Theme · Lines/ }));
+    await user.click(screen.getByRole('menuitemradio', { name: 'Focus' }));
+    expect(document.documentElement.dataset.theme).toBe('dark');
+    expect(within(deviceList).getByRole('radio', { name: /Studio laptop/ })).toHaveAttribute('aria-checked', 'true');
+    await user.click(screen.getByRole('radio', { name: /Network map/ }));
     expect(await screen.findByTestId('orbit-node-studio-laptop')).toBeInTheDocument();
     expect(screen.getByTestId('orbit-node-media-server')).toBeInTheDocument();
     expect(screen.getByTestId('orbit-node-disabled-pc')).toBeInTheDocument();
@@ -102,7 +157,7 @@ describe('sign-in and overview', () => {
     // Live traffic card uses the live snapshot (16,800 B/s → 16.4 KB/s).
     expect(await screen.findByTestId('overview-download-rate')).toHaveTextContent('16.4 KB/s');
     expect(screen.getByTestId('overview-upload-rate')).toHaveTextContent('2.34 KB/s');
-    // Summary metrics + quick links.
+    expect(screen.getByTestId('orbit-node-studio-laptop')).toHaveAttribute('aria-pressed', 'true');
     expect(screen.getAllByText(/3 online/).length).toBeGreaterThanOrEqual(1);
     expect(screen.getAllByRole('link', { name: /Manage devices|Review permissions|Inspect traffic/ })).toHaveLength(3);
 
@@ -141,6 +196,7 @@ describe('step-up verification flow', () => {
     expect(within(table).getByText('Travel proxy')).toBeInTheDocument();
 
     const drawer = await openDeviceDrawer(user, 'Studio laptop');
+    await user.click(within(drawer).getByText('Manage device'));
     await user.click(within(drawer).getByRole('button', { name: 'Disable' }));
     const confirm = await screen.findByRole('dialog', { name: 'Disable “Studio laptop”?' });
     backend.state.failNextStepUp = 'step_up_failed';
@@ -180,6 +236,7 @@ describe('step-up verification flow', () => {
     backend.state.failNextStepUp = 'rate_limited';
     const { user, runtime } = await renderApp(backend, { url: '/devices?device=dev-tablet' });
     const drawer = await screen.findByRole('dialog', { name: 'Old tablet' });
+    expect(within(drawer).queryByRole('heading', { name: 'Remote access' })).not.toBeInTheDocument();
     await user.click(within(drawer).getByRole('button', { name: 'Create enrollment bundle' }));
     const confirm = await screen.findByRole('dialog', { name: 'Create enrollment bundle for “Old tablet”?' });
     await user.click(within(confirm).getByRole('button', { name: 'Create enrollment bundle' }));
@@ -191,12 +248,14 @@ describe('step-up verification flow', () => {
     expect(runtime.authStore.getState().session?.session?.id).toBe('sess-current');
     expect(screen.getByRole('dialog', { name: 'Create enrollment bundle for “Old tablet”?' })).toBeInTheDocument();
     expect(within(layer).queryByLabelText('Verification code')).not.toBeInTheDocument();
+    expect(layer).not.toHaveTextContent(/and verification code/i);
   });
 
   it('expires to sign-in with a notice when any endpoint returns 401 session_invalid', async () => {
     const backend = makeBackend({ authenticated: true, fresh: true });
     const { user, runtime } = await renderApp(backend, { url: '/devices?device=dev-laptop' });
     const drawer = await screen.findByRole('dialog', { name: 'Studio laptop' });
+    await user.click(within(drawer).getByText('Manage device'));
     await user.click(within(drawer).getByRole('button', { name: 'Disable' }));
     const confirm = await screen.findByRole('dialog', { name: 'Disable “Studio laptop”?' });
     backend.state.authenticated = false; // server-side session expiry
@@ -336,6 +395,60 @@ describe('device lifecycle, bundle panel and recovery', () => {
     expect(keys[4]).not.toBe(keys[3]);
   });
 
+  it.each(['/devices?add=1', '/onboarding'])('keeps the new managed computer selected after enrollment from %s', async (url) => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const { user } = await renderApp(backend, { url });
+    if (url === '/onboarding') await user.click(await screen.findByTestId('onboarding-add'));
+    const form = within(await screen.findByTestId('add-device-dialog'));
+    await user.type(form.getByLabelText('Device name (identifier)'), 'office-host');
+    await user.selectOptions(form.getByRole('combobox', { name: 'Kind' }), 'target');
+    await user.click(form.getByTestId('add-device-submit'));
+    const panel = within(await screen.findByTestId('bundle-panel'));
+    expect(panel.getByRole('button', { name: 'Download bundle' })).toBeVisible();
+    expect(panel.queryByTestId('bundle-locator')).toBeNull();
+    expect(panel.queryByRole('img', { name: 'Scan this code on your device' })).toBeNull();
+    const fp = panel.getByTestId('bundle-fingerprint').textContent ?? '';
+    expect(fp).toMatch(/^[0-9a-f]{8}( [0-9a-f]{8}){7}$/);
+    await user.click(panel.getByRole('button', { name: 'Copy bundle JSON' }));
+    expect(bootstrapFingerprint(JSON.parse(await readClipboard()))).toBe(fp.replaceAll(' ', ''));
+    await user.click(panel.getByRole('button', { name: 'Show QR' }));
+    expect(panel.getByRole('img', { name: 'Scan this code on your device' })).toBeVisible();
+    await user.click(panel.getByTestId('bundle-done'));
+    expect(panel.getByText('Close without saving?')).toBeVisible();
+    const host = backend.state.devices.find(d => d.name === 'office-host')!;
+    if (url === '/onboarding') host.status = 'active';
+    await user.click(panel.getByTestId('bundle-close-confirm'));
+    const drawer = within(await screen.findByRole('dialog', { name: 'office-host' }));
+    expect(window.location.pathname).toBe('/devices');
+    expect(window.location.search).toBe('?device=' + host.id);
+    if (url !== '/onboarding') {
+      const refresh = drawer.getByRole('button', { name: 'Refresh' });
+      await waitFor(() => expect(refresh).toBeEnabled());
+      host.status = 'active';
+      await user.click(refresh);
+    }
+    await user.click(await drawer.findByRole('button', { name: 'Set up remote access' }));
+    expect(await screen.findByTestId('host-setup-dialog')).toBeVisible();
+    expect(backend.state.enrolledSequence).toBe(1);
+  });
+
+  it('opens only the saved host after a native delivery receipt, without exposing a bundle', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const { runtime, user } = await renderApp(backend, { url: '/devices?add=1' });
+    const save = vi.spyOn(runtime.api.devices, 'action').mockResolvedValue({
+      ok: true, nativeDelivery: 'saved', device: null, bundle: null, credentialEpoch: null,
+      subscriptionRev: null, cleanupPending: false, raw: { ok: true },
+    });
+    const form = within(await screen.findByTestId('add-device-dialog'));
+    await user.type(form.getByLabelText('Device name (identifier)'), 'saved-host');
+    await user.selectOptions(form.getByRole('combobox', { name: 'Kind' }), 'target');
+    await user.click(form.getByTestId('add-device-submit'));
+    const drawer = within(await screen.findByRole('dialog', { name: 'saved-host' }));
+    expect(drawer.getByRole('button', { name: 'Refresh' })).toBeVisible();
+    expect(screen.queryByTestId('bundle-panel')).toBeNull();
+    expect(save).toHaveBeenCalledOnce();
+  });
+
   it('keeps the add-device enrollment key across a failure and offers replacement only after replay', async () => {
     const backend = makeBackend({ authenticated: true, fresh: true });
     const { user, runtime } = await renderApp(backend, { url: '/devices?add=1' });
@@ -411,6 +524,7 @@ describe('device lifecycle, bundle panel and recovery', () => {
     const backend = makeBackend({ authenticated: true, fresh: true });
     const { user } = await renderApp(backend, { url: '/devices?device=dev-laptop' });
     const drawer = await screen.findByRole('dialog', { name: 'Studio laptop' });
+    await user.click(within(drawer).getByText('Manage device'));
     await user.click(within(drawer).getByRole('button', { name: 'Revoke device' }));
     const confirm = await screen.findByRole('dialog', { name: 'Revoke “Studio laptop”?' });
     const revokeButton = within(confirm).getByRole('button', { name: 'Revoke device' });
@@ -447,23 +561,23 @@ describe('permissions editor', () => {
     // Default pair: first eligible source → first eligible target (studio-laptop → media-server).
     await waitFor(() => expect(screen.getByRole('radio', { name: 'View only' })).toHaveAttribute('aria-checked', 'true'));
     expect(screen.getByRole('radio', { name: 'Read only' })).toHaveAttribute('aria-checked', 'true');
-    const clipboard = screen.getByRole('switch', { name: 'Clipboard sharing' });
-    expect(clipboard).toHaveAttribute('aria-checked', 'false');
+    const clipboard = screen.getByRole('checkbox', { name: 'Clipboard sharing' });
+    expect(clipboard).not.toBeChecked();
     expect(clipboard).toBeDisabled();
 
     // Remote=control unlocks clipboard but does not auto-enable it.
     await user.click(screen.getByRole('radio', { name: 'Can control' }));
     expect(clipboard).toBeEnabled();
-    expect(clipboard).toHaveAttribute('aria-checked', 'false');
+    expect(clipboard).not.toBeChecked();
     await user.click(clipboard);
-    expect(clipboard).toHaveAttribute('aria-checked', 'true');
+    expect(clipboard).toBeChecked();
     // Moving away from control forces clipboard off and disables it; returning does not restore it.
     await user.click(screen.getByRole('radio', { name: 'View only' }));
     expect(clipboard).toBeDisabled();
-    expect(clipboard).toHaveAttribute('aria-checked', 'false');
+    expect(clipboard).not.toBeChecked();
     await user.click(screen.getByRole('radio', { name: 'Can control' }));
     expect(clipboard).toBeEnabled();
-    expect(clipboard).toHaveAttribute('aria-checked', 'false');
+    expect(clipboard).not.toBeChecked();
     await user.click(clipboard);
     await user.click(screen.getByRole('radio', { name: 'Read and write' }));
     expect(screen.getByText('Unsaved changes', { selector: '.om-pill__label' })).toBeInTheDocument();
@@ -533,6 +647,78 @@ describe('traffic page', () => {
 });
 
 describe('security page', () => {
+  it('removes the sign-in shortcut only when the matching server key is revoked', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const key = backend.state.trusted[0];
+    backend.state.trusted = [
+      { ...key, kind: 'admin_login' },
+      { ...key, kind: 'ssh_access', id: 'remote-key' },
+    ];
+    localStorage.setItem('ownmesh.deviceKey', JSON.stringify({
+      deviceId: 'browser-local', registrationId: key.id, publicKey: 'A'.repeat(87), label: key.label,
+    }));
+    const { user } = await renderApp(backend, { url: '/security#trusted' });
+    const revoke = async (label: string) => {
+      const row = (await screen.findByText(label)).closest('li')!;
+      await user.click(within(row).getByRole('button', { name: 'Revoke access' }));
+      await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Revoke access' }));
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument());
+    };
+    const local = await screen.findByText('This browser');
+    expect(local.closest('li')).toHaveTextContent('Account sign-in');
+    await revoke('Remote desktop and files');
+    expect(localStorage.getItem('ownmesh.deviceKey')).not.toBeNull();
+    await revoke('Account sign-in');
+    expect(localStorage.getItem('ownmesh.deviceKey')).toBeNull();
+    expect(await screen.findByTestId('register-browser')).toBeInTheDocument();
+  });
+
+  it('allows clearing a legacy local key without revoking a server key or using a label match', async () => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    localStorage.setItem('ownmesh.deviceKey', JSON.stringify({
+      deviceId: 'old-browser', publicKey: 'A'.repeat(87), label: backend.state.trusted[0].label,
+    }));
+    const { user } = await renderApp(backend, { url: '/security#trusted' });
+    const clear = await screen.findByRole('button', { name: 'Remove local sign-in' });
+    await user.click(clear);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Cancel' }));
+    expect(localStorage.getItem('ownmesh.deviceKey')).not.toBeNull();
+    await user.click(clear);
+    await user.click(within(await screen.findByRole('dialog')).getByRole('button', { name: 'Remove local sign-in' }));
+    expect(await screen.findByTestId('register-browser')).toBeInTheDocument();
+    expect(backend.state.calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+  });
+
+  it.each(['en', 'zh-CN'] as const)('distinguishes same-label sign-in and remote keys before revoking just one (%s)', async (locale) => {
+    const backend = makeBackend({ authenticated: true, fresh: true });
+    const original = backend.state.trusted[0];
+    backend.state.trusted = [
+      { ...original, kind: 'admin_login' },
+      { ...original, id: 'key-2', kind: 'ssh_access' },
+    ];
+    const { user } = await renderApp(backend, { locale, url: '/security#trusted' });
+    const zh = locale === 'zh-CN';
+    const revoke = zh ? '撤销授权' : 'Revoke access';
+    const openKey = async (label: string) => {
+      const row = (await screen.findByText(label)).closest('li')!;
+      expect(row).toHaveTextContent('Work laptop');
+      await user.click(within(row).getByRole('button', { name: revoke }));
+      return screen.findByRole('dialog');
+    };
+    const login = await openKey(zh ? '账号登录' : 'Account sign-in');
+    expect(login).toHaveTextContent(zh ? '登录会话将立即结束' : 'signed in with this key will end immediately');
+    await user.click(within(login).getByRole('button', { name: zh ? '取消' : 'Cancel' }));
+    expect(backend.state.calls.filter((c) => c.method === 'DELETE')).toHaveLength(0);
+
+    const remote = await openKey(zh ? '远控和文件' : 'Remote desktop and files');
+    expect(remote).toHaveTextContent(zh ? '重新登录无法恢复' : 'Signing in again will not restore');
+    expect(remote).toHaveTextContent(zh ? '登录密钥不受影响' : 'sign-in key is unaffected');
+    await user.click(within(remote).getByRole('button', { name: revoke }));
+    await waitFor(() => expect(backend.state.trusted.map((k) => k.id)).toEqual([original.id]));
+    expect(backend.state.calls.filter((c) => c.method === 'DELETE').map((c) => c.path))
+      .toEqual(['/api/v1/trusted-devices/key-2']);
+  });
+
   it('signs out other sessions (no step-up), revokes a trusted device via step-up, and shows honest admin/audit states', async () => {
     const backend = makeBackend({ authenticated: true, fresh: false, totpRequired: false });
     const { user } = await renderApp(backend, { url: '/security' });
@@ -551,10 +737,10 @@ describe('security page', () => {
     await user.click(screen.getByRole('tab', { name: /Trusted devices/ }));
     const trustedPanel = await screen.findByRole('tabpanel');
     expect(within(trustedPanel).getByText('Work laptop')).toBeInTheDocument();
-    await user.click(within(trustedPanel).getByRole('button', { name: 'Revoke key' }));
+    await user.click(within(trustedPanel).getByRole('button', { name: 'Revoke access' }));
     const confirm = await screen.findByRole('dialog', { name: 'Revoke trusted device “Work laptop”?' });
     expect(within(confirm).getByText(/Every session authorized by this key ends immediately/)).toBeInTheDocument();
-    await user.click(within(confirm).getByRole('button', { name: 'Revoke key' }));
+    await user.click(within(confirm).getByRole('button', { name: 'Revoke access' }));
     // Fresh required → step-up keeps the confirmation and retries once.
     await fillAndVerifyStepUp(user, { password: 'correct-password' });
     await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Revoke trusted device “Work laptop”?' })).not.toBeInTheDocument());
@@ -588,7 +774,11 @@ describe('settings page', () => {
     const backend = makeBackend({ authenticated: true, fresh: true });
     const { user, themeStore } = await renderApp(backend, { url: '/settings' });
     expect(await screen.findByRole('heading', { level: 1, name: 'Settings' })).toBeInTheDocument();
-    expect(await screen.findByText('inst_example')).toBeInTheDocument();
+    expect(screen.getByRole('tab', { name: 'Appearance' })).toHaveAttribute('aria-selected', 'true');
+    await user.click(screen.getByRole('tab', { name: 'Instance' }));
+    expect(await screen.findByText('inst_example')).not.toBeVisible();
+    await user.click(screen.getByText('Advanced'));
+    expect(screen.getByText('inst_example')).toBeVisible();
     expect(screen.getByText('https://mesh.example.test')).toBeInTheDocument();
     expect(screen.getByText('https://hs.example.test')).toBeInTheDocument();
     expect(screen.getByText('ta_k0')).toBeInTheDocument();
@@ -597,7 +787,7 @@ describe('settings page', () => {
     // Appearance tab: theme + language.
     await user.click(screen.getByRole('tab', { name: 'Appearance' }));
     const appearance = await screen.findByRole('tabpanel');
-    await user.click(within(appearance).getByRole('radio', { name: 'Dark' }));
+    await user.click(within(appearance).getByRole('radio', { name: 'Focus' }));
     expect(document.documentElement.getAttribute('data-theme')).toBe('dark');
     expect(themeStore.getState()).toEqual({ preference: 'dark', resolved: 'dark' });
     expect(localStorage.getItem('ownmesh.theme')).toBe('dark');
@@ -621,6 +811,8 @@ describe('settings page', () => {
     const diagnostics = JSON.parse(await readClipboard());
     expect(diagnostics).toMatchObject({ app: 'ownmesh-web', version: '1.0.0', theme: 'dark', locale: 'en' });
     expect(diagnostics.session).toMatchObject({ authenticated: true, fresh: true });
+    expect(diagnostics.lastSync).toEqual(expect.any(String));
+    expect(backend.state.calls.some((c) => c.path === '/api/v1/sessions')).toBe(false);
     expect(JSON.stringify(diagnostics)).not.toContain('100.64.0.11');
   });
 });

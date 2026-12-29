@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; img-src 'self' file:; style-src 'self' file:; connect-src 'none'; base-uri 'none'; form-action 'none'">
+  <title>OwnMesh · 岚影</title>
+  <link rel="stylesheet" href="concept.css">
+  <script defer src="mist.js"></script>
+  <script defer src="../assets/trackpad.js"></script>
+  <script defer src="concept.js"></script>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><svg viewBox="5 5 22 22" fill="none" aria-hidden="true"><path d="M25 14.655A9.1 9.1 0 1 1 17.658 7.052" stroke="currentColor" stroke-width="2.8" stroke-linecap="round"/><circle cx="22.546" cy="9.679" r="3" fill="var(--accent)"/></svg>OwnMesh</h1>
+      <button id="network" data-act="network"></button>
+      <button id="add" data-act="add" class="round"></button>
+    </header>
+    <section class="spot">
+       <button id="hero" data-act="connect">
+        <canvas id="mist" width="1170" height="792" aria-hidden="true"></canvas>
+        <span class="model" aria-hidden="true">
+          <span class="monitor">
+            <span class="back"></span><span class="rim"></span><span class="rim other"></span>
+            <span class="stand"></span><span class="base"></span>
+            <span class="face"><canvas id="hills" width="960" height="540"></canvas><span class="glint"></span></span>
+          </span>
+        </span>
+      </button>
+      <div id="computer"></div>
+      <div id="actions"></div>
+    </section>
+    <section class="others">
+      <div id="others-title"></div>
+      <div id="devices"></div>
+    </section>
+  </main>
+  <nav></nav>
+  <dialog></dialog>
+  <section id="session" hidden>
+    <div class="screen"><img alt="" draggable="false"><i id="pointer" hidden></i></div>
+    <div class="session-tools"></div>
+  </section>
+</body>
+</html>

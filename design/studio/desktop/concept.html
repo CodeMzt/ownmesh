@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; img-src 'self' file:; script-src 'self' file:; style-src 'self' file:; connect-src 'none'; form-action 'none'; base-uri 'none'">
+  <title>OwnMesh · Windows</title>
+  <link rel="stylesheet" href="concept.css">
+  <script defer src="concept.js"></script>
+</head>
+<body>
+  <div id="shell">
+    <header>
+      <div class="brand"><svg width="24" height="24" viewBox="0 0 32 32" aria-hidden="true">
+        <path d="M26 14a10.5 10.5 0 1 1-9-8.5" stroke="currentColor" stroke-width="3.3" fill="none" stroke-linecap="round"/>
+        <circle cx="23.8" cy="7.8" r="3.6" fill="var(--accent)"/>
+      </svg>OwnMesh</div>
+      <div class="options">
+        <button class="subtle" id="appearance" type="button"></button>
+        <button class="subtle" id="settings" type="button"></button>
+      </div>
+    </header>
+    <aside>
+      <div class="title"><h1></h1><button id="add" class="subtle"></button></div>
+      <label class="search"><input type="search" id="filter"><kbd>Ctrl K</kbd><span></span></label>
+      <div id="list"></div>
+      <div id="network"></div>
+    </aside>
+    <main id="detail"></main>
+  </div>
+  <section id="session" hidden></section>
+  <dialog id="dialog"></dialog>
+  <div id="notice" role="status"></div>
+  <template id="glass">
+    <svg viewBox="0 0 520 340" fill="none" aria-hidden="true" class="wallpaper">
+      <defs>
+        <linearGradient id="sheen" x1="0" y1=".15" x2=".82" y2=".95">
+          <stop stop-color="var(--c2)"/><stop offset=".24" stop-color="var(--c1)"/><stop offset=".47" stop-color="#fff"/>
+          <stop offset=".56" stop-color="var(--c1)"/><stop offset=".8" stop-color="var(--c2)"/><stop offset="1" stop-color="var(--c3)"/>
+        </linearGradient>
+        <linearGradient id="edge" x1="0" y1=".1" x2=".87" y2=".74">
+          <stop stop-color="var(--c3)"/><stop offset=".19" stop-color="var(--c1)"/>
+          <stop offset=".5" stop-color="var(--c2)"/><stop offset=".8" stop-color="var(--c4)"/>
+          <stop offset="1" stop-color="var(--c3)"/>
+        </linearGradient>
+        <linearGradient id="surface" x1="0" y1="0" x2=".35" y2="1">
+          <stop stop-color="#fff" stop-opacity=".7"/><stop offset=".31" stop-color="var(--c1)" stop-opacity=".64"/>
+          <stop offset=".56" stop-color="var(--c2)" stop-opacity=".73"/><stop offset="1" stop-color="var(--c3)"/>
+        </linearGradient>
+        <linearGradient id="accent" x2=".45" y2="1">
+          <stop stop-color="#fff" stop-opacity=".35"/><stop offset=".6" stop-color="#fff" stop-opacity="0"/><stop offset="1" stop-color="var(--c4)" stop-opacity=".44"/>
+        </linearGradient>
+        <radialGradient id="shade"><stop stop-color="var(--c4)" stop-opacity=".52"/><stop offset="1" stop-color="var(--c4)" stop-opacity="0"/></radialGradient>
+        <g id="pane">
+          <rect x="1" y="4" width="228" height="164" rx="18" fill="url(#edge)" opacity=".76"/>
+          <rect x="-3" y="-1" width="228" height="164" rx="18" fill="url(#surface)" stroke="var(--c1)" stroke-width="2.5"/>
+          <rect x="-2" y="-1" width="226" height="163" rx="17" fill="url(#accent)" stroke="#fff" stroke-width="1.4"/>
+          <path d="M-1 72Q34 153 221 43V17Q221 1 204 1H13Q-1 1-1 20Z" fill="url(#sheen)" opacity=".26"/>
+        </g>
+      </defs>
+      <ellipse transform="rotate(10 256 276)" cx="256" cy="276" rx="209" ry="30" fill="url(#shade)" opacity=".45"/>
+      <defs><g id="tide">
+        <path d="M20 136C77 155 95 64 150 93c21 11 47 11 72-11v61q0 16-16 16H17q-18 0-18-18v-9Z" fill="url(#surface)"/>
+        <path d="M-1 141V89C66 156 123 41 222 67v76q0 16-16 16H17q-18 0-18-18Z" fill="url(#sheen)" opacity=".72"/>
+        <path d="M-1 141V90C60 9 90 209 222 79v64q0 16-16 16H17q-18 0-18-18Z" fill="url(#edge)" opacity=".7"/>
+      </g></defs>
+      <g transform="matrix(.96 .33 0 .98 203 14)" class="far"><use href="#pane"/><use href="#tide"/></g>
+      <g transform="matrix(.96 .33 0 .98 151 39)" class="middle"><use href="#pane"/><use href="#tide"/></g>
+      <g transform="matrix(.96 .33 0 .98 99 64)" class="near"><use href="#pane"/><use href="#tide"/></g>
+    </svg>
+  </template>
+</body>
+</html>

@@ -85,7 +85,9 @@ class AppContainer(context: Context) : AppContainerBindings {
     override val vpnController: VpnController = ServiceVpnController(app, rawStore, mailbox) { record?.revision ?: 0L }
 
     /** Production JNI engine boundary; reports unavailable until libmeshremote.so is packaged. */
-    override val remoteEngine: RemoteEngine = JniRemoteEngine()
+    override val remoteEngine: RemoteEngine = JniRemoteEngine(
+        if (BuildConfig.BUNDLED_REMOTE && !BuildConfig.RFB_FIXTURE) sshKeySigner else null,
+    )
 
     override fun profileMailboxRevoked(record: OnboardingRecord): Boolean = mailbox.revoked(record)
 

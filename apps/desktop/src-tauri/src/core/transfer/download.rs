@@ -256,10 +256,27 @@ pub fn open_regular_readonly(parent: &Path, name: &str) -> Result<File, Transfer
     if !meta.file_type().is_file() || is_symlink_or_reparse(&meta) {
         return Err(TransferError::PathRejected);
     }
-    OpenOptions::new()
-        .read(true)
-        .open(&path)
-        .map_err(|_| TransferError::Io("open_source_failed"))
+    // Do not follow a link swapped in after the metadata check.
+    let mut options = OpenOptions::new();
+    options.read(true);
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::OFlags;
+        use std::os::unix::fs::OpenOptionsExt;
+        options.custom_flags((OFlags::NOFOLLOW | OFlags::NONBLOCK).bits() as i32);
+    }
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        use windows_sys::Win32::Storage::FileSystem::FILE_FLAG_OPEN_REPARSE_POINT;
+        options.custom_flags(FILE_FLAG_OPEN_REPARSE_POINT);
+    }
+    let file = options.open(&path).map_err(|_| TransferError::Io("open_source_failed"))?;
+    let opened = file.metadata().map_err(|_| TransferError::Io("stat_source_failed"))?;
+    if !opened.is_file() || is_symlink_or_reparse(&opened) {
+        return Err(TransferError::PathRejected);
+    }
+    Ok(file)
 }
 
 /// Atomically publish `src` to `dst` without ever replacing an existing destination.
@@ -432,6 +449,9 @@ where
     let clean_remote = validate_relative_file_path(req.remote_rel_path)?;
     let (local_dir_rel, dest_name) = split_rel_dir_and_name(&clean_local)?;
 
+    if super::is_upload_root(req.local_root_id) {
+        return Err(TransferError::GrantDenied);
+    }
     let local_root = registry
         .resolve(req.local_root_id)
         .ok_or(TransferError::NeedsReselect("missing_local_root"))?
@@ -831,6 +851,16 @@ where
 
     // Close before atomic no-replace rename (required on Windows).
     drop(file);
+    authorize()?;
+    match check_signal() {
+        LoopSignal::Continue => {}
+        LoopSignal::Pause => return Err(TransferError::Paused),
+        LoopSignal::Cancel => {
+            let _ = fs::remove_file(&temp_path);
+            remove_journal_file(store, &record.journal_id);
+            return Err(TransferError::Cancelled);
+        }
+    }
     if let Err(err) = rename_no_replace(&temp_path, &dest_path) {
         let _ = fs::remove_file(&temp_path);
         remove_journal_file(store, &record.journal_id);

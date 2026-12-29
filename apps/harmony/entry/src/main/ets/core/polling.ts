@@ -122,6 +122,18 @@ export class PollingCoordinator {
     });
   }
 
+  // A new account must not inherit pending reads or the previous backoff.
+  // Keep the foreground/background state unchanged.
+  reset(): void {
+    this.tasks.forEach((task: PollTaskState) => this.register(task.spec));
+  }
+
+  // Visibility affects only future polls. Preserve both in-flight work and backoff.
+  setPaused(key: string, paused: boolean): void {
+    const task = this.tasks.get(key);
+    if (task !== undefined) task.paused = paused;
+  }
+
   pauseAll(): void {
     this.paused = true;
   }
@@ -156,9 +168,11 @@ export class PollingCoordinator {
     return due;
   }
 
-  begin(key: string): boolean {
+  // An explicit post-write read supersedes an older one, even if the app
+  // was backgrounded during the write. Only its owner may finish the slot.
+  begin(key: string, replace: boolean = false): boolean {
     const task = this.tasks.get(key);
-    if (task === undefined || task.inFlight || this.paused) {
+    if (task === undefined || (!replace && (task.inFlight || this.paused))) {
       return false;
     }
     task.inFlight = true;

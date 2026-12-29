@@ -10,6 +10,7 @@ pub mod remote_ops;
 pub mod system;
 mod onboarding;
 mod device_key;
+pub use device_key::Pairing;
 pub mod transfer;
 mod enrollment;
 
@@ -22,6 +23,8 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use reqwest::Method;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value as JsonValue};
+use tokio::sync::watch;
+use tokio::time::Instant;
 use zeroize::Zeroizing;
 
 use ownmesh_journal::{
@@ -272,27 +275,98 @@ impl InventorySnapshot {
     }
 }
 
+/// Only the trusted inventory verifier publishes deadlines. Each connection
+/// retains a separate hard stop at its original certificate expiry.
+struct SessionExpiry {
+    inventory: watch::Receiver<Instant>,
+    certificate: Instant,
+}
+
+struct RemoteAuthorization {
+    session_epoch: u64,
+    revision: u64,
+    target: TargetSnapshot,
+    expiry: SessionExpiry,
+}
+
+impl SessionExpiry {
+    async fn elapsed(mut self, active: impl Fn() -> bool) -> bool {
+        while active() {
+            let deadline = (*self.inventory.borrow_and_update()).min(self.certificate);
+            tokio::select! {
+                biased;
+                changed = self.inventory.changed() => {
+                    // Clearing trust also closes all sessions synchronously in
+                    // the caller. Do not race its explicit disconnect reason.
+                    if changed.is_err() { return false; }
+                }
+                _ = tokio::time::sleep_until(deadline) => return true,
+            }
+        }
+        false
+    }
+}
+
 #[derive(Default)]
 struct Runtime {
     files: files::FileState,
+    password: Option<remote_ops::PasswordAttempt>,
     // Reject late replies from a previous login or a superseded grant.
     session_epoch: u64,
     inventory_epoch: u64,
     instance: Option<InstanceRecord>,
     trust_state: TrustState,
+    overlay_node: Option<onboarding::Node>,
     admin_client: Option<reqwest::Client>,
     internal_client: Option<reqwest::Client>,
     session: Option<SessionState>,
     verified_inventory: Option<InventorySnapshot>,
+    inventory_deadline: Option<watch::Sender<Instant>>,
     host_last_revision: Option<u64>,
     host_policy: Option<HostPolicyLast>,
     fail_closed: Option<FailClosed>,
 }
 
 impl Runtime {
+    /// Returns true if the previous authorization already lapsed. Even a
+    /// valid replacement cannot revive a session across an authorization gap.
+    fn update_inventory_deadline(&mut self, next: &InventorySnapshot, now: i64, start: Instant) -> bool {
+        let mut until = start + Duration::from_secs(next.expires.saturating_sub(now).max(0) as u64);
+        let mut expired = false;
+        if let (Some(old), Some(sender)) = (&self.verified_inventory, &self.inventory_deadline) {
+            let previous = *sender.borrow();
+            expired = previous <= Instant::now() || old.expires <= now;
+            if next.sequence <= old.sequence || next.expires <= old.expires {
+                // Replaying the same signed expiry after a clock step never
+                // buys more time. A shorter replacement takes effect at once.
+                until = until.min(previous);
+            } else if !expired {
+                until = until.min(previous + Duration::from_secs((next.expires - old.expires) as u64));
+            }
+            if !expired {
+                if previous != until { sender.send_replace(until); }
+                return false;
+            }
+        }
+        self.inventory_deadline = Some(watch::channel(until).0);
+        expired
+    }
+
+    fn session_expiry(&self, cert_until: i64, now: i64) -> Option<SessionExpiry> {
+        let inventory = self.inventory_deadline.as_ref()?.subscribe();
+        let start = Instant::now();
+        if cert_until <= now || *inventory.borrow() <= start { return None; }
+        Some(SessionExpiry {
+            inventory,
+            certificate: start + Duration::from_secs((cert_until - now) as u64),
+        })
+    }
+
     fn clear_inventory(&mut self) {
         self.inventory_epoch = self.inventory_epoch.wrapping_add(1);
         self.verified_inventory = None;
+        self.password = None;
+        self.inventory_deadline = None;
         self.files.clear();
     }
 
@@ -686,6 +760,7 @@ pub struct RootView {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct JournalSummaryView {
     pub journal_id: String,
+    pub local_root_id: String,
     pub direction: String,
     pub state: String,
     pub total_size: i64,
@@ -736,6 +811,8 @@ pub struct ApiRequest {
 
 struct PendingTransfer {
     req: transfer::EnqueueRequest,
+    // Single-file grants never enter the persistent directory registry.
+    picked_upload: Option<Arc<dyn transfer::UploadSource>>,
     on_progress: Arc<dyn Fn(transfer::TransferItemView) + Send + Sync>,
     run_id: u64,
 }
@@ -747,9 +824,12 @@ struct TransferJobs {
 }
 
 pub struct AppCore {
-    onboarding: tokio::sync::Mutex<Option<Zeroizing<String>>>,
+    onboarding: tokio::sync::Mutex<Option<onboarding::Pending>>,
+    cancel_resume: watch::Sender<()>,
+    inventory_fetch: tokio::sync::Mutex<()>,
     files_connecting: tokio::sync::Mutex<()>,
     folder_picker: tokio::sync::Mutex<()>,
+    password_writes: Mutex<()>,
     transfer_upload_slot: Arc<tokio::sync::Mutex<()>>,
     transfer_download_slot: Arc<tokio::sync::Mutex<()>>,
     transfer_jobs: Mutex<TransferJobs>,
@@ -995,8 +1075,11 @@ impl AppCore {
         }
         Arc::new(AppCore {
             onboarding: tokio::sync::Mutex::new(None),
+            cancel_resume: watch::channel(()).0,
+            inventory_fetch: tokio::sync::Mutex::new(()),
             files_connecting: tokio::sync::Mutex::new(()),
             folder_picker: tokio::sync::Mutex::new(()),
+            password_writes: Mutex::new(()),
             transfer_upload_slot: Arc::new(tokio::sync::Mutex::new(())),
             transfer_download_slot: Arc::new(tokio::sync::Mutex::new(())),
             transfer_jobs: Mutex::new(TransferJobs::default()),
@@ -1417,8 +1500,9 @@ impl AppCore {
             let mut rt = lock(&self.runtime);
             rt.instance = Some(record.clone());
             rt.trust_state = seed_state;
-            rt.admin_client = Some(admin_client);
-            rt.internal_client = Some(internal_client);
+            rt.overlay_node = None;
+            rt.admin_client = admin_client;
+            rt.internal_client = internal_client;
             rt.clear_session();
             rt.host_policy = None;
             rt.host_last_revision = None;
@@ -1452,28 +1536,22 @@ impl AppCore {
         if envelope_json.is_empty() || envelope_json.len() > MAX_INVENTORY_BYTES {
             return Err(CommandError::too_large("inventory", MAX_INVENTORY_BYTES));
         }
-        let (instance, trust_state) = {
+        let (subject_id, trust_state) = {
             let rt = lock(&self.runtime);
             rt.check_inventory(expected)?;
             if let Some(fc) = &rt.fail_closed {
                 return Err(fail_closed_error(fc));
             }
-            let Some(instance) = rt.instance.clone() else {
-                return Err(CommandError::not_configured());
-            };
-            (instance, rt.trust_state.clone())
+            let instance = rt.instance.as_ref().ok_or_else(CommandError::not_configured)?;
+            (instance.device.id.clone(), rt.trust_state.clone())
         };
+        let start = Instant::now();
         let now = self.clock.now_unix();
         let parsed = match Envelope::parse_str(envelope_json) {
             Ok(e) => e,
             Err(e) => return Err(CommandError::from_trust(&e)),
         };
-        let verified = match verify_inventory_for_subject(
-            &parsed,
-            &trust_state,
-            &instance.device.id,
-            Some(now),
-        ) {
+        let verified = match verify_inventory_for_subject(&parsed, &trust_state, &subject_id, Some(now)) {
             Ok(v) => v,
             Err(TrustError::SubjectMismatch { .. }) => {
                 return Err(CommandError::coded("TRUST_ANCHOR_MISMATCH", false)
@@ -1522,23 +1600,36 @@ impl AppCore {
             }
         };
         let snapshot = build_snapshot(&verified)?;
-        // Persist the advanced trust state before applying any authorization from it.
-        let mut updated = instance.clone();
-        updated.trust_state = om_to_json(&verified.new_state.to_persisted_value());
-        updated.updated_at = now;
+        let persisted = om_to_json(&verified.new_state.to_persisted_value());
         let mut close_ids: Vec<(String, &'static str)> = Vec::new();
         {
             let mut rt = lock(&self.runtime);
             rt.check_inventory(expected)?;
-            self.persist_instance(&updated)?;
+            // Persist advances before granting access. Replays still recheck live sessions.
+            let instance = rt.instance.as_mut().ok_or_else(CommandError::not_configured)?;
+            if instance.trust_state != persisted {
+                let updated = InstanceRecord { trust_state: persisted, updated_at: now, ..instance.clone() };
+                self.persist_instance(&updated)?;
+                *instance = updated;
+            }
             rt.inventory_epoch = rt.inventory_epoch.wrapping_add(1);
             let sessions_to_check = self.remotes.active_target_ids();
+            let lapsed = rt.update_inventory_deadline(&snapshot, now, start);
             let old = rt.verified_inventory.replace(snapshot.clone());
+            if lapsed { rt.files.clear(); }
             rt.files.recheck(&snapshot);
+            if rt.password.as_ref().is_some_and(|attempt| {
+                let target = &attempt.target;
+                lapsed || snapshot.is_revoked(&target.target_id)
+                    || !snapshot.target(&target.target_id).is_some_and(|t| t.relevant_eq(target))
+            }) {
+                rt.password = None;
+            }
             rt.trust_state = verified.new_state.clone();
-            rt.instance = Some(updated);
             for (session_id, target_id) in &sessions_to_check {
-                let reason = if snapshot.is_revoked(target_id) || snapshot.target(target_id).is_none() {
+                let reason = if lapsed {
+                    Some("inventory_expired")
+                } else if snapshot.is_revoked(target_id) || snapshot.target(target_id).is_none() {
                     Some("grant_removed")
                 } else {
                     match (old.as_ref().and_then(|o| o.target(target_id)), snapshot.target(target_id)) {
@@ -1555,7 +1646,6 @@ impl AppCore {
         for (session_id, reason) in close_ids {
             sessions_ended.extend(self.remotes.disconnect_many(&[session_id], reason).await);
         }
-        let snapshot = snapshot.clone();
         Ok(build_inventory_view(&verified, &snapshot, now, sessions_ended))
     }
 
@@ -1580,21 +1670,24 @@ impl AppCore {
     /// Fetch `GET /api/v1/inventory` through the Rust admin session, verify it under the
     /// persisted trust state and return verified display data + verification results.
     pub async fn inventory_fetch_verified(&self) -> Result<InventoryView, CommandError> {
-        let (client, origin, cookie, epoch, expected) = {
-            let rt = lock(&self.runtime);
+        // A reconnect and a poll must not fetch against the same high-water
+        // mark. Keep the existing epoch checks for logout and trust changes.
+        let epoch = lock(&self.runtime).session_epoch;
+        let _fetch = self.inventory_fetch.lock().await;
+        let (client, origin, cookie, expected) = {
+            let mut rt = lock(&self.runtime);
+            rt.check_session(epoch)?;
             if let Some(fc) = &rt.fail_closed {
                 return Err(fail_closed_error(fc));
             }
+            let client = rt.admin_transport()?;
             let Some(instance) = &rt.instance else {
-                return Err(CommandError::not_configured());
-            };
-            let Some(client) = &rt.admin_client else {
                 return Err(CommandError::not_configured());
             };
             let Some(session) = &rt.session else {
                 return Err(CommandError::coded("SESSION_INVALID", false));
             };
-            (client.clone(), instance.origin.clone(), session.cookie.clone(), rt.session_epoch, rt.inventory_epoch)
+            (client, instance.origin.clone(), session.cookie.clone(), rt.inventory_epoch)
         };
         let headers = vec![
             ("Accept".to_string(), "application/json".to_string()),
@@ -1612,14 +1705,10 @@ impl AppCore {
         if raw.status == 401 {
             let problem = parse_problem(&raw).unwrap_or_else(session_invalid_problem);
             self.expire_session(epoch).await?;
-            let mut err = CommandError::coded("SESSION_INVALID", false).with_details(json!({
+            return Err(CommandError::coded("SESSION_INVALID", false).with_details(json!({
                 "problem_code": problem.code,
                 "session_expired": true,
-            }));
-            if raw.status == 401 {
-                err.retryable = false;
-            }
-            return Err(err);
+            })));
         }
         if raw.status != 200 {
             let problem = parse_problem(&raw).unwrap_or(Problem {
@@ -1635,6 +1724,21 @@ impl AppCore {
                 recovery: None,
                 request_id: None,
             });
+            // A denied inventory invalidates live capabilities even if the
+            // login is still valid. Don't let a late response affect a new login.
+            if matches!(raw.status, 403 | 410) || problem.code == "restore_quarantined" {
+                let ids: Vec<_> = {
+                    let mut rt = lock(&self.runtime);
+                    rt.check_session(epoch)?;
+                    rt.check_inventory(expected)?;
+                    rt.clear_inventory();
+                    self.remotes.active_target_ids().into_iter().map(|(id, _)| id).collect()
+                };
+                self.remotes.disconnect_many(&ids, "grant_removed").await;
+            } else if matches!(raw.status, 408 | 429 | 500..=599) {
+                return Err(CommandError::coded("INVENTORY_UNAVAILABLE", true)
+                    .with_details(json!({"status":raw.status,"retry_after_s":problem.retry_after_s})));
+            }
             return Err(problem_to_error(&problem, "INVENTORY_FETCH_FAILED"));
         }
         let text = raw.body_text();
@@ -1827,17 +1931,15 @@ impl AppCore {
     // -----------------------------------------------------------------------------------
 
     fn admin_parts(&self) -> Result<(reqwest::Client, String, u64), CommandError> {
-        let rt = lock(&self.runtime);
+        let mut rt = lock(&self.runtime);
         if let Some(fc) = &rt.fail_closed {
             return Err(fail_closed_error(fc));
         }
+        let client = rt.admin_transport()?;
         let Some(instance) = &rt.instance else {
             return Err(CommandError::not_configured());
         };
-        let Some(client) = &rt.admin_client else {
-            return Err(CommandError::not_configured());
-        };
-        Ok((client.clone(), instance.origin.clone(), rt.session_epoch))
+        Ok((client, instance.origin.clone(), rt.session_epoch))
     }
 
     async fn expire_session(&self, epoch: u64) -> Result<(), CommandError> {
@@ -2148,9 +2250,10 @@ impl AppCore {
     pub async fn auth_logout(&self) -> Result<LogoutOutcome, CommandError> {
         let (client, origin, cookie, csrf) = {
             let mut rt = lock(&self.runtime);
-            let parts = match (&rt.instance, &rt.admin_client, &rt.session) {
+            let client = rt.admin_transport().ok();
+            let parts = match (&rt.instance, client, &rt.session) {
                 (Some(inst), Some(client), Some(session)) => (
-                    Some(client.clone()),
+                    Some(client),
                     inst.origin.clone(),
                     Some(session.cookie.clone()),
                     session.csrf.clone(),
@@ -2493,7 +2596,9 @@ impl AppCore {
         let Some(snapshot) = &rt.verified_inventory else {
             return Err(CommandError::coded("INVENTORY_REQUIRED", false));
         };
-        if now >= snapshot.expires {
+        if now >= snapshot.expires
+            || rt.inventory_deadline.as_ref().is_some_and(|timer| *timer.borrow() <= Instant::now())
+        {
             return Err(CommandError::coded("INVENTORY_EXPIRED", false));
         }
         if snapshot.is_revoked(target_id) {
@@ -2525,10 +2630,12 @@ impl AppCore {
         Ok((target, &instance.device.id, host, snapshot.expires))
     }
 
-    fn plan_remote(&self, target_id: &str, mode: &str) -> Result<(ConnectPlan, i64, u64), CommandError> {
+    fn plan_remote(&self, target_id: &str, mode: &str) -> Result<(ConnectPlan, i64, RemoteAuthorization), CommandError> {
         let requested_mode = RemoteMode::parse(mode)?;
-        let rt = lock(&self.runtime);
-        let (target, source, host, expires) = Self::verified_target(&rt, self.now(), target_id)?;
+        let mut rt = lock(&self.runtime);
+        let now = self.now();
+        let via = rt.ssh_bridge()?;
+        let (target, source, host, expires) = Self::verified_target(&rt, now, target_id)?;
         let effective_remote = match (&requested_mode, &target.grant.remote) {
             (RemoteMode::View, RemoteAccess::View) => RemoteAccess::View,
             (RemoteMode::View, RemoteAccess::Control) => RemoteAccess::View,
@@ -2540,6 +2647,7 @@ impl AppCore {
         };
         let clipboard = effective_remote == RemoteAccess::Control && target.grant.clipboard;
         let plan = ConnectPlan {
+            via,
             target_id: target.target_id.clone(),
             source_device_id: source.to_string(),
             host,
@@ -2549,7 +2657,14 @@ impl AppCore {
             clipboard,
             files: target.grant.files.clone(),
         };
-        Ok((plan, expires, rt.inventory_epoch))
+        let authorization = RemoteAuthorization {
+            session_epoch: rt.session_epoch,
+            revision: rt.verified_inventory.as_ref().ok_or_else(CommandError::internal)?.revision,
+            target: target.clone(),
+            expiry: rt.session_expiry(target.certificate.not_after, now)
+                .ok_or_else(|| CommandError::coded("INVENTORY_EXPIRED", false))?,
+        };
+        Ok((plan, expires, authorization))
     }
 
     pub fn remote_prepare(&self, target_id: &str, mode: &str) -> Result<PrepareOutcome, CommandError> {
@@ -2573,22 +2688,34 @@ impl AppCore {
     }
 
     pub async fn remote_connect(self: &Arc<Self>, target_id: &str, mode: &str) -> Result<ConnectOutcome, CommandError> {
-        let (plan, expires, epoch) = self.plan_remote(target_id, mode)?;
+        let (plan, _, authorization) = self.plan_remote(target_id, mode)?;
         let signer = self.signers.signer_for(&plan.source_device_id)?;
         let now = self.clock.now_unix();
         let outcome = self.remotes.connect(&plan, signer, now).await?;
-        let remaining = expires.min(plan.certificate.not_after).saturating_sub(self.now());
-        // A withdrawal while SSH was connecting may not have seen this session.
-        if remaining <= 0 || lock(&self.runtime).inventory_epoch != epoch {
+        // A poll (including a same-revision renewal) advances inventory_epoch.
+        // The original deadline channel closes on an authorization gap or reset.
+        let authorized = {
+            let rt = lock(&self.runtime);
+            rt.session_epoch == authorization.session_epoch
+                && rt.verified_inventory.as_ref().is_some_and(|inv| inv.revision == authorization.revision)
+                && authorization.expiry.inventory.has_changed().is_ok()
+                && authorization.expiry.certificate > Instant::now()
+                && Self::verified_target(&rt, self.now(), target_id).is_ok_and(|(target, source, host, _)| {
+                    source == plan.source_device_id && host == plan.host && target.relevant_eq(&authorization.target)
+                })
+        };
+        if !authorized {
             let _ = self.remotes.disconnect(&outcome.session_id).await;
             return Err(CommandError::coded("GRANT_DENIED", false));
         }
+        let expiry = authorization.expiry;
         let weak = Arc::downgrade(self);
         let id = outcome.session_id.clone();
         tokio::spawn(async move {
-            tokio::time::sleep(std::time::Duration::from_secs(remaining as u64)).await;
-            if let Some(core) = weak.upgrade() {
-                let _ = core.remotes.disconnect(&id).await;
+            if expiry.elapsed(|| weak.upgrade().is_some_and(|c| c.remotes.session_policy(&id).is_some())).await {
+                if let Some(core) = weak.upgrade() {
+                    let _ = core.remotes.disconnect(&id).await;
+                }
             }
         });
         Ok(outcome)
@@ -2598,27 +2725,90 @@ impl AppCore {
     /// inside Rust from the injected credential provider (OS vault in production); no
     /// credential argument exists on this API.
     pub async fn remote_start_rfb(&self, session_id: &str) -> Result<StartRfbOutcome, CommandError> {
+        self.start_rfb_with_attempt(session_id, None).await
+    }
+
+    pub(crate) async fn start_rfb_with_attempt(
+        &self,
+        session_id: &str,
+        attempt_id: Option<&str>,
+    ) -> Result<StartRfbOutcome, CommandError> {
         require_path_segment("session_id", session_id, 64)?;
-        let binding = self
-            .remotes
-            .credential_binding(session_id)
+        let binding = self.remotes.credential_binding(session_id)
             .ok_or_else(|| CommandError::coded("SESSION_NOT_FOUND", false))?;
-        {
-            let rt = lock(&self.runtime);
+        let key = vnc_credential_vault_key(
+            &binding.target_id, &binding.ssh_host_fingerprint, &binding.signer_public_b64url,
+        );
+        let supplied = {
+            let mut rt = lock(&self.runtime);
             Self::verified_target(&rt, self.now(), &binding.target_id)?;
+            if let Some(id) = attempt_id {
+                // An expired, stale or consumed attempt must never fall back to a saved password.
+                Some(rt.password.as_mut().filter(|p| p.matches(id))
+                    .and_then(|p| p.claim(&key, session_id))
+                    .ok_or_else(|| CommandError::coded("CREDENTIAL_REQUIRED", false))?)
+            } else {
+                None
+            }
+        };
+        let credential = match supplied {
+            Some(value) => value,
+            None => self.credentials.credential_for(&CredentialContext {
+                target_id: &binding.target_id,
+                host_key_fingerprint: &binding.ssh_host_fingerprint,
+                signer_public_b64url: &binding.signer_public_b64url,
+            })?,
+        };
+        let outcome = match self.remotes.start_rfb(session_id, &credential).await {
+            Ok(outcome) => outcome,
+            Err(error) => {
+                if let Some(id) = attempt_id {
+                    self.remote_cancel_password(id);
+                } else {
+                    let _guard = lock(&self.password_writes);
+                    remote_ops::clear_rejected_password(
+                        self.vault.as_ref(), &key, &binding.target_id, &credential, &error,
+                    )?;
+                }
+                return Err(error);
+            }
+        };
+        if let Some(id) = attempt_id {
+            if let Err(err) = self.finish_password_attempt(id, session_id, &binding.target_id) {
+                let _ = self.remotes.disconnect(session_id).await;
+                return Err(err);
+            }
         }
-        let credential = self.credentials.credential_for(&CredentialContext {
-            target_id: &binding.target_id,
-            host_key_fingerprint: &binding.ssh_host_fingerprint,
-            signer_public_b64url: &binding.signer_public_b64url,
-        })?;
-        let outcome = self.remotes.start_rfb(session_id, &credential).await?;
-        // `credential` is dropped (zeroized) here.
         Ok(outcome)
+    }
+
+    fn finish_password_attempt(
+        &self, id: &str, session_id: &str, target_id: &str,
+    ) -> Result<(), CommandError> {
+        let _guard = lock(&self.password_writes);
+        let attempt = {
+            let mut rt = lock(&self.runtime);
+            if !rt.password.as_ref().is_some_and(|p| p.matches(id) && p.uses(session_id)) {
+                return Err(CommandError::coded("CREDENTIAL_REQUIRED", false));
+            }
+            let attempt = rt.password.take().ok_or_else(CommandError::internal)?;
+            let (target, _, _, _) = Self::verified_target(&rt, self.now(), target_id)?;
+            if !target.relevant_eq(&attempt.target) || self.remotes.session_policy(session_id).is_none() {
+                return Err(CommandError::coded("GRANT_DENIED", false));
+            }
+            attempt
+        };
+        attempt.finish(session_id, self.vault.as_ref())
     }
 
     pub async fn remote_disconnect(&self, session_id: &str) -> Result<DisconnectOutcome, CommandError> {
         require_path_segment("session_id", session_id, 64)?;
+        {
+            let mut rt = lock(&self.runtime);
+            if rt.password.as_ref().is_some_and(|p| p.uses(session_id)) {
+                rt.password = None;
+            }
+        }
         self.remotes.disconnect(session_id).await
     }
 
@@ -2645,6 +2835,13 @@ impl AppCore {
         };
         let signer = self.signers.signer_for(&device_id)?;
         let key = vnc_credential_vault_key(target_id, &fp, &signer.public_key_b64url());
+        let _guard = lock(&self.password_writes);
+        {
+            let mut rt = lock(&self.runtime);
+            if rt.password.as_ref().is_some_and(|p| p.key == key) {
+                rt.password = None;
+            }
+        }
         self.vault
             .delete(&key)
             .map_err(|_| CommandError::vault_unavailable())?;
@@ -2678,7 +2875,7 @@ impl AppCore {
             let Some(p) = val.as_str() else {
                 return Err(CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })));
             };
-            if root_id.is_empty() || root_id.len() > 128 {
+            if root_id.is_empty() || root_id.len() > 128 || transfer::is_upload_root(root_id) {
                 return Err(CommandError::coded("IO_ERROR", false).with_details(json!({ "reason": "root_registry_corrupt" })));
             }
             roots_map.insert(root_id.clone(), PathBuf::from(p));
@@ -2790,9 +2987,12 @@ impl AppCore {
     /// Re-bind an existing opaque root id to a newly selected folder (missing/renamed root).
     pub fn files_reselect_root(&self, root_id: &str, new_path: &str) -> Result<RootView, CommandError> {
         require_path_segment("root_id", root_id, 64)?;
+        if transfer::is_upload_root(root_id) {
+            return Err(CommandError::coded("GRANT_DENIED", false));
+        }
         let (canon, display) = Self::validate_root_folder(new_path)?;
         let mut roots = self.load_roots()?;
-        if !roots.contains_key(root_id) {
+        if !roots.contains_key(root_id) && !self.journal_owns_root(root_id)? {
             return Err(CommandError::coded("NOT_FOUND", false));
         }
         roots.insert(root_id.to_string(), canon);
@@ -2807,32 +3007,71 @@ impl AppCore {
         JournalStore::open(self.journal_dir()).map_err(|e| CommandError::from_journal(&e))
     }
 
+    /// A removed registration can only be restored through native consent
+    /// for an opaque ID authenticated by an existing encrypted locator.
+    fn journal_owns_root(&self, root_id: &str) -> Result<bool, CommandError> {
+        let (records, _) = self.journal_store()?.scan().map_err(|e| CommandError::from_journal(&e))?;
+        if !records.iter().any(|r| r.local_root_id == root_id) {
+            return Ok(false);
+        }
+        let key = self.journal_key()?;
+        Ok(records.iter().any(|r| r.local_root_id == root_id && r.decrypt_binding(&key).is_ok()))
+    }
+
     fn journal_key(&self) -> Result<JournalKey, CommandError> {
         match self.vault.get(VAULT_KEY_JOURNAL_AEAD) {
             Ok(Some(secret)) => {
-                let bytes = ownmesh_trust::encoding::b64url_decode(secret.as_str())
-                    .map_err(|_| CommandError::coded("JOURNAL_KEY_INVALID", false))?;
+                let bytes = Zeroizing::new(ownmesh_trust::encoding::b64url_decode(secret.as_str())
+                    .map_err(|_| CommandError::coded("JOURNAL_KEY_INVALID", false))?);
                 if bytes.len() != 32 {
                     return Err(CommandError::coded("JOURNAL_KEY_INVALID", false));
                 }
-                let mut key = [0u8; 32];
+                let mut key = Zeroizing::new([0u8; 32]);
                 key.copy_from_slice(&bytes);
-                Ok(JournalKey::from_bytes(key))
+                Ok(JournalKey::from_bytes(*key))
             }
             Ok(None) => Err(CommandError::coded("JOURNAL_KEY_MISSING", false)),
             Err(_) => Err(CommandError::vault_unavailable()),
         }
     }
 
+    /// Provision only for a fresh transfer on an empty installation. Losing a
+    /// key must never silently orphan existing encrypted transfer records.
+    fn ensure_journal_key(&self, store: &JournalStore, resume: bool) -> Result<(), CommandError> {
+        static INIT: Mutex<()> = Mutex::new(());
+        let _guard = lock(&INIT);
+        match self.journal_key() {
+            Ok(_) => return Ok(()),
+            Err(e) if e.code == "JOURNAL_KEY_MISSING" && !resume => {}
+            Err(e) => return Err(e),
+        }
+        let (valid, corrupt) = store.scan().map_err(|e| CommandError::from_journal(&e))?;
+        if !valid.is_empty() || !corrupt.is_empty() {
+            return Err(CommandError::coded("JOURNAL_KEY_MISSING", false));
+        }
+        let mut bytes = Zeroizing::new([0u8; 32]);
+        getrandom::getrandom(&mut *bytes).map_err(|_| CommandError::internal())?;
+        let encoded = Zeroizing::new(ownmesh_trust::encoding::b64url_encode(&*bytes));
+        self.vault.set(VAULT_KEY_JOURNAL_AEAD, encoded.as_str())
+            .map_err(|_| CommandError::vault_unavailable())?;
+        self.journal_key().map(|_| ())
+    }
+
     pub fn journal_scan(&self) -> Result<JournalScanView, CommandError> {
         let store = self.journal_store()?;
+        let roots = self.load_roots()?;
         let (valid, corrupt) = store.scan().map_err(|e| CommandError::from_journal(&e))?;
         let journals = valid
             .iter()
             .map(|r| JournalSummaryView {
                 journal_id: r.journal_id.clone(),
+                local_root_id: r.local_root_id.clone(),
                 direction: r.direction.as_str().to_string(),
-                state: r.state.as_str().to_string(),
+                state: if roots.get(&r.local_root_id).is_some_and(|p| p.is_dir()) {
+                    r.state.as_str().to_string()
+                } else {
+                    "needs_reselect".to_string()
+                },
                 total_size: r.total_size,
                 bytes_committed: r.bytes_committed,
                 updated_at: r.updated_at,
@@ -2908,6 +3147,47 @@ impl AppCore {
     // File transfers (`ownmesh-transfer` v1) & remote file ops (`ownmesh-fileop-v1`)
     // -----------------------------------------------------------------------------------
 
+    /// Resolve the encrypted locators in Rust. Reconnecting changes the SSH
+    /// session handle, never the peer, account or authorized share binding.
+    pub async fn files_resume_journal<F>(
+        self: &Arc<Self>,
+        session_id: &str,
+        journal_id: &str,
+        rate_limit: transfer::RateLimitPreset,
+        on_progress: F,
+    ) -> Result<transfer::TransferItemView, CommandError>
+    where
+        F: Fn(transfer::TransferItemView) + Send + Sync + 'static,
+    {
+        let session = self.active_file_session(session_id)?;
+        let record = self.journal_store()?.load(journal_id)
+            .map_err(|e| CommandError::from_journal(&e))?;
+        let binding = record.decrypt_binding(&self.journal_key()?)
+            .map_err(|e| CommandError::from_journal(&e))?;
+        if binding.peer_id != session.binding.target_id
+            || binding.account != session.source_device_id
+            || binding.host_key_fingerprint != session.host_key_fingerprint
+            || binding.remote_root_id != session.journal_root_id
+        {
+            return Err(CommandError::coded("GRANT_DENIED", false));
+        }
+        let direction = match binding.direction {
+            ownmesh_journal::Direction::Upload => transfer::TransferDirection::Upload,
+            ownmesh_journal::Direction::Download => transfer::TransferDirection::Download,
+        };
+        let request = transfer::EnqueueRequest {
+            session_id: session_id.to_string(),
+            direction,
+            local_root_id: binding.local_root_id,
+            local_rel_path: binding.local_rel_path,
+            remote_rel_path: binding.remote_rel_path,
+            rate_limit: Some(rate_limit),
+            expected_sha256: None,
+            journal_id: Some(journal_id.to_string()),
+        };
+        self.files_enqueue(request, on_progress).await
+    }
+
     /// Validate and enqueue a file transfer, spawning the background Tokio worker loop.
     pub async fn files_enqueue<F>(
         self: &Arc<Self>,
@@ -2924,43 +3204,52 @@ impl AppCore {
                 .map_err(|e| e.to_command_error())?;
         }
         // Fail fast with structured errors before occupying a queue slot.
-        let _store = self.journal_store()?;
-        let _key = self.journal_key()?;
+        let store = self.journal_store()?;
         let roots_map = self.load_roots()?;
         let registry = Self::roots_as_registry(&roots_map)?;
-        let local_root = registry
-            .resolve(&request.local_root_id)
-            .ok_or_else(|| transfer::TransferError::NeedsReselect("missing_local_root").to_command_error())?;
+        let picked_upload = self.take_upload_source(&request)?;
         let total_bytes = if request.direction == transfer::TransferDirection::Upload {
-            let (dir_rel, name) = transfer::split_rel_dir_and_name(&request.local_rel_path)
+            let source = picked_upload.as_deref().unwrap_or(&registry);
+            let file = source.open_upload(&request.local_root_id, &request.local_rel_path)
                 .map_err(|e| e.to_command_error())?;
-            let parent = transfer::download::resolve_safe_parent_dir(local_root, &dir_rel)
-                .map_err(|e| e.to_command_error())?;
-            let file = transfer::download::open_regular_readonly(&parent, &name)
-                .map_err(|e| e.to_command_error())?;
-            file.metadata()
-                .map_err(|_| CommandError::coded("IO_ERROR", false))?
-                .len() as i64
+            transfer::upload_metadata(&file).map_err(|e| e.to_command_error())?.0
         } else {
+            if registry.resolve(&request.local_root_id).is_none() {
+                return Err(transfer::TransferError::NeedsReselect("missing_local_root").to_command_error());
+            }
             0
         };
 
-        let (item, _) = self
-            .transfers
-            .enqueue(&request, &session.binding.target_id, total_bytes, self.now())
-            .map_err(|e| e.to_command_error())?;
-        let callback: Arc<dyn Fn(transfer::TransferItemView) + Send + Sync> = Arc::new(on_progress);
-        {
+        self.ensure_journal_key(&store, request.journal_id.is_some())?;
+        // Serialize the duplicate check with enqueue and publish the job
+        // before a dispatcher can observe a queue item without its request.
+        let item = {
             let mut jobs = lock(&self.transfer_jobs);
+            if let Some(id) = &request.journal_id {
+                if self.transfers.list().iter().any(|item| {
+                    item.journal_id.as_ref() == Some(id)
+                        && (item.state.is_running() || item.state == transfer::TransferState::Queued)
+                }) {
+                    return Err(CommandError::coded("FILES_BUSY", true));
+                }
+            }
+            let (item, _) = self
+                .transfers
+                .enqueue(&request, &session.binding.target_id, total_bytes, self.now())
+                .map_err(|e| e.to_command_error())?;
+            // Eviction of a failed queue item also releases its retained file handle.
+            jobs.jobs.retain(|id, _| self.transfers.get(id).is_some());
             jobs.jobs.insert(
                 item.transfer_id.clone(),
                 PendingTransfer {
                     req: request,
-                    on_progress: callback,
+                    picked_upload,
+                    on_progress: Arc::new(on_progress),
                     run_id: 0,
                 },
             );
-        }
+            item
+        };
         self.spawn_transfer_dispatcher();
         Ok(item)
     }
@@ -3007,6 +3296,7 @@ impl AppCore {
         }
         if item.state == transfer::TransferState::Queued {
             self.spawn_transfer_dispatcher();
+            return Ok(self.transfers.get(transfer_id).unwrap_or(item));
         }
         Ok(item)
     }
@@ -3168,10 +3458,11 @@ impl AppCore {
                 Ok(())
             };
             let check_signal = || {
-                if !is_current_run() {
+                let signal = self.transfers.signal_for(&transfer_id);
+                if !is_current_run() && signal != transfer::LoopSignal::Cancel {
                     return transfer::LoopSignal::Pause;
                 }
-                self.transfers.signal_for(&transfer_id)
+                signal
             };
             match req.direction {
                 transfer::TransferDirection::Download => {
@@ -3181,7 +3472,7 @@ impl AppCore {
                         host_key_fingerprint: &session.host_key_fingerprint,
                         local_root_id: &req.local_root_id,
                         local_rel_path: &req.local_rel_path,
-                        remote_root_id: &session.binding.remote_root_id,
+                        remote_root_id: &session.journal_root_id,
                         remote_rel_path: &req.remote_rel_path,
                         expected_root_hash: None,
                         expected_sha256: req.expected_sha256.as_deref(),
@@ -3224,15 +3515,17 @@ impl AppCore {
                         host_key_fingerprint: &session.host_key_fingerprint,
                         local_root_id: &req.local_root_id,
                         local_rel_path: &req.local_rel_path,
-                        remote_root_id: &session.binding.remote_root_id,
+                        remote_root_id: &session.journal_root_id,
                         remote_rel_path: &req.remote_rel_path,
                         resume_journal_id: req.journal_id.as_deref(),
                     };
+                    let picked_upload = lock(&self.transfer_jobs).jobs.get(&transfer_id)
+                        .and_then(|job| job.picked_upload.clone());
                     let res = transfer::upload_file(
                         &mut client,
                         &store,
                         &key,
-                        &registry,
+                        picked_upload.as_deref().unwrap_or(&registry),
                         &up_req,
                         &limiter,
                         authorize,
@@ -3309,6 +3602,9 @@ impl AppCore {
                     }
                 }
                 Err(err) => {
+                    if err == transfer::TransferError::UploadUnconfirmed {
+                        lock(&self.transfer_jobs).jobs.remove(&transfer_id);
+                    }
                     if let Some(view) = self.transfers.mark_error(
                         &transfer_id,
                         transfer::TransferState::Failed,
@@ -3414,8 +3710,8 @@ fn load_persisted_instance(config: &CoreConfig, rt: &mut Runtime) -> Result<(), 
 
     rt.instance = Some(record);
     rt.trust_state = trust_state;
-    rt.admin_client = Some(admin);
-    rt.internal_client = Some(internal);
+    rt.admin_client = admin;
+    rt.internal_client = internal;
     Ok(())
 }
 
@@ -3718,9 +4014,45 @@ fn only_scoped_traffic_queries_and_display_data_cross_ipc() {
     assert_eq!(display, json!({"ok": true, "nested": [{}]}));
 }
 
+fn host_config_query_allowed(path: &str) -> bool {
+    // A 512-character folder may need up to 12 bytes per Unicode scalar on the wire.
+    if path.len() > 6400 {
+        return false;
+    }
+    let Some((device, query)) = path
+        .strip_prefix("/api/v1/devices/")
+        .and_then(|rest| rest.split_once("/host-agent-config?"))
+    else {
+        return false;
+    };
+    if require_path_segment("device", device, 64).is_err() {
+        return false;
+    }
+    // The wizard asks the control plane to resolve internal endpoints. Allow
+    // only the exact, optional suffix, leaving the strict folder check intact.
+    let query = query.strip_suffix("&resolve_internal=1").unwrap_or(query);
+    let mut pairs = form_urlencoded::parse(query.as_bytes());
+    let (Some((p, platform)), Some((f, folder)), None) = (pairs.next(), pairs.next(), pairs.next()) else {
+        return false;
+    };
+    if p != "platform" || !matches!(platform.as_ref(), "windows" | "linux")
+        || f != "files_root" || folder.is_empty() || folder.chars().count() > 512
+        || folder.chars().any(|c| c.is_ascii_control())
+    {
+        return false;
+    }
+    // Restrict escapes to form-encoded values, never the route or parameter names.
+    query == form_urlencoded::Serializer::new(String::new())
+        .append_pair("platform", &platform)
+        .append_pair("files_root", &folder)
+        .finish()
+}
+
 fn resolve_api_route(method: &str, path: &str) -> Result<ResolvedRoute, CommandError> {
     let method_upper = method.to_ascii_uppercase();
-    if method_upper == "GET" && path.len() <= 160 && traffic_query_allowed(path) {
+    if method_upper == "GET"
+        && ((path.len() <= 160 && traffic_query_allowed(path)) || host_config_query_allowed(path))
+    {
         return Ok(ResolvedRoute {
             method: Method::GET,
             path: path.to_string(),

@@ -26,6 +26,7 @@ enum class TransferError(val retryable: Boolean) {
     LOCAL_GRANT_LOST(false),
     NOT_CONFIGURED(false),
     NATIVE_UNAVAILABLE(false),
+    UPLOAD_UNCONFIRMED(false),
     INTEGRITY(true),
     NETWORK(true),
     CANCELLED(false),
@@ -68,6 +69,8 @@ data class TransferItem(
     val progressPercent: Int
         get() = if (bytesTotal <= 0) 0 else ((bytesTransferred * 100) / bytesTotal).toInt().coerceIn(0, 100)
     val isTerminal: Boolean get() = state == TransferState.COMPLETED || state == TransferState.CANCELLED
+    val canCancel: Boolean get() = !isTerminal && state != TransferState.COMMITTING &&
+        state != TransferState.CANCELLING && error != TransferError.UPLOAD_UNCONFIRMED
     val isActive: Boolean get() = state == TransferState.RUNNING || state == TransferState.VERIFYING || state == TransferState.COMMITTING
 }
 
@@ -138,17 +141,11 @@ object TransferQueue {
         item.copy(resumedFromPercent = resumedFromPercent, bytesTransferred = maxOf(item.bytesTransferred, 0)) to null
     }
 
-    /**
-     * Cancel: during VERIFYING/COMMITTING the caller must prevent the commit; the item ends
-     * CANCELLED and no destination is touched. Uploads with bytes > 0 require host abort.
-     */
+    // onCommitting and cancel compete for the same queue update. Once a file can
+    // be published, only the actual result may finish the task.
     fun cancel(queue: List<TransferItem>, id: String): QueueMutation.Updated = mutate(queue, id) { item ->
-        if (item.isTerminal) return@mutate item to "invalid_state"
-        if (item.state == TransferState.VERIFYING || item.state == TransferState.COMMITTING) {
-            item.copy(state = TransferState.CANCELLED, error = TransferError.CANCELLED) to null
-        } else {
-            item.copy(state = TransferState.CANCELLED, error = TransferError.CANCELLED) to null
-        }
+        if (!item.canCancel) return@mutate item to "invalid_state"
+        item.copy(state = TransferState.CANCELLED, error = TransferError.CANCELLED) to null
     }
 
     /** True when cancel must send host abort(transfer_id) to remove the host-owned temp. */

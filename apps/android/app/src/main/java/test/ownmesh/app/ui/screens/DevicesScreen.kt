@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 package test.ownmesh.app.ui.screens
 
+import androidx.compose.runtime.key
+import test.ownmesh.app.ui.components.Disclosure
+import test.ownmesh.app.ui.components.actionClick
+import test.ownmesh.app.ui.components.panelEntry
+import test.ownmesh.app.ui.components.tintTo
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -37,7 +41,6 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.res.stringResource
-import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
@@ -98,7 +101,6 @@ fun DevicesScreen(
         Row(verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Text(stringResource(R.string.devices_title), style = OwnMeshType.title1, color = c.inkPrimary)
-                Text(stringResource(R.string.devices_subtitle), style = OwnMeshType.callout, color = c.inkSecondary)
             }
             TextLink(stringResource(R.string.common_refresh), onClick = onRefresh, enabled = !state.devicesLoading)
         }
@@ -145,27 +147,27 @@ fun DevicesScreen(
             )
             for ((status, label) in groups) {
                 val members = state.devices.filter { it.status == status }
-                if (members.isEmpty()) continue
-                Text(
-                    "$label · ${members.size}",
-                    style = OwnMeshType.subhead,
-                    color = c.inkTertiary,
-                    modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, start = 4.dp),
-                )
-                for (device in members) {
-                    DeviceCard(
-                        device = device,
-                        state = state,
-                        now = now,
-                        onAction = { action -> onAction(device, action) },
-                        onRename = { renameTarget = device },
+                if (members.size < state.devices.size) {
+                    if (members.isEmpty()) continue
+                    Text(
+                        "$label · ${members.size}",
+                        style = OwnMeshType.subhead,
+                        color = c.inkTertiary,
+                        modifier = Modifier.padding(top = 8.dp, bottom = 8.dp, start = 4.dp),
                     )
+                }
+                for (device in members) {
+                    key(device.id) {
+                        DeviceCard(
+                            device = device,
+                            state = state,
+                            now = now,
+                            onAction = { action -> onAction(device, action) },
+                            onRename = { renameTarget = device },
+                        )
+                    }
                     Spacer(Modifier.height(10.dp))
                 }
-            }
-            if (state.devices.isNotEmpty()) {
-                Spacer(Modifier.height(4.dp))
-                Text(stringResource(R.string.devices_footerHint), style = OwnMeshType.caption, color = c.inkTertiary)
             }
         }
         Spacer(Modifier.height(24.dp))
@@ -253,95 +255,17 @@ private fun DeviceCard(
     val c = OwnMeshTheme.colors
     val busy = state.deviceActionBusy
     val isSelf = state.record?.deviceId == device.id
-    OwnMeshCard(padding = 16.dp) {
-        Row(verticalAlignment = Alignment.Top) {
-            Box(
-                Modifier.size(40.dp).clip(RoundedCornerShape(12.dp)).background(if (device.online) c.accentSoft else c.subtle),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(deviceIcon(device.kind), contentDescription = null, tint = if (device.online) c.accent else c.inkSecondary, modifier = Modifier.size(21.dp))
-            }
-            Spacer(Modifier.width(12.dp))
-            Column(Modifier.weight(1f)) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    Text(device.displayName, style = OwnMeshType.headline, color = c.inkPrimary, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f, fill = false))
-                    if (isSelf) {
-                        Spacer(Modifier.width(6.dp))
-                        StatusPill(stringResource(R.string.devices_self), PillTone.INFO)
-                    }
-                }
-                if (device.title != device.name) {
-                    Text(device.name, style = OwnMeshType.mono, color = c.inkTertiary, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                }
-                Spacer(Modifier.height(6.dp))
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    StatusPill(
-                        when (device.status) {
-                            DeviceStatus.ACTIVE -> stringResource(R.string.devices_statusActive)
-                            DeviceStatus.PENDING -> stringResource(R.string.devices_statusPending)
-                            DeviceStatus.DISABLED -> stringResource(R.string.devices_statusDisabled)
-                            DeviceStatus.REVOKED -> stringResource(R.string.devices_statusRevoked)
-                        },
-                        when (device.status) {
-                            DeviceStatus.ACTIVE -> PillTone.OK
-                            DeviceStatus.PENDING -> PillTone.INFO
-                            DeviceStatus.DISABLED -> PillTone.WARN
-                            DeviceStatus.REVOKED -> PillTone.DANGER
-                        },
-                    )
-                    if (device.status == DeviceStatus.ACTIVE) {
-                        StatusPill(if (device.online) stringResource(R.string.devices_online) else stringResource(R.string.common_offline), if (device.online) PillTone.OK else PillTone.NEUTRAL)
-                    }
-                    StatusPill(kindText(device.kind), if (device.kind == DeviceKind.PROXY_ONLY) PillTone.INFO else PillTone.NEUTRAL)
-                }
-            }
+    OwnMeshCard(padding = 12.dp) {
+        val actions = DeviceActionPolicy.availableActions(device.status, device.kind).filter { it in UI_ACTIONS }
+        val (common, advanced) = actions.partition {
+            it == DeviceAction.ENABLE || it == DeviceAction.ENROLL
         }
-
-        Spacer(Modifier.height(10.dp))
-        if (device.addresses.isEmpty()) {
-            Text(
-                if (device.kind.isOverlay && device.status == DeviceStatus.PENDING) stringResource(R.string.devices_awaitingAddress) else stringResource(R.string.devices_noAddress),
-                style = OwnMeshType.caption,
-                color = c.inkTertiary,
-            )
-        } else {
-            Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                device.addresses.forEach { addr ->
-                    Text(addr, style = OwnMeshType.mono, color = c.inkPrimary, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.subtle).padding(horizontal = 8.dp, vertical = 4.dp))
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        val meta = buildList {
-            add("${stringResource(R.string.devices_labelPlatform)}: ${device.platform ?: "—"}")
-            device.displayModel?.let { add("${stringResource(R.string.devices_labelModel)}: $it") }
-            add("${stringResource(R.string.devices_labelLastSeen)}: ${relativeTimeText(device.lastSeen, now)}")
-        }
-        Text(meta.joinToString(" · "), style = OwnMeshType.caption, color = c.inkSecondary)
-        device.target?.let { target ->
-            if (target.certificateRevision != null || target.certificateId != null || target.transport != null) {
-                Spacer(Modifier.height(8.dp))
-                Column(
-                    Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.subtle).padding(horizontal = 12.dp, vertical = 8.dp),
-                ) {
-                    Text(stringResource(R.string.devices_certTitle), style = OwnMeshType.micro, color = c.inkTertiary)
-                    target.certificateRevision?.let { Text(stringResource(R.string.devices_certRev, it.toString()), style = OwnMeshType.caption, color = c.inkPrimary) }
-                    target.certificateId?.let { Text(stringResource(R.string.devices_certId, it), style = OwnMeshType.mono, color = c.inkSecondary) }
-                    target.transport?.let { Text(stringResource(R.string.devices_certTransport, it), style = OwnMeshType.caption, color = c.inkSecondary) }
-                    target.sshHostFingerprint?.let { Text(stringResource(R.string.devices_certHostKey, it), style = OwnMeshType.mono, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
-                }
-            }
-        }
-        Spacer(Modifier.height(8.dp))
-        Text(grantSummary(device.access), style = OwnMeshType.caption, color = c.inkSecondary)
-
-        if (device.status != DeviceStatus.REVOKED) {
-            Spacer(Modifier.height(12.dp))
-            val actions = DeviceActionPolicy.availableActions(device.status, device.kind).filter { it in UI_ACTIONS }
+        @Composable fun buttons(actions: List<DeviceAction>) {
+            if (actions.isEmpty() || device.status == DeviceStatus.REVOKED) return
+            Spacer(Modifier.height(10.dp))
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 for (action in actions) {
-                    val key = "$device.id:${action.wire}"
-                    val isBusy = busy == key
+                    val isBusy = busy == "${device.id}:${action.wire}"
                     val destructive = action == DeviceAction.REVOKE || action == DeviceAction.DISABLE || action == DeviceAction.RESET_ENROLLMENT
                     val primary = action == DeviceAction.ENROLL || action == DeviceAction.ENABLE
                     ActionChip(
@@ -355,7 +279,76 @@ private fun DeviceCard(
                     )
                 }
             }
-        } else {
+        }
+        Disclosure(
+            title = device.displayName,
+            icon = deviceIcon(device.kind),
+            summary = {
+                if (isSelf) {
+                    StatusPill(stringResource(R.string.devices_self), PillTone.INFO)
+                    Spacer(Modifier.width(6.dp))
+                }
+                StatusPill(
+                    when (device.status) {
+                        DeviceStatus.ACTIVE -> stringResource(if (device.online) R.string.devices_online else R.string.common_offline)
+                        DeviceStatus.PENDING -> stringResource(R.string.devices_statusPending)
+                        DeviceStatus.DISABLED -> stringResource(R.string.devices_statusDisabled)
+                        DeviceStatus.REVOKED -> stringResource(R.string.devices_statusRevoked)
+                    },
+                    when (device.status) {
+                        DeviceStatus.ACTIVE -> if (device.online) PillTone.OK else PillTone.NEUTRAL
+                        DeviceStatus.PENDING -> PillTone.INFO
+                        DeviceStatus.DISABLED -> PillTone.WARN
+                        DeviceStatus.REVOKED -> PillTone.DANGER
+                    },
+                )
+            },
+        ) {
+            Text(kindText(device.kind), style = OwnMeshType.caption, color = c.inkSecondary)
+            if (device.displayName != device.name) {
+                Text(device.name, style = OwnMeshType.mono, color = c.inkSecondary)
+            }
+            Spacer(Modifier.height(10.dp))
+            if (device.addresses.isEmpty()) {
+                Text(
+                    if (device.kind.isOverlay && device.status == DeviceStatus.PENDING) stringResource(R.string.devices_awaitingAddress) else stringResource(R.string.devices_noAddress),
+                    style = OwnMeshType.caption,
+                    color = c.inkTertiary,
+                )
+            } else {
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    device.addresses.forEach { addr ->
+                        Text(addr, style = OwnMeshType.mono, color = c.inkPrimary, modifier = Modifier.clip(RoundedCornerShape(8.dp)).background(c.subtle).padding(horizontal = 8.dp, vertical = 4.dp))
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            val meta = buildList {
+                device.platform?.let { add("${stringResource(R.string.devices_labelPlatform)}: $it") }
+                device.displayModel?.let { add("${stringResource(R.string.devices_labelModel)}: $it") }
+                device.lastSeen?.let { add("${stringResource(R.string.devices_labelLastSeen)}: ${relativeTimeText(it, now)}") }
+            }
+            if (meta.isNotEmpty()) Text(meta.joinToString(" · "), style = OwnMeshType.caption, color = c.inkSecondary)
+            device.target?.let { target ->
+                if (target.certificateRevision != null || target.certificateId != null || target.transport != null) {
+                    Spacer(Modifier.height(8.dp))
+                    Column(
+                        Modifier.fillMaxWidth().clip(RoundedCornerShape(10.dp)).background(c.subtle).padding(horizontal = 12.dp, vertical = 8.dp),
+                    ) {
+                        Text(stringResource(R.string.devices_certTitle), style = OwnMeshType.micro, color = c.inkTertiary)
+                        target.certificateRevision?.let { Text(stringResource(R.string.devices_certRev, it.toString()), style = OwnMeshType.caption, color = c.inkPrimary) }
+                        target.certificateId?.let { Text(stringResource(R.string.devices_certId, it), style = OwnMeshType.mono, color = c.inkSecondary) }
+                        target.transport?.let { Text(stringResource(R.string.devices_certTransport, it), style = OwnMeshType.caption, color = c.inkSecondary) }
+                        target.sshHostFingerprint?.let { Text(stringResource(R.string.devices_certHostKey, it), style = OwnMeshType.mono, color = c.inkSecondary, maxLines = 1, overflow = TextOverflow.Ellipsis) }
+                    }
+                }
+            }
+            Spacer(Modifier.height(8.dp))
+            Text(grantSummary(device.access), style = OwnMeshType.caption, color = c.inkSecondary)
+            buttons(advanced)
+        }
+        buttons(common)
+        if (device.status == DeviceStatus.REVOKED) {
             Spacer(Modifier.height(10.dp))
             Text(stringResource(R.string.devices_revokedTerminal), style = OwnMeshType.caption, color = c.inkTertiary)
         }
@@ -411,7 +404,7 @@ fun ActionChip(
             .clip(shape)
             .background(bg)
             .border(1.dp, if (primary) c.inverse else c.borderStrong, shape)
-            .clickable(enabled = enabled && !loading, role = Role.Button, onClick = onClick)
+            .actionClick(enabled && !loading, onClick)
             .padding(horizontal = 14.dp, vertical = 8.dp)
             .alpha(if (enabled || loading) 1f else 0.45f),
         verticalAlignment = Alignment.CenterVertically,
@@ -454,6 +447,7 @@ private fun CreateDeviceDialog(
                 .padding(horizontal = 18.dp)
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
+                .panelEntry()
                 .clip(RoundedCornerShape(18.dp))
                 .background(c.card)
                 .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))
@@ -535,6 +529,7 @@ private fun RenameDeviceDialog(device: Device, onDismiss: () -> Unit, onRename: 
                 .padding(horizontal = 18.dp)
                 .widthIn(max = 480.dp)
                 .fillMaxWidth()
+                .panelEntry()
                 .clip(RoundedCornerShape(18.dp))
                 .background(c.card)
                 .border(1.dp, c.borderSubtle, RoundedCornerShape(18.dp))

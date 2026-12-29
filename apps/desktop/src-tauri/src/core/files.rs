@@ -3,7 +3,7 @@
 
 use super::{lock, AppCore, InventorySnapshot, TargetSnapshot};
 use crate::error::CommandError;
-use ownmesh_ssh::client::{connect_with_signer, SshClientConfig, SshConnection};
+use ownmesh_ssh::client::{connect_via, SshClientConfig, SshConnection};
 use ownmesh_trust::inventory::FileAccess;
 use russh_sftp::client::{error::Error, RawSftpSession};
 use russh_sftp::protocol::StatusCode;
@@ -15,7 +15,7 @@ use tokio::sync::Mutex;
 use tokio::time::timeout;
 
 pub(super) mod picker;
-pub use picker::FolderSelection;
+pub use picker::{FolderSelection, UploadSelection};
 
 const MAX_ENTRIES: usize = 4096;
 const LIST_TIMEOUT: Duration = Duration::from_secs(12);
@@ -49,6 +49,7 @@ struct Browser {
 /// Metadata and shared SSH handle for an active, verified file session.
 pub(crate) struct ActiveFileSession {
     pub binding: FileConnection,
+    pub journal_root_id: String,
     pub source_device_id: String,
     pub host_key_fingerprint: String,
     pub files_access: FileAccess,
@@ -59,12 +60,15 @@ pub(crate) struct ActiveFileSession {
 pub(super) struct FileState {
     browser: Option<Arc<Browser>>,
     generation: u64,
-    selection: Option<picker::SelectedFolder>,
+    selection: Option<picker::PendingSelection>,
+    upload: Option<picker::SelectedUpload>,
 }
 
 impl FileState {
     fn disconnect(&mut self) {
         self.generation = self.generation.wrapping_add(1);
+        self.selection = None;
+        self.upload = None;
         if let Some(browser) = self.browser.take() {
             let _ = browser.sftp.close_session();
         }
@@ -72,11 +76,9 @@ impl FileState {
 
     pub(super) fn clear(&mut self) {
         self.disconnect();
-        self.selection = None;
     }
 
     pub(super) fn recheck(&mut self, snapshot: &InventorySnapshot) {
-        self.generation = self.generation.wrapping_add(1);
         if let Some(browser) = &self.browser {
             let id = &browser.target.target_id;
             if snapshot.is_revoked(id)
@@ -223,8 +225,9 @@ impl AppCore {
         target_id: &str,
     ) -> Result<FileConnection, CommandError> {
         let _connecting = self.files_connecting.try_lock().map_err(|_| busy())?;
-        let (target, source, host, expires, generation) = {
-            let rt = lock(&self.runtime);
+        let (target, source, host, expires, generation, via) = {
+            let mut rt = lock(&self.runtime);
+            let via = rt.ssh_bridge()?;
             let (target, source, host, expires) =
                 Self::verified_target(&rt, self.now(), target_id)?;
             if target.grant.files == FileAccess::Deny {
@@ -239,6 +242,7 @@ impl AppCore {
                 host,
                 expires,
                 rt.files.generation,
+                via,
             )
         };
         let signer = self.signers.signer_for(&source)?;
@@ -252,7 +256,7 @@ impl AppCore {
             cfg.request_timeout = limit;
         }
         let (ssh, sftp) = timeout(Duration::from_secs(20), async {
-            let mut ssh = connect_with_signer(&cfg, signer)
+            let mut ssh = connect_via(&cfg, signer, via.as_ref())
                 .await
                 .map_err(|e| CommandError::from_ssh(&e))?;
             let channel = ssh
@@ -287,6 +291,7 @@ impl AppCore {
         {
             return Err(denied());
         }
+        let expiry = rt.session_expiry(target.certificate.not_after, now).ok_or_else(denied)?;
         let browser = Arc::new(Browser {
             binding: binding.clone(),
             target,
@@ -298,10 +303,8 @@ impl AppCore {
         rt.files.browser = Some(browser.clone());
         let weak_core = Arc::downgrade(self);
         let weak_session = Arc::downgrade(&browser);
-        // Bound idle sessions by their original signed lifetime too. A later
-        // renewal cannot extend this session beyond its original authorization.
         tokio::spawn(async move {
-            tokio::time::sleep(Duration::from_secs(remaining as u64)).await;
+            if !expiry.elapsed(|| weak_session.strong_count() > 0).await { return; }
             if let (Some(core), Some(session)) = (weak_core.upgrade(), weak_session.upgrade()) {
                 core.close_if_current(&session);
             }
@@ -349,6 +352,9 @@ impl AppCore {
         }
         Ok(ActiveFileSession {
             binding: browser.binding.clone(),
+            // The SFTP handle is deliberately unique per connection. A journal
+            // instead binds the host's single share to the signed target identity.
+            journal_root_id: format!("remote_{}", browser.target.certificate.certificate_id),
             source_device_id: browser.source_device_id.clone(),
             host_key_fingerprint: browser.target.ssh_host_fingerprint.clone(),
             files_access: browser.target.grant.files.clone(),

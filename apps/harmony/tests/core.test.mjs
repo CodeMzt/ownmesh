@@ -382,6 +382,14 @@ test('onboarding state machine: overlay-only, proxy_only, reauth, errors, previe
   let c = emptyOnboarding();
   c = reduceOnboarding(c, { type: 'bundle_confirm', purpose: 'enroll', kind: 'client', signatureOk: true });
   c = reduceOnboarding(c, { type: 'confirm' });
+  // The first subscription request can stop before any VPN or poll exists.
+  for (const [result, code] of [['consumed', 'bootstrap_consumed'], ['disabled', 'device_disabled']]) {
+    const stopped = reduceOnboarding(c, { type: 'poll', result });
+    assert.equal(stopped.stage, 'stopped');
+    assert.equal(stopped.errorCode, code);
+    assert.equal(stopped.retryable, false);
+  }
+  assert.equal(reduceOnboarding(c, { type: 'poll', result: 'final' }).stage, 'applying');
   c = reduceOnboarding(c, { type: 'join_profile_fetched' });
   c = reduceOnboarding(c, { type: 'vpn_up', nowMs: 0 });
   c = reduceOnboarding(c, { type: 'poll', result: 'consumed' });
@@ -651,6 +659,9 @@ test('remote: canonical SetPixelFormat, allowlisted encodings, request pacing, a
   assert.equal(cadence.achievedFps(5000), null);
   const snap = cadence.snapshot(1000);
   assert.equal(snap.achievedFps, 20);
+  cadence.resetFrames();
+  cadence.recordFrame(1020);
+  assert.equal(cadence.achievedFps(1020), null, 'a new desktop cannot inherit the last session’s FPS');
   assert.equal(cadence.snapshot(2500).achievedFps, null);
   assert.equal(snap.selectedTier, 'low');
   assert.equal(snap.requestedRate, 15);
@@ -686,6 +697,23 @@ test('remote: canonical SetPixelFormat, allowlisted encodings, request pacing, a
   assert.equal(normalizeRemoteError('password_required'), 'password_required');
   assert.equal(normalizeRemoteError('lease_expired'), 'lease_expired');
   assert.equal(normalizeRemoteError('something_else'), 'protocol_error');
+});
+
+test('desktop setup errors keep a specific message without triggering live-session recovery', () => {
+  for (const [key, codes] of [
+    ['remote.errConnectTimeout', ['handshake_timeout', 'first_frame_timeout']],
+    ['remote.errConnectFailed', ['ssh_dial_failed', 'ssh_handshake_failed', 'channel_open_failed',
+      'request_failed', 'ssh_client_closed', 'handshake_failed', 'io_error']],
+    ['remote.errDesktopUnavailable', ['subsystem_not_allowed']],
+    ['remote.sessionEnded', ['session_not_found', 'handle_stale', 'invalid_handle']],
+  ]) {
+    for (const raw of codes) {
+      const code = normalizeRemoteError(raw);
+      assert.equal(remoteErrorSpec(code).i18nKey, key, raw);
+      assert.equal(remoteErrorSpec(code).clearsPassword, false, raw);
+      assert.notEqual(code, 'transport_lost', raw);
+    }
+  }
 });
 
 test('transfers: queue concurrency, conflicts never overwrite, needs_reselect, host temp rules', () => {

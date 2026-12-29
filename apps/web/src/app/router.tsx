@@ -1,5 +1,7 @@
 import {
   createContext,
+  lazy,
+  type ComponentType,
   useCallback,
   useContext,
   useEffect,
@@ -10,18 +12,26 @@ import {
   type ReactNode,
 } from 'react';
 
-// Lightweight history router (no runtime dependency). Route components are lazy-loaded in
-// App.tsx; this module only tracks location + provides <Link> and preload helpers.
+// The router owns the route imports so preloading and rendering share the same page.
 
 export interface RouterLocation {
   pathname: string;
   search: string;
   hash: string;
+  /** Only the current in-app navigation, never serialized to a URL or history. */
+  intent?: string;
 }
+
+type NavigateOptions = { replace?: boolean; intent?: string };
+
+// There is one desktop workspace per WebView. React owns the ref lifetime.
+export const desktopLeaveGuard = __BUILD_TARGET__ === 'desktop'
+  ? { current: null as ((proceed: () => void) => boolean) | null }
+  : undefined;
 
 export interface RouterValue {
   location: RouterLocation;
-  navigate: (to: string, options?: { replace?: boolean }) => void;
+  navigate: (to: string, options?: NavigateOptions) => void;
 }
 
 function containsControlCharacter(value: string): boolean {
@@ -105,7 +115,7 @@ export function safeReturnTo(candidate: string | null | undefined): string {
   const rawPath = candidate.split('?')[0].split('#')[0];
   if (!/^\/[A-Za-z0-9\-._~/%]*$/.test(rawPath)) return '/overview';
   const resolved = resolveInternalLocation(candidate, 'https://ownmesh.invalid/');
-  if (!resolved || resolved.pathname === '/login') return '/overview';
+  if (!resolved || resolved.pathname === '/login' || resolved.pathname === '/' || resolved.pathname === '/index.html') return '/overview';
   return candidate;
 }
 
@@ -132,31 +142,73 @@ export function routeLoaders() {
   };
 }
 
-const loaderCache = routeLoaders();
+const loaders = new Map(Object.entries(routeLoaders()));
+const pages = new Map<string, ComponentType>();
 
-/** Preload a route chunk on nav hover/focus intent (08 §3). Never called for desktop-only routes. */
-export function preloadRoute(path: string): void {
+// Cache component types only. Mounting a fresh lazy wrapper for a completed
+// preload would flash the route skeleton even though its code was already here.
+export function routeElement(path: string) {
+  const load = loaders.get(path);
+  if (!load) return null;
+  let Page = pages.get(path);
+  if (!Page) {
+    Page = lazy(load);
+    pages.set(path, Page);
+  }
+  return <Page />;
+}
+
+export async function preloadRoute(path: string): Promise<void> {
   if (typeof window === 'undefined') return;
-  const resolved = resolveInternalLocation(path, window.location.href);
-  if (!resolved) return;
-  const loader = (loaderCache as Record<string, (() => Promise<unknown>) | undefined>)[resolved.pathname];
-  if (loader) void loader().catch(() => undefined);
+  const key = resolveInternalLocation(path, window.location.href)?.pathname;
+  if (!key || pages.has(key)) return;
+  const load = loaders.get(key);
+  if (!load) return;
+  try {
+    const module = await load();
+    // If navigation raced the preload, keep the type already mounted.
+    if (!pages.has(key)) pages.set(key, module.default);
+  } catch {
+    // The route boundary handles an actual navigation failure.
+  }
 }
 
 const RouterContext = createContext<RouterValue | null>(null);
 
 export function RouterProvider({ children }: { children: ReactNode }) {
   const [location, setLocation] = useState<RouterLocation>(() => readWindowLocation());
+  const previous = __BUILD_TARGET__ === 'desktop' ? location : null;
 
   useEffect(() => {
-    const onPop = () => setLocation(readWindowLocation());
+    const onPop = __BUILD_TARGET__ === 'desktop' ? () => {
+      const target = readWindowLocation();
+      if (previous && previous.pathname !== target.pathname && desktopLeaveGuard?.current) {
+        // Back already moved to the destination. Keep that entry intact so
+        // cancelling and pressing Back again still offers the same choice.
+        let restored = false;
+        if (desktopLeaveGuard.current(() => {
+          setLocation(target);
+          if (restored) window.history.back();
+        })) {
+          try {
+            window.history.pushState(null, '', previous.pathname + previous.search + previous.hash);
+            restored = true;
+          } catch { /* Custom-scheme WebViews may only support in-memory navigation. */ }
+          return;
+        }
+      }
+      setLocation(target);
+    } : () => setLocation(readWindowLocation());
     window.addEventListener('popstate', onPop);
     return () => window.removeEventListener('popstate', onPop);
-  }, []);
+  }, [previous]);
 
-  const navigate = useCallback((to: string, options?: { replace?: boolean }) => {
+  const navigate = useCallback(function go(to: string, options?: NavigateOptions, confirmed = false) {
     const resolved = resolveInternalLocation(to, window.location.href);
     if (!resolved) return; // external or unsafe URLs are never navigated by the console
+    // Authentication loss must never wait for a workspace confirmation.
+    if (__BUILD_TARGET__ === 'desktop' && !confirmed && resolved.pathname !== '/login'
+      && desktopLeaveGuard?.current?.(() => go(to, options, true))) return;
     const next = `${resolved.pathname}${resolved.search}${resolved.hash}`;
     const current = `${window.location.pathname}${window.location.search}${window.location.hash}`;
     if (next !== current) {
@@ -168,7 +220,9 @@ export function RouterProvider({ children }: { children: ReactNode }) {
         // validated in-memory route active instead of breaking navigation.
       }
     }
-    setLocation(resolved);
+    if (options?.intent) resolved.intent = options.intent;
+    setLocation(last => last.pathname === resolved.pathname && last.search === resolved.search
+      && last.hash === resolved.hash && last.intent === resolved.intent ? last : resolved);
   }, []);
 
   const value = useMemo<RouterValue>(() => ({ location, navigate }), [location, navigate]);

@@ -20,6 +20,7 @@ use tokio::net::TcpListener;
 use tokio::task::JoinHandle;
 
 use ownmesh_desktop_lib::core::{transfer, TestHarness};
+use ownmesh_desktop_lib::vault::{SecretVault, VAULT_KEY_JOURNAL_AEAD};
 use ownmesh_journal::{Direction, JournalKey, JournalRecord, JournalState, JournalStore, RootRegistry};
 use ownmesh_ssh::client::{connect_with_signer, SshClientConfig};
 use ownmesh_ssh::signer::SoftwareP256Signer;
@@ -1483,12 +1484,58 @@ fn queue_bounds_concurrency_rate_limits_and_throttle() {
     assert_eq!(ctrl.set_rate_limit(&item.transfer_id, "4m", 201).unwrap().rate_limit, "4m");
 }
 
+#[tokio::test]
+async fn upload_cancel_respects_the_commit_boundary_and_a_lost_receipt() {
+    let ctrl = TransferController::new();
+    let request = EnqueueRequest {
+        session_id: "files_abc".into(),
+        direction: TransferDirection::Upload,
+        local_root_id: "root_1".into(),
+        local_rel_path: "doc.pdf".into(),
+        remote_rel_path: "doc.pdf".into(),
+        rate_limit: None,
+        expected_sha256: None,
+        journal_id: None,
+    };
+    let start = || {
+        ctrl.enqueue(&request, TARGET_ID, 4096, 1).unwrap();
+        ctrl.next_dispatchable(2).unwrap().transfer_id
+    };
+    let verify = |id: &str| ctrl.update_progress(id, 4096, 4096, Some(TransferState::Verifying), None, 3);
+    let early = start();
+    ctrl.control(&early, "cancel", 3).unwrap();
+    assert!(verify(&early).is_none());
+    assert_eq!(ctrl.get(&early).unwrap().state, TransferState::Cancelled);
+    let late = start();
+    verify(&late).unwrap();
+    assert!(ctrl.control(&late, "cancel", 4).is_err());
+    assert_eq!(ctrl.mark_completed(&late, 4096, 5).unwrap().state, TransferState::Completed);
+
+    let lost = start();
+    verify(&lost).unwrap();
+    let (client, mut host) = tokio::io::duplex(4096);
+    let mut client = TransferClient::new(client);
+    let server = async move {
+        let (kind, frame) = read_frame(&mut host).await.unwrap();
+        assert_eq!(kind, FRAME_REQUEST);
+        assert_eq!(serde_json::from_slice::<serde_json::Value>(&frame).unwrap()["op"], "commit");
+        // No acknowledgement after the peer consumed the entire frame.
+    };
+    let (result, _) = tokio::join!(client.upload_commit("aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"), server);
+    let err = result.unwrap_err();
+    assert_eq!(err, TransferError::UploadUnconfirmed);
+    ctrl.mark_error(&lost, TransferState::Failed, &err, 6).unwrap();
+    for action in ["cancel", "retry"] {
+        assert!(ctrl.control(&lost, action, 7).is_err());
+    }
+}
+
 // ---------------------------------------------------------------------------------------
 // core/files.rs read_only reflects target.grant.files != FileAccess::Write
 // ---------------------------------------------------------------------------------------
 
 #[tokio::test]
-async fn files_connect_sets_read_only_from_verified_grant() {
+async fn files_connect_enforces_read_only_and_resumes_interrupted_writes_after_reconnect() {
     let signer = SoftwareP256Signer::from_seed(SIGNER_SEED).unwrap();
     let agent = RunningTransferAgent::start(&signer).await;
 
@@ -1516,10 +1563,97 @@ async fn files_connect_sets_read_only_from_verified_grant() {
         harness.core.bundle_apply_trust(&bundle, true, None, false).await.unwrap();
         let mut spec = InventorySpec::base(&agent.fingerprint);
         spec.grant_files = grant_files.to_string();
+        if expected_read_only {
+            spec.expires = now_s() + 2;
+        }
         harness.core.inventory_verify(&spec.envelope()).await.unwrap();
 
         let conn = harness.core.files_connect(TARGET_ID).await.unwrap();
         assert_eq!(conn.read_only, expected_read_only, "grant={grant_files}");
+        let root = harness.core.files_register_root(dir.path().to_str().unwrap()).unwrap();
+        let upload = EnqueueRequest {
+            session_id: conn.session_id.clone(),
+            direction: TransferDirection::Upload,
+            local_root_id: root.root_id,
+            local_rel_path: "local.bin".into(),
+            remote_rel_path: "Inbox/remote.bin".into(),
+            rate_limit: None,
+            expected_sha256: None,
+            journal_id: None,
+        };
+        if expected_read_only {
+            spec.sequence += 1;
+            spec.issued_at = now_s();
+            spec.expires = now_s() + 60;
+            harness.core.inventory_verify(&spec.envelope()).await.unwrap();
+            harness.clock.advance(2);
+            tokio::time::sleep(Duration::from_millis(2200)).await;
+            let denied = harness.core.files_enqueue(upload, |_| {}).await.unwrap_err();
+            assert_eq!(denied.code, "GRANT_DENIED");
+            assert!(harness.vault.get(VAULT_KEY_JOURNAL_AEAD).unwrap().is_none());
+        } else {
+            exercise_interrupted_upload(&harness, &agent, dir.path(), upload).await;
+            continue;
+        }
         harness.core.files_disconnect(&conn.session_id).unwrap();
     }
+}
+
+async fn exercise_interrupted_upload(
+    harness: &TestHarness,
+    agent: &RunningTransferAgent,
+    dir: &std::path::Path,
+    request: EnqueueRequest,
+) {
+    let core = &harness.core;
+    let data = vec![0x5a; CHUNK_SIZE * 2 + 17];
+    std::fs::write(dir.join("local.bin"), &data).unwrap();
+    agent.state.lock().unwrap().fail_after_writes = Some(2);
+    let (tx, mut events) = tokio::sync::mpsc::unbounded_channel();
+    let terminal = move |item: transfer::TransferItemView| {
+        if item.state.is_terminal() || item.state == TransferState::NeedsReselect {
+            tx.send(item).unwrap();
+        }
+    };
+    let wait = Duration::from_secs(15);
+    assert!(harness.vault.get(VAULT_KEY_JOURNAL_AEAD).unwrap().is_none());
+    core.files_enqueue(request.clone(), terminal.clone()).await.unwrap();
+    let stopped = tokio::time::timeout(wait, events.recv()).await.unwrap().unwrap();
+    assert_eq!(stopped.state, TransferState::Failed);
+    let journal = core.journal_scan().unwrap().journals.pop().unwrap();
+    assert_eq!(journal.bytes_committed, CHUNK_SIZE as i64);
+    assert_eq!(journal.local_root_id, request.local_root_id);
+    let key = harness.vault.get(VAULT_KEY_JOURNAL_AEAD).unwrap().unwrap();
+    harness.vault.delete(VAULT_KEY_JOURNAL_AEAD).unwrap();
+    let err = core.files_enqueue(request.clone(), |_| {}).await.unwrap_err();
+    assert_eq!(err.code, "JOURNAL_KEY_MISSING");
+    assert!(harness.vault.get(VAULT_KEY_JOURNAL_AEAD).unwrap().is_none());
+    harness.vault.set(VAULT_KEY_JOURNAL_AEAD, key.as_str()).unwrap();
+
+    core.files_disconnect(&request.session_id).unwrap();
+    agent.state.lock().unwrap().fail_after_writes = None;
+    let next = core.files_connect(TARGET_ID).await.unwrap();
+    assert_ne!(next.session_id, request.session_id);
+    core.files_remove_root(&request.local_root_id).unwrap();
+    assert_eq!(core.journal_scan().unwrap().journals[0].state, "needs_reselect");
+    core.files_reselect_root(&request.local_root_id, dir.to_str().unwrap()).unwrap();
+    core.files_resume_journal(
+        &next.session_id, &journal.journal_id, RateLimitPreset::Unlimited, terminal.clone(),
+    ).await.unwrap();
+    let resumed = tokio::time::timeout(wait, events.recv()).await.unwrap().unwrap();
+    assert_eq!(resumed.state, TransferState::Completed, "{:?}", resumed.error_code);
+    assert_eq!(agent.state.lock().unwrap().uploads.len(), 1);
+    assert!(core.journal_scan().unwrap().journals.is_empty());
+
+    core.files_enqueue(EnqueueRequest {
+        direction: TransferDirection::Download,
+        session_id: next.session_id.clone(),
+        local_rel_path: "readback.bin".into(),
+        ..request
+    }, terminal).await.unwrap();
+    let downloaded = tokio::time::timeout(wait, events.recv()).await.unwrap().unwrap();
+    assert_eq!(downloaded.state, TransferState::Completed, "{:?}", downloaded.error_code);
+    assert!(std::fs::read(dir.join("readback.bin")).unwrap() == data);
+    assert!(core.journal_scan().unwrap().journals.is_empty());
+    core.files_disconnect(&next.session_id).unwrap();
 }

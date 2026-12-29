@@ -1,0 +1,265 @@
+/* SPDX-License-Identifier: GPL-3.0-or-later */
+#connect {
+  container: cn / inline-size;
+  --cn-down:var(--accent);
+  --cn-up:var(--ok);
+  --cn-cap:clamp(2rem,5cqw,3.5rem);
+  --cn-sub:600 1.26rem/1.36 var(--display);
+  --cn-stage:clamp(18px,6vh,76px);
+  --cn-speed:300ms;
+  --cn-side:clamp(30px,6cqw,102px);
+  --cn-lift:8px;
+}
+[data-theme=field] #connect { --cn-speed:380ms; --cn-lift:13px }
+#connect .cn-page { min-height:100%; overflow-wrap:anywhere }
+#connect .cn-title { justify-content:flex-start; gap:6px }
+#connect .cn-title .om-action:first-child { margin-inline-start:-11px; margin-inline-end:4px }
+#connect .cn-title h1 { flex:1; outline:none }
+#connect .cn-pair {
+  display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr);
+  gap:var(--cn-side); align-items:start; padding-block-start:var(--cn-stage);
+}
+#connect .cn-pair > * { min-width:0 }
+#connect .cn-pair:not(.cn-prefs) { min-height:min(58vh,520px); align-items:center }
+#connect .cn-lead h2 { font:600 var(--cn-cap)/1.26 var(--display); letter-spacing:-.035em; text-wrap:balance }
+#connect .cn-lead p, #connect .cn-detail p { font-size:1rem; color:var(--muted); line-height:1.86; margin-top:16px; text-wrap:pretty }
+#connect .cn-hint { font-size:.91rem; line-height:1.78; color:var(--muted); margin-block:14px }
+#connect .cn-actions { display:flex; flex-wrap:wrap; align-items:center; gap:8px 12px; margin-top:24px }
+#connect .cn-actions:first-child { margin-top:0 }
+#connect .cn-actions>.om-primary { min-height:48px }
+#connect .cn-actions>.om-link { flex-basis:auto }
+#connect .cn-line, #connect .cn-row, #connect .cn-detail summary, #connect .cn-pref, #connect .cn-use {
+  min-height:clamp(54px,8vh,70px); display:flex; align-items:center; width:100%; justify-content:start;
+  text-align:start; border-bottom:1px solid var(--line); padding-block:8px; gap:12px;
+}
+#connect .cn-line span, #connect .cn-row span { flex:1; min-width:0 }
+#connect .cn-line strong { font-weight:500; max-width:67%; text-align:right }
+#connect .cn-line span, #connect .cn-line svg, #connect .cn-row small { color:var(--muted) }
+#connect .cn-row small { font-size:.9rem; text-align:end; max-width:50% }
+#connect .cn-row svg:first-child { color:var(--accent) }
+#connect .cn-row svg:last-child, #connect .cn-detail summary svg, #connect .cn-use svg {
+  width:16px;height:16px;color:var(--muted); transition:transform .26s var(--ease),color .18s
+}
+#connect .cn-detail { border-bottom:1px solid var(--line) }
+#connect .cn-detail summary { border:0; list-style:none; cursor:pointer; justify-content:space-between }
+#connect .cn-detail summary::-webkit-details-marker { display:none }
+#connect .cn-detail[open] summary svg { transform:rotate(-180deg) }
+#connect .cn-detail[open] { padding-bottom:10px }
+#connect .cn-detail p { margin:5px 0; font-size:.9rem }
+#connect .cn-stamp { margin:12px 0; border-left:2px solid var(--accent); padding:4px 0 0 16px }
+#connect .cn-stamp>span { color:var(--muted); font:500 .95rem/1.5 var(--sans) }
+#connect .cn-stamp strong { display:grid; grid-template-columns:repeat(4,1fr); font:600 clamp(1rem,2cqw,1.28rem)/1.72 Consolas,monospace; letter-spacing:.035em; margin-top:8px; max-width:25ch; user-select:text }
+#connect .cn-report { font:1rem/2 var(--sans); border-block:1px solid var(--line); user-select:text; -webkit-user-select:text; margin:0 0 .75rem; padding-block:1em; white-space:pre-wrap }
+#connect .cn-state { display:flex; align-items:center; gap:8px; margin-bottom:12px; color:var(--muted); font-size:.95rem }
+#connect .cn-state::before { content:""; border:1.5px solid currentColor; width:6px; height:6px; border-radius:50% }
+#connect .cn-state.is-up { color:var(--ok) }
+#connect .cn-state.is-up::before { background:currentColor }
+#connect .cn-state span { margin-left:8px; padding-left:16px; border-left:1px solid var(--line); color:var(--muted); font-size:.94em }
+#connect .cn-sign { display:block; width:100%; height:clamp(35px,8vh,76px); margin:0 0 20px; fill:none; color:var(--accent); overflow:visible; pointer-events:none }
+#connect .cn-network .cn-sign,#connect .cn-pending .cn-sign { margin:10px 0; }
+#connect .cn-sign .cn-base { stroke:var(--line); vector-effect:non-scaling-stroke }
+#connect .cn-thread { stroke:currentColor; vector-effect:non-scaling-stroke; stroke-width:1.18; clip-path:inset(-3px calc(100% - var(--advance,1)*100%) -3px 0) view-box; transition:clip-path .72s var(--ease) }
+#connect .cn-idle { --advance:.49 }
+#connect .cn-warn { color:var(--danger); --advance:.31 }
+[data-theme=lines] #connect .cn-thread:nth-child(even) { visibility:hidden }
+[data-theme=lines] #connect .cn-thread { stroke-width:1 }
+[data-theme=field] #connect .cn-thread:nth-child(2) { stroke:color-mix(in srgb,var(--accent) 80%,var(--ink));stroke-width:1.8 }
+#connect .cn-pending ol { list-style:none; padding:0; margin:0 }
+#connect .cn-pending li { display:flex; align-items:center; gap:.68em; min-height:47px; color:var(--muted); transition:color .22s }
+#connect .cn-pending li svg { opacity:0; transform:scale(.7); transition:transform .24s var(--ease),opacity .22s }
+#connect .cn-pending li.is-done svg { color:var(--ok); opacity:1; transform:scale(1) }
+#connect .cn-pending li.is-now { color:var(--accent); font-weight:600 }
+#connect .cn-pending li.is-now svg { opacity:1; background:currentColor; clip-path:polygon(0 47%,100% 47%,100% 57%,0 57%); transform:none }
+#connect .cn-prefs h2, #connect .cn-breakdown h2 { font:var(--cn-sub); margin-bottom:12px }
+#connect .cn-prefs .cn-pref { justify-content:space-between; flex-wrap:wrap; gap:3px 10px }
+#connect [data-cn=signout] { color:var(--danger) }
+#connect [data-cn=signout] svg:first-child { color:inherit }
+#connect .cn-segments { display:flex; min-width:0; align-items:center; gap:6px; font-size:.94rem }
+#connect .cn-segments .om-link { min-width:0; color:var(--muted); padding-inline:12px; position:relative }
+#connect .cn-segments .om-link[aria-pressed=true] { font-weight:600; color:var(--accent) }
+#connect .cn-segments .om-link::before {
+  content:"";position:absolute;inset:auto 8px 1px;height:2px;background:currentColor;
+  transform:scaleX(0);transform-origin:var(--contact,50%) center;transition:transform .27s var(--ease)
+}
+#connect .cn-segments .om-link[aria-pressed=true]::before { transform:scaleX(1) }
+[data-theme=field] #connect .cn-segments .om-link::before {
+  inset:0; z-index:-1; height:auto; background:linear-gradient(125deg,var(--wash),color-mix(in srgb,var(--wash) 30%,transparent));
+  border-radius:var(--round); box-shadow:inset 0 1px #ffab7a2a;transform:scale(.9);opacity:0;transition:opacity .23s,transform .32s var(--ease)
+}
+[data-theme=field] #connect .cn-segments .om-link[aria-pressed=true]::before { opacity:1;transform:scale(1) }
+[data-theme=field] #connect .cn-segments .om-link { isolation:isolate }
+#connect .cn-tools { display:flex; align-items:center; flex-wrap:wrap; gap:6px 12px; justify-content:space-between; border-bottom:1px solid var(--line); padding-bottom:10px }
+#connect .cn-tools label { display:flex; align-items:center; gap:8px; position:relative; color:var(--muted) }
+#connect .cn-tools label svg { position:absolute;width:16px;height:16px;pointer-events:none;left:0 }
+#connect .cn-tools label svg:last-child { left:auto;right:0;width:14px }
+#connect .cn-tools select { appearance:none; border:0; font-size:.94rem; min-height:44px; background:none; color:var(--ink); padding:0 20px 0 24px; cursor:pointer }
+#connect .cn-tools option { background:var(--surface) }
+#connect .cn-chart-content { display:grid; grid-template-columns:minmax(0,2.3fr) minmax(230px,1fr); gap:var(--cn-side); margin-top:clamp(24px,5vh,58px) }
+#connect .cn-chart-content > * { min-width:0 }
+#connect .cn-totals { display:flex; justify-content:flex-start; align-items:end; gap:8px clamp(14px,4cqw,52px); flex-wrap:wrap; font-size:1.13rem; font-weight:500; line-height:1.5; font-variant-numeric:tabular-nums }
+#connect .cn-totals small { display:flex; align-items:center; gap:6px; font-size:.91rem; color:var(--muted); margin-bottom:.55em; font-weight:400 }
+#connect .cn-totals small svg { width:15px;height:15px;color:var(--cn-down) }
+#connect .cn-totals>div:last-child svg { color:var(--cn-up) }
+#connect .cn-totals strong { font:500 clamp(2.25rem,5.4cqw,3.75rem)/1.08 var(--sans); letter-spacing:-.047em; white-space:nowrap }
+#connect .cn-totals em { font:500 .49em/1 var(--sans); color:var(--muted) }
+#connect .cn-figure { position:relative; margin-top:clamp(20px,4vh,36px) }
+#connect .cn-track { position:relative; touch-action:pan-y; cursor:crosshair; border-block:1px solid var(--line) }
+#connect .cn-plot { height:clamp(125px,25vh,272px); margin-inline:7px; position:relative }
+#connect .cn-gap { position:absolute; inset-block:0; pointer-events:none; background:repeating-linear-gradient(115deg,transparent 0 5px,color-mix(in srgb,var(--muted) 12%,transparent) 5px 6px) }
+#connect .cn-plot>svg { position:absolute; inset:0; height:100%; width:100%; overflow:visible }
+#connect .cn-stroke { stroke-width:1.8; stroke-linejoin:round; stroke-linecap:round; vector-effect:non-scaling-stroke; fill:none }
+#connect .cn-stroke.cn-down { stroke:var(--cn-down) }
+#connect .cn-stroke.cn-up { stroke:var(--cn-up); stroke-width:1.35 }
+#connect .cn-probe { position:absolute; top:0; bottom:0; left:var(--pos); width:1px; background:color-mix(in srgb,var(--ink) 34%,transparent) }
+#connect .cn-probe i { position:absolute; top:var(--dn); left:0; translate:-50% -50%; border:2px solid var(--bg); border-radius:50%; width:11px; height:11px; color:var(--cn-down); background:currentColor; transition:scale .25s var(--ease) }
+#connect .cn-probe i+i { top:var(--up);color:var(--cn-up) }
+#connect .cn-probe i::before { content:""; position:absolute; inset:-4px; border:1px solid currentColor; border-radius:50%; opacity:0; scale:.65; transition:opacity .28s,scale .32s var(--ease) }
+#connect .cn-track.is-blank .cn-probe i { display:none }
+#connect .cn-track.is-seeking .cn-probe i { scale:1.2 }
+#connect .cn-track.is-seeking .cn-probe i::before { opacity:.82;scale:1.16 }
+#connect .cn-track.is-seeking .cn-probe { background:var(--accent) }
+#connect .cn-track .cn-plot::before {
+  content:"";position:absolute;inset:0; pointer-events:none;opacity:0;transition:opacity .18s;
+  background:linear-gradient(90deg,transparent calc(var(--focus) - 44px),var(--wash) var(--focus),transparent calc(var(--focus) + 44px))
+}
+#connect .cn-track.is-seeking .cn-plot::before { opacity:1 }
+[data-theme=field] #connect .cn-track .cn-plot::before {
+  background:radial-gradient(ellipse 74px 150px at var(--focus) var(--dn),#ff855d3b,transparent),
+             radial-gradient(ellipse 55px 74px at var(--focus) var(--up),#66c8b629,transparent)
+}
+[data-theme=field] #connect .cn-track.is-blank .cn-plot::before { background:none }
+[data-theme=field] #connect .cn-track.is-seeking .cn-probe i { box-shadow:0 0 12px color-mix(in srgb,currentColor 80%,transparent),inset 0 1px #fff9 }
+#connect .cn-sample, #connect .cn-axis, #connect .cn-cover { display:flex; align-items:center; font-size:.83rem; min-height:44px; color:var(--muted); font-variant-numeric:tabular-nums }
+#connect .cn-axis, #connect .cn-cover { justify-content:space-between; gap:5px }
+#connect .cn-sample { position:relative; min-height:48px; line-height:1.35 }
+#connect .cn-sample div { display:flex;flex-wrap:wrap;gap:2px .85em;width:100%;padding-block:6px;align-items:center;position:relative }
+#connect .is-seeking .cn-sample div { width:min(100%,23em);left:clamp(0px,calc(var(--pos) - 11.5em),max(0px,100% - 23em));font-weight:600;color:var(--ink) }
+#connect .is-seeking .cn-sample::before {
+  content:"";position:absolute;inset:0 7px; border-bottom:1px solid var(--accent);
+  background:linear-gradient(0deg,var(--wash),transparent 85%);
+  clip-path:polygon(calc(var(--pos) - 74px) 0,calc(var(--pos) + 74px) 0,calc(var(--pos) + 10px) 100%,calc(var(--pos) - 10px) 100%);
+}
+#connect .cn-sample time { margin-right:auto }
+#connect .cn-sample span { color:var(--cn-down) }
+#connect .cn-sample span:last-child { color:var(--cn-up) }
+#connect .cn-cover button { min-width:5em; flex-shrink:0 }
+#connect .cn-use { flex-wrap:wrap; gap:7px 10px; flex-flow:row wrap; padding:18px 0; font-size:.94rem }
+#connect .cn-use span { flex:1; min-width:0 }
+#connect .cn-use strong { font-weight:500 }
+#connect .cn-use i { width:100%; height:2px; background:linear-gradient(to right,var(--accent) var(--share),transparent var(--share)) }
+#connect .cn-use { border-bottom:0 }
+#connect .is-table .cn-track { visibility:hidden }
+#connect .cn-records { position:absolute; inset:0; overflow:auto; scrollbar-width:thin; scroll-padding-top:36px; border-block:1px solid var(--line) }
+#connect .cn-table { width:100%; font-size:.9rem; border-collapse:collapse; font-variant-numeric:tabular-nums }
+#connect .cn-table thead { position:sticky;top:0;background:var(--bg);z-index:1 }
+#connect .cn-table th { height:36px; color:var(--muted); font-weight:500 }
+#connect .cn-table tr { text-align:right; border-bottom:1px solid var(--line) }
+#connect .cn-table tr>* { padding-inline:8px }
+#connect .cn-table tr>*:first-child { text-align:left }
+#connect .cn-table tbody tr { cursor:pointer }
+#connect .cn-table button { min-height:44px; white-space:nowrap; text-align:left }
+#connect .cn-table tbody tr:focus-within { background:var(--wash) }
+#connect .cn-table tr[aria-current=true] {
+  box-shadow:inset 0 -2px var(--accent);
+  color:var(--accent); font-weight:600;
+}
+[data-theme=field] #connect .cn-table tr[aria-current=true] {
+  background:linear-gradient(100deg,var(--wash),transparent);
+  box-shadow:inset 2px 0 var(--accent),inset 0 1px #ffab7a2a;
+}
+#connect .cn-alert { color:var(--danger); font-size:.9rem; padding:16px 0 0 }
+@media (hover:hover) {
+  #connect :is(.cn-row,.cn-use,.cn-detail summary,.cn-table tbody tr):hover { color:var(--accent) }
+  #connect :is(.cn-row,.cn-use):hover svg:last-of-type { transform:translateX(2px);color:var(--accent) }
+}
+@keyframes cn-settle {
+  from { opacity:.3; transform:translateY(var(--cn-lift)) }
+  to { opacity:1; transform:none }
+}
+@keyframes cn-draw { from { clip-path:inset(-3px 100% -3px 0) view-box } }
+@keyframes cn-reframe { from { opacity:.6; transform:scaleY(.83) } }
+#connect [data-turn=return] { --cn-lift:-7px }
+#connect :is([data-turn=enter],[data-turn=return]) .cn-pair > *,#connect details[open] > :not(summary) {
+  animation:cn-settle var(--cn-speed) var(--ease) backwards
+}
+#connect [data-turn=enter] .cn-side { animation-delay:36ms }
+#connect :is([data-turn=enter],[data-turn=return]) .cn-thread {
+  animation:cn-draw var(--cn-speed) var(--ease) calc(11ms * var(--i)) backwards
+}
+#connect [data-turn=range] .cn-plot svg, #connect [data-turn=range] .cn-use i {
+  transform-origin:center bottom; animation:cn-reframe .27s var(--ease)
+}
+#connect [data-turn=table] .cn-records, #connect [data-turn=plot] .cn-track {
+  animation:cn-settle .22s var(--ease) backwards
+}
+#connect [data-turn=plot] { --cn-lift:-5px }
+@container cn (max-width:900px) {
+  #connect .cn-chart-content { grid-template-columns:minmax(0,1fr); gap:32px }
+}
+@container cn (max-width:599px) {
+  #connect .cn-pair { grid-template-columns:minmax(0,1fr); gap:24px; padding-top:12px }
+  #connect .cn-pair:not(.cn-prefs) { min-height:auto }
+  #connect .cn-actions { margin-top:18px }
+  #connect .cn-actions .om-primary { flex-grow:1 }
+  #connect .cn-sign { margin-bottom:14px; height:48px }
+  #connect .cn-title { margin-bottom:12px }
+  #connect .cn-pair .cn-lead p { margin-top:9px }
+  #connect .cn-prefs h2 { margin-bottom:4px }
+  #connect .cn-prefs .cn-row, #connect .cn-prefs .cn-line { min-height:52px }
+  #connect .cn-tools .cn-segments { width:100%; justify-content:space-between }
+  #connect .cn-tools .cn-segments .om-link { flex:1; white-space:nowrap; padding-inline:4px }
+  #connect .cn-chart-content { margin-top:20px }
+  #connect .cn-totals { font-size:1rem; gap:12px clamp(17px,6vw,30px) }
+  #connect .cn-totals>div:first-child { flex-basis:100%; display:flex; align-items:baseline; justify-content:space-between; gap:6px }
+  #connect .cn-totals>div:not(:first-child) { flex:1 }
+  #connect .cn-totals small { margin-bottom:2px }
+  #connect .cn-axis, #connect .cn-sample { font-size:.8rem }
+  #connect .cn-sample div { gap:2px .68em }
+  #connect .cn-plot { height:clamp(130px,20vh,196px) }
+}
+@container cn (max-width:354px) {
+  #connect .cn-tools .cn-segments { font-size:.84rem; gap:1px; flex-wrap:wrap }
+  #connect .cn-totals>div:first-child { flex-wrap:wrap }
+  #connect .cn-axis span:nth-child(even) { display:none }
+  #connect .cn-table { font-size:.82rem }
+  #connect .cn-table tr>* { padding-inline:4px }
+  #connect .cn-segments .om-link { padding-inline:8px }
+}
+@media (max-height:525px) {
+  #connect .cn-page { --cn-cap:1.82rem; --cn-stage:6px; padding-top:8px; padding-bottom:14px }
+  #connect .cn-title { min-height:44px; margin-bottom:6px }
+  #connect .cn-sign { height:31px; margin:4px 0 10px }
+  #connect .cn-state,#connect .cn-network .cn-sign,#connect .cn-pending .cn-sign { margin:2px 0 }
+  #connect .cn-network .cn-lead p, #connect .cn-lead p { font-size:.92rem; line-height:1.52; margin-top:4px }
+  #connect .cn-actions { margin-top:10px; gap:5px 10px }
+  #connect .cn-line, #connect .cn-row, #connect .cn-detail summary { min-height:46px; padding-block:4px }
+  #connect .cn-pending li { min-height:34px }
+  #connect .cn-stamp { margin-block:0; padding:0 0 0 10px }
+  #connect .cn-stamp strong { font-size:.96rem; margin-top:6px; line-height:1.5 }
+  #connect .cn-stamp+.cn-actions { margin-top:10px }
+  #connect .cn-tools { padding-bottom:2px }
+  #connect .cn-chart-content, #connect .cn-figure { margin-top:clamp(6px,calc(10vh - 24px),12px) }
+  #connect .cn-plot { height:clamp(68px,min(28vh,100vh - 242px),150px) }
+  #connect .cn-sample, #connect .cn-axis { min-height:30px }
+  #connect .cn-totals strong { font-size:1.86rem }
+  #connect .cn-totals small { margin:0 }
+}
+@media (max-height:525px) and (min-width:600px) {
+  #connect .cn-traffic { display:grid; grid-template-columns:auto 1fr; column-gap:20px; align-items:start }
+  #connect .cn-traffic .cn-title { gap:10px; margin-bottom:0 }
+  #connect .cn-traffic .cn-tools { grid-column:2 }
+  #connect .cn-traffic :is(.cn-chart-content,.cn-alert,.cn-pair) { grid-column:1/-1 }
+  #connect .cn-chart-content > div { display:grid; grid-template-columns:1fr auto; gap:0 12px; align-items:center }
+  #connect .cn-chart-content .cn-totals { gap:6px 16px; font-size:1rem }
+  #connect .cn-cover { grid-column:2; grid-row:1; gap:12px }
+  #connect .cn-figure { grid-column:1/-1 }
+}
+@media (max-height:690px) and (max-width:599px) {
+  #connect .cn-title { margin-bottom:4px; min-height:46px }
+  #connect .cn-onboarding .cn-lead p { font-size:.94rem;line-height:1.52 }
+  #connect .cn-onboarding .cn-pair { gap:12px }
+  #connect .cn-stamp { margin-block:6px }
+}
+[data-reduced=true] #connect *, [data-reduced=true] #connect *::before, [data-reduced=true] #connect *::after {
+  animation:none!important;transition:none!important
+}

@@ -23,6 +23,9 @@ fun stringResFor(key: String): Int = when (key) {
     "errors.forbidden" -> R.string.errors_forbidden
     "errors.securityCheckFailed" -> R.string.errors_securityCheckFailed
     "errors.freshLoginRequired" -> R.string.errors_freshLoginRequired
+    "errors.pairingConflict" -> R.string.errors_pairingConflict
+    "errors.pairingUnknown" -> R.string.errors_pairingUnknown
+    "errors.pairingUncertain" -> R.string.errors_pairingUncertain
     "errors.stepUpFailed" -> R.string.errors_stepUpFailed
     "errors.permissionDenied" -> R.string.errors_permissionDenied
     "errors.bundleInvalid" -> R.string.errors_bundleInvalid
@@ -42,6 +45,7 @@ fun stringResFor(key: String): Int = when (key) {
     "errors.maintenance" -> R.string.errors_maintenance
     "errors.timeout" -> R.string.errors_timeout
     "errors.trustAnchorMismatch" -> R.string.errors_trustAnchorMismatch
+    "errors.signatureVerifierUnavailable" -> R.string.errors_signatureVerifierUnavailable
     "errors.networkUnreachable" -> R.string.errors_networkUnreachable
     "errors.tlsFailed" -> R.string.errors_tlsFailed
     "errors.redirectBlocked" -> R.string.errors_redirectBlocked
@@ -50,6 +54,7 @@ fun stringResFor(key: String): Int = when (key) {
     "errors.storageUnavailable" -> R.string.errors_storageUnavailable
     "errors.vpnConsentRequired" -> R.string.errors_vpnConsentRequired
     "errors.vpnConflict" -> R.string.errors_vpnConflict
+    "errors.exitSwitchFailed" -> R.string.home_exitSwitchFailed
     "errors.vpnEngineUnavailable" -> R.string.errors_vpnEngineUnavailable
     "errors.noProfile" -> R.string.errors_noProfile
     "errors.profileInvalid" -> R.string.errors_profileInvalid
@@ -105,6 +110,10 @@ fun stringResFor(key: String): Int = when (key) {
     "security.confirm.revoke_session.body" -> R.string.security_confirm_revoke_session_body
     "security.confirm.revoke_device.title" -> R.string.security_confirm_revoke_device_title
     "security.confirm.revoke_device.body" -> R.string.security_confirm_revoke_device_body
+    "security.confirm.revoke_login.title" -> R.string.security_confirm_revoke_login_title
+    "security.confirm.revoke_login.body" -> R.string.security_confirm_revoke_login_body
+    "security.confirm.revoke_access.title" -> R.string.security_confirm_revoke_access_title
+    "security.confirm.revoke_access.body" -> R.string.security_confirm_revoke_access_body
     // Settings
     "settings.apiBase.saved" -> R.string.settings_apiBase_saved
     "settings.apiBase.invalid" -> R.string.settings_apiBase_invalid
@@ -119,6 +128,7 @@ fun stringResFor(key: String): Int = when (key) {
     "remote.error.noGrant" -> R.string.remote_error_noGrant
     "remote.error.targetOffline" -> R.string.remote_error_targetOffline
     "remote.error.targetUnverified" -> R.string.remote_error_targetUnverified
+    "remote.error.sshKey" -> R.string.remote_error_sshKey
     "remote.error.dataStale" -> R.string.remote_error_dataStale
     "remote.error.policyDenied" -> R.string.remote_error_policyDenied
     "remote.error.viewOnly" -> R.string.remote_error_viewOnly
@@ -150,11 +160,14 @@ fun stringResFor(key: String): Int = when (key) {
     "files.error.prefixMismatch" -> R.string.files_error_prefixMismatch
     "files.error.sourceChanged" -> R.string.files_error_sourceChanged
     "files.error.digestMismatch" -> R.string.files_error_digestMismatch
+    "files.error.uploadUnconfirmed" -> R.string.files_error_uploadUnconfirmed
     "files.error.notRetryable" -> R.string.files_error_notRetryable
     "files.error.invalidName" -> R.string.files_error_invalidName
     "files.error.generic" -> R.string.files_error_generic
     "files.error.fdUnavailable" -> R.string.files_error_fdUnavailable
     "files.notice.selectTarget" -> R.string.files_notice_selectTarget
+    "files.notice.noViewer" -> R.string.files_notice_noViewer
+    "files.notice.finishTransfers" -> R.string.files_notice_finishTransfers
     "files.notice.hostAbortRequested" -> R.string.files_notice_hostAbortRequested
     "files.notice.reselectUnavailable" -> R.string.files_notice_reselectUnavailable
     "common.ok" -> R.string.common_ok

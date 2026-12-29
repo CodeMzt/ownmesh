@@ -12,11 +12,14 @@
 import { common, Want } from '@kit.AbilityKit';
 import { vpnExtension } from '@kit.NetworkKit';
 import { BUNDLE_NAME } from './BuildInfo';
+import { VpnAttempt } from '../core/vpnAttempt';
 import { stageVpnRequest, clearVpnRequest } from './VpnHandoff';
 import { isValidFingerprint } from '../core/vpnHandoff';
 import {
   VpnStatusRecord,
   VPN_STATUS_STALE_MS,
+  VPN_START_TIMEOUT_MS,
+  VPN_RESUME_TIMEOUT_MS,
   readVpnStatus,
   isVpnLeaseHeld,
   clearVpnStatusIfGeneration,
@@ -165,7 +168,6 @@ export class PreviewVpnController implements VpnController {
 }
 
 const VPN_ABILITY_NAME: string = 'OwnMeshVpnAbility';
-const VPN_START_TIMEOUT_MS: number = 30000;
 const VPN_STOP_TIMEOUT_MS: number = 8000;
 const VPN_POLL_INTERVAL_MS: number = 250;
 
@@ -177,11 +179,25 @@ function delayMs(ms: number): Promise<void> {
   });
 }
 
-function isFreshRunning(status: VpnStatusRecord | null, generation: number, phase: string, nowMs: number): boolean {
-  if (status === null || status.generation !== generation || status.state !== 'running' || status.phase !== phase) {
-    return false;
-  }
-  return nowMs >= status.updatedAtMs - 5000 && nowMs - status.updatedAtMs <= VPN_STATUS_STALE_MS;
+function isFreshRunning(status: VpnStatusRecord | null, generation: number, phase: string, nowMs: number,
+  includePending: boolean = false): boolean {
+  if (status === null || status.generation !== generation || status.phase !== phase) return false;
+  if (status.state !== 'running' && !(includePending && phase === 'final' && status.state === 'starting')) return false;
+  return isFreshStatus(status, nowMs);
+}
+
+function isFreshStatus(status: VpnStatusRecord, now: number): boolean {
+  return now >= status.updatedAtMs - 5000 && now - status.updatedAtMs <= VPN_STATUS_STALE_MS;
+}
+
+// A missing heartbeat or an old failure is not evidence of a network change.
+function vpnFailure(status: VpnStatusRecord | null, generation: number, phase: string, now: number): string {
+  if (generation <= 0 || status === null || status.generation !== generation ||
+    status.state !== 'failed' || !isFreshStatus(status, now)) return '';
+  const code = status.failure;
+  if (status.phase !== phase && code !== 'vpn_handoff_failed') return '';
+  return code === 'vpn_start_timeout' || /^vpn_[a-z_]+_failed$/.test(code) ||
+    (phase === 'final' && code === 'vpn_network_changed') ? code : '';
 }
 
 // UI-side controller talking to OwnMeshVpnAbility via encrypted VpnHandoff + Want(generation).
@@ -210,16 +226,32 @@ export class ExtensionVpnController implements VpnController {
     };
   }
 
+  isFinalRunning(generation: number): boolean {
+    const current = readVpnStatus(this.filesDir);
+    return generation > 0 && this.ownedGeneration === generation && this.snap.generation === generation &&
+      current !== null && current.addresses.length > 0 &&
+      isFreshRunning(current, generation, 'final', Date.now()) && isVpnLeaseHeld(this.filesDir);
+  }
+
   refreshFinal(): void {
     const current = readVpnStatus(this.filesDir);
-    if (current !== null && current.phase === 'final' && current.addresses.length > 0 &&
-        isFreshRunning(current, current.generation, 'final', Date.now()) && isVpnLeaseHeld(this.filesDir)) {
+    const held = isVpnLeaseHeld(this.filesDir);
+    const now = Date.now();
+    if (held && current !== null && current.addresses.length > 0 &&
+        isFreshRunning(current, current.generation, 'final', now)) {
       this.ownedGeneration = current.generation;
       this.updateSnap(current.egressAvailable ? 'connected' : 'overlay_only', 'final',
         current.egressAvailable, current.addresses, current.generation, '');
-    } else if (!isVpnLeaseHeld(this.filesDir)) {
+      this.snap.updatedAtMs = current.updatedAtMs;
+    } else if (held && this.ownedGeneration > 0) {
+      // A brief status-file miss can still be covered by the last heartbeat.
+      // A lease on its own proves neither readiness nor disconnection.
+      if (current === null && now - this.snap.updatedAtMs <= VPN_STATUS_STALE_MS) return;
+      this.updateSnap('restarting', '', false, [], this.snap.generation, '');
+    } else if (current?.state === 'starting' || !held) {
+      const message = this.ownedGeneration === this.snap.generation ? vpnFailure(current, this.ownedGeneration, 'final', now) : '';
       this.ownedGeneration = 0;
-      this.updateSnap('stopped', '', false, [], this.snap.generation, '');
+      this.updateSnap('stopped', '', false, [], this.snap.generation, message);
     }
   }
 
@@ -252,8 +284,7 @@ export class ExtensionVpnController implements VpnController {
     return want;
   }
 
-  private nextGeneration(): number {
-    const current: VpnStatusRecord | null = readVpnStatus(this.filesDir);
+  private nextGeneration(current: VpnStatusRecord | null): number {
     const seen: number = current !== null ? current.generation : 0;
     const base: number = Math.max(this.snap.generation, Math.max(this.ownedGeneration, seen));
     return Math.max(Date.now(), base + 1);
@@ -276,13 +307,41 @@ export class ExtensionVpnController implements VpnController {
     return this.snap;
   }
 
-  private async startPhase(phase: string, egressAvailable: boolean): Promise<VpnStartResult> {
-    const source: [string, string, string] = this.consumePendingSource();
+  // The OS may keep a failed extension alive without calling onCreate again.
+  // Only stop an idle instance whose terminal record still matches this attempt.
+  private async stopIdleExtension(generation: number): Promise<boolean> {
+    const status = readVpnStatus(this.filesDir);
+    if (status === null || status.generation !== generation || (status.state !== 'failed' && status.state !== 'stopped') ||
+      isVpnLeaseHeld(this.filesDir)) return false;
+    let stopped = false;
+    try {
+      await vpnExtension.stopVpnExtensionAbility(this.wantFor(0));
+      stopped = true;
+    } catch (_) {
+      // A manual retry can still proceed. Do not restart automatically on uncertainty.
+    }
+    clearVpnStatusIfGeneration(this.filesDir, generation);
+    return stopped && vpnFailure(status, generation, 'final', Date.now()) === 'vpn_network_changed' &&
+      !isVpnLeaseHeld(this.filesDir) && readVpnStatus(this.filesDir) === null;
+  }
+
+  private async startPhase(phase: string, egressAvailable: boolean, attempt?: VpnAttempt,
+    handoverSource?: [string, string, string]): Promise<VpnStartResult> {
+    const source: [string, string, string] = handoverSource ?? this.consumePendingSource();
+    if (attempt?.cancelled) return { ok: false, code: 'vpn_cancelled' };
     if (source[0].length === 0 || source[1].length === 0 || !isValidFingerprint(source[2])) {
       return { ok: false, code: 'handoff_source_missing' };
     }
     if (isVpnLeaseHeld(this.filesDir)) return { ok: false, code: 'vpn_not_owned' };
-    const generation: number = this.nextGeneration();
+    const previous = readVpnStatus(this.filesDir);
+    if (handoverSource && previous !== null) return { ok: false, code: 'vpn_not_owned' };
+    const generation: number = this.nextGeneration(previous);
+    if (previous !== null && previous.state === 'failed') {
+      await this.stopIdleExtension(previous.generation);
+      if (isVpnLeaseHeld(this.filesDir) || readVpnStatus(this.filesDir) !== null) {
+        return { ok: false, code: 'vpn_not_owned' };
+      }
+    }
     const staged: boolean = await stageVpnRequest(this.filesDir, {
       generation: generation,
       phase: phase,
@@ -294,6 +353,11 @@ export class ExtensionVpnController implements VpnController {
     if (!staged) {
       return { ok: false, code: 'handoff_stage_failed' };
     }
+    if (attempt?.cancelled || (handoverSource && (attempt?.keepWaiting?.() !== true ||
+      isVpnLeaseHeld(this.filesDir) || readVpnStatus(this.filesDir) !== null))) {
+      await clearVpnRequest(this.filesDir, generation);
+      return { ok: false, code: 'vpn_cancelled' };
+    }
     this.updateSnap(phase === 'join' ? 'joining' : 'restarting', phase, false, [], generation, '');
     try {
       await vpnExtension.startVpnExtensionAbility(this.wantFor(generation));
@@ -302,13 +366,38 @@ export class ExtensionVpnController implements VpnController {
       this.updateSnap('failed', phase, false, [], generation, 'vpn_start_failed');
       return { ok: false, code: 'vpn_start_failed' };
     }
-    let firstBeat: number = 0;
-    const deadline: number = Date.now() + VPN_START_TIMEOUT_MS;
+    const startedAt = Date.now();
+    const resume = phase === 'final' && !egressAvailable && attempt?.keepWaiting !== undefined;
+    const deadline = startedAt + (resume ? VPN_RESUME_TIMEOUT_MS : VPN_START_TIMEOUT_MS);
     while (Date.now() < deadline) {
       const status: VpnStatusRecord | null = readVpnStatus(this.filesDir);
-      if (status !== null && isFreshRunning(status, generation, phase, Date.now())) {
-        if (firstBeat === 0) firstBeat = status.updatedAtMs;
-        if (status.updatedAtMs <= firstBeat || !isVpnLeaseHeld(this.filesDir)) {
+      if (attempt?.cancelled) {
+        if (status !== null && status.generation === generation) {
+          this.ownedGeneration = generation;
+          const stopped = await this.stop();
+          return { ok: false, code: stopped.ok ? 'vpn_cancelled' : 'vpn_rollback_failed' };
+        }
+        if (!isVpnLeaseHeld(this.filesDir)) {
+          await clearVpnRequest(this.filesDir, generation);
+          if (isVpnLeaseHeld(this.filesDir)) continue;
+          this.updateSnap('stopped', '', false, [], generation, '');
+          return { ok: false, code: 'vpn_cancelled' };
+        }
+        if (status !== null) return { ok: false, code: 'vpn_generation_mismatch' };
+        // The owner may be between acquiring its lease and publishing it.
+        await delayMs(VPN_POLL_INTERVAL_MS);
+        continue;
+      }
+      // A pending heartbeat proves progress only. It must not authorize
+      // management reads or be adopted by refreshFinal as a working VPN.
+      const now = Date.now();
+      const extended = now >= startedAt + VPN_START_TIMEOUT_MS;
+      if (status !== null && isFreshRunning(status, generation, phase, now, true)) {
+        // The extension publishes 'running' only after starting this generation.
+        // A fresh, owned result needs no second heartbeat.
+        if (extended && (!resume || attempt?.keepWaiting?.() !== true || status.egressAvailable)) break;
+        if ((extended || status.state === 'running') && !isVpnLeaseHeld(this.filesDir)) break;
+        if (status.state !== 'running') {
           await delayMs(VPN_POLL_INTERVAL_MS);
           continue;
         }
@@ -321,18 +410,18 @@ export class ExtensionVpnController implements VpnController {
       }
       if (status !== null && status.generation === generation && (status.state === 'failed' || status.state === 'stopped')) {
         await clearVpnRequest(this.filesDir, generation);
-        const code = /^vpn_[a-z_]+_failed$/.test(status.failure) ? status.failure : 'vpn_start_failed';
-        // The platform can keep a failed extension alive without another onCreate.
-        if (!isVpnLeaseHeld(this.filesDir)) {
-          try {
-            await vpnExtension.stopVpnExtensionAbility(this.wantFor(0));
-          } catch (_) {
-            // The extension may already have exited.
-          }
-        }
+        const code = vpnFailure(status, generation, phase, now) || 'vpn_start_failed';
+        const detached = await this.stopIdleExtension(generation);
         this.updateSnap('failed', phase, false, [], generation, code);
+        // Retry once within this tap. Reuse only its validated final, never a
+        // join, exit, or live session, and never take over a replacement.
+        if (code === 'vpn_network_changed' && detached && !handoverSource && !egressAvailable &&
+          attempt && !attempt.cancelled && attempt.keepWaiting?.() === true) {
+          return this.startPhase('final', false, attempt, source);
+        }
         return { ok: false, code: code };
       }
+      if (extended) break;
       await delayMs(VPN_POLL_INTERVAL_MS);
     }
     // Roll back only our own generation; never stop another/unknown generation.
@@ -366,7 +455,7 @@ export class ExtensionVpnController implements VpnController {
     return { ok: true, code: 'ok' };
   }
 
-  async startFinal(_finalProfileJson: string, egressAvailable: boolean): Promise<VpnStartResult> {
+  async startFinal(_finalProfileJson: string, egressAvailable: boolean, attempt?: VpnAttempt): Promise<VpnStartResult> {
     if (this.ownedGeneration > 0) {
       // Stop our own prior generation (e.g. join) and confirm lock release before
       // starting final, keeping pendingSource intact for startPhase('final').
@@ -377,7 +466,7 @@ export class ExtensionVpnController implements VpnController {
         return stopped;
       }
     }
-    return this.startPhase('final', egressAvailable);
+    return this.startPhase('final', egressAvailable, attempt);
   }
 
   async stop(): Promise<VpnStartResult> {
@@ -391,6 +480,11 @@ export class ExtensionVpnController implements VpnController {
       return { ok: false, code: 'vpn_generation_mismatch' };
     }
     await clearVpnRequest(this.filesDir, target);
+    // Clearing the handoff can yield to a replacement extension.
+    const latest = readVpnStatus(this.filesDir);
+    if (latest !== null ? latest.generation !== target : isVpnLeaseHeld(this.filesDir)) {
+      return { ok: false, code: 'vpn_generation_mismatch' };
+    }
     try {
       await vpnExtension.stopVpnExtensionAbility(this.wantFor(0));
     } catch (e) {
@@ -401,7 +495,7 @@ export class ExtensionVpnController implements VpnController {
       if (!isVpnLeaseHeld(this.filesDir)) {
         this.ownedGeneration = 0;
         clearVpnStatusIfGeneration(this.filesDir, target);
-        this.updateSnap('stopped', '', false, [], target, '');
+        this.updateSnap('stopped', '', false, [], target, vpnFailure(latest, target, 'final', Date.now()));
         return { ok: true, code: 'ok' };
       }
       await delayMs(VPN_POLL_INTERVAL_MS);

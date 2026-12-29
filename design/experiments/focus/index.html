@@ -1,0 +1,223 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,user-scalable=no">
+<title>OwnMesh · 定位</title>
+<style>
+*{box-sizing:border-box}
+html{font-size:min(1vw,2.32vh);font-family:"Segoe UI","Noto Sans SC","PingFang SC","Microsoft YaHei",sans-serif;color:#1a2031;text-rendering:geometricPrecision}
+body{margin:0;background:#10141f;overflow:hidden;touch-action:none;user-select:none;-webkit-user-select:none;-webkit-tap-highlight-color:transparent}
+#stage{position:fixed;inset:0;isolation:isolate;cursor:crosshair;overflow:hidden}
+#base,.desk,#dusk,#threads{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
+.desk{background:#fff;display:grid;grid-template-columns:18.2% 57.4% auto;grid-template-rows:5.2rem auto;transform-origin:0 0;overflow:hidden}
+header,header>*,aside p,.person,.sideTitle,.info,.nav,.sect,.chartTitle,.signal{display:flex;align-items:center}
+header{grid-column:1/-1;border-bottom:1px solid #e8eaf0;font-size:1.48rem;justify-content:space-between;padding:0 2.1rem;letter-spacing:.015em}
+header>*,.person,.sideTitle,.info,.nav,.signal{gap:1.05rem}
+svg.icon{display:block;width:1.8rem;height:1.8rem;fill:none;stroke:currentColor;stroke-width:1.6;stroke-linecap:round;stroke-linejoin:round}
+.app{margin-right:.55rem;width:2.45rem;height:2.45rem}
+.dim,.sideTitle,.info,.sect{color:#7c8495}
+header .dim{font-size:1.3rem}
+.small{font-size:1.22rem}
+header .right{gap:1.95rem}
+aside{background:#f6f7fa;padding:2.45rem 1rem 0;color:#4e5668;font-size:1.39rem}
+aside p,.sideTitle{margin:0;padding:.99rem 1.1rem;gap:.86rem}
+aside .current{color:#2a49c7;background:#e6eafa;border-radius:.7rem;font-weight:600}
+.sideTitle,.sect{font-size:1.25rem;margin-bottom:.45rem;font-weight:500}
+aside hr{margin:1.65rem 1.1rem;border:0;border-top:1px solid #e2e5ed}
+aside p.sub{padding-left:2.4rem}
+aside p svg.icon{width:1.65rem;height:1.65rem}
+main{padding:3.32rem 4.78rem;position:relative;min-width:0}
+h1{margin:0 0 .8rem;font-size:3.35rem;font-weight:675;line-height:1.28;letter-spacing:.023em;color:#121b2b}
+.info{font-size:1.25rem;margin-bottom:2rem}
+p.body{font-size:1.63rem;line-height:1.83;letter-spacing:.035em;margin:.8rem 0 2rem;color:#2e3542}
+strong{font-weight:600}
+mark{color:inherit;background:#e1e8ff;box-shadow:0 .15rem 0 #879af4;padding:.07rem .04rem}
+.chartTitle{justify-content:space-between;font-size:1.58rem;line-height:1.3;margin-bottom:.65rem}
+.signal{font-size:1.25rem;color:#4262d7;gap:.62rem;font-variant-numeric:tabular-nums}
+.signal:before{content:"";border-radius:50%;background:currentColor;width:.72rem;height:.72rem}
+#chart{width:100%;display:block;overflow:visible}
+section{padding:3.58rem 2.5rem 2rem 1.95rem;position:relative}
+section:before{content:"";position:absolute;height:84%;top:3.6rem;left:0;border-left:1px solid #ebedf3}
+.sect{justify-content:space-between;margin:0 0 2.6rem}
+.person{font-size:1.44rem;color:#343e4c;font-weight:630;gap:.82rem}
+.person .dim{font-size:1.16rem;font-weight:400}
+.avatar{display:inline-grid;place-items:center;position:relative;width:2.65rem;height:2.65rem;border-radius:50%;font-size:1.23rem;color:white;background:#5c73d0}
+.avatar.dark{background:#384657}
+.note{font-size:1.48rem;letter-spacing:.022em;line-height:1.75;margin:1rem 0 1.16rem;color:#313a4e}
+.quote{padding-left:1.2rem;border-left:.18rem solid #a8b9fa;font-size:1.3rem;color:#81899e;margin:1.15rem 0}
+.reply{font-size:1.29rem;color:#4965d6}
+.second{border-top:1px solid #ebedf3;padding-top:1.95rem;margin-top:1.95rem}
+#dusk{background:radial-gradient(ellipse 46% 73% at var(--x,50%) var(--y,50%),#3249a028,#21316f76 57%,#121c3eb8 82%,#0a1635cc);opacity:0;backdrop-filter:blur(.18rem)}
+#threads{overflow:visible}
+#focus{position:absolute;pointer-events:none;transform-origin:center;overflow:hidden;box-shadow:0 3.1rem 5.8rem -1.3rem #060c27ad,0 .9rem 1.6rem -.35rem #0717406e,0 0 0 1px #d1e0ff,0 0 0 .63rem #7693ff42,0 -.52rem .7rem -.3rem #c9ddffaa}
+#focus:after{content:"";position:absolute;inset:0;box-shadow:inset 0 0 0 1px #ffffffb8;opacity:var(--lit,0);border-radius:inherit;pointer-events:none;background:linear-gradient(var(--a,161deg),#c6dcff7a,#fff0 19%,#fff0 86%,#b7caff4d)}
+#edge{position:absolute;top:57%;right:0;width:max(42px,4.6rem);height:min(41%,15rem);transform:translateY(-50%);display:flex;align-items:center;justify-content:flex-end;pointer-events:none}
+#edge:after{content:"";background:#4863e2;width:max(4px,.45rem);height:54%;margin-right:max(6px,1rem);border-radius:2rem}
+#edge.zoomed:after{background:#25387f;box-shadow:-.53rem 0 0 -.07rem #9eaef8}
+#tag{font-size:max(12px,1.4rem);font-weight:480;letter-spacing:.05em;font-variant-numeric:tabular-nums;color:white;white-space:nowrap;position:absolute;pointer-events:none;text-shadow:0 1px 3px #10133055}
+#tag b{font-size:1.12em;letter-spacing:.04em;font-weight:580;margin-right:.88rem}
+[hidden]{display:none!important}
+@media(max-aspect-ratio:4/3){
+html{font-size:1.41vw}
+.desk{grid-template-columns:100%;grid-template-rows:7rem auto}
+aside,section,header .dim{display:none}
+header,.body{font-size:2.25rem!important}
+main{padding:4rem 5rem}
+.info,.chartTitle,.signal{font-size:1.98rem}
+h1{font-size:4.85rem}
+}
+</style>
+<div id="stage" role="application" aria-label="按住拖动定位，放开放大，再点右侧回到全局">
+<div id="base">
+<div class="desk">
+<header>
+<div><svg class="app" viewBox="0 0 28 28"><path fill="#405bd9" d="M2 24V11L14 3l12 8v13l-12-8z"/><path fill="#96afff" d="m2 24 12-8v-5L2 19z"/></svg><span class="dim">观测手册</span><i data-i="next"></i><strong>近岸潮位记录</strong><i data-i="done" class="dim"></i></div>
+<div class="right"><i data-i="search"></i><i data-i="chat"></i><span>分享</span><span class="avatar dark">林</span></div>
+</header>
+<aside>
+<p><i data-i="clock"></i>最近打开</p>
+<p><i data-i="star"></i>收藏</p><hr>
+<div class="sideTitle">我的文档</div>
+<p><i data-i="folder"></i>海岸调查</p>
+<p class="sub current"><i data-i="doc"></i>近岸潮位记录</p>
+<p class="sub"><i data-i="doc"></i>测站布置</p>
+<p class="sub"><i data-i="doc"></i>图例说明</p>
+<p><i data-i="folder"></i>往期归档</p>
+</aside>
+<main>
+<h1>近岸潮位记录</h1>
+<div class="info">东港观测站　·　六月十八日</div>
+<p class="body">上午的涨潮持续了六小时。<mark>首次高潮</mark>出现在 08:24，水位达到 3.82 米，较昨日提前了十二分钟。</p>
+<div class="chartTitle"><strong>潮位变化</strong><span class="signal">实测值（米）</span></div>
+<svg id="chart" viewBox="0 0 480 164" xmlns="http://www.w3.org/2000/svg"></svg>
+<p class="body">午后转东南风，水面出现短周期波动。相邻两次高潮的时间差为十二小时三十二分。</p>
+</main>
+<section>
+<div class="sect">批注（2）<i data-i="chat"></i></div>
+<div class="person"><span class="avatar">沈</span>沈宁<span class="dim">09:16</span></div>
+<div class="quote">首次高潮</div>
+<p class="note">这里用站点的实测时间，和下方曲线保持一致。</p>
+<div class="reply">回复</div>
+<div class="person second"><span class="avatar dark">林</span>林航<span class="dim">09:32</span></div>
+<p class="note">夜间的观测数据也已同步，可以核对了。</p>
+</section>
+</div></div>
+<div id="dusk"></div>
+<div id="focus" aria-hidden="true" hidden></div>
+<svg id="threads" xmlns="http://www.w3.org/2000/svg" hidden>
+<defs><linearGradient id="thread" gradientUnits="userSpaceOnUse"><stop stop-color="#e4f0ff"/><stop offset="1" stop-color="#9eb2ff" stop-opacity=".25"/></linearGradient></defs>
+<path id="filament" fill="none" stroke="url(#thread)" stroke-width="1.2"/>
+<path id="ribbon" fill="url(#thread)" opacity=".15"/>
+<g id="tip" fill="none"><circle r="13" stroke="#cbd9ff" stroke-width="1"/><circle r="3" fill="#fff"/></g>
+<path id="corners" stroke="#e1edff" stroke-width="2.1" stroke-linecap="round" fill="none"/>
+</svg>
+<div id="tag" hidden></div><div id="edge"></div>
+</div>
+<script>
+const $=id=>document.getElementById(id);
+const icons={
+next:'m9 6 6 6-6 6',done:'M6 18a5 5 0 0 1-1-10 7 7 0 0 1 13.5 1A4.6 4.6 0 0 1 18 18M9 13l2 2 4-4',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0M15 15l6 6',chat:'M5 4H19Q21 4 21 6V16Q21 18 19 18H11L6 21V18H5Q3 18 3 16V6Q3 4 5 4M8 11H16',clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0M12 6v6l4 2',star:'m12 3 2.9 6.1 6.6.8-4.7 4.6 1.2 6.6-6-3.1-6 3.1 1.2-6.6-4.7-4.6 6.6-.8Z',folder:'M3 7q0-2 2-2h5l2 2h7q2 0 2 2v8q0 2-2 2H5q-2 0-2-2Z',doc:'M6 3h8l4 4v14H6ZM14 3v5h4M9 13h6M9 17h4'};
+for(const icon of document.querySelectorAll('[data-i]'))icon.innerHTML='<svg class="icon" viewBox="0 0 24 24"><path d="'+icons[icon.dataset.i]+'"/></svg>';
+const line='M26 96 C45 106 55 117 68 117 S95 103 110 82 C141 40 159 17 183 17 C215 17 232 58 258 85 S289 113 304 113 C332 113 341 89 363 69 S398 28 417 28 S446 43 473 80';
+$('chart').innerHTML='<defs><linearGradient id="sea" x2="0" y2="100%"><stop stop-color="#627fef" stop-opacity=".33"/><stop offset="1" stop-color="#bad7ff" stop-opacity=".03"/></linearGradient></defs>'+
+[0,1,2,3,4].map(i=>'<g transform="translate(0 '+(12+30*i)+')"><path d="M26 0H473" stroke="#e1e5ed"/><text y="4" style="fill:#777f92;font-size:12px">'+(4-i)+'</text></g>').join('')+
+['00:00','06:00','12:00','18:00','24:00'].map((t,i)=>'<text x="'+(26+111*i)+'" y="155" style="fill:#777f92;font-size:12px" text-anchor="'+(i===0?'start':i===4?'end':'middle')+'">'+t+'</text>').join('')+
+'<path fill="url(#sea)" d="'+line+'V132H26Z"/><path d="'+line+'" stroke="#4266e4" stroke-width="2.5" fill="none"/><path d="M183 17V132" stroke="#6d8af0" stroke-dasharray="3 3"/><circle cx="183" cy="17" r="5" stroke="white" stroke-width="2" fill="#3556d6"/><text x="201" y="13" style="fill:#3450c3;font-weight:600;font-size:13px">3.82</text>';
+const stage=$('stage'),base=$('base'),focus=$('focus'),dusk=$('dusk'),threads=$('threads'),edge=$('edge'),tag=$('tag');
+const near=base.firstElementChild.cloneNode(true);focus.append(near);
+const still=matchMedia('(prefers-reduced-motion: reduce)');
+const Z=2.5,fit=(x,min=0,max=1)=>Math.max(min,Math.min(max,x));
+let W,H,x,y,lift=0,depth=0,hand,frame,timer,mode='global';
+function reset(){
+  cancelAnimationFrame(frame);clearTimeout(timer);hand=null;mode='global';
+  W=stage.clientWidth;H=stage.clientHeight;near.style.width=W+'px';near.style.height=H+'px';
+  x=W*.47;y=H*.56;lift=depth=0;paint();
+}
+function attr(el,attrs){for(const [k,v] of Object.entries(attrs))el.setAttribute(k,v)}
+function paint(){
+  const contrast=lift*(1-depth),ex=x/W-.5,ey=y/H-.5;
+  edge.hidden=!!contrast;edge.classList.toggle('zoomed',depth>.5);
+  tag.hidden=contrast<.015||!hand||mode==='global';
+  threads.toggleAttribute('hidden',tag.hidden);
+  base.style.transform='scale('+(1-.05*lift)+')';
+  dusk.style.cssText='opacity:'+lift+';--x:'+x+'px;--y:'+y+'px';
+  focus.hidden=lift<.001;
+  if(focus.hidden)return;
+  const k=1+.25*lift+(Z-1.25)*depth,ww=W*k/Z,hh=H*k/Z;
+  // Keep the exact destination visible to the left of the thumb.
+  const rail=hand?.right?Math.max(0,x+W/(2*Z)+W*.105-hand.x):0;
+  const safe=H*.052*contrast;
+  const cx=fit(W*.5+ex*W*(1-.09*lift)*(1-depth)-rail*contrast,ww/2+safe,W-ww/2-safe);
+  const cy=fit(H*.5+ey*H*(1-.09*lift)*(1-depth),hh/2+safe,H-hh/2-safe);
+  const left=cx-ww/2,top=cy-hh/2,r=H*.026*contrast;
+  near.style.transform='translate('+(ww/2-k*x)+'px,'+(hh/2-k*y)+'px) scale('+k+')';
+  focus.style.cssText='width:'+ww+'px;height:'+hh+'px;left:'+left+'px;top:'+top+'px;border-radius:'+r+'px;--lit:'+contrast+';--a:'+(151+ex*53+ey*28)+'deg;opacity:'+Math.min(1,lift*2);
+  if(tag.hidden||!hand)return;
+  tag.style.opacity=threads.style.opacity=contrast;
+  tag.innerHTML=hand.cancel?'松开取消':'<b>2.5×</b>松开放大';
+  tag.style.left=(cx-tag.offsetWidth/2)+'px';
+  tag.style.top=(cy+hh/2+38>H?top-tag.offsetHeight-12:cy+hh/2+11)+'px';
+  const tx=hand.x,ty=hand.y,s=Math.sign(tx-cx)||1;
+  const join=cx+s*(ww/2+6),jy=fit(ty*.5+cy*.5,cy-hh*.3,cy+hh*.3);
+  const gap=W*.007*contrast,hw=ww/2+gap,ht=hh/2+gap,cr=r+gap,t=fit(H*.039,8,23);
+  const cut=[];for(const a of [-1,1])for(const b of [-1,1]){
+    const X=cx+a*hw,Y=cy+b*ht;
+    cut.push('M'+(X-a*(cr+1.5*t))+' '+Y+'H'+(X-a*cr)+'Q'+X+' '+Y+' '+X+' '+(Y-b*cr)+'V'+(Y-b*(cr+t)));
+  }
+  attr($('corners'),{d:cut.join('')});attr($('tip'),{transform:'translate('+tx+' '+ty+')'});
+  const m=tx*.5+join*.5;
+  attr($('thread'),{x1:join,y1:jy,x2:tx,y2:ty});
+  const free=Math.abs(tx-cx)>ww/2+32;
+  attr($('filament'),{d:free?'M'+join+' '+jy+'C'+m+' '+jy+' '+m+' '+ty+' '+tx+' '+ty:''});
+  attr($('ribbon'),{d:free?'M'+join+' '+(jy-13)+'C'+m+' '+(jy-13)+' '+m+' '+ty+' '+tx+' '+ty+'C'+m+' '+ty+' '+m+' '+(jy+13)+' '+join+' '+(jy+13)+'Z':''});
+}
+function glide(a,b,duration){
+  cancelAnimationFrame(frame);const l=lift,z=depth,start=performance.now();
+  function run(now){
+    const t=still.matches?1:fit((now-start)/duration);
+    const e=1-Math.pow(1-t,3);
+    lift=l+(a-l)*e;depth=z+(b-z)*e;paint();
+    if(t<1)frame=requestAnimationFrame(run);else if(mode!=='aim')hand=null;
+  }
+  run(start);
+}
+function place(){
+  const {x:tx,y:ty,right}=hand;
+  hand.cancel=ty<16||ty>H-16||tx<9||tx>W-5;
+  x=fit(right?W*.8+(tx-W*.92)*2.25:tx,W*.2,W*.8);
+  y=fit(right?H*.5+(ty-H*.55)*1.38:ty,H*.2,H*.8);
+}
+function aim(){
+  clearTimeout(timer);mode='aim';place();glide(1,0,225);
+}
+function restore(){
+  clearTimeout(timer);timer=0;mode='global';glide(0,0,295);
+}
+function enter(){
+  mode='zoom';glide(1,1,325);
+}
+stage.onpointerdown=e=>{
+  if(!e.isPrimary||e.button!==0)return;
+  stage.setPointerCapture(e.pointerId);
+  const tx=e.clientX,ty=e.clientY;
+  hand={id:e.pointerId,ox:tx,oy:ty,x:tx,y:ty,right:tx>W*.79,cancel:false};
+  if(mode==='zoom'){restore();hand=null;return}
+  timer=setTimeout(aim,145);
+};
+stage.onpointermove=e=>{
+  if(!hand||hand.id!==e.pointerId||!e.buttons||mode==='zoom')return;
+  hand.x=e.clientX;hand.y=e.clientY;
+  if(mode==='global'&&timer&&Math.hypot(hand.x-hand.ox,hand.y-hand.oy)>6)aim();
+  if(mode==='aim'){place();paint()}
+};
+stage.onpointerup=e=>{
+  if(hand?.id!==e.pointerId)return;
+  clearTimeout(timer);timer=0;
+  if(mode==='aim'){hand.cancel?restore():enter()}
+};
+stage.onpointercancel=()=>restore();stage.oncontextmenu=e=>e.preventDefault();
+window.onkeydown=e=>{if(e.key==='Escape')restore()};
+window.onresize=reset;window.onblur=()=>{if(mode==='aim'||timer)restore()};
+reset();
+</script>
+</html>

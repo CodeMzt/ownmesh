@@ -125,5 +125,8 @@ describe('permission eligibility + rule lookup', () => {
     expect(findRule(rules, dual, laptop)).toBeNull();
     expect(findRule(rules, device({ id: 'd1', name: 'renamed' }), dual)?.remote).toBe('control');
     expect(findRule([], laptop, dual)).toBeNull();
+    const other = device({ id: 'd8', name: 'tablet', title: 'laptop' });
+    expect(findRule(rules, other, dual)).toBeNull();
+    expect(findRule([{ ...rules[0], sourceId: null }], other, dual)).toBeNull();
   });
 });

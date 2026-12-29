@@ -10,15 +10,21 @@
 //!   requests (`file-op`, `clipboard-stdio`, `rotate-password`) can be requested;
 //! * `authorize_grant` binds the verified signed host-policy grant to the signer's P-256 key.
 
+use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 use std::time::Duration;
 
+use base64::engine::general_purpose::STANDARD;
+use base64::Engine;
 use russh::client::{self, Handle};
 use russh::keys::PublicKey;
 use russh::{Channel, ChannelMsg};
 use sha2::{Digest, Sha256};
-use tokio::time::timeout;
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+use tokio::time::{timeout, timeout_at, Instant};
+use zeroize::Zeroizing;
 
 use ownmesh_trust::host_policy::VerifiedHostPolicy;
 use ownmesh_trust::inventory::{FileAccess, RemoteAccess};
@@ -30,6 +36,144 @@ use crate::SshError;
 
 pub const DEFAULT_CONNECT_TIMEOUT: Duration = Duration::from_secs(8);
 pub const DEFAULT_REQUEST_TIMEOUT: Duration = Duration::from_secs(10);
+const MAX_CONNECT_HEADER_BYTES: usize = 8192;
+
+/// Local in-app mesh helper endpoint (`127.0.0.1:<port>`) protected by a
+/// short-lived per-helper password. Never reads environment proxy settings and
+/// never exposes credentials in `Debug`, logs, or errors.
+#[derive(Clone)]
+pub struct LocalBridge {
+    port: u16,
+    password: Zeroizing<String>,
+}
+
+impl std::fmt::Debug for LocalBridge {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LocalBridge")
+            .field("port", &self.port)
+            .field("password", &"[redacted]")
+            .finish()
+    }
+}
+
+impl LocalBridge {
+    pub fn new(port: u16, password: Zeroizing<String>) -> Self {
+        Self { port, password }
+    }
+}
+
+fn is_overlay_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => {
+            let o = v4.octets();
+            o[0] == 100 && (64..=127).contains(&o[1])
+        }
+        IpAddr::V6(v6) => {
+            let s = v6.segments();
+            s[0] == 0xfd7a && s[1] == 0x115c && s[2] == 0xa1e0
+        }
+    }
+}
+
+fn validate_overlay_authority(host: &str, port: u16) -> Result<String, SshError> {
+    if port != HOST_AGENT_SSH_PORT {
+        return Err(SshError::InvalidInput("bridge target port must be 22380".into()));
+    }
+    let ip: IpAddr = host
+        .parse()
+        .map_err(|_| SshError::InvalidInput("bridge target host must be a literal overlay IP".into()))?;
+    if !is_overlay_ip(ip) {
+        return Err(SshError::InvalidInput("bridge target host must be in the overlay network".into()));
+    }
+    Ok(match ip {
+        IpAddr::V4(v4) => format!("{v4}:{port}"),
+        IpAddr::V6(v6) => format!("[{v6}]:{port}"),
+    })
+}
+
+fn is_http_200_status_line(line: &str) -> bool {
+    match line.split_once(' ') {
+        Some((version, rest)) => {
+            (version == "HTTP/1.1" || version == "HTTP/1.0")
+                && (rest == "200" || rest.starts_with("200 "))
+        }
+        None => false,
+    }
+}
+
+async fn dial_local_bridge(
+    authority: &str,
+    via: &LocalBridge,
+    deadline: Instant,
+) -> Result<TcpStream, SshError> {
+    if via.port == 0 {
+        return Err(SshError::InvalidInput("local bridge port must be non-zero".into()));
+    }
+    if via.password.is_empty()
+        || via.password.bytes().any(|b| b == b'\r' || b == b'\n' || b == 0)
+    {
+        return Err(SshError::InvalidInput("invalid local bridge credential".into()));
+    }
+    let mut userpass = Zeroizing::new(String::with_capacity(8 + via.password.len()));
+    userpass.push_str("ownmesh:");
+    userpass.push_str(via.password.as_str());
+    let auth_b64 = Zeroizing::new(STANDARD.encode(userpass.as_bytes()));
+    drop(userpass);
+    let req = Zeroizing::new(format!(
+        "CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\nProxy-Authorization: Basic {}\r\n\r\n",
+        auth_b64.as_str()
+    ));
+    drop(auth_b64);
+
+    let proxy_addr = SocketAddr::from(([127, 0, 0, 1], via.port));
+    timeout_at(deadline, async move {
+        let mut stream = TcpStream::connect(proxy_addr)
+            .await
+            .map_err(|_| SshError::Connect("local bridge connection failed".into()))?;
+        stream
+            .write_all(req.as_bytes())
+            .await
+            .map_err(|_| SshError::Connect("local bridge write failed".into()))?;
+        stream
+            .flush()
+            .await
+            .map_err(|_| SshError::Connect("local bridge write failed".into()))?;
+        drop(req);
+
+        // Read strictly one byte at a time so no bytes of the SSH banner
+        // immediately following `\r\n\r\n` are ever consumed.
+        let mut headers = Vec::with_capacity(256);
+        let mut byte = [0u8; 1];
+        loop {
+            if headers.len() >= MAX_CONNECT_HEADER_BYTES {
+                return Err(SshError::Connect("local bridge response headers too large".into()));
+            }
+            let n = stream
+                .read(&mut byte)
+                .await
+                .map_err(|_| SshError::Connect("local bridge read failed".into()))?;
+            if n == 0 {
+                return Err(SshError::Connect("local bridge closed before CONNECT completed".into()));
+            }
+            headers.push(byte[0]);
+            if headers.len() >= 4 && &headers[headers.len() - 4..] == b"\r\n\r\n" {
+                break;
+            }
+        }
+        let header_text = std::str::from_utf8(&headers)
+            .map_err(|_| SshError::Connect("local bridge returned invalid headers".into()))?;
+        let status_line = header_text
+            .split("\r\n")
+            .next()
+            .unwrap_or("");
+        if !is_http_200_status_line(status_line) {
+            return Err(SshError::Connect("local bridge rejected CONNECT request".into()));
+        }
+        Ok(stream)
+    })
+    .await
+    .map_err(|_| SshError::ConnectTimeout)?
+}
 
 /// Expected SSH host-key fingerprint from a verified target certificate.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,6 +226,7 @@ pub struct SshClientConfig {
     pub connect_timeout: Duration,
     pub request_timeout: Duration,
     pub inactivity_timeout: Option<Duration>,
+    pub keepalive_interval: Option<Duration>,
 }
 
 impl SshClientConfig {
@@ -98,6 +243,7 @@ impl SshClientConfig {
             connect_timeout: DEFAULT_CONNECT_TIMEOUT,
             request_timeout: DEFAULT_REQUEST_TIMEOUT,
             inactivity_timeout: None,
+            keepalive_interval: None,
         }
     }
 
@@ -200,6 +346,11 @@ impl SshConnection {
         self.host_key_digest
     }
 
+    /// A revoked subsystem can reach EOF while its SSH connection stays open.
+    pub fn transport_closed(&self) -> bool {
+        self.handle.is_closed()
+    }
+
     /// Open a session channel and request one allowlisted subsystem or fixed exec. The
     /// request is sent with `want_reply = true`; server failure/timeout closes the channel
     /// and returns an error. No PTY, shell, environment, or forwarding request is possible.
@@ -298,38 +449,14 @@ impl SshConnection {
     }
 }
 
-/// Connect to the host agent over TCP (overlay address), verify the pinned host key,
-/// authenticate with publickey via `signer`, and return the authenticated connection.
-pub async fn connect_with_signer(
+async fn authenticate_connected(
     config: &SshClientConfig,
+    verifier: Arc<PinnedHostKeyVerifier>,
+    seen: Arc<AtomicBool>,
+    mismatch: Arc<AtomicBool>,
+    mut handle: Handle<ClientHandler>,
     signer: SharedSigner,
 ) -> Result<SshConnection, SshError> {
-    if config.host.is_empty() || config.username.is_empty() {
-        return Err(SshError::InvalidInput("host and username are required".into()));
-    }
-    let verifier = Arc::new(PinnedHostKeyVerifier::from_fingerprint(&config.host_key_fingerprint)?);
-    let seen = Arc::new(AtomicBool::new(false));
-    let mismatch = Arc::new(AtomicBool::new(false));
-    let handler = ClientHandler {
-        verifier: verifier.clone(),
-        seen: seen.clone(),
-        mismatch: mismatch.clone(),
-    };
-    let ssh_config = Arc::new(client::Config {
-        inactivity_timeout: config.inactivity_timeout,
-        ..Default::default()
-    });
-    let connect_fut = client::connect(ssh_config, (config.host.as_str(), config.port), handler);
-    let mut handle = match timeout(config.connect_timeout, connect_fut).await {
-        Err(_) => return Err(SshError::ConnectTimeout),
-        Ok(Err(e)) => {
-            if mismatch.load(Ordering::SeqCst) {
-                return Err(SshError::HostKeyMismatch);
-            }
-            return Err(SshError::Connect(e.to_string()));
-        }
-        Ok(Ok(handle)) => handle,
-    };
     if !seen.load(Ordering::SeqCst) || mismatch.load(Ordering::SeqCst) {
         return Err(SshError::HostKeyMismatch);
     }
@@ -358,6 +485,86 @@ pub async fn connect_with_signer(
         request_timeout: config.request_timeout,
         host_key_digest: verifier.expected_digest(),
     })
+}
+
+/// Connect to the host agent directly when `via` is `None`, or through the
+/// loopback in-app mesh helper (`127.0.0.1:<port>`) via HTTP/1.1 `CONNECT`
+/// when `via` is `Some`. Never reads environment proxies and never falls back
+/// to a direct connection if the bridge fails.
+pub async fn connect_via(
+    config: &SshClientConfig,
+    signer: SharedSigner,
+    via: Option<&LocalBridge>,
+) -> Result<SshConnection, SshError> {
+    let Some(bridge) = via else {
+        return connect_with_signer(config, signer).await;
+    };
+    if config.host.is_empty() || config.username.is_empty() {
+        return Err(SshError::InvalidInput("host and username are required".into()));
+    }
+    let authority = validate_overlay_authority(&config.host, config.port)?;
+    let verifier = Arc::new(PinnedHostKeyVerifier::from_fingerprint(&config.host_key_fingerprint)?);
+    let deadline = Instant::now() + config.connect_timeout;
+    let stream = dial_local_bridge(&authority, bridge, deadline).await?;
+    let seen = Arc::new(AtomicBool::new(false));
+    let mismatch = Arc::new(AtomicBool::new(false));
+    let handler = ClientHandler {
+        verifier: verifier.clone(),
+        seen: seen.clone(),
+        mismatch: mismatch.clone(),
+    };
+    let ssh_config = Arc::new(client::Config {
+        inactivity_timeout: config.inactivity_timeout,
+        keepalive_interval: config.keepalive_interval,
+        ..Default::default()
+    });
+    let handle = match timeout_at(deadline, client::connect_stream(ssh_config, stream, handler)).await {
+        Err(_) => return Err(SshError::ConnectTimeout),
+        Ok(Err(e)) => {
+            if mismatch.load(Ordering::SeqCst) {
+                return Err(SshError::HostKeyMismatch);
+            }
+            return Err(SshError::Connect(e.to_string()));
+        }
+        Ok(Ok(handle)) => handle,
+    };
+    authenticate_connected(config, verifier, seen, mismatch, handle, signer).await
+}
+
+/// Connect to the host agent over TCP (overlay address), verify the pinned host key,
+/// authenticate with publickey via `signer`, and return the authenticated connection.
+pub async fn connect_with_signer(
+    config: &SshClientConfig,
+    signer: SharedSigner,
+) -> Result<SshConnection, SshError> {
+    if config.host.is_empty() || config.username.is_empty() {
+        return Err(SshError::InvalidInput("host and username are required".into()));
+    }
+    let verifier = Arc::new(PinnedHostKeyVerifier::from_fingerprint(&config.host_key_fingerprint)?);
+    let seen = Arc::new(AtomicBool::new(false));
+    let mismatch = Arc::new(AtomicBool::new(false));
+    let handler = ClientHandler {
+        verifier: verifier.clone(),
+        seen: seen.clone(),
+        mismatch: mismatch.clone(),
+    };
+    let ssh_config = Arc::new(client::Config {
+        inactivity_timeout: config.inactivity_timeout,
+        keepalive_interval: config.keepalive_interval,
+        ..Default::default()
+    });
+    let connect_fut = client::connect(ssh_config, (config.host.as_str(), config.port), handler);
+    let handle = match timeout(config.connect_timeout, connect_fut).await {
+        Err(_) => return Err(SshError::ConnectTimeout),
+        Ok(Err(e)) => {
+            if mismatch.load(Ordering::SeqCst) {
+                return Err(SshError::HostKeyMismatch);
+            }
+            return Err(SshError::Connect(e.to_string()));
+        }
+        Ok(Ok(handle)) => handle,
+    };
+    authenticate_connected(config, verifier, seen, mismatch, handle, signer).await
 }
 
 /// Grant authorized by a verified signed host-policy document for one source device.
@@ -421,5 +628,153 @@ impl AuthorizedGrant {
 
     pub fn files_write_allowed(&self) -> bool {
         self.files == FileAccess::Write
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::signer::SoftwareP256Signer;
+    use tokio::net::TcpListener;
+
+    #[test]
+    fn overlay_authority_and_debug_redaction() {
+        assert_eq!(validate_overlay_authority("100.64.0.10", 22380).unwrap(), "100.64.0.10:22380");
+        assert_eq!(validate_overlay_authority("100.127.255.254", 22380).unwrap(), "100.127.255.254:22380");
+        assert_eq!(
+            validate_overlay_authority("fd7a:115c:a1e0::10", 22380).unwrap(),
+            "[fd7a:115c:a1e0::10]:22380"
+        );
+        for (host, port) in [
+            ("example.com", 22380),
+            ("100.64.0.10", 22),
+            ("100.64.0.10", 0),
+            ("100.64.0.10", 22381),
+            ("127.0.0.1", 22380),
+            ("10.0.0.1", 22380),
+            ("100.63.255.255", 22380),
+            ("100.128.0.0", 22380),
+            ("::1", 22380),
+            ("fd7a:115c:a1e1::1", 22380),
+            ("::ffff:100.64.0.1", 22380),
+            ("[fd7a:115c:a1e0::10]", 22380),
+        ] {
+            assert!(
+                validate_overlay_authority(host, port).is_err(),
+                "expected reject for {host}:{port}"
+            );
+        }
+        assert!(is_http_200_status_line("HTTP/1.1 200 Connection Established"));
+        assert!(is_http_200_status_line("HTTP/1.0 200 OK"));
+        assert!(is_http_200_status_line("HTTP/1.1 200"));
+        for bad in ["HTTP/1.1 2000 OK", "HTTP/1.1 201 OK", "HTTP/1.1 407 Denied", "HTTP/2 200 OK", "HTTP/1.1  200"] {
+            assert!(!is_http_200_status_line(bad), "unexpected accept: {bad}");
+        }
+
+        let secret = "super-secret-bridge-pw";
+        let bridge = LocalBridge::new(12345, Zeroizing::new(secret.to_string()));
+        let dbg = format!("{bridge:?}");
+        assert!(!dbg.contains(secret) && dbg.contains("[redacted]"));
+    }
+
+    #[tokio::test]
+    async fn local_bridge_connect_preserves_ssh_banner_and_rejects_bad_responses() {
+        let secret = "unit-test-pw-99";
+        let expected_auth = format!("Proxy-Authorization: Basic {}", STANDARD.encode(format!("ownmesh:{secret}")));
+        let banner = b"SSH-2.0-OwnMeshTest\r\n";
+
+        // Happy path: IPv4 and IPv6 CONNECT + banner immediately after header terminator.
+        for authority in ["100.64.0.10:22380", "[fd7a:115c:a1e0::10]:22380"] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let expected_head = format!("CONNECT {authority} HTTP/1.1\r\nHost: {authority}\r\n{expected_auth}\r\n\r\n");
+            let server = tokio::spawn(async move {
+                let (mut sock, _) = listener.accept().await.unwrap();
+                let mut buf = vec![0u8; expected_head.len()];
+                sock.read_exact(&mut buf).await.unwrap();
+                assert_eq!(String::from_utf8(buf).unwrap(), expected_head);
+                let mut resp = b"HTTP/1.1 200 Connection Established\r\n\r\n".to_vec();
+                resp.extend_from_slice(banner);
+                sock.write_all(&resp).await.unwrap();
+            });
+            let bridge = LocalBridge::new(port, Zeroizing::new(secret.to_string()));
+            let mut stream = dial_local_bridge(authority, &bridge, Instant::now() + Duration::from_secs(2))
+                .await
+                .unwrap();
+            let mut got = [0u8; 21];
+            stream.read_exact(&mut got).await.unwrap();
+            assert_eq!(&got, banner);
+            server.await.unwrap();
+        }
+
+        // Invalid bridge inputs never leak password.
+        for bridge in [
+            LocalBridge::new(0, Zeroizing::new(secret.to_string())),
+            LocalBridge::new(1234, Zeroizing::new(String::new())),
+            LocalBridge::new(1234, Zeroizing::new("bad\r\npw".to_string())),
+        ] {
+            let err = dial_local_bridge("100.64.0.10:22380", &bridge, Instant::now() + Duration::from_secs(1))
+                .await
+                .unwrap_err();
+            assert!(!err.to_string().contains(secret));
+        }
+
+        // Non-200 status, oversized header, premature EOF, and timeout all fail closed.
+        for case in ["status407", "oversized", "eof", "timeout"] {
+            let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+            let port = listener.local_addr().unwrap().port();
+            let server = tokio::spawn(async move {
+                let Ok((mut sock, _)) = listener.accept().await else { return };
+                let mut req = [0u8; 512];
+                let _ = sock.read(&mut req).await;
+                match case {
+                    "status407" => {
+                        let _ = sock.write_all(b"HTTP/1.1 407 Proxy Authentication Required\r\n\r\n").await;
+                    }
+                    "oversized" => {
+                        let mut big = b"HTTP/1.1 200 OK\r\nX-Pad: ".to_vec();
+                        big.extend(std::iter::repeat(b'A').take(MAX_CONNECT_HEADER_BYTES + 16));
+                        big.extend_from_slice(b"\r\n\r\n");
+                        let _ = sock.write_all(&big).await;
+                    }
+                    "eof" => {
+                        let _ = sock.write_all(b"HTTP/1.1 200 OK\r\n").await;
+                    }
+                    "timeout" => {
+                        tokio::time::sleep(Duration::from_millis(250)).await;
+                    }
+                    _ => unreachable!(),
+                }
+            });
+            let bridge = LocalBridge::new(port, Zeroizing::new(secret.to_string()));
+            let dur = if case == "timeout" { Duration::from_millis(50) } else { Duration::from_secs(2) };
+            let err = dial_local_bridge("100.64.0.10:22380", &bridge, Instant::now() + dur)
+                .await
+                .unwrap_err();
+            let msg = err.to_string();
+            assert!(!msg.contains(secret) && !msg.contains("Basic "), "leaked secret: {msg}");
+            if case == "timeout" {
+                assert!(matches!(err, SshError::ConnectTimeout), "got {err:?}");
+            }
+            server.abort();
+        }
+
+        // connect_via with a rejecting bridge never falls back to direct connect.
+        let listener = TcpListener::bind(("127.0.0.1", 0)).await.unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let server = tokio::spawn(async move {
+            let (mut sock, _) = listener.accept().await.unwrap();
+            let mut req = [0u8; 512];
+            let _ = sock.read(&mut req).await;
+            let _ = sock.write_all(b"HTTP/1.1 403 Forbidden\r\n\r\n").await;
+        });
+        let fp = format!("SHA256:{}", STANDARD.encode([0u8; 32]));
+        let cfg = SshClientConfig::new("100.64.0.10", "dev_phone_a", fp);
+        let bridge = LocalBridge::new(port, Zeroizing::new(secret.to_string()));
+        let signer: SharedSigner = Arc::new(SoftwareP256Signer::from_seed([7u8; 32]).unwrap());
+        let err = connect_via(&cfg, signer, Some(&bridge)).await.unwrap_err();
+        assert!(matches!(err, SshError::Connect(_)), "got {err:?}");
+        assert!(!err.to_string().contains(secret));
+        server.await.unwrap();
     }
 }

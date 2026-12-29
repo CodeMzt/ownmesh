@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Theme mode handling. Colors come from generated resource qualifiers
 // (resources/base/element/color.json and resources/dark/element/color.json) mapped
-// from contracts/design/tokens.json. System mode follows the OS; Light/Dark override
+// from contracts/design/tokens.json. Keep the stored light/dark values for Lines/Focus.
+// System follows the OS, explicit choices override
 // the application color mode so $r('app.color.*') resolves to the right palette.
 
 import { common, ConfigurationConstant } from '@kit.AbilityKit';

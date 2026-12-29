@@ -4,8 +4,9 @@
 mod common;
 
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Condvar, Mutex};
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+use tokio::sync::oneshot;
 
 use common::*;
 use ownmesh_desktop_lib::core::{ApiRequest, TestHarness};
@@ -18,6 +19,7 @@ const GOOD_PASSWORD: &str = "correct horse battery staple";
 struct Sim {
     now: Mutex<i64>,
     inventory: Mutex<String>,
+    next_inventory_error: Mutex<Option<TestResponse>>,
     force_401: AtomicBool,
     redirect: AtomicBool,
     totp_required: AtomicBool,
@@ -25,17 +27,13 @@ struct Sim {
     login_includes_totp_required: AtomicBool,
     metadata_force_401: AtomicBool,
     metadata_unauthenticated: AtomicBool,
-    pause_next_session_get: AtomicBool,
-    session_get_gate: Mutex<SessionGetGate>,
-    session_get_entered: Condvar,
-    session_get_release: Condvar,
+    session_get_gate: Mutex<Option<SessionGetGate>>,
     expected_origin: Mutex<String>,
 }
 
-#[derive(Default)]
 struct SessionGetGate {
-    entered: bool,
-    released: bool,
+    entered: oneshot::Sender<()>,
+    release: oneshot::Receiver<()>,
 }
 
 impl Sim {
@@ -43,6 +41,7 @@ impl Sim {
         Arc::new(Sim {
             now: Mutex::new(now_s()),
             inventory: Mutex::new(inventory),
+            next_inventory_error: Mutex::new(None),
             force_401: AtomicBool::new(false),
             redirect: AtomicBool::new(false),
             totp_required: AtomicBool::new(false),
@@ -50,43 +49,18 @@ impl Sim {
             login_includes_totp_required: AtomicBool::new(false),
             metadata_force_401: AtomicBool::new(false),
             metadata_unauthenticated: AtomicBool::new(false),
-            pause_next_session_get: AtomicBool::new(false),
-            session_get_gate: Mutex::new(SessionGetGate::default()),
-            session_get_entered: Condvar::new(),
-            session_get_release: Condvar::new(),
+            session_get_gate: Mutex::new(None),
             expected_origin: Mutex::new(String::new()),
         })
     }
     fn set_origin(&self, origin: &str) {
         *self.expected_origin.lock().unwrap() = origin.to_string();
     }
-    fn arm_session_get_pause(&self) {
-        let mut gate = self.session_get_gate.lock().unwrap();
-        gate.entered = false;
-        gate.released = false;
-        self.pause_next_session_get.store(true, Ordering::SeqCst);
-    }
-    fn wait_for_session_get_pause(&self) {
-        let deadline = Instant::now() + Duration::from_secs(10);
-        let mut gate = self.session_get_gate.lock().unwrap();
-        while !gate.entered {
-            let now = Instant::now();
-            assert!(now < deadline, "timed out waiting for the gated GET /session");
-            let (next, timeout) = self
-                .session_get_entered
-                .wait_timeout(gate, deadline - now)
-                .unwrap();
-            gate = next;
-            assert!(
-                !timeout.timed_out() || gate.entered,
-                "timed out waiting for the gated GET /session"
-            );
-        }
-    }
-    fn release_session_get_pause(&self) {
-        let mut gate = self.session_get_gate.lock().unwrap();
-        gate.released = true;
-        self.session_get_release.notify_all();
+    fn arm_session_get_pause(&self) -> (oneshot::Receiver<()>, oneshot::Sender<()>) {
+        let (entered, wait) = oneshot::channel();
+        let (resume, release) = oneshot::channel();
+        *self.session_get_gate.lock().unwrap() = Some(SessionGetGate { entered, release });
+        (wait, resume)
     }
 }
 
@@ -199,13 +173,12 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 TestResponse::empty(204)
             }
             ("GET", "/api/v1/session") => {
-                if sim.pause_next_session_get.swap(false, Ordering::SeqCst) {
-                    let mut gate = sim.session_get_gate.lock().unwrap();
-                    gate.entered = true;
-                    sim.session_get_entered.notify_all();
-                    while !gate.released {
-                        gate = sim.session_get_release.wait(gate).unwrap();
-                    }
+                let gate = sim.session_get_gate.lock().unwrap().take();
+                if let Some(gate) = gate {
+                    // Keep the runtime available for the concurrent logout or login.
+                    // Dropping the test's sender also releases this handler on failure.
+                    gate.entered.send(()).unwrap();
+                    let _ = tokio::task::block_in_place(|| gate.release.blocking_recv());
                 }
                 if sim.metadata_force_401.load(Ordering::SeqCst) {
                     return TestResponse::problem(401, "session_invalid", false, None);
@@ -274,6 +247,9 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                 )
             }
             ("GET", "/api/v1/inventory") => {
+                if let Some(response) = sim.next_inventory_error.lock().unwrap().take() {
+                    return response;
+                }
                 if sim.force_401.load(Ordering::SeqCst) {
                     return TestResponse::problem(401, "session_invalid", false, None);
                 }
@@ -302,6 +278,13 @@ fn admin_handler(sim: Arc<Sim>) -> impl Fn(&TestRequest) -> TestResponse + Send 
                     return TestResponse::problem(401, "session_invalid", false, None);
                 }
                 TestResponse::json(200, json!({ "collected_at": "2026-01-01T00:05:00Z", "services": [] }))
+            }
+            ("GET", "/api/v1/devices/dev_work_pc/host-agent-config?platform=linux&files_root=%2Fsrv%2FMy+Docs&resolve_internal=1") => {
+                TestResponse::json(200, json!({
+                    "target_id": "dev_work_pc",
+                    "files_root": "/srv/My Docs",
+                    "initial_pins": { "host_policy_keys": [], "password_ticket_keys": [] }
+                }))
             }
             ("POST", "/api/v1/devices/dev_work_pc/actions") => {
                 if !authed(req, &sim) {
@@ -479,9 +462,38 @@ async fn login_step_up_preserves_session_and_only_401_clears_it() {
     assert!(outcome.ok);
     assert!(outcome.body.as_ref().unwrap().get("csrf").is_none());
 
+    let config_path = "/api/v1/devices/dev_work_pc/host-agent-config?platform=linux&files_root=%2Fsrv%2FMy+Docs&resolve_internal=1";
+    let config = core
+        .api_request(ApiRequest {
+            method: "GET".into(),
+            path: config_path.into(),
+            body: None,
+            idempotency_key: None,
+        })
+        .await
+        .unwrap();
+    assert!(config.ok);
+    assert_eq!(config.body.unwrap()["files_root"], "/srv/My Docs");
+
     // --- API allowlist and input validation (never reach the server) ---
     let before = admin.request_count();
     let bad_requests: Vec<(ApiRequest, &str)> = vec![
+        (
+            ApiRequest { method: "GET".into(), path: format!("{config_path}&resolve_internal=1"), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: config_path.replace("resolve_internal=1", "resolve_internal=2"), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: format!("{config_path}&platform=windows"), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
+        (
+            ApiRequest { method: "GET".into(), path: config_path.replace("dev_work_pc", ".."), body: None, idempotency_key: None },
+            "INVALID_INPUT",
+        ),
         (
             ApiRequest { method: "GET".into(), path: "/api/v1/inventory".into(), body: None, idempotency_key: None },
             "INVALID_INPUT",
@@ -1073,17 +1085,17 @@ async fn concurrent_logout_during_metadata_refresh_discards_old_login() {
     let dir = tempfile::tempdir().unwrap();
     let (harness, sim, admin, _portal, _internal, _locator) = setup(&dir).await;
     sim.totp_required.store(true, Ordering::SeqCst);
-    sim.arm_session_get_pause();
+    let (entered, resume) = sim.arm_session_get_pause();
 
     let core = harness.core.clone();
     let login = tokio::spawn(async move { core.auth_login(GOOD_PASSWORD, Some("123456")).await });
-    sim.wait_for_session_get_pause();
+    tokio::time::timeout(Duration::from_secs(10), entered).await.unwrap().unwrap();
 
     let logout = harness.core.auth_logout().await.unwrap();
     assert!(logout.local_cleared);
     assert!(!harness.core.session_state().session.authenticated);
 
-    sim.release_session_get_pause();
+    resume.send(()).unwrap();
     let outcome = login.await.unwrap();
     assert_eq!(outcome.unwrap_err().code, "SESSION_CHANGED");
     let state = harness.core.session_state().session;
@@ -1100,12 +1112,12 @@ async fn concurrent_relogin_during_metadata_refresh_never_mutates_or_returns_new
         let dir = tempfile::tempdir().unwrap();
         let (harness, sim, _admin, _portal, _internal, _locator) = setup(&dir).await;
         sim.totp_required.store(true, Ordering::SeqCst);
-        sim.arm_session_get_pause();
+        let (entered, resume) = sim.arm_session_get_pause();
 
         let core1 = harness.core.clone();
         let first_login =
             tokio::spawn(async move { core1.auth_login(GOOD_PASSWORD, Some("123456")).await });
-        sim.wait_for_session_get_pause();
+        tokio::time::timeout(Duration::from_secs(10), entered).await.unwrap().unwrap();
 
         // A newer login replaces the generation while the old metadata GET is in flight.
         let second = harness.core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap();
@@ -1121,7 +1133,7 @@ async fn concurrent_relogin_during_metadata_refresh_never_mutates_or_returns_new
             // If stale metadata were applied, the new generation's TOTP flag would flip.
             sim.totp_required.store(false, Ordering::SeqCst);
         }
-        sim.release_session_get_pause();
+        resume.send(()).unwrap();
         let stale = first_login.await.unwrap();
         assert_eq!(stale.unwrap_err().code, "SESSION_CHANGED");
         sim.metadata_unauthenticated.store(false, Ordering::SeqCst);
@@ -1144,6 +1156,44 @@ async fn concurrent_relogin_during_metadata_refresh_never_mutates_or_returns_new
         assert!(still_valid.ok);
         assert_eq!(still_valid.body.as_ref().unwrap()["authenticated"], true);
     }
+}
+
+#[tokio::test]
+async fn inventory_outage_keeps_current_grants_but_denial_withdraws_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, sim, _admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+    assert!(core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap().ok);
+    core.inventory_fetch_verified().await.unwrap();
+    *sim.next_inventory_error.lock().unwrap() = Some(TestResponse::problem(503, "unavailable", true, None));
+    assert_eq!(core.inventory_fetch_verified().await.unwrap_err().code, "INVENTORY_UNAVAILABLE");
+    assert!(core.remote_prepare(TARGET_ID, "view").is_ok());
+    for (status, reason) in [(403, "permission_denied"), (503, "restore_quarantined")] {
+        *sim.next_inventory_error.lock().unwrap() = Some(TestResponse::problem(status, reason, false, None));
+        assert!(core.inventory_fetch_verified().await.is_err());
+        assert_eq!(core.remote_prepare(TARGET_ID, "view").unwrap_err().code, "INVENTORY_REQUIRED");
+        assert!(core.session_state().session.authenticated);
+        core.inventory_fetch_verified().await.unwrap();
+    }
+}
+
+#[tokio::test]
+async fn inventory_poll_and_reconnect_can_verify_the_same_signed_document() {
+    let dir = tempfile::tempdir().unwrap();
+    let (harness, _sim, _admin, _portal, _internal, _locator) = setup(&dir).await;
+    let core = &harness.core;
+    assert!(core.auth_login(GOOD_PASSWORD, Some("123456")).await.unwrap().ok);
+    let (poll, reconnect) = tokio::join!(core.inventory_fetch_verified(), core.inventory_fetch_verified());
+    let (poll, reconnect) = (poll.unwrap(), reconnect.unwrap());
+    assert!(poll.verified && reconnect.verified);
+    assert_eq!(poll.sequence, reconnect.sequence);
+    let path = dir.path().join("instance.json");
+    let persisted = std::fs::read(&path).unwrap();
+    harness.clock.advance(15);
+    let next = core.inventory_fetch_verified().await.unwrap();
+    assert_eq!(next.sequence, poll.sequence);
+    assert!(std::fs::read(path).unwrap() == persisted, "a cached poll must not change the instance");
+    assert!(core.remote_prepare(TARGET_ID, "view").is_ok());
 }
 
 #[tokio::test]
@@ -1186,8 +1236,10 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     assert_eq!(req.path, "/api/v1/inventory");
 
     // Atomically persisted high-water mark.
-    let instance_json: JsonValue =
-        serde_json::from_str(&std::fs::read_to_string(dir.path().join("instance.json")).unwrap()).unwrap();
+    let read_instance = || {
+        serde_json::from_slice::<JsonValue>(&std::fs::read(dir.path().join("instance.json")).unwrap()).unwrap()
+    };
+    let instance_json = read_instance();
     assert_eq!(instance_json["trust_state"]["highest_sequence"], 1);
     assert_eq!(instance_json["trust_state"]["highest_revision"], 1);
 
@@ -1303,6 +1355,7 @@ async fn inventory_fetch_verify_fail_closed_and_prepare() {
     let advanced = core.inventory_verify(&advance.envelope()).await.unwrap();
     assert_eq!(advanced.sequence, 4);
     assert_eq!(advanced.revision, 1);
+    assert_eq!(read_instance()["trust_state"]["highest_sequence"], 4);
 
     let mut rollback = spec.clone();
     rollback.revision = 2;

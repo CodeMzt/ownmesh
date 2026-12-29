@@ -1,0 +1,22 @@
+/* The device index and sign-in page use the same terminal points. */
+.om-weave {
+  display: block;
+  width: 100%;
+  height: 100%;
+  color: var(--om-accent);
+  overflow: visible;
+  pointer-events: none;
+}
+
+.om-weave__field,
+:root[data-theme='dark'] .om-weave__paper {
+  display: none;
+}
+
+:root[data-theme='dark'] .om-weave__field {
+  display: initial;
+}
+
+.om-weave path {
+  transition: d 320ms cubic-bezier(.22, .82, .26, 1);
+}

@@ -204,6 +204,34 @@ class TestSourceArchive(unittest.TestCase):
             run()
 
 
+class TestVpnNativeBoundary(unittest.TestCase):
+    def test_uncached_go_module_never_copies_current_directory(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        spec = importlib.util.spec_from_file_location("vpn_runtime", tools / "build-vpn-runtime.py")
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+        with tempfile.TemporaryDirectory() as tmp, patch.object(mod.subprocess, "check_output", return_value=""):
+            with patch.object(mod.shutil, "copytree") as copy, self.assertRaisesRegex(SystemExit, "module directory"):
+                mod.copy_and_replace(Path("go"), Path(tmp), {}, "example.test/missing", "missing")
+            copy.assert_not_called()
+
+    def test_vpn_exports_and_synchronous_readiness(self):
+        tools = Path(__file__).resolve().parents[1] / "tools"
+        bridge = tools / "vpn-napi"
+        native = (tools / "vpn-runtime/native.go").read_text(encoding="utf-8")
+        header = (bridge / "libownmeshvpn.h").read_text(encoding="utf-8")
+        napi = (bridge / "napi.cpp").read_text(encoding="utf-8")
+        index = (bridge / "Index.d.ts").read_text(encoding="utf-8")
+        exported = set(re.findall(r"//export (ownmesh_vpn_\w+)", native))
+        self.assertEqual(exported, set(re.findall(r"(ownmesh_vpn_\w+)\(", header)))
+        self.assertEqual(exported, set(re.findall(r"(ownmesh_vpn_\w+)\(", napi)))
+        self.assertIn("int ownmesh_vpn_ready(void);", header)
+        methods = set(re.findall(r'\{"(\w+)", nullptr, \w+, nullptr, nullptr, nullptr, napi_default', napi))
+        self.assertEqual(methods, set(re.findall(r"export const (\w+):", index)))
+        self.assertIn("export const ready: () => boolean;", index)
+        self.assertIn("pthread_mutex_trylock(&g_call_mutex)", napi)
+
+
 class TestRfbNativeBoundary(unittest.TestCase):
     """Static checks for the 8.5b HarmonyOS NAPI/presenter build inputs."""
 
@@ -236,7 +264,7 @@ class TestRfbNativeBoundary(unittest.TestCase):
         self.assertIn("mesh_copy_frame", presenter)
 
     def test_index_declarations_match_napi_exports(self):
-        declared = set(re.findall(r"export function (\w+)\s*\(", self.index))
+        declared = set(re.findall(r"export (?:function|const) (\w+)\s*[(:]", self.index))
         napi = (self.cpp / "ownmesh_napi.cpp").read_text(encoding="utf-8")
         exported = set(re.findall(r'\{"(\w+)", nullptr, \w+, nullptr, nullptr, nullptr, napi_default', napi))
         self.assertEqual(declared, exported)

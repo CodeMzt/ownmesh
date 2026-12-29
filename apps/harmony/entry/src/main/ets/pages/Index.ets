@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
 // Application shell: onboarding / sign-in gates, responsive navigation (bottom tab
 // bar on compact & medium widths, navigation rail from the expanded breakpoint),
-// feature pages, and global overlays (sheets, step-up dialog, toast).
+// full-screen immersive remote surface, back-press handling, and global overlays.
 
 import { common } from '@kit.AbilityKit';
 import {
@@ -19,12 +19,12 @@ import { RemotePage } from '../features/RemotePage';
 import { FilesPage } from '../features/FilesPage';
 import { SettingsPage } from '../features/SettingsPage';
 import { SecurityPage } from '../features/SecurityPage';
-import { StatusPill } from '../components/Ui';
+import { StatusPill, useNavigationRail } from '../components/Ui';
 import {
-  RADIUS_PILL, RADIUS_MD, FONT_CAPTION, FONT_SUBHEAD, FONT_MICRO, FONT_FAMILY_MONO, TAB_ITEM_HEIGHT,
-  BREAKPOINT_EXPANDED, GLASS_NAV_BLUR, SPACE_2, SPACE_3, SPACE_4,
+  RADIUS_MD, FONT_SUBHEAD, FONT_MICRO, TAB_ITEM_HEIGHT,
+  SPACE_2, SPACE_3, SPACE_4,
 } from '../theme/Tokens';
-import { APP_VERSION } from '../services/BuildInfo';
+import { settle } from '../components/Motion';
 
 interface NavItem {
   route: string;
@@ -40,6 +40,25 @@ struct Index {
 
   aboutToAppear(): void {
     this.bootstrap();
+  }
+
+  onBackPress(): boolean {
+    if (this.store.gate === GATE_ONBOARDING) {
+      const mode = this.store.onboardingMode;
+      // Applying can consume a one-time bundle. Leave cancellation to the explicit action.
+      if (mode === 'applying') return true;
+      if (mode === 'entry' && this.store.trust === null) return false;
+      if (mode === 'entry' || mode === 'done') {
+        this.store.onboardingCancel();
+      } else {
+        this.store.onboardingBackToEntry();
+      }
+      return true;
+    }
+    if (this.store.gate === GATE_SHELL) {
+      return this.store.handleBackPress();
+    }
+    return false;
   }
 
   private async bootstrap(): Promise<void> {
@@ -61,7 +80,11 @@ struct Index {
   }
 
   private isWide(): boolean {
-    return this.store.widthVp >= BREAKPOINT_EXPANDED;
+    return useNavigationRail(this.store.widthVp, this.store.heightVp);
+  }
+
+  private isImmersiveRemote(): boolean {
+    return this.store.route === 'remote';
   }
 
   private tabs(): NavItem[] {
@@ -90,7 +113,7 @@ struct Index {
       }
     }
     .width('100%')
-    .height(52)
+    .height(48)
     .padding({ left: SPACE_4, right: SPACE_4 })
     .alignItems(VerticalAlign.Center)
   }
@@ -106,19 +129,24 @@ struct Index {
               .height(22)
               .objectFit(ImageFit.Contain)
               .opacity(this.store.route === item.route ? 1 : 0.72)
+              .translate({ y: !this.store.reduceMotion && this.store.route === item.route ? -1.5 : 0 })
+              .animation(settle())
           }
-          .width(52)
+          .width(46)
           .height(28)
           .backgroundColor(this.store.route === item.route ? $r('app.color.om_accent_soft') : Color.Transparent)
-          .borderRadius(RADIUS_PILL)
+          .borderRadius(this.store.focusTheme() ? RADIUS_MD : 2)
+          .animation(settle())
           Text(this.store.t(item.labelKey))
             .fontSize(FONT_MICRO)
             .fontWeight(this.store.route === item.route ? FontWeight.Medium : FontWeight.Regular)
             .fontColor(this.store.route === item.route ? $r('app.color.om_accent') : $r('app.color.om_ink_secondary'))
+            .animation(settle())
             .maxLines(1)
         }
         .layoutWeight(1)
         .height(TAB_ITEM_HEIGHT + 6)
+        .accessibilitySelected(this.store.route === item.route)
         .justifyContent(FlexAlign.Center)
         .onClick(() => {
           this.store.navigate(item.route);
@@ -126,61 +154,64 @@ struct Index {
       }, (item: NavItem) => item.route)
     }
     .width('100%')
-    .backgroundColor($r('app.color.om_glass_nav'))
-    .backdropBlur(GLASS_NAV_BLUR)
+    .backgroundColor($r('app.color.om_surface_canvas'))
     .border({ width: { top: 1 }, color: $r('app.color.om_border_subtle') })
   }
 
   @Builder
   rail() {
-    Column({ space: SPACE_3 }) {
-      Image($r('app.media.ownmesh_mark')).width(30).height(30).objectFit(ImageFit.Contain).margin({ top: SPACE_3, bottom: SPACE_3 })
-      ForEach(this.railTabs(), (item: NavItem) => {
-        Column({ space: 3 }) {
-          Image(item.icon)
-            .width(22)
-            .height(22)
-            .objectFit(ImageFit.Contain)
-            .opacity(this.store.route === item.route ? 1 : 0.72)
-          Text(this.store.t(item.labelKey))
-            .fontSize(FONT_MICRO)
-            .fontWeight(this.store.route === item.route ? FontWeight.Medium : FontWeight.Regular)
-            .fontColor(this.store.route === item.route ? $r('app.color.om_accent') : $r('app.color.om_ink_secondary'))
-            .maxLines(1)
+    Scroll() {
+      Column({ space: this.store.heightVp < 500 ? 2 : SPACE_3 }) {
+        if (this.store.heightVp >= 500) {
+          Image($r('app.media.ownmesh_mark')).width(30).height(30).objectFit(ImageFit.Contain).margin({ top: SPACE_3, bottom: SPACE_3 })
         }
-        .width(72)
-        .padding({ top: 8, bottom: 8 })
-        .backgroundColor(this.store.route === item.route ? $r('app.color.om_accent_soft') : Color.Transparent)
-        .borderRadius(RADIUS_MD)
-        .onClick(() => {
-          this.store.navigate(item.route);
-        })
-      }, (item: NavItem) => item.route)
-      Blank()
-      if (this.store.previewMode) {
-        StatusPill({ text: this.store.t('common.preview'), tone: 'warn' })
+        ForEach(this.railTabs(), (item: NavItem) => {
+          Column({ space: 3 }) {
+            Image(item.icon)
+              .width(22)
+              .height(22)
+              .objectFit(ImageFit.Contain)
+              .opacity(this.store.route === item.route ? 1 : 0.72)
+              .translate({ y: !this.store.reduceMotion && this.store.route === item.route ? -1.5 : 0 })
+              .animation(settle())
+            Text(this.store.t(item.labelKey))
+              .fontSize(FONT_MICRO)
+              .fontWeight(this.store.route === item.route ? FontWeight.Medium : FontWeight.Regular)
+              .fontColor(this.store.route === item.route ? $r('app.color.om_accent') : $r('app.color.om_ink_secondary'))
+              .animation(settle())
+              .maxLines(1)
+          }
+          .width('100%')
+          .constraintSize({ minHeight: 44 })
+          .padding({ top: this.store.heightVp < 500 ? 4 : 8, bottom: this.store.heightVp < 500 ? 4 : 8 })
+          .backgroundColor(this.store.route === item.route ? $r('app.color.om_accent_soft') : Color.Transparent)
+          .borderRadius(this.store.focusTheme() ? RADIUS_MD : 2)
+          .animation(settle())
+          .accessibilitySelected(this.store.route === item.route)
+          .onClick(() => {
+            this.store.navigate(item.route);
+          })
+        }, (item: NavItem) => item.route)
+        if (this.store.previewMode) {
+          StatusPill({ text: this.store.t('common.preview'), tone: 'warn' })
+        }
       }
-      Text(APP_VERSION)
-        .fontSize(FONT_CAPTION)
-        .fontFamily(FONT_FAMILY_MONO)
-        .fontColor($r('app.color.om_ink_tertiary'))
-        .margin({ bottom: SPACE_3 })
+      .width('100%')
+      .padding({ top: SPACE_2, bottom: SPACE_2 })
     }
-    .width(92)
+    .align(Alignment.Top)
+    .scrollBar(BarState.Off)
+    .width(this.store.heightVp < 500 ? 68 : 88)
     .height('100%')
     .padding({ left: SPACE_2, right: SPACE_2 })
-    .backgroundColor($r('app.color.om_glass_nav'))
-    .backdropBlur(GLASS_NAV_BLUR)
+    .backgroundColor($r('app.color.om_surface_canvas'))
     .border({ width: { right: 1 }, color: $r('app.color.om_border_subtle') })
-    .alignItems(HorizontalAlign.Center)
   }
 
   @Builder
   pageContent() {
     if (this.store.route === 'devices') {
       DevicesPage({ store: this.store })
-    } else if (this.store.route === 'remote') {
-      RemotePage({ store: this.store })
     } else if (this.store.route === 'files') {
       FilesPage({ store: this.store })
     } else if (this.store.route === 'settings') {
@@ -194,7 +225,13 @@ struct Index {
 
   @Builder
   shell() {
-    if (this.isWide()) {
+    if (this.isImmersiveRemote()) {
+      Column() {
+        RemotePage({ store: this.store })
+      }
+      .width('100%')
+      .height('100%')
+    } else if (this.isWide()) {
       Row() {
         this.rail()
         Column() {
@@ -225,7 +262,9 @@ struct Index {
   loadingGate() {
     Column({ space: SPACE_4 }) {
       Image($r('app.media.ownmesh_mark')).width(48).height(48).objectFit(ImageFit.Contain)
-      LoadingProgress().width(28).height(28).color($r('app.color.om_accent'))
+      if (!this.store.reduceMotion) {
+        LoadingProgress().width(28).height(28).color($r('app.color.om_accent'))
+      }
       Text('OwnMesh')
         .fontSize(FONT_SUBHEAD)
         .fontColor($r('app.color.om_ink_secondary'))
@@ -271,8 +310,10 @@ struct Index {
     .backgroundColor($r('app.color.om_surface_canvas'))
     .onAreaChange((_oldValue: Area, newValue: Area) => {
       const width = Number(newValue.width);
-      if (width > 0) {
-        this.store.setWidth(width);
+      const height = Number(newValue.height);
+      if (width > 0 && height > 0) {
+        this.store.widthVp = width;
+        this.store.heightVp = height;
       }
     })
   }

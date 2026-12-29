@@ -26,7 +26,7 @@ use base64::Engine;
 use futures_util::{SinkExt, StreamExt};
 use subtle::ConstantTimeEq;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::TcpListener;
 use tokio::sync::{watch, Notify};
 use tokio::task::JoinHandle;
 use tokio_tungstenite::tungstenite::handshake::server::{ErrorResponse, Request, Response};
@@ -599,7 +599,7 @@ where
                 // Admitted: stop accepting immediately (listener dropped before relay).
                 drop(listener);
                 shared.admitted.notify_waiters();
-                return relay(ws, upstream, policy, shared.clone(), closed_rx).await;
+                return relay(ws, upstream, policy, closed_rx).await;
             }
             Ok(Err(_)) => {
                 // Rejected upgrade (bad Host/Origin/token or non-WebSocket request). If the
@@ -635,8 +635,8 @@ where
     }
 }
 
-async fn send_ws_close(
-    ws_sink: &mut futures_util::stream::SplitSink<WebSocketStream<TcpStream>, Message>,
+async fn send_ws_close<T: RfbStream>(
+    ws_sink: &mut futures_util::stream::SplitSink<WebSocketStream<T>, Message>,
     code: CloseCode,
     reason: &'static str,
 ) {
@@ -661,11 +661,10 @@ fn validate_remaining(
     Ok(())
 }
 
-async fn relay<S>(
-    ws: WebSocketStream<TcpStream>,
+async fn relay<S, T: RfbStream>(
+    ws: WebSocketStream<T>,
     upstream: AuthenticatedRfb<S>,
     policy: RfbPolicy,
-    _shared: Arc<Shared>,
     mut closed_rx: watch::Receiver<bool>,
 ) -> CloseReason
 where
@@ -768,6 +767,11 @@ where
     let (mut ws_sink, mut ws_rx) = ws.split();
     let (mut up_rd, mut up_wr) = tokio::io::split(upstream_stream);
     let mut up_buf = vec![0u8; 32 * 1024];
+    // noVNC connects before the desktop sends any pixels. Watch only for
+    // the first upstream data, never time a large frame or a static desktop.
+    let first_data = tokio::time::sleep(Duration::from_secs(12));
+    tokio::pin!(first_data);
+    let mut awaiting_data = true;
     loop {
         tokio::select! {
             biased;
@@ -777,6 +781,10 @@ where
                     let _ = up_wr.shutdown().await;
                     return CloseReason::SessionClosed;
                 }
+            }
+            _ = &mut first_data, if awaiting_data => {
+                send_ws_close(&mut ws_sink, CloseCode::Away, "no desktop data").await;
+                return CloseReason::UpstreamClosed;
             }
             incoming = ws_rx.next() => {
                 match incoming {
@@ -838,6 +846,7 @@ where
                         return CloseReason::UpstreamClosed;
                     }
                     Ok(n) => {
+                        awaiting_data = false;
                         if ws_sink.send(Message::Binary(up_buf[..n].to_vec())).await.is_err() {
                             let _ = up_wr.shutdown().await;
                             return CloseReason::ClientDisconnected;
@@ -863,5 +872,50 @@ impl BridgeSession {
             tokio::time::timeout(timeout, self.wait_closed()).await,
             Ok(())
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ownmesh_trust::inventory::RemoteAccess;
+    use tokio::io::duplex;
+    use tokio_tungstenite::tungstenite::protocol::Role;
+
+    #[tokio::test(start_paused = true)]
+    async fn first_data_watchdog_distinguishes_silence_from_a_slow_frame() {
+        for stalled in [true, false] {
+            let (socket, peer) = duplex(4096);
+            let socket = WebSocketStream::from_raw_socket(socket, Role::Server, None).await;
+            let mut client = WebSocketStream::from_raw_socket(peer, Role::Client, None).await;
+            let (stream, mut host) = duplex(4096);
+            let server_init = crate::auth::canonical_server_init(64, 64, "test");
+            let upstream = AuthenticatedRfb {
+                stream,
+                server_init_bytes: crate::protocol::encode_server_init(&server_init),
+                server_init,
+            };
+            let policy = RfbPolicy::new(RemoteAccess::View, false, 64, 64);
+            let (close, rx) = watch::channel(false);
+            let task = tokio::spawn(relay(socket, upstream, policy, rx));
+            let version = client.next().await.unwrap().unwrap().into_data();
+            let mut hello = version;
+            hello.extend_from_slice(&[1, 0]); // None security, exclusive ClientInit
+            client.send(Message::Binary(hello)).await.unwrap();
+            assert!(client.next().await.unwrap().unwrap().is_binary());
+            if stalled {
+                let ended = tokio::time::timeout(Duration::from_secs(13), task).await.unwrap();
+                assert_eq!(ended.unwrap(), CloseReason::UpstreamClosed);
+            } else {
+                // The next bytes can arrive well after the first-response window.
+                host.write_all(&[0]).await.unwrap();
+                assert_eq!(client.next().await.unwrap().unwrap().into_data(), vec![0]);
+                tokio::time::sleep(Duration::from_secs(16)).await;
+                host.write_all(&[0, 0, 0]).await.unwrap();
+                assert_eq!(client.next().await.unwrap().unwrap().into_data(), vec![0, 0, 0]);
+                close.send(true).unwrap();
+                assert_eq!(task.await.unwrap(), CloseReason::SessionClosed);
+            }
+        }
     }
 }

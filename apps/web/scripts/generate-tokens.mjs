@@ -200,7 +200,7 @@ for (const [name, style] of Object.entries(typography.styles)) {
   const size = mobileNum(style.mobilePx, num(style.desktopPx, 14));
   push(`    --om-text-${kebab(name)}-size: ${size}px;`);
 }
-push(`    --om-control-field: ${sizing.controls.fieldMobileHeightPx}px;`);
+push(`    --om-control-field: ${num(sizing.controls.fieldMobileHeightPx, 48)}px;`);
 push('    --om-segmented-h: 38px;');
 push('  }');
 push('}');

@@ -12,4 +12,5 @@ interface IVpnService {
     void unregisterListener(IVpnStateListener listener);
     int requestProfile(int purpose, long revision, long requestId);
     boolean finishProfile(long revision, long requestId);
+    boolean setExit(boolean enabled, long revision);
 }

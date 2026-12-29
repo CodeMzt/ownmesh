@@ -8,12 +8,58 @@ import android.system.Os
 import androidx.test.platform.app.InstrumentationRegistry
 import io.nekohasekai.libbox.Libbox
 import io.nekohasekai.libbox.OverrideOptions
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.*
 import org.junit.Assume.assumeTrue
 import org.junit.Test
+import test.ownmesh.app.domain.DeviceKind
+import test.ownmesh.app.domain.DnsRule
+import test.ownmesh.app.domain.MobileBinding
+import test.ownmesh.app.domain.ProfileContext
+import test.ownmesh.app.domain.ProfilePhase
+import test.ownmesh.app.domain.ProfileValidation
+import test.ownmesh.app.domain.ProfileValidator
 
 /** Run in a dedicated instrumentation invocation without loading the remote-go library. */
 class LibboxLifecycleTest {
+    @Test
+    fun checkBothModesWithoutOpeningTun() {
+        val args = InstrumentationRegistry.getArguments()
+        assumeTrue(args.getString("ownmeshDisposable") == "true" && args.getString("ownmeshMobileFixtures") == "true")
+        assumeTrue(Build.HARDWARE in setOf("ranchu", "goldfish"))
+        val inst = InstrumentationRegistry.getInstrumentation()
+        val ctx = inst.targetContext
+        assertNotNull(VpnService.prepare(ctx))
+        val engine = createVpnEngine(ctx)
+        val root = inst.context.assets.open("mobile.json").bufferedReader().use { Json.parseToJsonElement(it.readText()).jsonObject }
+        for (data in listOf(root, root.getValue("ipv4").jsonObject)) {
+            // AndroidBoundaryTest checks the signed enrollment separately, in the remote-go process.
+            val bundle = data.getValue("bundle").jsonObject
+            fun field(key: String) = bundle.getValue(key).jsonPrimitive.content
+            val id = bundle.getValue("device").jsonObject.getValue("id").jsonPrimitive.content
+            val names = bundle.getValue("dns_rules").jsonArray.map {
+                DnsRule(it.jsonObject.getValue("name").jsonPrimitive.content, it.jsonObject.getValue("address").jsonPrimitive.content)
+            }
+            val binding = ProfileContext(DeviceKind.CLIENT, ProfilePhase.FINAL, field("headscale_url"),
+                field("origin"), field("portal_origin"), field("internal_origin"), binding = MobileBinding(id, names, null))
+            for (name in listOf("overlay", "hy2", "socks")) {
+                val raw = data.getValue("profiles").jsonObject.getValue(name).toString()
+                val valid = (ProfileValidator.validate(raw, binding) as ProfileValidation.Valid).profile
+                fun checkMode(exit: Boolean, physicalDns: Boolean) {
+                    val config = kernelProfile(raw, field("instance_id"), id, ctx.cacheDir, valid, exit, physicalDns)
+                    assertTrue("$name exit=$exit physicalDns=$physicalDns", engine.accepts(config.json))
+                }
+                checkMode(exit = false, physicalDns = true)
+                checkMode(exit = false, physicalDns = false)
+                if (valid.egressAvailable) checkMode(exit = true, physicalDns = false)
+            }
+        }
+        assertNotNull(VpnService.prepare(ctx))
+    }
+
     @Test
     fun localCommandLifecycleAndInvalidTunRollback() {
         val args = InstrumentationRegistry.getArguments()

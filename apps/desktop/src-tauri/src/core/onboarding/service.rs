@@ -152,16 +152,24 @@ pub(super) async fn status() -> Result<Option<Vec<IpAddr>>, CommandError> {
         Err(unavailable())
     }
     #[cfg(any(target_os = "linux", windows))]
+    {
+        let (bytes, ok) = query(["status", "--json"]).await?;
+        status_from_output(&bytes, ok)
+    }
+}
+
+#[cfg(any(target_os = "linux", windows))]
+async fn query(args: [&str; 2]) -> Result<(Zeroizing<Vec<u8>>, bool), CommandError> {
     tokio::time::timeout(STATUS_TIMEOUT, async {
         let mut child = base_command()
-            .args(["status", "--json"])
+            .args(args)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(Stdio::null())
             .spawn()
             .map_err(|_| unavailable())?;
         let mut stdout = child.stdout.take().ok_or_else(unavailable)?;
-        let mut buf = Vec::new();
+        let mut buf = Zeroizing::new(Vec::new());
         (&mut stdout)
             .take(MAX_STATUS_BYTES + 1)
             .read_to_end(&mut buf)
@@ -171,10 +179,36 @@ pub(super) async fn status() -> Result<Option<Vec<IpAddr>>, CommandError> {
             return Err(unavailable());
         }
         let exit = child.wait().await.map_err(|_| unavailable())?;
-        status_from_output(&buf, exit.success())
+        Ok((buf, exit.success()))
     })
     .await
     .map_err(|_| unavailable())?
+}
+
+// Preserve an existing operator explicitly. On a new profile, "up" can otherwise
+// clear it midway through enrollment and reject subsequent CLI calls.
+#[cfg(target_os = "linux")]
+pub(super) async fn linux_operator() -> Result<Option<String>, CommandError> {
+    #[derive(serde::Deserialize)]
+    struct Prefs {
+        #[serde(rename = "OperatorUser")]
+        operator: Option<String>,
+    }
+    let (buf, ok) = query(["debug", "prefs"]).await?;
+    if !ok {
+        return Err(unavailable());
+    }
+    let prefs: Prefs = serde_json::from_slice(&buf).map_err(|_| unavailable())?;
+    let operator = prefs.operator.filter(|s| !s.is_empty());
+    if operator.as_deref().is_some_and(bad) {
+        return Err(unavailable());
+    }
+    if !rustix::process::geteuid().is_root()
+        && operator.as_deref().map(std::ffi::OsStr::new) != Some(gtk::glib::user_name().as_os_str())
+    {
+        return Err(CommandError::coded("NETWORK_OPERATOR_REQUIRED", true));
+    }
+    Ok(operator)
 }
 
 /// Re-checks the service is unused, then streams the auth key over stdin (Linux) or a
@@ -206,7 +240,10 @@ async fn join_linux(
     hostname: &str,
     secret: &Zeroizing<Vec<u8>>,
 ) -> Result<(), CommandError> {
-    let args = build_up_args(server, hostname, "/dev/stdin");
+    let mut args = build_up_args(server, hostname, "/dev/stdin");
+    if let Some(operator) = linux_operator().await? {
+        args.push(format!("--operator={operator}"));
+    }
     tokio::time::timeout(JOIN_TIMEOUT, async {
         let mut child = base_command()
             .args(&args)

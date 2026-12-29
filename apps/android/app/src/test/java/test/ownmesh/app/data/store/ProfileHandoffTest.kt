@@ -55,7 +55,7 @@ class ProfileHandoffTest {
         val path = File("src/main/aidl/test/ownmesh/app/vpn")
         for (name in listOf("IVpnService", "IVpnStateListener")) {
             val methods = File(path, "$name.aidl").readLines().map { it.trim() }.filter { it.endsWith(");") }
-            assertEquals(if (name == "IVpnService") 7 else 1, methods.size)
+            assertEquals(if (name == "IVpnService") 8 else 1, methods.size)
             for (method in methods) {
                 assertTrue(Regex("""(void|int|boolean|long\[\]) \w+\(((boolean|long|int|IVpnStateListener|in long\[\]) \w+(, )?)*\);""").matches(method))
             }
@@ -265,7 +265,8 @@ class ProfileHandoffTest {
         val candidate = slot.copy(storedAtMs = 2)
         val current = base.copy(candidate = candidate)
         val attempts = mutableListOf<Boolean>()
-        val error = activateProfile(current, false) { profile, rollback ->
+        val error = activateProfile(current, false) { profile, rollback, exit ->
+            assertFalse(exit)
             attempts += rollback
             assertTrue(profile === if (rollback) slot else candidate)
             if (rollback) null else ActivationFailure("libbox_start_failed", "errors.vpnEngineUnavailable", true)
@@ -281,11 +282,31 @@ class ProfileHandoffTest {
     @Test fun consentFailureNeverRetriesAndAlwaysOnIgnoresCandidates() {
         val current = base.copy(candidate = slot.copy(storedAtMs = 2))
         val denied = ActivationFailure(VpnSnapshot.REASON_CONSENT_REQUIRED, "errors.vpnConsentRequired")
-        assertEquals(denied, activateProfile(current, false) { _, rollback -> assertFalse(rollback); denied })
-        assertNull(activateProfile(current, true) { profile, _ -> assertTrue(profile === slot); null })
-        assertEquals(VpnSnapshot.REASON_NO_CONFIRMED_PROFILE, activateProfile(current.copy(confirmed = null), true) { _, _ ->
+        assertEquals(denied, activateProfile(current, false) { _, rollback, _ -> assertFalse(rollback); denied })
+        assertNull(activateProfile(current, true) { profile, _, exit -> assertTrue(profile === slot); assertFalse(exit); null })
+        assertEquals(VpnSnapshot.REASON_NO_CONFIRMED_PROFILE, activateProfile(current.copy(confirmed = null), true) { _, _, _ ->
             error("always-on attempted candidate")
         }?.reason)
+    }
+
+    @Test fun onlyAnExplicitExitCanUseDefaultRoutesAndFailureCanOnlyRestoreMesh() {
+        val profile = slot.copy(egressAvailable = true)
+        val current = base.copy(confirmed = profile, deviceKind = DeviceKind.CLIENT.wire)
+        val failure = ActivationFailure("libbox_start_failed", "errors.vpnEngineUnavailable", true)
+        val modes = mutableListOf<Boolean>()
+        assertNull(activateProfile(current, false, useExit = true) { selected, rollback, exit ->
+            assertTrue(selected === profile)
+            modes += exit
+            if (rollback) null else failure
+        })
+        assertEquals(listOf(true, false), modes)
+        assertEquals(failure, activateProfile(current, false) { _, rollback, exit ->
+            assertFalse(rollback || exit)
+            failure
+        })
+        assertNotNull(activateProfile(current.copy(candidate = profile), false, useExit = true) { _, _, _ ->
+            error("A pending profile cannot inherit an exit request")
+        })
     }
 
     /** Disposable JVM keys exercise authenticated file I/O without Android Keystore. */

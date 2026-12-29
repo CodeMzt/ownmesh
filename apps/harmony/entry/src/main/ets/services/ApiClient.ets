@@ -9,6 +9,8 @@
 //    reset-enrollment, session expiry) and never render server prose.
 
 import { httpRequest, HttpRequestSpec, HttpResult } from './HttpTransport';
+import { hilog } from '@kit.PerformanceAnalysisKit';
+import { VpnAttempt } from '../core/vpnAttempt';
 import { ProblemDetails, parseProblem, problemFromCode } from '../core/problem';
 import { DeviceAction } from '../core/devices';
 import { Grant } from '../core/grants';
@@ -56,11 +58,17 @@ export class SessionMemory {
   deviceId: string = '';
   origin: string = '';
 
+  // Only the two periodic GETs below. No cookie, grant or trust decision is cached here.
+  pollBodies: Map<string, InventoryRaw> = new Map<string, InventoryRaw>();
+
   captureCookie(pair: string): void {
-    if (pair.length > 0) this.cookie = pair;
+    if (pair.length === 0 || this.cookie === pair) return;
+    this.pollBodies.clear();
+    this.cookie = pair;
   }
 
   clear(): void {
+    this.pollBodies.clear();
     this.cookie = '';
     this.csrf = '';
   }
@@ -71,9 +79,9 @@ export class SessionMemory {
 }
 
 export interface ControlApi {
-  getSession(afterVpnStart?: boolean): Promise<ApiResult<SessionView>>;
+  getSession(vpnCurrent?: () => boolean, attempt?: VpnAttempt): Promise<ApiResult<SessionView>>;
   loginPassword(password: string, code: string): Promise<ApiResult<SessionView>>;
-  stepUp(password: string, code: string): Promise<ApiResult<SessionView>>;
+  stepUp(password: string, code: string): Promise<ApiResult<number>>;
   logout(): Promise<ApiResult<boolean>>;
   getDevices(): Promise<ApiResult<DevicesPayload>>;
   createDevice(input: CreateDeviceRequest, idempotencyKey: string): Promise<ApiResult<DeviceActionOutcome>>;
@@ -83,7 +91,7 @@ export interface ControlApi {
   getTrustedDevices(): Promise<ApiResult<TrustedKeysPayload>>;
   revokeTrustedDevice(keyId: string): Promise<ApiResult<boolean>>;
   requestPairingChallenge(purpose: string, sshPublic: string | null): Promise<ApiResult<PairingChallengeRecord>>;
-  registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string, label: string): Promise<ApiResult<PairedKeyRecord>>;
+  registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string | null, label: string): Promise<ApiResult<PairedKeyRecord>>;
   loginWithPairingKey(nonce: string, publicPoint: string, signature: string): Promise<ApiResult<SessionView>>;
   getSessions(): Promise<ApiResult<SessionsPayload>>;
   revokeSession(sessionId: string): Promise<ApiResult<boolean>>;
@@ -119,14 +127,19 @@ export class HttpControlApi implements ControlApi {
   }
 
   private async call(method: string, path: string, body: RequestBody | null, idempotencyKey: string,
-    timeoutMs: number = this.timeoutMs): Promise<HttpResult> {
+    timeoutMs: number = this.timeoutMs, attempt?: VpnAttempt): Promise<HttpResult> {
     const origin = this.session.origin;
+    const cookie = this.session.cookie;
     const headers: Record<string, string> = {};
     headers['Accept'] = 'application/json';
     headers['Origin'] = origin;
-    if (this.session.cookie.length > 0) {
-      headers['Cookie'] = this.session.cookie;
+    if (cookie.length > 0) {
+      headers['Cookie'] = cookie;
     }
+    const poll = method === 'GET' && cookie.length > 0 &&
+      (path === '/api/v1/devices' || path === '/api/v1/inventory');
+    const cached = poll ? this.session.pollBodies.get(path) : undefined;
+    if (cached) headers['If-None-Match'] = cached.etag;
     const unsafe = method !== 'GET' && method !== 'HEAD';
     if (unsafe) {
       headers['Content-Type'] = 'application/json';
@@ -144,11 +157,33 @@ export class HttpControlApi implements ControlApi {
       body: body !== null ? JSON.stringify(body) : '',
       hasBody: body !== null,
       maxBytes: this.maxBytes,
+      readEtag: poll,
       timeoutMs: timeoutMs,
       allowRedirects: false,
       useProxy: false,
     };
-    return httpRequest(spec);
+    const result = await httpRequest(spec, attempt, timeoutMs);
+    // A response for a replaced login must neither clear nor restore its successor's credentials.
+    if (origin !== this.session.origin || cookie !== this.session.cookie) {
+      return { ok: false, status: 0, body: '', contentType: '', cookies: '', retryAfter: '', replayed: false,
+        errorCode: 'cancelled' };
+    }
+    if (result.status === 401) this.session.clear();
+    if (poll && result.ok && this.session.pollBodies.get(path) === cached) {
+      const tag = result.etag ?? '';
+      if (result.status === 304 && cached && tag === cached.etag) {
+        // Return the exact original bytes through the normal parser and
+        // verifier. A 304 cannot extend a signed deadline or replace a grant.
+        result.status = 200;
+        result.body = cached.rawJson;
+      } else if (result.status === 200 && /^"[A-Za-z0-9_-]{1,96}"$/.test(tag) &&
+        result.body.length > 0 && result.body.length <= this.maxBytes) {
+        this.session.pollBodies.set(path, { rawJson: result.body, etag: tag });
+      } else {
+        this.session.pollBodies.delete(path);
+      }
+    }
+    return result;
   }
 
   private handle<T>(result: HttpResult, parse: (obj: JsonObject | null) => T | null, expectJson: boolean): ApiResult<T> {
@@ -172,11 +207,7 @@ export class HttpControlApi implements ControlApi {
       }
       return apiOk<T>(value);
     }
-    const problem = parseProblem(result.status, result.body, result.retryAfter);
-    if (result.status === 401) {
-      this.session.clear();
-    }
-    return apiErr<T>(problem);
+    return apiErr<T>(parseProblem(result.status, result.body, result.retryAfter));
   }
 
   private acceptLogin(result: HttpResult): ApiResult<SessionView> {
@@ -203,13 +234,47 @@ export class HttpControlApi implements ControlApi {
     return view;
   }
 
-  async getSession(afterVpnStart: boolean = false): Promise<ApiResult<SessionView>> {
-    // A TUN heartbeat can precede the first peer map. Retry just this
-    // read once, without replaying credentials, enrollment or writes.
-    let result = await this.call('GET', '/api/v1/session', null, '', afterVpnStart ? 5000 : this.timeoutMs);
-    if (afterVpnStart && !result.ok && (result.errorCode === 'network_unreachable' || result.errorCode === 'timeout')) {
-      await new Promise<void>((resolve: () => void) => { setTimeout(resolve, 1200); });
+  async getSession(vpnCurrent?: () => boolean, attempt?: VpnAttempt): Promise<ApiResult<SessionView>> {
+    let result: HttpResult;
+    if (!vpnCurrent) {
       result = await this.call('GET', '/api/v1/session', null, '');
+    } else {
+      // The tunnel can be live before the relay is ready. Bound each read
+      // independently so a timeout need not discard a live mesh-only tunnel.
+      const probe = attempt ?? new VpnAttempt();
+      // An enrolled, foreground mesh gets four full reads including the gaps.
+      // The exit route and an unattended check keep the original short limit.
+      const started = Date.now();
+      const deadline = (): number => started + (probe.keepWaiting?.() ? 35000 : 16000);
+      const pauses = [400, 900, 1800, 2700, 3000, 3000];
+      const transient = [2300006, 2300007, 2300028, 2300052, 2300055, 2300056];
+      let gatewayRetried = false;
+      for (let i = 0; ; i++) {
+        if (!vpnCurrent() || probe.cancelled) return apiErr<SessionView>(problemFromCode('network_unreachable', 0, 0));
+        const start = Date.now();
+        const timeout = Math.min(deadline() - start, 7500);
+        if (timeout < 500) {
+          return apiErr<SessionView>(problemFromCode('network_unreachable', 0, 0));
+        }
+        result = await this.call('GET', '/api/v1/session', null, '', timeout, probe);
+        const current = !probe.cancelled && vpnCurrent();
+        // Numeric metadata only. A timeout without an SDK code is our wall timer.
+        hilog.info(0, 'OwnMeshProbe', 'try=%{public}d ms=%{public}d http=%{public}d sdk=%{public}d timeout=%{public}d current=%{public}d headers=%{public}d',
+          i + 1, Date.now() - start, result.status, result.networkCode ?? 0, result.errorCode === 'timeout' ? 1 : 0, current ? 1 : 0,
+          result.headersReceived ? 1 : 0);
+        if (!current) return apiErr<SessionView>(problemFromCode('network_unreachable', 0, 0));
+        const waitForMesh = probe.keepWaiting?.() === true;
+        if (result.status > 0) {
+          if (!waitForMesh || gatewayRetried || result.status < 502 || result.status > 504 || result.retryAfter) break;
+          gatewayRetried = true;
+        } else if (result.errorCode !== 'timeout' &&
+          (i >= pauses.length || !transient.includes(result.networkCode ?? 0))) {
+          break;
+        }
+        const pause = pauses[Math.min(i, pauses.length - 1)];
+        if (i >= pauses.length || Date.now() + pause + 500 > deadline()) break;
+        await probe.delay(pause);
+      }
     }
     if (!result.ok || result.status < 200 || result.status >= 300) {
       return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
@@ -235,46 +300,22 @@ export class HttpControlApi implements ControlApi {
     return this.acceptLogin(result);
   }
 
-  async stepUp(password: string, code: string): Promise<ApiResult<SessionView>> {
+  async stepUp(password: string, code: string): Promise<ApiResult<number>> {
     const body: RequestBody = newBody();
     body['password'] = password;
     if (code.length > 0) {
       body['code'] = code;
     }
     const result = await this.call('POST', '/api/v1/session/step-up', body, '');
-    if (!result.ok || result.status < 200 || result.status >= 300) {
-      // 401 clears the session via handle; 403 step_up_failed and 429 stay inline.
-      return this.handle<SessionView>(result, (_obj: JsonObject | null) => emptySession(), true);
-    }
-    const json = parseJsonObject(result.body);
-    this.session.captureCookie(result.cookies);
-    const current = await this.getSession();
-    if (current.ok && current.value !== null) {
-      const base = current.value;
-      return apiOk<SessionView>({
-        authenticated: base.authenticated,
-        csrf: base.csrf,
-        deviceName: base.deviceName,
-        deviceId: base.deviceId,
-        fresh: true,
-        freshUntilMs: Date.parse(jsonStr(json, 'fresh_until', '')) || Date.now() + 300000,
-        sessionId: base.sessionId,
-        expiresAtMs: base.expiresAtMs,
-        totpRequired: base.totpRequired,
-        https: base.https,
-      });
-    }
-    const fallback = emptySession();
-    fallback.authenticated = true;
-    fallback.fresh = true;
-    fallback.freshUntilMs = Date.now() + 300000;
-    fallback.csrf = this.session.csrf;
-    return apiOk<SessionView>(fallback);
+    // The POST extends this session in place and returns its authoritative deadline.
+    return this.handle<number>(result, (obj: JsonObject | null) => {
+      const view = parseSession(obj);
+      return view.fresh && view.freshUntilMs > Date.now() ? view.freshUntilMs : null;
+    }, true);
   }
 
   async logout(): Promise<ApiResult<boolean>> {
     const result = await this.call('DELETE', '/api/v1/session', null, '');
-    this.session.clear();
     if (result.ok && (result.status === 204 || (result.status >= 200 && result.status < 300))) {
       return apiOk<boolean>(true);
     }
@@ -385,18 +426,21 @@ export class HttpControlApi implements ControlApi {
     return this.handle<PairingChallengeRecord>(result, (obj: JsonObject | null) => parsePairingChallenge(obj), true);
   }
 
-  async registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string, label: string): Promise<ApiResult<PairedKeyRecord>> {
+  async registerPairingKey(nonce: string, publicPoint: string, signature: string, sshPublic: string | null, label: string): Promise<ApiResult<PairedKeyRecord>> {
     const body: RequestBody = newBody();
     body['purpose'] = 'register';
     body['nonce'] = nonce;
     body['public'] = publicPoint;
     body['signature'] = signature;
-    body['sshPublic'] = sshPublic;
+    if (sshPublic !== null) body['sshPublic'] = sshPublic;
     if (label.length > 0) {
       body['label'] = label;
     }
     const result = await this.call('POST', '/api/v1/pairing', body, '');
-    return this.handle<PairedKeyRecord>(result, (obj: JsonObject | null) => parsePairedKey(obj), true);
+    const reply = this.handle<PairedKeyRecord>(result, (obj: JsonObject | null) => parsePairedKey(obj), true);
+    // A status written in a JSON body alone cannot authorize key renewal.
+    if (reply.problem !== null && (!result.ok || result.status !== 409)) reply.problem.recovery = '';
+    return reply;
   }
 
   async loginWithPairingKey(nonce: string, publicPoint: string, signature: string): Promise<ApiResult<SessionView>> {
@@ -437,7 +481,7 @@ export class HttpControlApi implements ControlApi {
     }
     if (result.status >= 200 && result.status < 300) {
       // Signature verification and monotonic trust-state handling live in the native trust module.
-      const inventory: InventoryRaw = { rawJson: result.body, etag: '' };
+      const inventory: InventoryRaw = { rawJson: result.body, etag: result.etag ?? '' };
       return apiOk<InventoryRaw>(inventory);
     }
     return apiErr<InventoryRaw>(parseProblem(result.status, result.body, result.retryAfter));

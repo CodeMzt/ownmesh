@@ -46,6 +46,19 @@ func ownmesh_vpn_start(config *C.char, tunFd C.int, workDir *C.char, iface *C.ch
 	return C.int(startVPN(cfg, int(tunFd), dir, ifName, tName, int(netID)))
 }
 
+//export ownmesh_vpn_ready
+func ownmesh_vpn_ready() (ready C.int) {
+	defer func() {
+		if recover() != nil {
+			ready = 0
+		}
+	}()
+	if vpnReady() {
+		return 1
+	}
+	return 0
+}
+
 //export ownmesh_vpn_stop
 func ownmesh_vpn_stop() {
 	stopVPN()

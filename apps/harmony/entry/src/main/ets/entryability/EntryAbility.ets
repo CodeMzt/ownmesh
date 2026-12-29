@@ -3,13 +3,38 @@
 // to the store (polling pauses and remote ownership is released in background),
 // and hands ownmesh://join/v1?... deep links to onboarding for local validation.
 
-import { AbilityConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { AbilityConstant, Configuration, ConfigurationConstant, UIAbility, Want } from '@kit.AbilityKit';
+import { accessibility } from '@kit.AccessibilityKit';
 import { window } from '@kit.ArkUI';
 import { appStore } from '../services/AppStore';
 
 export default class EntryAbility extends UIAbility {
+  private motionChanged = (reduce: boolean): void => { appStore.reduceMotion = reduce; };
+
   onCreate(want: Want, _launchParam: AbilityConstant.LaunchParam): void {
+    this.onConfigurationUpdate(this.context.config);
+    try {
+      this.motionChanged(accessibility.isAnimationReduceEnabledSync());
+      accessibility.onAnimationReduceStateChange(this.motionChanged);
+    } catch (e) {
+      // Use still feedback when the platform accessibility service is unavailable.
+      this.motionChanged(true);
+    }
     this.handleWant(want);
+  }
+
+  onConfigurationUpdate(config: Configuration): void {
+    if (config.colorMode !== undefined && config.colorMode !== ConfigurationConstant.ColorMode.COLOR_MODE_NOT_SET) {
+      appStore.darkAppearance = config.colorMode === ConfigurationConstant.ColorMode.COLOR_MODE_DARK;
+    }
+  }
+
+  onDestroy(): void {
+    try {
+      accessibility.offAnimationReduceStateChange(this.motionChanged);
+    } catch (e) {
+      // No registration when the service was unavailable.
+    }
   }
 
   onNewWant(want: Want, _launchParam: AbilityConstant.LaunchParam): void {

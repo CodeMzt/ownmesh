@@ -6,13 +6,15 @@
 
 import { appStore, AppStore } from '../services/AppStore';
 import { DeviceRecord, deviceDisplayName, actionLabelKey, BundlePayload } from '../services/Models';
-import { StatusPill, NoticeBar, OmButton, InlineButton, InfoRow, SectionTitle, SegmentedTabs } from './Ui';
+import { arrive, settle } from './Motion';
+import { surfaceRadius, Disclosure, StatusPill, NoticeBar, OmButton, InlineButton, InfoRow, SectionTitle, SegmentedTabs } from './Ui';
 import {
   SPACE_2, SPACE_3, SPACE_4, SPACE_5, RADIUS_MD, RADIUS_LG, RADIUS_SM, FONT_HEADLINE, FONT_TITLE3, FONT_TITLE2, FONT_BODY,
   FONT_CALLOUT, FONT_SUBHEAD, FONT_CAPTION, FONT_FAMILY_MONO, FIELD_HEIGHT, PRIMARY_BUTTON_HEIGHT, GLASS_FLOAT_BLUR,
   TOUCH_MIN,
 } from '../theme/Tokens';
 import { DeviceAction, presenceOf, presenceLabelKey, kindLabelKey, formatAddresses, actionAuthClass } from '../core/devices';
+import { canViewRemote, canReadFiles } from '../core/grants';
 import { formatUtcTimestamp } from '../core/format';
 import { formatFingerprintSummary } from '../core/bootstrapLocator';
 
@@ -58,7 +60,7 @@ export struct StepUpDialog {
             .height(FIELD_HEIGHT)
             .width('100%')
             .backgroundColor($r('app.color.om_surface_subtle'))
-            .borderRadius(RADIUS_SM)
+            .borderRadius(surfaceRadius(RADIUS_SM))
             .fontSize(FONT_BODY)
             .fontColor($r('app.color.om_ink_primary'))
             .placeholderColor($r('app.color.om_ink_tertiary'))
@@ -73,7 +75,7 @@ export struct StepUpDialog {
             .width('100%')
             .maxLength(8)
             .backgroundColor($r('app.color.om_surface_subtle'))
-            .borderRadius(RADIUS_SM)
+            .borderRadius(surfaceRadius(RADIUS_SM))
             .fontSize(FONT_BODY)
             .fontColor($r('app.color.om_ink_primary'))
             .placeholderColor($r('app.color.om_ink_tertiary'))
@@ -87,28 +89,31 @@ export struct StepUpDialog {
             NoticeBar({ text: this.store.t(this.store.stepUp.errorKey), tone: 'danger' })
           }
           Row({ space: SPACE_3 }) {
-            Button({ type: ButtonType.Capsule }) {
+            Button({ type: ButtonType.Normal }) {
               Text(this.store.t('stepUp.cancel'))
                 .fontSize(FONT_BODY)
                 .fontColor($r('app.color.om_ink_primary'))
             }
             .layoutWeight(1)
             .height(PRIMARY_BUTTON_HEIGHT)
+            .borderRadius(surfaceRadius())
             .backgroundColor($r('app.color.om_surface_subtle'))
             .onClick(() => {
               this.store.cancelStepUp();
             })
-            Button({ type: ButtonType.Capsule }) {
+            Button({ type: ButtonType.Normal }) {
               Text(this.store.stepUp.busy ? this.store.t('stepUp.working') : this.store.t('stepUp.submit'))
                 .fontSize(FONT_BODY)
                 .fontWeight(FontWeight.Medium)
-                .fontColor($r('app.color.om_ink_inverse'))
+                .fontColor($r('app.color.om_ink_onaccent'))
             }
             .layoutWeight(1)
             .height(PRIMARY_BUTTON_HEIGHT)
-            .backgroundColor($r('app.color.om_surface_inverse'))
+            .borderRadius(surfaceRadius())
+            .backgroundColor($r('app.color.om_accent'))
             .enabled(!this.store.stepUp.busy)
             .opacity(this.store.stepUp.busy ? 0.6 : 1)
+            .animation(settle())
             .onClick(() => {
               this.store.submitStepUp();
             })
@@ -117,9 +122,10 @@ export struct StepUpDialog {
         }
         .width('90%')
         .constraintSize({ maxWidth: 420 })
+        .transition(arrive(6))
         .padding(SPACE_5)
         .backgroundColor($r('app.color.om_surface_card'))
-        .borderRadius(RADIUS_LG)
+        .borderRadius(surfaceRadius(RADIUS_LG))
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
         .alignItems(HorizontalAlign.Start)
       }
@@ -134,104 +140,6 @@ export struct StepUpDialog {
 @ComponentV2
 export struct DeviceSheet {
   @Param store: AppStore = appStore;
-
-  private actions(device: DeviceRecord): DeviceAction[] {
-    const all = this.store.actionsFor(device);
-    const out: DeviceAction[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (all[i] !== 'rename' && all[i] !== 'revoke') {
-        out.push(all[i]);
-      }
-    }
-    return out;
-  }
-
-  private hasAction(device: DeviceRecord, action: DeviceAction): boolean {
-    const all = this.store.actionsFor(device);
-    return all.indexOf(action) >= 0;
-  }
-
-  private hasFreshAction(device: DeviceRecord): boolean {
-    const all = this.store.actionsFor(device);
-    for (let i = 0; i < all.length; i++) {
-      if (actionAuthClass(all[i]) === 'fresh') {
-        return true;
-      }
-    }
-    return false;
-  }
-
-  private actionKind(action: DeviceAction): string {
-    if (action === 'disable' || action === 'reset-enrollment' || action === 'revoke' || action === 'rotate-token') {
-      return 'danger';
-    }
-    return 'secondary';
-  }
-
-  private kindTone(action: DeviceAction): string {
-    return this.actionKind(action);
-  }
-
-  private statusTone(device: DeviceRecord): string {
-    const p = presenceOf(this.store.deviceFacts(device));
-    if (p === 'online') {
-      return 'ok';
-    }
-    if (p === 'stale' || p === 'pending') {
-      return 'warn';
-    }
-    if (p === 'offline') {
-      return 'neutral';
-    }
-    return 'danger';
-  }
-
-  private addressText(device: DeviceRecord): string {
-    const addrs = formatAddresses(this.store.deviceFacts(device));
-    return addrs.length > 0 ? addrs.join('\n') : this.store.t(device.status === 'pending' ? 'devices.addressPending' : 'devices.noAddress');
-  }
-
-  private actionNote(action: DeviceAction): string {
-    if (action === 'reset-enrollment') {
-      return this.store.t('devices.resetBody');
-    }
-    if (action === 'rotate-token') {
-      return this.store.t('devices.rotateTokenBody');
-    }
-    if (action === 'rotate-credential') {
-      return this.store.t('devices.rotateCredentialBody');
-    }
-    return '';
-  }
-
-  @Builder
-  actionButtons(device: DeviceRecord) {
-    Column({ space: SPACE_3 }) {
-      ForEach(this.actions(device), (action: DeviceAction) => {
-        Column({ space: SPACE_2 }) {
-          InlineButton({
-            label: this.store.t(actionLabelKey(action)),
-            kind: this.actionKind(action),
-            active: !this.store.actionBusy,
-            onTap: () => {
-              this.store.triggerDeviceAction(action);
-            },
-          })
-          if (this.actionNote(action).length > 0) {
-            Text(this.actionNote(action))
-              .fontSize(FONT_CAPTION)
-              .fontColor($r('app.color.om_ink_tertiary'))
-              .lineHeight(17)
-              .width('100%')
-          }
-        }
-        .width('100%')
-        .alignItems(HorizontalAlign.Start)
-      }, (action: DeviceAction) => action)
-    }
-    .width('100%')
-    .alignItems(HorizontalAlign.Start)
-  }
 
   build() {
     Stack({ alignContent: Alignment.Bottom }) {
@@ -254,6 +162,7 @@ export struct DeviceSheet {
 @ComponentV2
 struct DeviceSheetPanel {
   @Param store: AppStore = appStore;
+  @Local advanced: boolean = false;
 
   private device(): DeviceRecord {
     const d = this.store.deviceDetail();
@@ -268,15 +177,14 @@ struct DeviceSheetPanel {
     };
   }
 
-  private actions(device: DeviceRecord): DeviceAction[] {
-    const all = this.store.actionsFor(device);
-    const out: DeviceAction[] = [];
-    for (let i = 0; i < all.length; i++) {
-      if (all[i] !== 'rename' && all[i] !== 'revoke') {
-        out.push(all[i]);
-      }
-    }
-    return out;
+  private actions(advanced: boolean): DeviceAction[] {
+    return this.store.actionsFor(this.device()).filter((action: DeviceAction) => {
+      if (action === 'rename' || action === 'revoke') return false;
+      // Keep onboarding, recovery and day-to-day choices one tap away.
+      const daily = action === 'enroll' || action === 'enable' || action === 'set-egress' ||
+        action === 'reset-enrollment' || action === 'enroll-target';
+      return advanced !== daily;
+    });
   }
 
   private hasAction(device: DeviceRecord, action: DeviceAction): boolean {
@@ -335,6 +243,31 @@ struct DeviceSheetPanel {
     return this.store.t(device.status === 'pending' ? 'devices.addressPending' : 'devices.noAddress');
   }
 
+  @Builder
+  actionButtons(advanced: boolean) {
+    ForEach(this.actions(advanced), (action: DeviceAction) => {
+      Column({ space: SPACE_2 }) {
+        InlineButton({
+          label: this.store.t(actionLabelKey(action)),
+          kind: this.actionKind(action),
+          active: !this.store.actionBusy,
+          onTap: () => {
+            this.store.triggerDeviceAction(action);
+          },
+        })
+        if (this.actionNote(action).length > 0) {
+          Text(this.actionNote(action))
+            .fontSize(FONT_CAPTION)
+            .fontColor($r('app.color.om_ink_tertiary'))
+            .lineHeight(17)
+            .width('100%')
+        }
+      }
+      .width('100%')
+      .alignItems(HorizontalAlign.Start)
+    }, (action: DeviceAction) => action)
+  }
+
   private revokeReady(device: DeviceRecord): boolean {
     return this.store.revokeDraft === device.name;
   }
@@ -360,24 +293,43 @@ struct DeviceSheetPanel {
         Column({ space: SPACE_4 }) {
           // Identity block.
           Column({ space: 6 }) {
-            InfoRow({ label: this.store.t('devices.deviceName'), value: this.device().name, mono: true })
-            InfoRow({ label: this.store.t('devices.deviceId'), value: this.device().id, mono: true })
             InfoRow({ label: this.store.t('devices.kindLabelShort'), value: this.store.t(kindLabelKey(this.device().kind)) })
             InfoRow({ label: this.store.t('devices.addresses'), value: this.addressText(this.device()), mono: true })
           }
           .width('100%')
           .padding(SPACE_4)
           .backgroundColor($r('app.color.om_surface_subtle'))
-          .borderRadius(RADIUS_MD)
+          .borderRadius(surfaceRadius(RADIUS_MD))
 
-          InlineButton({
-            label: this.store.t('devices.copyAddress'),
-            kind: 'secondary',
-            active: formatAddresses(this.store.deviceFacts(this.device())).length > 0,
-            onTap: () => {
-              this.store.copyDeviceAddress(this.device());
-            },
-          })
+          Row({ space: SPACE_2 }) {
+            if (!this.device().isSelf && this.device().status === 'active' && canViewRemote(this.device().access)) {
+              InlineButton({
+                label: this.store.t('nav.remote'),
+                kind: 'primary',
+                onTap: () => {
+                  this.store.openRemoteForDevice(this.device().id);
+                },
+              })
+            }
+            if (!this.device().isSelf && this.device().status === 'active' && canReadFiles(this.device().access)) {
+              InlineButton({
+                label: this.store.t('nav.files'),
+                kind: 'secondary',
+                onTap: () => {
+                  this.store.openFilesForDevice(this.device().id);
+                },
+              })
+            }
+            InlineButton({
+              label: this.store.t('devices.copyAddress'),
+              kind: 'secondary',
+              active: formatAddresses(this.store.deviceFacts(this.device())).length > 0,
+              onTap: () => {
+                this.store.copyDeviceAddress(this.device());
+              },
+            })
+          }
+          .width('100%')
 
           if (this.store.previewMode) {
             NoticeBar({ text: this.store.t('devices.previewWrite'), tone: 'warn' })
@@ -390,8 +342,6 @@ struct DeviceSheetPanel {
           }
           if (!this.store.signedIn) {
             NoticeBar({ text: this.store.t('devices.needSession'), tone: 'info' })
-          } else if (this.hasFreshAction(this.device()) && !this.store.isFreshNow()) {
-            NoticeBar({ text: this.store.t('devices.freshHint'), tone: 'info' })
           }
 
           // Rename.
@@ -403,7 +353,7 @@ struct DeviceSheetPanel {
                   .height(FIELD_HEIGHT)
                   .layoutWeight(1)
                   .backgroundColor($r('app.color.om_surface_subtle'))
-                  .borderRadius(RADIUS_SM)
+                  .borderRadius(surfaceRadius(RADIUS_SM))
                   .fontSize(FONT_CALLOUT)
                   .fontColor($r('app.color.om_ink_primary'))
                   .placeholderColor($r('app.color.om_ink_tertiary'))
@@ -426,75 +376,67 @@ struct DeviceSheetPanel {
             .alignItems(HorizontalAlign.Start)
           }
 
-          // Lifecycle actions.
-          if (this.actions(this.device()).length > 0) {
+          this.actionButtons(false)
+
+          Disclosure({
+            label: this.store.t('common.advanced'), expanded: this.advanced,
+            onToggle: () => {
+              this.advanced = !this.advanced;
+              if (!this.advanced) this.store.revokeDraft = '';
+            },
+          })
+          if (this.advanced) {
             Column({ space: SPACE_3 }) {
-              SectionTitle({ text: this.store.t('devices.actions') })
-              ForEach(this.actions(this.device()), (action: DeviceAction) => {
+              InfoRow({ label: this.store.t('devices.deviceName'), value: this.device().name, mono: true })
+              InfoRow({ label: this.store.t('devices.deviceId'), value: this.device().id, mono: true })
+              if (this.store.signedIn && this.hasFreshAction(this.device()) && !this.store.isFreshNow()) {
+                NoticeBar({ text: this.store.t('devices.freshHint'), tone: 'info' })
+              }
+              this.actionButtons(true)
+              // Revoke requires typing the immutable device name.
+              if (this.hasAction(this.device(), 'revoke')) {
                 Column({ space: SPACE_2 }) {
+                  SectionTitle({ text: this.store.t('devices.revoke') })
+                  Text(this.store.t('devices.revokeBody'))
+                    .fontSize(FONT_CAPTION)
+                    .fontColor($r('app.color.om_ink_secondary'))
+                    .lineHeight(17)
+                    .width('100%')
+                  TextInput({ placeholder: this.store.t('devices.revokeConfirmPlaceholder'), text: this.store.revokeDraft })
+                    .height(FIELD_HEIGHT)
+                    .width('100%')
+                    .backgroundColor($r('app.color.om_surface_subtle'))
+                    .borderRadius(surfaceRadius(RADIUS_SM))
+                    .fontSize(FONT_CALLOUT)
+                    .fontColor($r('app.color.om_ink_primary'))
+                    .placeholderColor($r('app.color.om_ink_tertiary'))
+                    .onChange((value: string) => {
+                      this.store.revokeDraft = value;
+                      this.store.actionError = '';
+                    })
                   InlineButton({
-                    label: this.store.t(actionLabelKey(action)),
-                    kind: this.actionKind(action),
-                    active: !this.store.actionBusy,
+                    label: this.store.t('devices.revoke'),
+                    kind: 'danger',
+                    active: this.revokeReady(this.device()) && !this.store.actionBusy,
                     onTap: () => {
-                      this.store.triggerDeviceAction(action);
+                      this.store.triggerDeviceAction('revoke');
                     },
                   })
-                  if (this.actionNote(action).length > 0) {
-                    Text(this.actionNote(action))
-                      .fontSize(FONT_CAPTION)
-                      .fontColor($r('app.color.om_ink_tertiary'))
-                      .lineHeight(17)
-                      .width('100%')
-                  }
                 }
                 .width('100%')
                 .alignItems(HorizontalAlign.Start)
-              }, (action: DeviceAction) => action)
+              }
             }
             .width('100%')
             .alignItems(HorizontalAlign.Start)
-          }
-
-          // Revoke requires typing the immutable device name.
-          if (this.hasAction(this.device(), 'revoke')) {
-            Column({ space: SPACE_2 }) {
-              SectionTitle({ text: this.store.t('devices.revoke') })
-              Text(this.store.t('devices.revokeBody'))
-                .fontSize(FONT_CAPTION)
-                .fontColor($r('app.color.om_ink_secondary'))
-                .lineHeight(17)
-                .width('100%')
-              TextInput({ placeholder: this.store.t('devices.revokeConfirmPlaceholder'), text: this.store.revokeDraft })
-                .height(FIELD_HEIGHT)
-                .width('100%')
-                .backgroundColor($r('app.color.om_surface_subtle'))
-                .borderRadius(RADIUS_SM)
-                .fontSize(FONT_CALLOUT)
-                .fontColor($r('app.color.om_ink_primary'))
-                .placeholderColor($r('app.color.om_ink_tertiary'))
-                .onChange((value: string) => {
-                  this.store.revokeDraft = value;
-                  this.store.actionError = '';
-                })
-              InlineButton({
-                label: this.store.t('devices.revoke'),
-                kind: 'danger',
-                active: this.revokeReady(this.device()) && !this.store.actionBusy,
-                onTap: () => {
-                  this.store.triggerDeviceAction('revoke');
-                },
-              })
-            }
-            .width('100%')
-            .alignItems(HorizontalAlign.Start)
+            .transition(arrive(-4))
           }
         }
         .width('100%')
         .alignItems(HorizontalAlign.Start)
         .padding({ bottom: SPACE_4 })
       }
-      .constraintSize({ maxHeight: this.store.widthVp >= 840 ? 620 : 520 })
+      .constraintSize({ maxHeight: Math.min(620, Math.max(128, this.store.heightVp - 170)) })
       .scrollBar(BarState.Off)
       .align(Alignment.Top)
 
@@ -512,6 +454,7 @@ struct DeviceSheetPanel {
     .borderRadius({ topLeft: RADIUS_LG + 6, topRight: RADIUS_LG + 6 })
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .constraintSize({ maxWidth: 640 })
+    .transition(arrive(18))
   }
 }
 
@@ -536,77 +479,84 @@ export struct CreateSheet {
           .fontWeight(FontWeight.Bold)
           .fontColor($r('app.color.om_ink_primary'))
           .width('100%')
-        Text(this.store.t('devices.addBody'))
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_secondary'))
+        Scroll() {
+          Column({ space: SPACE_3 }) {
+            SectionTitle({ text: this.store.t('devices.nameLabel') })
+            TextInput({ placeholder: this.store.t('devices.nameLabel'), text: this.store.createName })
+              .height(FIELD_HEIGHT)
+              .width('100%')
+              .backgroundColor($r('app.color.om_surface_subtle'))
+              .borderRadius(surfaceRadius(RADIUS_SM))
+              .fontSize(FONT_CALLOUT)
+              .fontColor($r('app.color.om_ink_primary'))
+              .placeholderColor($r('app.color.om_ink_tertiary'))
+              .onChange((value: string) => {
+                this.store.createName = value.toLowerCase();
+                this.store.createError = '';
+              })
+            Text(this.store.t('devices.nameHint'))
+              .fontSize(FONT_CAPTION)
+              .fontColor($r('app.color.om_ink_tertiary'))
+              .width('100%')
+            SectionTitle({ text: this.store.t('devices.kindLabel') })
+            SegmentedTabs({
+              options: ['client', 'target', 'proxy_only'],
+              labels: [this.store.t('devices.kindClient'), this.store.t('devices.kindTarget'), this.store.t('devices.kindProxyOnly')],
+              selected: this.store.createKind,
+              compactMode: true,
+              onPick: (value: string) => {
+                this.store.createKind = value;
+                this.store.createError = '';
+              },
+            })
+            SectionTitle({ text: this.store.t('devices.platformLabel') })
+            SegmentedTabs({
+              options: ['harmonyos', 'android', 'windows', 'linux'],
+              labels: ['HarmonyOS', 'Android', 'Windows', 'Linux'],
+              selected: this.store.createPlatform,
+              compactMode: true,
+              onPick: (value: string) => {
+                this.store.createPlatform = value;
+              },
+            })
+            if (this.store.previewMode) {
+              NoticeBar({ text: this.store.t('devices.previewWrite'), tone: 'warn' })
+            } else if (!this.store.isFreshNow()) {
+              NoticeBar({ text: this.store.t('devices.freshHint'), tone: 'info' })
+            }
+            if (this.store.createError.length > 0) {
+              NoticeBar({ text: this.store.t(this.store.createError), tone: 'danger' })
+            }
+          }
           .width('100%')
-        SectionTitle({ text: this.store.t('devices.nameLabel') })
-        TextInput({ placeholder: this.store.t('devices.nameLabel'), text: this.store.createName })
-          .height(FIELD_HEIGHT)
-          .width('100%')
-          .backgroundColor($r('app.color.om_surface_subtle'))
-          .borderRadius(RADIUS_SM)
-          .fontSize(FONT_CALLOUT)
-          .fontColor($r('app.color.om_ink_primary'))
-          .placeholderColor($r('app.color.om_ink_tertiary'))
-          .onChange((value: string) => {
-            this.store.createName = value.toLowerCase();
-            this.store.createError = '';
-          })
-        Text(this.store.t('devices.nameHint'))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
-        SectionTitle({ text: this.store.t('devices.kindLabel') })
-        SegmentedTabs({
-          options: ['client', 'target', 'proxy_only'],
-          labels: [this.store.t('devices.kindClient'), this.store.t('devices.kindTarget'), this.store.t('devices.kindProxyOnly')],
-          selected: this.store.createKind,
-          compactMode: true,
-          onPick: (value: string) => {
-            this.store.createKind = value;
-            this.store.createError = '';
-          },
-        })
-        SectionTitle({ text: this.store.t('devices.platformLabel') })
-        SegmentedTabs({
-          options: ['harmonyos', 'android', 'windows', 'linux'],
-          labels: ['HarmonyOS', 'Android', 'Windows', 'Linux'],
-          selected: this.store.createPlatform,
-          compactMode: true,
-          onPick: (value: string) => {
-            this.store.createPlatform = value;
-          },
-        })
-        if (this.store.previewMode) {
-          NoticeBar({ text: this.store.t('devices.previewWrite'), tone: 'warn' })
-        } else {
-          NoticeBar({ text: this.store.t('devices.freshHint'), tone: 'info' })
+          .alignItems(HorizontalAlign.Start)
         }
-        if (this.store.createError.length > 0) {
-          NoticeBar({ text: this.store.t(this.store.createError), tone: 'danger' })
-        }
+        .width('100%')
+        .constraintSize({ maxHeight: Math.max(88, this.store.heightVp - 168) })
+        .align(Alignment.Top)
         Row({ space: SPACE_3 }) {
-          Button({ type: ButtonType.Capsule }) {
+          Button({ type: ButtonType.Normal }) {
             Text(this.store.t('common.cancel'))
               .fontSize(FONT_BODY)
               .fontColor($r('app.color.om_ink_primary'))
           }
           .layoutWeight(1)
           .height(PRIMARY_BUTTON_HEIGHT)
+          .borderRadius(surfaceRadius())
           .backgroundColor($r('app.color.om_surface_subtle'))
           .onClick(() => {
             this.store.closeSheet();
           })
-          Button({ type: ButtonType.Capsule }) {
+          Button({ type: ButtonType.Normal }) {
             Text(this.store.t('devices.create'))
               .fontSize(FONT_BODY)
               .fontWeight(FontWeight.Medium)
-              .fontColor($r('app.color.om_ink_inverse'))
+              .fontColor($r('app.color.om_ink_onaccent'))
           }
           .layoutWeight(1)
           .height(PRIMARY_BUTTON_HEIGHT)
-          .backgroundColor($r('app.color.om_surface_inverse'))
+          .borderRadius(surfaceRadius())
+          .backgroundColor($r('app.color.om_accent'))
           .onClick(() => {
             this.store.createDevice();
           })
@@ -616,6 +566,7 @@ export struct CreateSheet {
       .width('100%')
       .constraintSize({ maxWidth: 560 })
       .padding(SPACE_5)
+      .transition(arrive(18))
       .backgroundColor($r('app.color.om_surface_card'))
       .borderRadius({ topLeft: RADIUS_LG + 6, topRight: RADIUS_LG + 6 })
       .border({ width: 1, color: $r('app.color.om_border_subtle') })
@@ -698,7 +649,7 @@ export struct BundleSheet {
                 .width('100%')
                 .padding(SPACE_3)
                 .backgroundColor($r('app.color.om_surface_subtle'))
-                .borderRadius(RADIUS_SM)
+                .borderRadius(surfaceRadius(RADIUS_SM))
                 .copyOption(CopyOptions.LocalDevice)
               SectionTitle({ text: this.store.t('devices.bundleJsonLabel') })
               Text(this.jsonText())
@@ -708,7 +659,7 @@ export struct BundleSheet {
                 .width('100%')
                 .padding(SPACE_3)
                 .backgroundColor($r('app.color.om_surface_subtle'))
-                .borderRadius(RADIUS_SM)
+                .borderRadius(surfaceRadius(RADIUS_SM))
                 .copyOption(CopyOptions.LocalDevice)
               NoticeBar({ text: this.store.t('devices.bundleWarn'), tone: 'warn' })
             }
@@ -744,6 +695,7 @@ export struct BundleSheet {
         .width('100%')
         .constraintSize({ maxWidth: 640 })
         .padding(SPACE_5)
+        .transition(arrive(18))
         .backgroundColor($r('app.color.om_surface_card'))
         .borderRadius({ topLeft: RADIUS_LG + 6, topRight: RADIUS_LG + 6 })
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
@@ -786,26 +738,28 @@ export struct ConfirmSheet {
             NoticeBar({ text: this.store.t(this.store.confirm.errorKey), tone: 'danger' })
           }
           Row({ space: SPACE_3 }) {
-            Button({ type: ButtonType.Capsule }) {
+            Button({ type: ButtonType.Normal }) {
               Text(this.store.t('common.cancel'))
                 .fontSize(FONT_BODY)
                 .fontColor($r('app.color.om_ink_primary'))
             }
             .layoutWeight(1)
             .height(PRIMARY_BUTTON_HEIGHT)
+            .borderRadius(surfaceRadius())
             .backgroundColor($r('app.color.om_surface_subtle'))
             .onClick(() => {
               this.store.closeSheet();
             })
-            Button({ type: ButtonType.Capsule }) {
+            Button({ type: ButtonType.Normal }) {
               Text(this.store.t(this.store.confirm.confirmLabelKey))
                 .fontSize(FONT_BODY)
                 .fontWeight(FontWeight.Medium)
-                .fontColor(this.store.confirm.danger ? $r('app.color.om_status_danger') : $r('app.color.om_ink_inverse'))
+                .fontColor(this.store.confirm.danger ? $r('app.color.om_status_danger') : $r('app.color.om_ink_onaccent'))
             }
             .layoutWeight(1)
             .height(PRIMARY_BUTTON_HEIGHT)
-            .backgroundColor(this.store.confirm.danger ? $r('app.color.om_status_danger_soft') : $r('app.color.om_surface_inverse'))
+            .borderRadius(surfaceRadius())
+            .backgroundColor(this.store.confirm.danger ? $r('app.color.om_status_danger_soft') : $r('app.color.om_accent'))
             .enabled(!this.store.confirm.busy)
             .onClick(() => {
               this.store.confirmProceed();
@@ -816,6 +770,7 @@ export struct ConfirmSheet {
         .width('100%')
         .constraintSize({ maxWidth: 480 })
         .padding(SPACE_5)
+        .transition(arrive(18))
         .backgroundColor($r('app.color.om_surface_card'))
         .borderRadius({ topLeft: RADIUS_LG + 6, topRight: RADIUS_LG + 6 })
         .border({ width: 1, color: $r('app.color.om_border_subtle') })
@@ -848,5 +803,6 @@ export struct ToastBar {
     .padding({ left: 24, right: 24, top: 52 })
     .alignItems(HorizontalAlign.Center)
     .hitTestBehavior(HitTestMode.None)
+    .transition(arrive(-8))
   }
 }

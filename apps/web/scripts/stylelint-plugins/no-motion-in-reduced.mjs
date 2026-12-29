@@ -9,7 +9,7 @@ const messages = stylelint.utils.ruleMessages(ruleName, {
 function insideReducedMotion(node) {
   let parent = node.parent;
   while (parent) {
-    if (parent.type === 'atrule' && /prefers-reduced-motion/i.test(parent.params) && /reduce/i.test(parent.params)) {
+    if (parent.type === 'atrule' && /\(\s*prefers-reduced-motion\s*(?::\s*reduce\s*)?\)/i.test(parent.params)) {
       return true;
     }
     parent = parent.parent;

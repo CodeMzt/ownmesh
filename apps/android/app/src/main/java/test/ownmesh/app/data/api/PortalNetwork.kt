@@ -60,40 +60,38 @@ internal class PortalNetwork(
     }
 }
 
+/** The resolver and protected subscription calls must agree about the physical network. */
 @Suppress("DEPRECATION")
-internal fun physicalPortalNetwork(context: Context, protect: ((Socket) -> Boolean)? = null): PortalNetwork {
-    val cm = context.getSystemService(ConnectivityManager::class.java)
-        ?: throw PortalNetworkException(TransportError.PHYSICAL_UNAVAILABLE)
-
+internal fun ConnectivityManager.physicalNetwork(vpnOwner: Boolean): Network? {
     fun physical(network: Network): Boolean {
-        val caps = cm.getNetworkCapabilities(network) ?: return false
+        val caps = getNetworkCapabilities(network) ?: return false
         return caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) &&
             caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN) &&
             !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
     }
 
-    fun selected(): Network? {
-        val active = cm.activeNetwork ?: return null
-        if (physical(active)) return active
-        // Only the owning service may select an underlay while a VPN is the default.
-        if (protect == null) return null
-        val vpn = cm.getNetworkCapabilities(active) ?: return null
-        if (!vpn.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return null
-        return cm.allNetworks.filter(::physical).maxByOrNull { network ->
-            val caps = cm.getNetworkCapabilities(network)
-            when {
-                caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true -> 0
-                caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) -> 2
-                else -> 1
-            }
+    val active = activeNetwork ?: return null
+    if (physical(active)) return active
+    // Only the owning service may select an underlay while a VPN is the default.
+    if (!vpnOwner || getNetworkCapabilities(active)?.hasTransport(NetworkCapabilities.TRANSPORT_VPN) != true) return null
+    return allNetworks.filter(::physical).maxByOrNull { network ->
+        val caps = getNetworkCapabilities(network)
+        when {
+            caps?.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED) != true -> 0
+            caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_NOT_METERED) -> 2
+            else -> 1
         }
     }
+}
 
-    val network = selected() ?: throw PortalNetworkException(TransportError.PHYSICAL_UNAVAILABLE)
+internal fun physicalPortalNetwork(context: Context, protect: ((Socket) -> Boolean)? = null): PortalNetwork {
+    val cm = context.getSystemService(ConnectivityManager::class.java)
+        ?: throw PortalNetworkException(TransportError.PHYSICAL_UNAVAILABLE)
+    val network = cm.physicalNetwork(protect != null) ?: throw PortalNetworkException(TransportError.PHYSICAL_UNAVAILABLE)
     return PortalNetwork(
         resolve = { network.getAllByName(it).toList() },
         bind = { network.bindSocket(it) },
         protect = protect,
-        current = { selected() == network },
+        current = { cm.physicalNetwork(protect != null) == network },
     )
 }

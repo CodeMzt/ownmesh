@@ -24,6 +24,24 @@ afterEach(() => {
 });
 
 describe('theme store', () => {
+  it('follows other tabs after a remount and stops when unused', () => {
+    const store = createThemeStore('light');
+    const observe = vi.fn();
+    store.subscribe(observe)();
+    const stop = store.subscribe(observe);
+    const change = (newValue: string | null) => window.dispatchEvent(
+      new StorageEvent('storage', { key: THEME_STORAGE_KEY, newValue }),
+    );
+    change('dark');
+    expect(store.getState().resolved).toBe('dark');
+    expect(observe).toHaveBeenCalledTimes(1);
+    change(null);
+    expect(store.getState().preference).toBe('system');
+    stop();
+    change('light');
+    expect(observe).toHaveBeenCalledTimes(2);
+  });
+
   it('resolves system/light/dark and persists an explicit preference', () => {
     expect(resolveTheme('system', true)).toBe('dark');
     expect(resolveTheme('system', false)).toBe('light');
@@ -89,6 +107,65 @@ describe('diagnostics + auth stores', () => {
 });
 
 describe('live traffic store (SSE primary, polling fallback, visibility pause)', () => {
+  it('polls only for visible charts and aborts the last reader’s pending request', async () => {
+    vi.useFakeTimers();
+    const fetchLive = vi.fn((_signal?: AbortSignal) => new Promise<TrafficLive>(() => {}))
+      .mockResolvedValueOnce(live(10, 20));
+    const store = createLiveTrafficStore({ transport: { fetchLive } });
+    store.start({ pollOnDemand: true });
+    await vi.advanceTimersByTimeAsync(60000);
+    expect(fetchLive).not.toHaveBeenCalled();
+    const leaveChart = store.subscribe(vi.fn());
+    const leaveRate = store.subscribe(vi.fn());
+    expect(fetchLive).toHaveBeenCalledTimes(1);
+    leaveChart();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchLive).toHaveBeenCalledTimes(2);
+    leaveRate();
+    expect(fetchLive.mock.calls[1][0]?.aborted).toBe(true);
+    expect(vi.getTimerCount()).toBe(0);
+    await vi.advanceTimersByTimeAsync(60000);
+    store.setVisible(false);
+    const leave = store.subscribe(vi.fn());
+    expect(fetchLive).toHaveBeenCalledTimes(2);
+    store.setVisible(true);
+    expect(fetchLive).toHaveBeenCalledTimes(3);
+    expect(store.getState().current).toMatchObject({ stale: true, downloadBps: 20 });
+    leave();
+    store.stop();
+  });
+
+  it('keeps SSE invalidations, retries and session expiry active without rate readers', async () => {
+    vi.useFakeTimers();
+    const onInvalidate = vi.fn();
+    const onSessionInvalid = vi.fn();
+    const fetchLive = vi.fn(async () => live(1, 2));
+    const openStream = vi.fn((_opts: { onEvent: (event: SseEvent) => void }) => new Promise<void>(() => {}));
+    const store = createLiveTrafficStore({
+      transport: { fetchLive, openStream, onInvalidate, onSessionInvalid },
+      reconnectDelaysMs: [5000],
+    });
+    store.start({ pollOnDemand: true });
+    const first = openStream.mock.calls[0][0];
+    first.onEvent({ event: 'invalidate', data: '{"resources":["access"],"rev":7}', id: null, retry: null });
+    first.onEvent({ event: 'reset', data: '{}', id: null, retry: null });
+    expect(onInvalidate).toHaveBeenCalledWith(['access'], 7);
+    first.onEvent({ event: 'error', data: '{}', id: null, retry: null });
+    await vi.advanceTimersByTimeAsync(2200);
+    expect(fetchLive).not.toHaveBeenCalled();
+    const leave = store.subscribe(vi.fn());
+    expect(fetchLive).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchLive).toHaveBeenCalledTimes(2);
+    leave();
+    await vi.advanceTimersByTimeAsync(2000);
+    expect(fetchLive).toHaveBeenCalledTimes(2);
+    expect(openStream).toHaveBeenCalledTimes(2);
+    openStream.mock.calls[1][0].onEvent({ event: 'error', data: '{"code":"session_invalid"}', id: null, retry: null });
+    expect(onSessionInvalid).toHaveBeenCalledOnce();
+    expect(store.getState().source).toBe('idle');
+  });
+
   it('keeps late GETs from overriding SSE, resumes from valid IDs, and expires an invalid session', async () => {
     vi.useFakeTimers();
     let reply!: (value: TrafficLive) => void;
@@ -129,6 +206,10 @@ describe('live traffic store (SSE primary, polling fallback, visibility pause)',
     const fetchLive = vi.fn(async () => live(1, 2));
     const store = createLiveTrafficStore({ transport: { fetchLive, openStream } });
     store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.resumeNetwork(); // Network changes cannot override Retry-After.
+    store.setVisible(false);
+    store.setVisible(true);
     await vi.advanceTimersByTimeAsync(7500);
     expect(openStream).toHaveBeenCalledTimes(1);
     expect(fetchLive.mock.calls.length).toBeGreaterThan(2);
@@ -136,6 +217,22 @@ describe('live traffic store (SSE primary, polling fallback, visibility pause)',
     expect(store.getState().current?.downloadBps).toBe(2);
     await vi.advanceTimersByTimeAsync(1200);
     expect(openStream).toHaveBeenCalledTimes(2);
+    store.stop();
+  });
+
+  it('holds desktop live reads until Retry-After across reconnects and polling ticks', async () => {
+    vi.useFakeTimers();
+    const fetchLive = vi.fn(async () => live(1, 2))
+      .mockRejectedValueOnce(new ApiError({ status: 503, code: 'traffic_unavailable', retryAfterS: 5 }));
+    const store = createLiveTrafficStore({ transport: { fetchLive } });
+    store.start();
+    await vi.advanceTimersByTimeAsync(0);
+    store.resumeNetwork();
+    await vi.advanceTimersByTimeAsync(4999);
+    expect(fetchLive).toHaveBeenCalledOnce();
+    await vi.advanceTimersByTimeAsync(1001);
+    expect(fetchLive).toHaveBeenCalledTimes(2);
+    expect(store.getState().current?.downloadBps).toBe(2);
     store.stop();
   });
 

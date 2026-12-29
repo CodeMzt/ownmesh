@@ -3,14 +3,17 @@ package test.ownmesh.app.nativebridge
 
 import android.os.ParcelFileDescriptor
 import dev.ownmesh.remote.FrameListener
+import dev.ownmesh.remote.NativeEngine
 import dev.ownmesh.remote.OwnMeshSession
 import dev.ownmesh.remote.SessionOpenResult
+import dev.ownmesh.remote.SshKeyCallback
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import test.ownmesh.app.data.api.ApiJson
 import test.ownmesh.app.data.api.str
+import test.ownmesh.app.domain.RemoteError
 import test.ownmesh.app.domain.RemoteSessionState
 import test.ownmesh.app.domain.RemoteStage
 import java.io.Closeable
@@ -21,13 +24,7 @@ import java.nio.ByteBuffer
  *
  * Layering: Kotlin facade -> JNI shim (dev.ownmesh.remote.NativeEngine, ownmesh_jni.c) ->
  * C ABI v1 (include/ownmesh.h) -> Go engine. Native builds load libmeshremote.so lazily.
- * The platform adapter for SSH, RFB and files is still pending.
- *
- * Implemented Go ops in packages/remote-go/internal/transport today: ping, version, fd.hash,
- * notify. packages/remote-go/internal/remoteops registers rfb.open and rfb.close (with real
- * target SSH blocked on Android until Keystore C ABI injection lands and ownmesh_no_ssh is
- * lifted). The remaining remote desktop/files/transfer ops listed in [RemoteProtocol] are the
- * canonical Wave 3 Android-side envelopes.
+ * Real targets require an SSH-enabled engine and a bound Android Keystore callback.
  */
 sealed interface RemoteCallResult {
     data class Ok(val result: JsonObject, val raw: String) : RemoteCallResult
@@ -55,15 +52,20 @@ interface RemoteSessionHandle : Closeable, RemoteFrameSource {
 
 interface RemoteEngine {
     val id: String
+    val sshBound: Boolean get() = false
     fun isAvailable(): Boolean
     fun version(): String?
     fun open(requestJson: String): RemoteOpenResult
 }
 
 /** Production JNI engine. Unavailable until libmeshremote.so is packaged with the app. */
-class JniRemoteEngine : RemoteEngine {
+class JniRemoteEngine(private val sshKey: SshKeyCallback? = null) : RemoteEngine {
     override val id: String = "jni"
-    override fun isAvailable(): Boolean = dev.ownmesh.remote.NativeEngine.ensureLoaded()
+    override fun isAvailable(): Boolean = NativeEngine.ensureLoaded()
+    override val sshBound: Boolean by lazy {
+        val callback = sshKey ?: return@lazy false
+        isAvailable() && runCatching { NativeEngine.nativeBindSshKey(callback) }.getOrDefault(false)
+    }
     override fun version(): String? = OwnMeshSession.version()
     @Volatile
     private var latestHandle: JniSessionHandle? = null
@@ -193,9 +195,8 @@ object RemoteProtocol {
     const val OP_NOTIFY = "notify"
 
     // Canonical Wave 3 remote/files/transfer op names shared with packages/remote-go.
-    // On Android, real targets remain gated behind RemoteCapabilities.REAL_SSH_WIRED == false
-    // until Keystore C ABI SSH injection is wired and ownmesh_no_ssh is lifted.
     const val OP_OPEN = "open"
+    const val OP_RFB_PREPARE = "rfb.prepare"
     const val OP_RFB_OPEN = "rfb.open"
     const val OP_RFB_CLOSE = "rfb.close"
     const val OP_RFB_POINTER = "rfb.pointer"
@@ -245,14 +246,6 @@ object RemoteProtocol {
 
     /** Stable codes -> i18n logical keys (never engine prose). */
     fun errorKey(code: String): String = when (code) {
-        "native_unavailable" -> "errors.remoteNativeUnavailable"
-        "not_configured" -> "remote.error.notConfigured"
-        "password_required" -> "remote.error.passwordRequired"
-        "vnc_auth_failed", "auth_failed" -> "remote.error.vncAuthFailed"
-        "policy_denied", "permission_denied" -> "remote.error.policyDenied"
-        "lease_expired" -> "remote.error.leaseExpired"
-        "unsupported_pixel_format" -> "remote.error.unsupportedPixelFormat"
-        "unsupported_encoding" -> "remote.error.unsupportedEncoding"
         "op_not_registered", "unsupported" -> "errors.remoteNativeUnavailable"
         "invalid_handle", "handle_stale", "engine_destroyed" -> "remote.error.sessionEnded"
         "request_too_large", "invalid_request" -> "errors.generic"
@@ -263,7 +256,7 @@ object RemoteProtocol {
         "prefix_mismatch" -> "files.error.prefixMismatch"
         "source_changed" -> "files.error.sourceChanged"
         "digest_mismatch" -> "files.error.digestMismatch"
-        else -> "errors.generic"
+        else -> RemoteError.fromCode(code).noticeKey
     }
 }
 
@@ -282,7 +275,7 @@ object RemoteEventReducer {
         return onFrameEvent(current, name, nowMs) ?: current
     }
 
-    fun onFrameEvent(current: RemoteSessionState, eventName: String?, nowMs: Long): RemoteSessionState? =
+    fun onFrameEvent(current: RemoteSessionState, eventName: String?, nowMs: Long, count: Long = 1L): RemoteSessionState? =
         when (eventName) {
             "first_frame", "frame_ready" -> {
                 if (current.firstFrameReceived) {
@@ -301,7 +294,7 @@ object RemoteEventReducer {
             }
             "frame", "tick" -> {
                 if (current.stage == RemoteStage.CONNECTED) {
-                    current.copy(framesRendered = current.framesRendered + 1, connectedAtMs = nowMs)
+                    current.copy(framesRendered = current.framesRendered + count, connectedAtMs = nowMs)
                 } else current
             }
             else -> null

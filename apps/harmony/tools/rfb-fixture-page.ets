@@ -46,6 +46,7 @@ class NativeModuleAdapter implements OwnMeshNativeModule {
   remoteSelectDisplay(sessionId: string, displayIndex: number): Promise<string> {
     return native.remoteSelectDisplay(sessionId, displayIndex);
   }
+  remotePreparePassword(sessionId: string): Promise<string> { return native.remotePreparePassword(sessionId); }
   remoteSubmitPassword(sessionId: string, password: string, remember: boolean): Promise<string> {
     return native.remoteSubmitPassword(sessionId, password, remember);
   }
@@ -64,7 +65,13 @@ class NativeModuleAdapter implements OwnMeshNativeModule {
   filesCommitUpload(transferId: string): Promise<string> { return native.filesCommitUpload(transferId); }
   filesAbortUpload(transferId: string): Promise<string> { return native.filesAbortUpload(transferId); }
   filesTransferStatus(transferId: string): Promise<string> { return native.filesTransferStatus(transferId); }
-  filesListRemote(requestJson: string): Promise<string> { return native.filesListRemote(requestJson); }
+  filesOpenDirectory(): Promise<string> { return native.filesOpenDirectory(); }
+  filesListRemote(sessionId: string, requestJson: string): Promise<string> {
+    return native.filesListRemote(sessionId, requestJson);
+  }
+  async filesDownload(_request: string, _fd: number): Promise<string> { return '{"ok":false,"code":"unsupported"}'; }
+  async filesUpload(_request: string, _fd: number): Promise<string> { return '{"ok":false,"code":"unsupported"}'; }
+  filesCancelTransfer(_fd: number): boolean { return false; }
 }
 
 class FixtureSink implements PostureFrameSink {

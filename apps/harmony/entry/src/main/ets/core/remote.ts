@@ -26,18 +26,19 @@ export interface TightFilterCheck {
 }
 
 export type RemoteErrorCode =
-  'password_required' | 'vnc_auth_failed' | 'policy_denied' | 'lease_expired' | 'unsupported_pixel_format' |
+  'password_required' | 'vnc_auth_failed' | 'ssh_auth_failed' | 'auth_failed_unknown' | 'policy_denied' | 'lease_expired' | 'unsupported_pixel_format' |
   'host_key_mismatch' | 'grant_denied' | 'transport_lost' | 'engine_not_linked' | 'session_not_found' |
-  'protocol_error' | 'not_configured';
+  'handshake_timeout' | 'connection_failed' | 'subsystem_not_allowed' | 'protocol_error' | 'not_configured';
 
 export interface RemoteOpenRequestShape {
   transport: string;
   ssh_host_fingerprint: string;
 }
 
-// 8.5b only validates the loopback fixture first frame. Real-target SSH is not
-// configured in this build and must never be sent with an empty host fingerprint.
 export function remoteOpenBlocker(request: RemoteOpenRequestShape): string {
+  if (request.transport === 'ssh' && /^SHA256:[A-Za-z0-9+\/]{43}=$/.test(request.ssh_host_fingerprint)) {
+    return '';
+  }
   if (request.transport === 'tcp') {
     return request.ssh_host_fingerprint.length === 0 ? 'not_configured' : '';
   }
@@ -185,6 +186,10 @@ export class CadenceController {
     return this.resolvedTier;
   }
 
+  resetFrames(): void {
+    this.frameTimestamps.length = 0;
+  }
+
   // Records a painted frame (not a request) for achieved FPS accounting.
   recordFrame(nowMs: number): void {
     this.frameTimestamps.push(nowMs);
@@ -229,12 +234,17 @@ export interface RemoteErrorSpec {
 const REMOTE_ERRORS: RemoteErrorSpec[] = [
   { code: 'password_required', i18nKey: 'remote.errPasswordRequired', retryable: true, clearsPassword: false },
   { code: 'vnc_auth_failed', i18nKey: 'remote.errVncAuthFailed', retryable: true, clearsPassword: true },
+  { code: 'ssh_auth_failed', i18nKey: 'remote.errDeviceAuthFailed', retryable: true, clearsPassword: false },
+  { code: 'auth_failed_unknown', i18nKey: 'errors.unknown', retryable: true, clearsPassword: false },
   { code: 'policy_denied', i18nKey: 'remote.errPolicyDenied', retryable: false, clearsPassword: false },
   { code: 'lease_expired', i18nKey: 'remote.errLeaseExpired', retryable: true, clearsPassword: false },
   { code: 'unsupported_pixel_format', i18nKey: 'remote.errUnsupportedPixelFormat', retryable: false, clearsPassword: false },
   { code: 'host_key_mismatch', i18nKey: 'errors.hostKeyMismatch', retryable: false, clearsPassword: false },
   { code: 'grant_denied', i18nKey: 'remote.grantDenied', retryable: false, clearsPassword: false },
   { code: 'transport_lost', i18nKey: 'remote.errTransportLost', retryable: true, clearsPassword: false },
+  { code: 'handshake_timeout', i18nKey: 'remote.errConnectTimeout', retryable: true, clearsPassword: false },
+  { code: 'connection_failed', i18nKey: 'remote.errConnectFailed', retryable: true, clearsPassword: false },
+  { code: 'subsystem_not_allowed', i18nKey: 'remote.errDesktopUnavailable', retryable: true, clearsPassword: false },
   { code: 'engine_not_linked', i18nKey: 'remote.engineNotLinkedBody', retryable: false, clearsPassword: false },
   { code: 'session_not_found', i18nKey: 'remote.sessionEnded', retryable: false, clearsPassword: false },
   { code: 'protocol_error', i18nKey: 'errors.unknown', retryable: false, clearsPassword: false },
@@ -253,12 +263,36 @@ export function remoteErrorSpec(code: string): RemoteErrorSpec {
 // Normalizes engine error strings (C ABI error codes / JSON error.code) to stable codes.
 export function normalizeRemoteError(raw: string): RemoteErrorCode {
   const lowered = raw.toLowerCase();
+  // Only transport_lost can trigger automatic recovery of a live session.
+  // Opening a connection or desktop channel must remain a manual retry.
+  switch (lowered) {
+    case 'handshake_timeout':
+    case 'first_frame_timeout':
+      return 'handshake_timeout';
+    case 'ssh_dial_failed':
+    case 'ssh_handshake_failed':
+    case 'channel_open_failed':
+    case 'request_failed':
+    case 'ssh_client_closed':
+    case 'handshake_failed':
+    case 'io_error':
+    case 'connection_failed':
+      return 'connection_failed';
+    case 'subsystem_not_allowed':
+      return 'subsystem_not_allowed';
+    case 'invalid_handle':
+    case 'handle_stale':
+    case 'session_not_found':
+      return 'session_not_found';
+  }
   if (lowered.indexOf('password') >= 0 && lowered.indexOf('fail') < 0) {
     return 'password_required';
   }
-  if (lowered.indexOf('vnc_auth') >= 0 || lowered.indexOf('auth_failed') >= 0 || lowered.indexOf('authentication') >= 0) {
-    return 'vnc_auth_failed';
-  }
+  // A failed SSH identity check or an unknown RFB result says nothing
+  // about the desktop password. Only an explicit VncAuth rejection clears it.
+  if (lowered === 'auth_failed' || lowered === 'vnc_auth_failed') return 'vnc_auth_failed';
+  if (lowered === 'ssh_auth_failed') return 'ssh_auth_failed';
+  if (lowered === 'auth_failed_unknown') return 'auth_failed_unknown';
   if (lowered.indexOf('lease') >= 0) {
     return 'lease_expired';
   }

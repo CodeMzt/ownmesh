@@ -18,11 +18,7 @@ pub struct GoPeer {
 }
 
 impl GoPeer {
-    pub fn start(
-        dir: &Path,
-        signer: &SoftwareP256Signer,
-        tiger: bool,
-    ) -> (Self, SshClientConfig) {
+    pub fn start(dir: &Path, signer: &SoftwareP256Signer, tiger: bool) -> (Self, SshClientConfig) {
         let (peer, cfg, _hello) = Self::start_with_hello(dir, signer, tiger, 45);
         (peer, cfg)
     }
@@ -48,6 +44,28 @@ impl GoPeer {
         timeout_s: u64,
         motion: bool,
     ) -> (Self, SshClientConfig, Value) {
+        Self::launch(dir, signer, tiger, timeout_s, motion, None)
+    }
+
+    /// Start the loopback peer with a real clipboard helper. The helper touches the
+    /// interactive desktop clipboard, so only explicitly ignored tests use this.
+    pub fn start_with_clipboard_helper(
+        dir: &Path,
+        signer: &SoftwareP256Signer,
+        helper: &Path,
+    ) -> (Self, SshClientConfig) {
+        let (peer, cfg, _hello) = Self::launch(dir, signer, false, 60, false, Some(helper));
+        (peer, cfg)
+    }
+
+    fn launch(
+        dir: &Path,
+        signer: &SoftwareP256Signer,
+        tiger: bool,
+        timeout_s: u64,
+        motion: bool,
+        clipboard_helper: Option<&Path>,
+    ) -> (Self, SshClientConfig, Value) {
         let executable = dir.join(format!("host-test{}", std::env::consts::EXE_SUFFIX));
         let host = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../services/host-agent");
         assert!(Command::new("go")
@@ -58,9 +76,17 @@ impl GoPeer {
             .status()
             .expect("Go toolchain is required for this test")
             .success());
-        let mut child = Command::new(executable)
+        let mut command = Command::new(executable);
+        command.env_remove("OWNMESH_DESKTOP_LOOPBACK_CLIPBOARD_HELPER");
+        if let Some(helper) = clipboard_helper {
+            command.env("OWNMESH_DESKTOP_LOOPBACK_CLIPBOARD_HELPER", helper);
+        }
+        let mut child = command
             .env("OWNMESH_DESKTOP_LOOPBACK", "1")
-            .env("OWNMESH_DESKTOP_LOOPBACK_MOTION", if motion { "1" } else { "0" })
+            .env(
+                "OWNMESH_DESKTOP_LOOPBACK_MOTION",
+                if motion { "1" } else { "0" },
+            )
             .arg("-test.run=^TestDesktopLoopbackPeer$")
             .arg(format!("-test.timeout={timeout_s}s"))
             .stdin(Stdio::piped())
@@ -108,7 +134,8 @@ impl GoPeer {
         let line = match self.lines.recv_timeout(Duration::from_secs(15)) {
             Ok(line) => line,
             Err(RecvTimeoutError::Timeout) => {
-                let _ = self.child.kill();
+                // Close stdin first so Drop can let Go exit cleanly and run t.Cleanup.
+                drop(self.child.stdin.take());
                 return Err("peer_timeout");
             }
             Err(RecvTimeoutError::Disconnected) => return Err("peer_eof"),

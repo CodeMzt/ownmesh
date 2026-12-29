@@ -1,21 +1,20 @@
 // SPDX-License-Identifier: GPL-3.0-or-later
-// Settings & About: account/session, appearance (theme), language, Preview data
-// (synthetic design-review mode), this instance (origins, headscale_url, device,
-// token presence), VPN state clearing, about (version, license, unsigned-build
-// notice, native engine status, legal).
+// Daily controls first. Diagnostics and recovery live under Advanced.
 
+import { arrive } from '../components/Motion';
 import { appStore, AppStore } from '../services/AppStore';
-import { NoticeBar, StatusPill, OmButton, InlineButton, SectionTitle, BigTitle, SegmentedTabs, InfoRow } from '../components/Ui';
+import { surfaceRadius, Disclosure, StatusPill, OmButton, InlineButton, SectionTitle, BigTitle, SegmentedTabs, InfoRow } from '../components/Ui';
 import {
   SPACE_2, SPACE_3, SPACE_4, SPACE_5, RADIUS_MD, RADIUS_SM, FONT_HEADLINE, FONT_BODY, FONT_CALLOUT, FONT_SUBHEAD,
   FONT_CAPTION, FONT_FAMILY_MONO, CONTENT_PADDING_COMPACT, CONTENT_PADDING_WIDE, BREAKPOINT_EXPANDED, BREAKPOINT_MEDIUM,
 } from '../theme/Tokens';
-import { APP_NAME, APP_VERSION, BUNDLE_NAME, LICENSE_ID, RELEASE_SIGNED, ENGINE_STATUS } from '../services/BuildInfo';
-import { formatClockTime } from '../core/format';
+import { APP_NAME, APP_VERSION, BUNDLE_NAME, LICENSE_ID, RELEASE_SIGNED } from '../services/BuildInfo';
 
 @ComponentV2
 export struct SettingsPage {
   @Param store: AppStore = appStore;
+  @Local advanced: boolean = false;
+  @Local about: boolean = false;
 
   private pagePadding(): number {
     return this.store.widthVp >= BREAKPOINT_EXPANDED ? CONTENT_PADDING_WIDE : CONTENT_PADDING_COMPACT;
@@ -44,10 +43,6 @@ export struct SettingsPage {
       return this.store.t('settings.accountSignedIn', { 'name': name });
     }
     return this.store.t('settings.accountSignedOut');
-  }
-
-  private freshLabel(): string {
-    return this.store.t(this.store.isFreshNow() ? 'settings.sessionFresh' : 'settings.sessionNotFresh');
   }
 
   private trustField(field: string): string {
@@ -83,47 +78,27 @@ export struct SettingsPage {
   @Builder
   accountCard() {
     Column({ space: SPACE_3 }) {
-      SectionTitle({ text: this.store.t('settings.account') })
       Row({ space: SPACE_3 }) {
         Text(this.signedInLabel())
           .fontSize(FONT_HEADLINE)
           .fontWeight(FontWeight.Medium)
           .fontColor($r('app.color.om_ink_primary'))
           .layoutWeight(1)
-        StatusPill({ text: this.freshLabel(), tone: this.store.isFreshNow() ? 'ok' : 'warn' })
-      }
-      .width('100%')
-      if (this.store.session.freshUntilMs > 0) {
-        Text(this.store.t('security.freshUntil', { 'time': formatClockTime(this.store.session.freshUntilMs) }))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
-      }
-      Text(this.store.t('security.sessionsSubtitle'))
-        .fontSize(FONT_CAPTION)
-        .fontColor($r('app.color.om_ink_tertiary'))
-        .lineHeight(17)
-        .width('100%')
+        InlineButton({
+          label: this.store.t('settings.signOut'), kind: 'ghost',
+          active: this.store.signedIn || this.store.previewMode,
+          onTap: () => { this.store.requestSignOut(); },
+        })
+      }.width('100%')
       OmButton({
-        label: this.store.t('settings.signOut'),
-        kind: 'secondary',
-        active: this.store.signedIn || this.store.previewMode,
-        onTap: () => {
-          this.store.requestSignOut();
-        },
-      })
-      InlineButton({
-        label: this.store.t('settings.securityLink'),
-        kind: 'ghost',
-        onTap: () => {
-          this.store.navigate('security');
-        },
+        label: this.store.t('settings.securityLink'), kind: 'secondary',
+        onTap: () => { this.store.navigate('security'); },
       })
     }
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }
@@ -131,7 +106,6 @@ export struct SettingsPage {
   @Builder
   appearanceCard() {
     Column({ space: SPACE_4 }) {
-      SectionTitle({ text: this.store.t('settings.appearance') })
       Column({ space: SPACE_2 }) {
         Text(this.store.t('settings.theme'))
           .fontSize(FONT_SUBHEAD)
@@ -178,7 +152,7 @@ export struct SettingsPage {
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }
@@ -213,7 +187,7 @@ export struct SettingsPage {
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }
@@ -250,10 +224,6 @@ export struct SettingsPage {
         }
         InfoRow({ label: this.store.t('settings.device'), value: this.trustField('device'), mono: true })
         InfoRow({ label: this.store.t('settings.deviceToken'), value: this.store.t(this.store.previewMode ? 'settings.deviceTokenMissing' : 'settings.deviceTokenStored') })
-        Text(this.store.t('overview.onboarding'))
-          .fontSize(FONT_CAPTION)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
         OmButton({
           label: this.store.t('overview.onboarding'),
           kind: 'secondary',
@@ -269,11 +239,24 @@ export struct SettingsPage {
           },
         })
       }
+      Text(this.store.t('settings.vpnClearBody'))
+        .fontSize(FONT_CAPTION)
+        .fontColor($r('app.color.om_ink_tertiary'))
+        .lineHeight(17)
+        .width('100%')
+      OmButton({
+        label: this.store.t('settings.vpnClear'),
+        kind: 'secondary',
+        active: !this.store.vpnBusy,
+        onTap: () => {
+          this.store.requestClearVpn();
+        },
+      })
     }
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }
@@ -283,7 +266,8 @@ export struct SettingsPage {
     Column({ space: SPACE_3 }) {
       SectionTitle({ text: this.store.t('settings.vpn') })
       Row({ space: SPACE_3 }) {
-        Text(this.store.vpn.state === 'connected' || this.store.vpn.state === 'overlay_only' ? this.store.t('overview.vpnConnected') :
+        Text(this.store.vpnSessionPending() ? this.store.t('common.loadingNetwork') :
+          this.store.vpnActive() ? this.store.t('overview.vpnConnected') :
           (this.store.vpn.kernelLinked ? this.store.t('overview.vpnStopped') : this.store.t('overview.vpnNotLinked')))
           .fontSize(FONT_CALLOUT)
           .fontColor($r('app.color.om_ink_primary'))
@@ -306,12 +290,13 @@ export struct SettingsPage {
           })
         } else {
           OmButton({
-            label: this.store.t('settings.vpnConnect'),
+            label: this.store.t(this.store.vpnAttempt !== null ? 'common.cancel' : 'settings.vpnConnect'),
             kind: 'primary',
-            active: !this.store.vpnBusy,
-            busy: this.store.vpnBusy,
+            active: this.store.vpnAttempt !== null || !this.store.vpnBusy,
+            busy: this.store.vpnBusy && this.store.vpnAttempt === null,
             onTap: () => {
-              this.store.toggleVpn();
+              if (this.store.vpnAttempt !== null) this.store.cancelVpnStart();
+              else this.store.toggleVpn();
             },
           })
           OmButton({
@@ -325,23 +310,11 @@ export struct SettingsPage {
           })
         }
       }
-      Text(this.store.t('settings.vpnClearBody'))
-        .fontSize(FONT_CAPTION)
-        .fontColor($r('app.color.om_ink_tertiary'))
-        .lineHeight(17)
-        .width('100%')
-      OmButton({
-        label: this.store.t('settings.vpnClear'),
-        kind: 'secondary',
-        onTap: () => {
-          this.store.requestClearVpn();
-        },
-      })
     }
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
   }
@@ -349,7 +322,6 @@ export struct SettingsPage {
   @Builder
   aboutCard() {
     Column({ space: SPACE_3 }) {
-      SectionTitle({ text: this.store.t('settings.about') })
       Row({ space: SPACE_3 }) {
         Image($r('app.media.ownmesh_mark')).width(36).height(36).objectFit(ImageFit.Contain)
         Column({ space: 2 }) {
@@ -369,35 +341,6 @@ export struct SettingsPage {
       .width('100%')
       InfoRow({ label: this.store.t('settings.version'), value: APP_VERSION + ' (' + BUNDLE_NAME + ')', mono: true })
       InfoRow({ label: this.store.t('settings.license'), value: LICENSE_ID, mono: true })
-      Column({ space: SPACE_2 }) {
-        SectionTitle({ text: this.store.t('settings.nativeStatus') })
-        Row({ space: SPACE_2 }) {
-          Text(this.store.t('settings.nativeRemote'))
-            .fontSize(FONT_CALLOUT)
-            .fontColor($r('app.color.om_ink_primary'))
-            .layoutWeight(1)
-          StatusPill({ text: this.store.t('settings.notLinked'), tone: 'warn' })
-        }
-        .width('100%')
-        Row({ space: SPACE_2 }) {
-          Text(this.store.t('settings.nativeVpn'))
-            .fontSize(FONT_CALLOUT)
-            .fontColor($r('app.color.om_ink_primary'))
-            .layoutWeight(1)
-          StatusPill({ text: this.store.t('settings.notLinked'), tone: 'warn' })
-        }
-        .width('100%')
-        Text(this.store.t('settings.engine') + ': ' + ENGINE_STATUS)
-          .fontSize(FONT_CAPTION)
-          .fontFamily(FONT_FAMILY_MONO)
-          .fontColor($r('app.color.om_ink_tertiary'))
-          .width('100%')
-      }
-      .width('100%')
-      .padding(SPACE_4)
-      .backgroundColor($r('app.color.om_surface_subtle'))
-      .borderRadius(RADIUS_SM)
-      .alignItems(HorizontalAlign.Start)
       if (!RELEASE_SIGNED) {
         Column({ space: SPACE_2 }) {
           Row({ space: SPACE_2 }) {
@@ -412,7 +355,7 @@ export struct SettingsPage {
         .width('100%')
         .padding(SPACE_4)
         .backgroundColor($r('app.color.om_status_warn_soft'))
-        .borderRadius(12)
+        .borderRadius(surfaceRadius())
         .alignItems(HorizontalAlign.Start)
       }
       Text(this.store.t('settings.legal'))
@@ -424,24 +367,48 @@ export struct SettingsPage {
     .width('100%')
     .padding(SPACE_5)
     .backgroundColor($r('app.color.om_surface_card'))
-    .borderRadius(RADIUS_MD)
+    .borderRadius(surfaceRadius(RADIUS_MD))
     .border({ width: 1, color: $r('app.color.om_border_subtle') })
     .alignItems(HorizontalAlign.Start)
+    .transition(arrive(-5))
   }
 
   build() {
     Scroll() {
-      Column({ space: SPACE_5 }) {
-        BigTitle({ title: this.store.t('settings.title'), subtitle: this.store.t('settings.subtitle') })
+      Column({ space: SPACE_3 }) {
+        BigTitle({ title: this.store.t('settings.title') })
         if (this.store.previewMode) {
-          NoticeBar({ text: this.store.t('shell.previewHint'), tone: 'warn' })
+          this.previewCard()
         }
         this.accountCard()
         this.appearanceCard()
-        this.previewCard()
-        this.instanceCard()
         this.vpnCard()
-        this.aboutCard()
+        Disclosure({
+          label: this.store.t('common.advanced'), expanded: this.advanced,
+          onToggle: () => { this.advanced = !this.advanced; },
+        })
+        if (this.advanced) {
+          Column({ space: SPACE_3 }) {
+            this.instanceCard()
+            if (!this.store.previewMode) {
+              InlineButton({
+                label: this.store.t('remote.forgetAll'),
+                kind: 'secondary',
+                onTap: () => { this.store.requestForgetRemotePasswords(); },
+              })
+              this.previewCard()
+            }
+          }
+          .width('100%')
+          .transition(arrive(-5))
+        }
+        Disclosure({
+          label: this.store.t('settings.about'), expanded: this.about,
+          onToggle: () => { this.about = !this.about; },
+        })
+        if (this.about) {
+          this.aboutCard()
+        }
       }
       .width('100%')
       .padding({ left: this.pagePadding(), right: this.pagePadding(), top: SPACE_4, bottom: 32 })
@@ -452,5 +419,6 @@ export struct SettingsPage {
     .align(Alignment.Top)
     .scrollBar(BarState.Off)
     .edgeEffect(EdgeEffect.Spring)
+    .transition(arrive())
   }
 }

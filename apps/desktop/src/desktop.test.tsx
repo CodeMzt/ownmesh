@@ -3,6 +3,8 @@ import { readFileSync } from 'node:fs';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { I18nProvider } from '@/i18n';
 import { RouterProvider } from '@/app/router';
+import { ApiClient } from '@/api/client';
+import { OwnMeshApi } from '@/api/endpoints';
 import Devices from './Devices';
 import { desktop, desktopFetch, nativeActions, type FileSession, type Inventory } from './bridge';
 import { openViewer, validateBridge } from './screen';
@@ -31,7 +33,7 @@ beforeEach(() => {
   native.invoke.mockReset();
   native.listen.mockResolvedValue(() => undefined);
   vi.spyOn(desktop, 'inventory').mockResolvedValue(inventory());
-  vi.spyOn(desktop, 'deviceKeyNeeded').mockResolvedValue(false);
+  vi.spyOn(desktop, 'deviceKeyNeeded').mockResolvedValue(null);
 });
 afterEach(cleanup);
 
@@ -52,6 +54,26 @@ it('uses only scoped native IPC and rejects absolute and ambiguous requests', as
     request: { method: 'GET', path: '/api/v1/devices', body: undefined, idempotency_key: null },
   });
   expect(fetch).not.toHaveBeenCalled();
+});
+
+it('passes the host setup wizard’s encoded folder through IPC without allowing extra parameters', async () => {
+  const api = new OwnMeshApi(new ApiClient({ fetchImpl: desktopFetch }));
+  const config = { target_id: 'dev_target', initial_pins: {} };
+  const folder = 'D:\\共享 & Reports';
+  const path = '/api/v1/devices/dev_target/host-agent-config?platform=windows&files_root=D%3A%5C%E5%85%B1%E4%BA%AB+%26+Reports&resolve_internal=1';
+  for (const input of [
+    path + '&files_root=other', path + '#fragment', path.replace('dev_target', '..'),
+    path + '&resolve_internal=1', path.replace('resolve_internal=1', 'resolve_internal=2'),
+  ]) {
+    expect((await desktopFetch(input)).status).toBe(403);
+  }
+  expect((await desktopFetch(path, { method: 'POST' })).status).toBe(403);
+  expect(native.invoke).not.toHaveBeenCalled();
+  native.invoke.mockResolvedValueOnce({ status: 200, ok: true, body: config });
+  await expect(api.devices.hostAgentConfig('dev_target', { platform: 'windows', filesRoot: folder })).resolves.toEqual(config);
+  expect(native.invoke).toHaveBeenCalledWith('api_request', {
+    request: { method: 'GET', path, body: undefined, idempotency_key: null },
+  });
 });
 
 it('routes enrollment exclusively to the native save dialog and only returns status', async () => {
@@ -228,7 +250,7 @@ it('keeps denied screens closed even when the same target allows file reads', as
   expect(native.invoke).not.toHaveBeenCalled();
 });
 
-it('browses only on request and removes private names on inventory withdrawal', async () => {
+it.each(['TRANSPORT_TIMEOUT', 'TRANSPORT_LOST', 'INVENTORY_UNAVAILABLE'])('keeps files on %s but removes private names on withdrawal', async (code) => {
   vi.spyOn(desktop, 'openFiles').mockResolvedValue(session);
   vi.spyOn(desktop, 'closeFiles').mockResolvedValue();
   const list = vi.spyOn(desktop, 'list').mockResolvedValueOnce([
@@ -241,12 +263,60 @@ it('browses only on request and removes private names on inventory withdrawal', 
   fireEvent.click(await screen.findByText('Folder'));
   expect(await screen.findByText('example.txt')).toBeTruthy();
   expect(list).toHaveBeenLastCalledWith(session, 'Folder');
+  // A temporary refresh failure shouldn't throw away a still-valid session.
+  vi.spyOn(desktop, 'firstDeviceStatus').mockResolvedValue({
+    phase: 'ready', origin: 'https://admin.example.test', isolated: true, reconnect: false,
+  });
+  vi.mocked(desktop.inventory).mockRejectedValueOnce({ code });
+  fireEvent.click(screen.getByText('Refresh devices'));
+  await screen.findByText(/refresh.*failed/i);
+  expect(screen.getByText('example.txt')).toBeTruthy();
+  expect(desktop.closeFiles).not.toHaveBeenCalled();
   const revoked = inventory();
   revoked.revoked_targets = ['dev_target'];
   vi.mocked(desktop.inventory).mockResolvedValue(revoked);
   fireEvent.click(screen.getByText('Refresh devices'));
   await waitFor(() => expect(screen.queryByText('example.txt')).toBeNull());
   expect(desktop.closeFiles).toHaveBeenCalledWith(session.session_id);
+});
+
+it('keeps the certificate cutoff while a file window is minimized', async () => {
+  vi.useFakeTimers();
+  try {
+    const fresh = inventory();
+    fresh.targets[0].certificate.not_after = new Date(Date.now() + 1200).toISOString();
+    vi.mocked(desktop.inventory).mockResolvedValue(fresh);
+    vi.spyOn(desktop, 'openFiles').mockResolvedValue(session);
+    vi.spyOn(desktop, 'list').mockResolvedValue([]);
+    const close = vi.spyOn(desktop, 'closeFiles').mockResolvedValue();
+    await act(async () => { show(); });
+    await act(async () => { fireEvent.click(screen.getByText('Browse files')); });
+    vi.spyOn(document, 'hidden', 'get').mockReturnValue(true);
+    fireEvent(document, new Event('visibilitychange'));
+    expect(screen.getByText('Empty folder')).toBeTruthy();
+    expect(close).not.toHaveBeenCalled();
+    await act(async () => { await vi.advanceTimersByTimeAsync(1200); });
+    expect(close).toHaveBeenCalledExactlyOnceWith(session.session_id);
+    expect(screen.queryByText('Disconnect')).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it('does not move keyboard focus back if the user moved on while connecting', async () => {
+  const { promise, resolve } = deferred<FileSession>();
+  vi.spyOn(desktop, 'openFiles').mockReturnValue(promise);
+  vi.spyOn(desktop, 'list').mockResolvedValue([]);
+  vi.spyOn(desktop, 'closeFiles').mockResolvedValue();
+  show();
+  const browse = await screen.findByText('Browse files');
+  browse.focus();
+  fireEvent.click(browse);
+  const back = screen.getByRole('link', { name: 'Back to my computers' });
+  back.focus();
+  await act(async () => resolve(session));
+  expect(screen.getByText('Empty folder')).toBeTruthy();
+  expect(document.activeElement).toBe(back);
 });
 
 it('closes a late native session after cancellation without listing anything', async () => {
@@ -257,7 +327,8 @@ it('closes a late native session after cancellation without listing anything', a
   show();
   fireEvent.click(await screen.findByText('Browse files'));
   expect(await screen.findByText(/Loading directory/)).toBeTruthy();
-  fireEvent.click(screen.getByText('Disconnect'));
+  fireEvent.click(screen.getByRole('button', { name: 'Cancel' }));
+  expect(screen.getByText('Browse files')).toBeTruthy();
   await act(async () => resolve(session));
   expect(list).not.toHaveBeenCalled();
   expect(desktop.closeFiles).toHaveBeenCalledWith(session.session_id);

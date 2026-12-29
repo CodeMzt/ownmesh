@@ -24,10 +24,8 @@ JNI = ("nativeVerifyEd25519", "nativeVersion", "nativeOpen", "nativeCall", "nati
        "nativeSetCallback", "nativeClose", "nativePollFrame", "nativeCopyFrame")
 PAGE = 16384
 FIXTURE_MARKERS = (b"rfbfixture", b"ownmesh-rfbfixture-transport-tcp-v1")
-# Android JNI builds currently have no platform SSHKey/keystore injection
-# surface (real targets are rejected as not_configured), so keep the unused SSH
-# client stack out of the native library and preserve the 65 MiB release gate.
-ANDROID_BUILD_TAGS = ("ownmesh_no_ssh",)
+# The loopback fixture is the only Android build without the Keystore SSH binding.
+SSH_BINDING = "Java_dev_ownmesh_remote_NativeEngine_nativeBindSshKey"
 
 
 def sha(data):
@@ -70,15 +68,17 @@ def manifest(*args):
     else:
         out, name, files, tags = args
     record = {"schema": 1, "lock_sha256": sha(LOCK_PATH.read_bytes()), "sha256": files, "tags": tags}
+    if name == "remote":
+        record["ssh"] = not tags
     (out / f"{name}.json").write_text(json.dumps(record, sort_keys=True, indent=2) + "\n", "utf-8")
     print(json.dumps(record, sort_keys=True))
 
 
 def build_remote():
     tags = os.environ.get("OWNMESH_REMOTE_TAGS", "").strip()
-    require(all(c.isalnum() or c in "_,- " for c in tags), "Invalid OWNMESH_REMOTE_TAGS value")
+    require(tags in ("", "rfbfixture"), "Invalid OWNMESH_REMOTE_TAGS value")
     out = FIXTURE_OUT if tags else OUT
-    env = dict(os.environ, CGO_ENABLED="1", GOOS="android", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="")
+    env = dict(os.environ, CGO_ENABLED="1", GOOS="android", GOTOOLCHAIN="local", GOWORK="off", GOFLAGS="-p=1")
     # The cgo cache does not track includes outside the package directory.
     inputs = (REMOTE / "jni/ownmesh_jni.c").read_bytes() + (REMOTE / "include/ownmesh.h").read_bytes()
     env["CGO_CPPFLAGS"] = "-DOWNMESH_JNI_REV=rev_" + sha(inputs)
@@ -98,14 +98,9 @@ def build_remote():
         with tempfile.TemporaryDirectory(dir=out) as tmp:
             lib = Path(tmp) / dest.name
             build = ["go", "build", "-buildmode=c-shared", "-mod=readonly", "-trimpath", "-buildvcs=false"]
-            # Keep the release APK under the 65 MiB gate without relaxing it:
-            # no_ssh removes the unused SSH client stack (Android has no JNI
-            # keystore injection yet), and -gcflags=all=-l trims inlining
-            # across Go packages (std + remote-go + x/*) to stay under the cap.
             build += ["-gcflags=all=-l"]
-            all_tags = [tag for tag in (tags, *ANDROID_BUILD_TAGS) if tag]
-            if all_tags:
-                build += ["-tags", ",".join(all_tags)]
+            if tags:
+                build += ["-tags", "rfbfixture,ownmesh_no_ssh"]
             build += ["-ldflags", "-s -w -buildid= -extldflags=-Wl,-z,max-page-size=16384",
                       "-o", lib, "./cabi"]
             subprocess.run(build, cwd=REMOTE, env=env, check=True)
@@ -120,9 +115,22 @@ def build_remote():
             required = {"JNI_OnLoad", "JNI_OnUnload", "mesh_open", "mesh_call", "mesh_close"}
             required.update("Java_dev_ownmesh_remote_NativeEngine_" + method for method in JNI)
             require(required.issubset(symbols), "Missing JNI or C ABI exports")
+            require((SSH_BINDING in symbols) == (not tags), "Unexpected Android SSH capability")
             records[dest.relative_to(out).as_posix()] = sha(data)
             lib.replace(dest)
     manifest(out, "remote", records, tags)
+
+
+def verify_installer_extraction(path):
+    # Check the packaged binary manifest, not a possibly stale Gradle intermediate.
+    sdk = os.environ.get("ANDROID_HOME") or os.environ.get("ANDROID_SDK_ROOT")
+    require(sdk, "Set ANDROID_HOME to inspect the APK manifest")
+    aapt = Path(sdk) / "build-tools/36.0.0" / ("aapt.exe" if os.name == "nt" else "aapt")
+    require(aapt.is_file(), "Android Build Tools 36.0.0 required for APK verification")
+    manifest = subprocess.check_output([aapt, "dump", "xmltree", path, "AndroidManifest.xml"])
+    flags = [line.strip() for line in manifest.splitlines() if b"android:extractNativeLibs(" in line]
+    require(len(flags) == 1 and flags[0].endswith(b"=(type 0x12)0xffffffff"),
+            "Compressed native libraries require android:extractNativeLibs=true")
 
 
 def inspect(path, release=False, full=False):
@@ -132,7 +140,9 @@ def inspect(path, release=False, full=False):
         size = path.stat().st_size
         print(f"Release APK {size} bytes, target 50 MiB, limit 65 MiB")
         require(size <= 65 * 1024 * 1024, "Release APK exceeds 65 MiB")
-    expected = set(ABIS) if not release else {"arm64-v8a"}
+    if full and not aar:
+        verify_installer_extraction(path)
+    expected = {"arm64-v8a"} if release else set(ABIS)
     required = {"libbox.so"} if aar else {"libmeshremote.so"}
     if full:
         required.add("libbox.so")
@@ -149,16 +159,26 @@ def inspect(path, release=False, full=False):
             found.add((abi, lib))
             data = zf.read(entry)
             verify_elf(data, abi)
-            if release and lib == "libmeshremote.so":
-                leaked = [marker.decode("ascii") for marker in FIXTURE_MARKERS if marker in data]
-                require(not leaked, "Fixture/tcp code found in release libmeshremote.so: " + ",".join(leaked))
-            if not aar:
+            if lib == "libmeshremote.so":
+                fixture = b"ownmesh-rfbfixture-transport-tcp-v1" in data
+                if release:
+                    require(not any(marker in data for marker in FIXTURE_MARKERS),
+                            "Fixture/tcp code found in release libmeshremote.so")
+                require((SSH_BINDING.encode("ascii") in data) == (not fixture),
+                        "Missing SSH binding or mixed fixture and SSH transports")
+            if full and not aar:
+                # The installer extracts these entries. PT_LOAD alignment above
+                # is still mandatory on every decompressed library.
+                require(entry.compress_type == zipfile.ZIP_DEFLATED,
+                        f"Full APK library must use DEFLATE: {entry.filename}")
+            elif not aar:
                 raw.seek(entry.header_offset + 26)
                 name_len, extra_len = struct.unpack("<HH", raw.read(4))
                 offset = entry.header_offset + 30 + name_len + extra_len
                 require(entry.compress_type == zipfile.ZIP_STORED and offset % PAGE == 0,
                         f"APK library compressed or ZIP-unaligned: {entry.filename}")
-            print(f"{entry.filename} {len(data)} bytes {sha(data)}")
+            packed = f" ({entry.compress_size} packed)" if full and not aar else ""
+            print(f"{entry.filename} {len(data)} bytes{packed} {sha(data)}")
     require(all((abi, lib) in found for abi in expected for lib in required), "Missing required native artifacts")
 
 

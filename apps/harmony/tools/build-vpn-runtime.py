@@ -1,5 +1,5 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
-"""Build the standalone arm64-v8a libownmeshvpn.so runtime without modifying the default HAP."""
+"""Build the standalone libownmeshvpn.so runtime without modifying the default HAP."""
 
 import argparse
 import hashlib
@@ -14,8 +14,9 @@ from pathlib import Path
 from ohos_build import (
     APP,
     LOCK,
+    VPN_TARGETS,
     environment,
-    inspect_arm_tls,
+    inspect_vpn_tls,
     inspect_elf,
     require,
     sha,
@@ -23,12 +24,10 @@ from ohos_build import (
 )
 
 BUILD = APP / "build"
-OUTPUT = BUILD / "vpn-runtime" / "arm64-v8a"
 SOURCES = APP / "tools/vpn-runtime"
 PIN = LOCK["libbox"]
 SONAME = "libownmeshvpn.so"
-EXPORTS = ["ownmesh_vpn_start", "ownmesh_vpn_stop"]
-TRIPLE = "aarch64-linux-ohos"
+EXPORTS = ["ownmesh_vpn_ready", "ownmesh_vpn_start", "ownmesh_vpn_stop"]
 
 
 def make_writable(root: Path) -> None:
@@ -56,6 +55,8 @@ def copy_and_replace(go: Path, work: Path, env: dict, module: str, short: str) -
             text=True,
         ).strip()
     )
+    # go list may return an empty Dir for an uncached module. Path("") is the working directory.
+    require(src.is_absolute() and (src / "go.mod").is_file(), f"missing module directory for {module}")
     dst = work / "deps" / short
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst)
@@ -110,6 +111,39 @@ def stage(checkout: Path, go: Path, env: dict, work: Path) -> dict:
         "\tdefaultNetworkStrategy = false\n"
         "\treturn &DefaultDialer{\n",
     )
+    # HarmonyOS TUN packet forwarding stalled TCP on a relayed mesh path
+    # after the node acquired its IP. Use the endpoint's stream dialer for
+    # TCP, retaining packet forwarding for UDP and ICMP.
+    port = sb / "protocol/tailscale/port.go"
+    patch_file(
+        port,
+        "\treturn adapter.PreMatchFlow\n",
+        "\tif network == N.NetworkTCP {\n"
+        "\t\treturn adapter.PreMatchContinue\n"
+        "\t}\n"
+        "\treturn adapter.PreMatchFlow\n",
+    )
+    # Bound the initial control key fetch so the existing login loop can
+    # recover from a silent peer. Noise sessions use a separate client.
+    mesh = sb / "protocol/tailscale/endpoint.go"
+    patch = APP.parents[1] / "third_party/patches/sing-box/control-http.patch"
+    # Resolve paths relative to the temporary module even inside a checkout.
+    subprocess.run(
+        ["git", "-c", "core.autocrlf=false", "apply", "--no-index", "--include=protocol/tailscale/endpoint.go", patch],
+        cwd=sb, env=dict(os.environ, GIT_CEILING_DIRECTORIES=str(sb.resolve().parent)), check=True,
+    )
+    # The TUN owns a separate TCP dial. A cancelled local socket does not
+    # cancel that dial while the virtual stack is still waiting for a SYN-ACK.
+    # Stop stale mesh attempts within the client setup window. No deadline
+    # is applied to the stream after connect, including long file transfers.
+    patch_file(
+        mesh,
+        "\t\ttcpConn, err := gonet.DialTCPWithBind(ctx, t.stack, localAddr, remoteAddr, networkProtocol)\n",
+        "\t\tdialCtx, cancel := context.WithTimeout(ctx, 8*time.Second)\n"
+        "\t\tdefer cancel()\n"
+        "\t\ttcpConn, err := gonet.DialTCPWithBind(dialCtx, t.stack, localAddr, remoteAddr, networkProtocol)\n",
+    )
+    require(sha(mesh) == LOCK["patched_endpoint_sha256"], "unexpected patched mesh transport")
     gvisor = copy_and_replace(go, work, env, "github.com/sagernet/gvisor", "gvisor")
     endpoint = gvisor / "pkg/tcpip/link/fdbased/endpoint.go"
     patch_file(
@@ -137,10 +171,12 @@ def stage(checkout: Path, go: Path, env: dict, work: Path) -> dict:
     for name in ("native.go", "network_ohos.go", "runtime.go"):
         shutil.copyfile(SOURCES / name, work / name)
     (work / "exports.map").write_text(
-        "{ global: ownmesh_vpn_start; ownmesh_vpn_stop; local: *; };\n", encoding="ascii"
+        "{ global: ownmesh_vpn_ready; ownmesh_vpn_start; ownmesh_vpn_stop; local: *; };\n", encoding="ascii"
     )
     return {
         "patched_files": {
+            "sing-box/protocol/tailscale/port.go": sha(port),
+            "sing-box/protocol/tailscale/endpoint.go": sha(mesh),
             "sing-box/experimental/libbox/command_server.go": sha(sb / "experimental/libbox/command_server.go"),
             "sing-box/experimental/libbox/service.go": sha(sb / "experimental/libbox/service.go"),
             "sing-box/common/dialer/default.go": sha(sb / "common/dialer/default.go"),
@@ -150,8 +186,10 @@ def stage(checkout: Path, go: Path, env: dict, work: Path) -> dict:
     }
 
 
-def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict) -> None:
-    OUTPUT.mkdir(parents=True, exist_ok=True)
+def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict, abi: str) -> None:
+    arch, triple, machine = VPN_TARGETS[abi]
+    output = BUILD / "vpn-runtime" / abi
+    output.mkdir(parents=True, exist_ok=True)
     binary = work / SONAME
     root = f'"--sysroot={(ndk / "sysroot").as_posix()}"'
     flags = root + " -O2 -ftls-model=global-dynamic -D__MUSL__"
@@ -165,11 +203,11 @@ def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict) -> No
     env = dict(
         common,
         GOOS="openharmony",
-        GOARCH="arm64",
+        GOARCH=arch,
         CGO_ENABLED="1",
         GOMEMLIMIT="1024MiB",
-        CC=f"clang.exe --target={TRIPLE}",
-        CXX=f"clang++.exe --target={TRIPLE}",
+        CC=f"clang.exe --target={triple}",
+        CXX=f"clang++.exe --target={triple}",
         CGO_CPPFLAGS="",
         CGO_CFLAGS=flags,
         CGO_CXXFLAGS=flags,
@@ -198,13 +236,13 @@ def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict) -> No
         check=True,
     )
     elf = ndk / "llvm/bin/llvm-readelf.exe"
-    listing = inspect_elf(elf, binary, "AArch64", {"libc.so", "libnet_connection.so"})
+    listing = inspect_elf(elf, binary, machine, {"libc.so", "libnet_connection.so"})
     exports = sorted(re.findall(r"\bFUNC\s+GLOBAL\s+DEFAULT\s+\d+\s+(\w+)\s*$", listing, re.MULTILINE))
     require(exports == sorted(EXPORTS), f"unexpected exports: {exports}")
-    inspect_arm_tls(elf, binary)
+    inspect_vpn_tls(elf, binary, abi)
 
     metadata = subprocess.check_output([go, "version", "-m", binary], cwd=work, env=env, text=True)
-    require("GOOS=openharmony" in metadata and "GOARCH=arm64" in metadata, "wrong target metadata")
+    require("GOOS=openharmony" in metadata and f"GOARCH={arch}" in metadata, "wrong target metadata")
     require(sha(work / "go.sum") == LOCK["harmony_graph"]["blobs"]["go.sum"], "go.sum drift")
     sums = set((work / "go.sum").read_text(encoding="utf-8").splitlines())
     replaced = {"github.com/sagernet/sing-box", "github.com/sagernet/gvisor", "github.com/sagernet/sing-tun"}
@@ -216,12 +254,12 @@ def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict) -> No
             continue
         require(len(parts) >= 4 and parts[3].startswith("h1:") and " ".join(parts[1:4]) in sums, f"unlocked dep: {parts}")
 
-    shutil.copyfile(binary, OUTPUT / SONAME)
+    shutil.copyfile(binary, output / SONAME)
     header = binary.with_suffix(".h")
     if header.is_file():
-        shutil.copyfile(header, OUTPUT / header.name)
+        shutil.copyfile(header, output / header.name)
     manifest = {
-        "target": "arm64-v8a",
+        "target": abi,
         "soname": SONAME,
         "sha256": sha(binary),
         "bytes": binary.stat().st_size,
@@ -233,8 +271,8 @@ def build(go: Path, ndk: Path, work: Path, common: dict, patch_info: dict) -> No
         **patch_info,
         "inputs": {n: sha(SOURCES / n) for n in ("native.go", "network_ohos.go", "runtime.go")},
     }
-    (OUTPUT / "sources.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
-    print(f"arm64-v8a {SONAME} {manifest['bytes']} bytes sha256={manifest['sha256']} exports={exports}")
+    (output / "sources.json").write_text(json.dumps(manifest, indent=2) + "\n", encoding="utf-8")
+    print(f"{abi} {SONAME} {manifest['bytes']} bytes sha256={manifest['sha256']} exports={exports}")
 
 
 def main() -> None:
@@ -243,6 +281,7 @@ def main() -> None:
     parser.add_argument("--reference", type=Path, required=True)
     parser.add_argument("--sdk", type=Path, required=True)
     parser.add_argument("--gopath", type=Path, required=True)
+    parser.add_argument("--abi", choices=VPN_TARGETS, default="arm64-v8a")
     args = parser.parse_args()
     ndk = args.sdk.resolve() / "default/openharmony/native"
     go, env = environment(args.ohos_go, ndk, BUILD / "ohos-work")
@@ -253,7 +292,7 @@ def main() -> None:
     with tempfile.TemporaryDirectory(dir=BUILD, prefix="vpnrt-") as tmp:
         work = Path(tmp)
         patch_info = stage(args.reference.resolve(), go, env, work)
-        build(go, ndk, work, env, patch_info)
+        build(go, ndk, work, env, patch_info, args.abi)
 
 
 if __name__ == "__main__":

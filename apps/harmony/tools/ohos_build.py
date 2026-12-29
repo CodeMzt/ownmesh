@@ -12,6 +12,13 @@ APP = Path(__file__).resolve().parents[1]
 LOCK = json.loads((APP / "tools/native-lock.json").read_text(encoding="utf-8"))
 
 
+# ABI -> Go architecture, Clang target and LLVM machine name.
+VPN_TARGETS = {
+    "arm64-v8a": ("arm64", "aarch64-linux-ohos", "AArch64"),
+    "x86_64": ("amd64", "x86_64-linux-ohos", "Advanced Micro Devices X86-64"),
+}
+
+
 def sha(path):
     with path.open("rb") as src:
         return hashlib.file_digest(src, "sha256").hexdigest()
@@ -133,4 +140,15 @@ def inspect_arm_tls(elf, binary):
     require(
         "R_AARCH64_TLSDESC" in relocs and "R_AARCH64_TLS_TPREL" not in relocs,
         "ARM64 dynamic TLS",
+    )
+
+
+def inspect_vpn_tls(elf, binary, abi):
+    if abi == "arm64-v8a":
+        return inspect_arm_tls(elf, binary)
+    require(abi == "x86_64", "unsupported VPN ABI")
+    relocs = subprocess.check_output([elf, "-W", "-r", binary], text=True)
+    require(
+        "R_X86_64_TLSDESC" in relocs and "R_X86_64_TPOFF" not in relocs,
+        "x86_64 dynamic TLS",
     )

@@ -30,7 +30,7 @@
   gap: var(--om-space-3);
   min-height: var(--om-control-tool);
   padding: 0 var(--om-space-5);
-  border-radius: var(--om-radius-pill);
+  border-radius: var(--om-action-radius);
   border: 1px solid transparent;
   font-size: var(--om-text-callout-size);
   font-weight: 600;
@@ -44,6 +44,7 @@
     border-color var(--om-motion-fast) var(--om-ease-fast),
     color var(--om-motion-fast) var(--om-ease-fast),
     transform var(--om-motion-fast) var(--om-ease-fast),
+    box-shadow var(--om-motion-base) var(--om-ease-base),
     opacity var(--om-motion-fast) var(--om-ease-fast);
 }
 
@@ -52,7 +53,7 @@
 }
 
 .om-btn:active:not(:disabled) {
-  transform: translateY(1px);
+  transform: translateY(1px) scale(.98);
 }
 
 .om-btn:disabled {
@@ -81,9 +82,9 @@
   color: var(--om-button-primary-fg);
 }
 
-.om-btn--primary:hover:not(:disabled) {
+.om-btn--primary:hover:not(:disabled):not(:active) {
   color: var(--om-button-primary-fg);
-  box-shadow: var(--om-shadow-card);
+  box-shadow: var(--om-shadow-hover), inset 0 1px 0 var(--om-glass-edge-bg);
   transform: translateY(-1px);
 }
 
@@ -423,6 +424,10 @@
   background: var(--om-accent);
 }
 
+.om-switch[aria-checked='true'] .om-switch__thumb {
+  background: var(--om-ink-on-accent);
+}
+
 .om-switch:disabled {
   opacity: 0.55;
 }
@@ -654,10 +659,8 @@
 }
 
 .om-seg__item.is-active {
-  background: var(--om-surface-card);
   color: var(--om-ink-primary);
   font-weight: 600;
-  box-shadow: var(--om-shadow-card);
 }
 
 .om-seg__item:disabled {
@@ -715,7 +718,6 @@
 .om-tab.is-active {
   color: var(--om-ink-primary);
   font-weight: 600;
-  border-bottom-color: var(--om-accent);
 }
 
 .om-tab__count {
@@ -1042,7 +1044,7 @@
   border: 1px solid var(--om-border-subtle);
   border-radius: var(--om-radius-lg);
   box-shadow: var(--om-shadow-float);
-  animation: om-rise-in var(--om-motion-base) var(--om-ease-base);
+  animation: om-unfold var(--om-motion-slow) var(--om-ease-slow);
 }
 
 .om-dialog--lg {
@@ -1106,7 +1108,7 @@
   color: var(--om-ink-primary);
   border-left: 1px solid var(--om-border-subtle);
   box-shadow: var(--om-shadow-float);
-  animation: om-fade-in var(--om-motion-base) var(--om-ease-base);
+  animation: om-dock var(--om-motion-slow) var(--om-ease-slow);
 }
 
 .om-drawer__grabber {
@@ -1221,7 +1223,8 @@
   border: 1px solid var(--om-border-subtle);
   border-radius: var(--om-radius-md);
   box-shadow: var(--om-shadow-float);
-  animation: om-fade-in var(--om-motion-fast) var(--om-ease-fast);
+  transform-origin: right top;
+  animation: om-menu-open var(--om-motion-base) var(--om-ease-base);
 }
 
 .om-popover__title {
@@ -1253,15 +1256,18 @@
   border: 1px solid var(--om-border-subtle);
   border-radius: var(--om-radius-sm);
   box-shadow: var(--om-shadow-float);
-  animation: om-fade-in var(--om-motion-fast) var(--om-ease-fast);
+  transform-origin: right top;
+  animation: om-menu-open var(--om-motion-base) var(--om-ease-base);
 }
 
 .om-menu__panel--start {
+  transform-origin: left top;
   left: 0;
   right: auto;
 }
 
 .om-menu__item {
+  transition: color var(--om-motion-fast), background-color var(--om-motion-fast);
   display: flex;
   align-items: center;
   gap: var(--om-space-3);
@@ -1278,6 +1284,16 @@
 .om-menu__item:hover:not(:disabled),
 .om-menu__item:focus-visible {
   background: var(--om-surface-subtle);
+}
+
+.om-theme .om-menu__panel {
+  min-width: 148px;
+}
+
+.om-menu__item[aria-checked='true'] {
+  color: var(--om-accent);
+  background: var(--om-accent-soft);
+  font-weight: 600;
 }
 
 .om-menu__item--danger {
@@ -1451,7 +1467,8 @@
     border-left: 0;
     border-top: 1px solid var(--om-border-subtle);
     border-radius: var(--om-radius-lg) var(--om-radius-lg) 0 0;
-    animation: om-rise-in var(--om-motion-base) var(--om-ease-base);
+    --dock-x: 0;
+    --dock-y: 42px;
   }
 
   .om-drawer__grabber {
@@ -1567,4 +1584,121 @@
 
 .om-spark--neutral {
   color: var(--om-chart-neutral);
+}
+
+/* One moving edge for navigation, tabs and segmented inputs. Only the
+   decorative surface travels. Text, focus and hit targets stay anchored. */
+:is(.om-capsule__link, .om-tabbar__item, .om-tab, .om-seg__item) {
+  position: relative;
+  isolation: isolate;
+}
+.om-marker {
+  position: absolute;
+  inset: 0;
+  z-index: calc(var(--om-z-base) - 1);
+  pointer-events: none;
+  transform-origin: left;
+  border-radius: inherit;
+  background: var(--om-accent-soft);
+  box-shadow: inset 0 1px var(--om-glass-edge-bg);
+}
+.om-tab .om-marker {
+  inset: auto 0 -1px;
+  height: 2px;
+  background: var(--om-accent);
+  box-shadow: none;
+}
+.om-seg .om-marker {
+  background: var(--om-surface-card);
+  box-shadow: var(--om-shadow-card), inset 0 1px var(--om-glass-edge-bg);
+}
+[data-theme='dark'] :is(.om-capsule__link, .om-tabbar__item, .om-seg__item) .om-marker {
+  background-image: radial-gradient(ellipse at 50% 120%, color-mix(in srgb, var(--om-accent) 14%, transparent), transparent 75%);
+}
+@media (forced-colors: active) {
+  .om-marker { outline: 2px solid Highlight; outline-offset: -2px; }
+}
+
+/* No snapshots of outgoing content. These effects run on incoming controls,
+   never on the video plane or on a layer holding the old credentials. */
+@keyframes om-slide-marker {
+  from { transform: translateX(var(--marker-shift)) scaleX(var(--marker-width)); }
+}
+@keyframes om-unfold {
+  from { opacity: 0; transform: perspective(780px) translateY(12px) rotateX(-3deg) scale(.974); }
+}
+@keyframes om-dock {
+  from { opacity: .2; transform: translate(var(--dock-x, 48px), var(--dock-y, 0)); }
+}
+@keyframes om-menu-open {
+  from { opacity: .1; transform: translateY(-4px) scale(.94, .9); }
+}
+@keyframes om-reveal {
+  from { opacity: .15; translate: var(--reveal-x, 0) var(--reveal-y, 8px); }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .om-marker[style] {
+    animation: om-slide-marker var(--om-motion-slow) var(--om-ease-slow);
+  }
+  .om-tabbar__item {
+    transition: color var(--om-motion-fast);
+  }
+  :is(.om-iconbtn, .om-menu__item, .om-tabbar__item, .om-btn, .om-seg__item) > svg:not(.om-spin) {
+    transition: translate var(--om-motion-base) var(--om-ease-base), scale var(--om-motion-fast);
+  }
+  :is(.om-tabbar__item, .om-seg__item).is-active > svg {
+    translate: 0 -1px;
+  }
+  :is(.om-iconbtn, .om-btn, .om-tabbar__item, .om-menu__item, .om-seg__item):active > svg {
+    scale: .88;
+    transition-duration: var(--om-motion-instant);
+  }
+  .om-menu__item:is(:hover, :focus-visible):enabled > svg {
+    translate: 2px;
+  }
+  .om-switch:enabled:active .om-switch__thumb { scale: .88; }
+  .om-switch__thumb {
+    transition: transform var(--om-motion-base) var(--om-ease-slow), scale var(--om-motion-fast);
+  }
+  :is(.om-iconbtn, .om-btn)[aria-expanded='true'] {
+    color: var(--om-accent);
+    background-color: var(--om-accent-soft);
+  }
+  .om-table td { transition: background-color var(--om-motion-fast); }
+  .om-dialog__body > .om-form, .om-dialog__body > .om-notice, .om-drawer__body > :first-child,
+  .om-field__error, .om-login__card, .om-menu__item, .om-popover__title {
+    animation: om-reveal var(--om-motion-base) var(--om-ease-base) backwards;
+  }
+  .om-menu__item { --reveal-y: -4px; }
+  .om-menu__item:nth-child(n+2) { animation-delay: 24ms; }
+  .om-menu__item:nth-child(n+3) { animation-delay: 42ms; }
+  .om-drawer__body > :first-child { animation-delay: 35ms; }
+  .om-notice__icon, .om-pill__dot { transition: color var(--om-motion-fast), background-color var(--om-motion-base); }
+}
+
+@media (prefers-reduced-motion: no-preference) and (hover: hover) {
+  .om-btn--primary:hover:enabled > svg:not(.om-spin) { translate: 0 -1px; }
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  @supports (interpolate-size: allow-keywords) and selector(details::details-content) {
+    :is(.dev-detail__disclosure, .set-advanced)::details-content {
+      interpolate-size: allow-keywords;
+      height: 0;
+      opacity: 0;
+      overflow: clip;
+      transition: height var(--om-motion-base) var(--om-ease-base), opacity var(--om-motion-fast),
+        content-visibility var(--om-motion-base) allow-discrete;
+    }
+    :is(.dev-detail__disclosure, .set-advanced)[open]::details-content {
+      height: auto;
+      opacity: 1;
+    }
+  }
+  @supports not (interpolate-size: allow-keywords) {
+    :is(.dev-detail__disclosure, .set-advanced)[open] > :not(summary) {
+      animation: om-reveal var(--om-motion-base) var(--om-ease-base);
+    }
+  }
 }

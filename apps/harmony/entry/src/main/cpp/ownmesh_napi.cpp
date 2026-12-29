@@ -7,6 +7,17 @@
 #include <napi/native_api.h>
 #include "ownmesh.h"
 #include "presenter.h"
+#ifdef OWNMESH_HUKS
+#include <fcntl.h>
+#include <unistd.h>
+extern "C" char* mesh_verify_inventory(const uint8_t* raw, size_t size,
+                                       const uint8_t* state, size_t state_size,
+                                       int64_t now_ms);
+// Takes ownership of the duplicate. The checkpoint is synchronous and is never
+// retained by Go after this call returns.
+extern "C" char* mesh_transfer_file(const char* request, size_t size, int fd, int upload,
+                                    int (*checkpoint)(void*, int), void* context);
+#endif
 #include <algorithm>
 #include <charconv>
 #include <cstdint>
@@ -35,6 +46,7 @@ struct SessionRecord {
     std::string params;
     bool opened = false;
     bool opening = false;
+    bool directory = false;
     int32_t requested_fps = 30;
 };
 
@@ -242,9 +254,10 @@ bool ParseHandle(const std::string& text, uint64_t* handle) {
     return true;
 }
 
-bool SessionExists(uint64_t handle) {
+bool SessionExists(uint64_t handle, bool directory = false) {
     std::lock_guard<std::mutex> lock(g_sessions_mu);
-    return g_sessions.find(handle) != g_sessions.end();
+    const auto it = g_sessions.find(handle);
+    return it != g_sessions.end() && it->second.directory == directory;
 }
 
 bool ReadString(napi_env env, napi_value value, std::string* out, size_t limit = kMaxRequestJson) {
@@ -663,6 +676,33 @@ public:
             return BridgeFail("invalid_request");
         }
         ClearString(&request);
+#ifdef OWNMESH_HUKS
+        {
+            bool transportPresent = false;
+            bool transportIsString = false;
+            size_t transportStart = 0;
+            size_t transportEnd = 0;
+            std::string transport;
+            if (!FindTopLevelField(baseParams, "transport", &transportStart, &transportEnd,
+                                   &transport, &transportPresent, &transportIsString)) {
+                ClearString(&password);
+                ClearString(&baseParams);
+                return BridgeFail("invalid_request");
+            }
+            if (transportPresent) {
+                if (!transportIsString) {
+                    ClearString(&password);
+                    ClearString(&baseParams);
+                    return BridgeFail("invalid_request");
+                }
+                if (!transport.empty() && transport != "ssh") {
+                    ClearString(&password);
+                    ClearString(&baseParams);
+                    return BridgeFail("unsupported");
+                }
+            }
+        }
+#endif
         const char* openRequest = "{\"v\":1,\"op\":\"open\",\"params\":{\"kind\":\"rfb\"}}";
         char* openResult = nullptr;
         const uint64_t handle = mesh_open(openRequest, -1, &openResult);
@@ -775,6 +815,7 @@ public:
     std::string sessionText;
     std::string password;
     bool remember = false;
+    bool prepare = false;
     ~SubmitPasswordWork() override { ClearString(&password); }
     std::string Run() override {
         uint64_t handle = 0;
@@ -782,7 +823,7 @@ public:
             ClearString(&password);
             return BridgeFail("invalid_request");
         }
-        if (password.empty()) {
+        if (!prepare && password.empty()) {
             ClearString(&password);
             return BridgeFail("password_required");
         }
@@ -802,8 +843,12 @@ public:
             it->second.opening = true;
             baseParams = it->second.params;
         }
+        // Prepare authenticates the pinned SSH connection without a password.
+        // Keep this handle and the exact same sanitized params for rfb.open.
         std::string params;
-        if (!SetTopLevelStringField(baseParams, "desktop_password", password, &params)) {
+        if (prepare) {
+            params.swap(baseParams);
+        } else if (!SetTopLevelStringField(baseParams, "desktop_password", password, &params)) {
             ClearString(&password);
             ClearString(&baseParams);
             ReleaseOpening(handle);
@@ -811,7 +856,10 @@ public:
         }
         ClearString(&password);
         ClearString(&baseParams);
-        std::string call = "{\"v\":1,\"op\":\"rfb.open\",\"params\":" + params + "}";
+        std::string call = prepare ? "{\"v\":1,\"op\":\"rfb.prepare\",\"params\":" :
+                                     "{\"v\":1,\"op\":\"rfb.open\",\"params\":";
+        call += params;
+        call += '}';
         ClearString(&params);
         char* raw = mesh_call(handle, call.c_str(), -1);
         ClearString(&call);
@@ -834,6 +882,10 @@ public:
                 if (closed != nullptr) mesh_free(closed);
             }
             return BridgeFail(code);
+        }
+        if (prepare) {
+            ReleaseOpening(handle);
+            return BridgeOk(PayloadJson(handle, 0, 0, ""));
         }
         int32_t width = 0;
         int32_t height = 0;
@@ -872,20 +924,22 @@ public:
         uint64_t handle = 0;
         if (!ParseHandle(sessionText, &handle)) return BridgeFail("invalid_request");
         bool found = false;
+        bool directory = false;
         {
             std::lock_guard<std::mutex> lock(g_sessions_mu);
             const auto it = g_sessions.find(handle);
             if (it != g_sessions.end()) {
+                directory = it->second.directory;
                 ClearString(&it->second.params);
                 g_sessions.erase(it);
                 found = true;
             }
         }
-        PresenterStopSession(handle);
+        if (!directory) PresenterStopSession(handle);
         if (!found) return BridgeOk("{\"closed\":true}");
-        const char* closeRequest = "{\"v\":1,\"op\":\"rfb.close\"}";
-        char* closedOp = mesh_call(handle, closeRequest, -1);
-        if (closedOp != nullptr) mesh_free(closedOp);
+        // mesh_close signals cancellation before taking the per-handle call
+        // lock. A queued rfb.close would wait behind the dial it must stop.
+        // The engine close hook also releases a prepared or active stream.
         char* closed = mesh_close(handle);
         if (closed != nullptr) mesh_free(closed);
         return BridgeOk("{\"closed\":true}");
@@ -1017,6 +1071,195 @@ public:
     }
 };
 
+#ifdef OWNMESH_HUKS
+class VerifyInventoryWork : public AsyncRequest {
+public:
+    std::string raw;
+    std::string state;
+    int64_t nowMs = 0;
+    ~VerifyInventoryWork() override {
+        ClearString(&raw);
+        ClearString(&state);
+    }
+    std::string Run() override {
+        if (raw.empty() || state.empty()) return BridgeFail("invalid_request");
+        char* rawResponse = mesh_verify_inventory(
+            reinterpret_cast<const uint8_t*>(raw.data()), raw.size(),
+            reinterpret_cast<const uint8_t*>(state.data()), state.size(), nowMs);
+        ClearString(&raw);
+        ClearString(&state);
+        std::string result;
+        bool tooLarge = false;
+        if (!TakeBoundedMeshString(rawResponse, kMaxResponseJson, &result, &tooLarge)) {
+            return BridgeFail(tooLarge ? "response_too_large" : "internal_error");
+        }
+        size_t valueStart = 0;
+        size_t valueEnd = 0;
+        std::string okValue;
+        bool present = false;
+        bool isString = false;
+        if (!FindTopLevelField(result, "ok", &valueStart, &valueEnd, &okValue, &present, &isString) ||
+            !present || isString || (okValue != "true" && okValue != "false")) {
+            return BridgeFail("invalid_response");
+        }
+        return result;
+    }
+};
+
+// Only allocate the Go session here. Each list still supplies the signed
+// endpoint and pin. CloseWork cancels a pending call before releasing it.
+class FilesOpenDirectoryWork : public AsyncRequest {
+public:
+    std::string Run() override {
+        const char* openRequest = "{\"v\":1,\"op\":\"open\",\"params\":{\"kind\":\"files\"}}";
+        char* openResultRaw = nullptr;
+        const uint64_t handle = mesh_open(openRequest, -1, &openResultRaw);
+        std::string openResponse;
+        bool openTooLarge = false;
+        const bool gotOpen =
+            openResultRaw != nullptr &&
+            TakeBoundedMeshString(openResultRaw, kMaxResponseJson, &openResponse, &openTooLarge);
+        if (handle == 0) {
+            if (openTooLarge) return BridgeFail("response_too_large");
+            return BridgeFail(gotOpen ? GoCode(openResponse) : "internal_error");
+        }
+        if (openResultRaw != nullptr && (!gotOpen || !GoIsOk(openResponse))) {
+            char* closed = mesh_close(handle);
+            if (closed != nullptr) mesh_free(closed);
+            if (openTooLarge) return BridgeFail("response_too_large");
+            return BridgeFail(gotOpen ? GoCode(openResponse) : "internal_error");
+        }
+        SessionRecord record;
+        record.handle = handle;
+        record.opened = true;
+        record.directory = true;
+        {
+            std::lock_guard<std::mutex> lock(g_sessions_mu);
+            g_sessions[handle] = record;
+        }
+        return BridgeOk(std::to_string(handle));
+    }
+};
+
+class FilesListWork : public AsyncRequest {
+public:
+    uint64_t handle = 0;
+    std::string request;
+    ~FilesListWork() override { ClearString(&request); }
+    std::string Run() override {
+        if (!SessionExists(handle, true)) return BridgeFail("session_not_found");
+        constexpr const char kCallPrefix[] = "{\"v\":1,\"op\":\"files.list\",\"params\":";
+        constexpr const char kCallSuffix[] = "}";
+        constexpr size_t kWrapperBytes = (sizeof(kCallPrefix) - 1) + (sizeof(kCallSuffix) - 1);
+        if (request.empty() || request.size() > kMaxRequestJson - kWrapperBytes) {
+            ClearString(&request);
+            return BridgeFail("invalid_request");
+        }
+        size_t first = 0;
+        while (first < request.size() &&
+               (request[first] == ' ' || request[first] == '\t' ||
+                request[first] == '\r' || request[first] == '\n')) {
+            ++first;
+        }
+        size_t last = request.size();
+        while (last > first &&
+               (request[last - 1] == ' ' || request[last - 1] == '\t' ||
+                request[last - 1] == '\r' || request[last - 1] == '\n')) {
+            --last;
+        }
+        if (first >= last || request[first] != '{' || request[last - 1] != '}') {
+            ClearString(&request);
+            return BridgeFail("invalid_request");
+        }
+        std::string call;
+        call.reserve(kWrapperBytes + request.size());
+        call.append(kCallPrefix, sizeof(kCallPrefix) - 1);
+        call.append(request);
+        call.append(kCallSuffix, sizeof(kCallSuffix) - 1);
+        ClearString(&request);
+
+        std::string response;
+        bool tooLarge = false;
+        const bool gotResponse = TakeBoundedMeshString(
+            mesh_call(handle, call.c_str(), -1), kMaxResponseJson, &response, &tooLarge);
+        ClearString(&call);
+        if (!gotResponse) return BridgeFail(tooLarge ? "response_too_large" : "internal_error");
+        if (!GoIsOk(response)) return BridgeFail(GoCode(response));
+        std::string resultJson;
+        if (!ExtractGoResult(response, &resultJson)) return BridgeFail("invalid_response");
+        return BridgeOk(resultJson);
+    }
+};
+
+// The caller keeps its descriptor open until the Promise settles. Only a
+// duplicate crosses the async boundary. Each registration lives for one job.
+struct TransferGate {
+    bool cancelled = false;
+    bool finishing = false;
+};
+std::mutex g_transfer_mu;
+std::map<int, TransferGate*> g_transfers;
+
+int TransferCheckpoint(void* context, int finishing) {
+    auto* gate = static_cast<TransferGate*>(context);
+    std::lock_guard<std::mutex> lock(g_transfer_mu);
+    if (gate->cancelled) return 0;
+    if (finishing) gate->finishing = true;
+    return 1;
+}
+
+class FileTransferWork : public AsyncRequest {
+public:
+    std::string request;
+    std::string error;
+    int original = -1;
+    int fd = -1;
+    bool upload = false;
+    TransferGate gate;
+
+    ~FileTransferWork() override {
+        if (fd >= 0) close(fd);  // Work was never dispatched.
+        ClearString(&request);
+        Unregister();
+    }
+
+    void Register(int source) {
+        fd = fcntl(source, F_DUPFD_CLOEXEC, 3);
+        if (fd < 0) {
+            error = "fd_unavailable";
+            return;
+        }
+        std::lock_guard<std::mutex> lock(g_transfer_mu);
+        if (!g_transfers.emplace(source, &gate).second) {
+            error = "transfer_busy";
+            return;
+        }
+        original = source;
+    }
+
+    void Unregister() {
+        if (original < 0) return;
+        std::lock_guard<std::mutex> lock(g_transfer_mu);
+        g_transfers.erase(original);
+        original = -1;
+    }
+
+    std::string Run() override {
+        if (!error.empty()) return BridgeFail(error);
+        char* raw = mesh_transfer_file(request.data(), request.size(), std::exchange(fd, -1),
+                                       upload, TransferCheckpoint, &gate);
+        Unregister();
+        ClearString(&request);
+        std::string out;
+        bool tooLarge = false;
+        if (!TakeBoundedMeshString(raw, kMaxResponseJson, &out, &tooLarge)) {
+            return BridgeFail(tooLarge ? "response_too_large" : "internal_error");
+        }
+        return out;
+    }
+};
+#endif  // OWNMESH_HUKS
+
 class UnsupportedWork : public AsyncRequest {
 public:
     std::string Run() override { return BridgeFail("unsupported"); }
@@ -1072,6 +1315,141 @@ napi_value TrustVerifyBundle(napi_env env, napi_callback_info info) {
     return StartAsync(env, work);
 }
 
+#ifdef OWNMESH_HUKS
+constexpr char kExpectedEngineVersion[] = "ownmesh-remote-go/1";
+
+napi_value EngineVersion(napi_env env, napi_callback_info) {
+    char* version = mesh_version();
+    const bool match = version != nullptr && std::strcmp(version, kExpectedEngineVersion) == 0;
+    mesh_free(version);
+    napi_value result = nullptr;
+    const napi_status status = match
+        ? napi_create_string_utf8(env, kExpectedEngineVersion, sizeof(kExpectedEngineVersion) - 1, &result)
+        : napi_get_null(env, &result);
+    return status == napi_ok ? result : nullptr;
+}
+
+napi_value TrustVerifyBundleSync(napi_env env, napi_callback_info info) {
+    napi_value failure = nullptr;
+    if (napi_get_null(env, &failure) != napi_ok) return nullptr;
+    napi_value args[4] = {};
+    size_t count = 4;
+    if (napi_get_cb_info(env, info, &count, args, nullptr, nullptr) != napi_ok || count != 3) return failure;
+    std::string input;
+    std::string fingerprint;
+    double now = 0;
+    if (!ReadString(env, args[0], &input, 8192) || input.empty() ||
+        !ReadString(env, args[1], &fingerprint, 64) || fingerprint.size() != 64 ||
+        napi_get_value_double(env, args[2], &now) != napi_ok ||
+        !(now >= 1.0 && now <= 253402300799999.0) ||
+        static_cast<double>(static_cast<int64_t>(now)) != now) {
+        ClearString(&input);
+        ClearString(&fingerprint);
+        return failure;
+    }
+    char* raw = mesh_verify_bundle(reinterpret_cast<const uint8_t*>(input.data()), input.size(),
+                                   fingerprint.data(), fingerprint.size(), static_cast<int64_t>(now));
+    ClearString(&input);
+    ClearString(&fingerprint);
+    if (raw == nullptr) return failure;
+    size_t lengthOut = 0;
+    while (lengthOut < 512 && raw[lengthOut] != '\0') ++lengthOut;
+    napi_value result = nullptr;
+    const napi_status status =
+        lengthOut < 512 ? napi_create_string_utf8(env, raw, lengthOut, &result) : napi_invalid_arg;
+    mesh_free(raw);
+    return status == napi_ok ? result : failure;
+}
+
+napi_value TrustVerifyInventory(napi_env env, napi_callback_info info) {
+    napi_value args[3] = {};
+    if (ParseArgCount(env, info, args, 3) != 3) return nullptr;
+    auto* work = new (std::nothrow) VerifyInventoryWork();
+    double now = 0;
+    if (work == nullptr || !ReadString(env, args[0], &work->raw, kMaxResponseJson) ||
+        !ReadString(env, args[1], &work->state, kMaxResponseJson) ||
+        napi_get_value_double(env, args[2], &now) != napi_ok ||
+        !(now >= 1.0 && now <= 253402300799999.0)) {
+        delete work;
+        return nullptr;
+    }
+    const int64_t whole = static_cast<int64_t>(now);
+    if (static_cast<double>(whole) != now) {
+        delete work;
+        return nullptr;
+    }
+    work->nowMs = whole;
+    return StartAsync(env, work);
+}
+
+napi_value FilesOpenDirectory(napi_env env, napi_callback_info) {
+    auto* work = new (std::nothrow) FilesOpenDirectoryWork();
+    return work == nullptr ? nullptr : StartAsync(env, work);
+}
+
+napi_value FilesListRemote(napi_env env, napi_callback_info info) {
+    napi_value args[2] = {};
+    std::string sessionText;
+    if (ParseArgCount(env, info, args, 2) != 2 || !ReadString(env, args[0], &sessionText, 32)) return nullptr;
+    auto* work = new (std::nothrow) FilesListWork();
+    if (work == nullptr || !ParseHandle(sessionText, &work->handle) ||
+        !ReadString(env, args[1], &work->request, kMaxRequestJson)) {
+        delete work;
+        return nullptr;
+    }
+    return StartAsync(env, work);
+}
+
+int ReadTransferFd(napi_env env, napi_value arg) {
+    double fd = 0;
+    if (napi_get_value_double(env, arg, &fd) != napi_ok ||
+        !(fd >= 0 && fd <= INT32_MAX) || fd != static_cast<int>(fd)) return -1;
+    return static_cast<int>(fd);
+}
+
+napi_value StartFileTransfer(napi_env env, napi_callback_info info, bool upload) {
+    auto* work = new (std::nothrow) FileTransferWork();
+    if (work == nullptr) return nullptr;
+    work->upload = upload;
+    napi_value args[2] = {};
+    if (ParseArgCount(env, info, args, 2) != 2 || !ReadString(env, args[0], &work->request)) {
+        work->error = "invalid_request";
+    } else {
+        work->Register(ReadTransferFd(env, args[1]));
+    }
+    return StartAsync(env, work);
+}
+
+napi_value FilesUpload(napi_env env, napi_callback_info info) {
+    return StartFileTransfer(env, info, true);
+}
+
+napi_value FilesDownload(napi_env env, napi_callback_info info) {
+    return StartFileTransfer(env, info, false);
+}
+#endif  // OWNMESH_HUKS
+
+napi_value FilesCancelTransfer(napi_env env, napi_callback_info info) {
+    bool accepted = false;
+#ifdef OWNMESH_HUKS
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) == 1) {
+        const int fd = ReadTransferFd(env, args[0]);
+        std::lock_guard<std::mutex> lock(g_transfer_mu);
+        auto it = g_transfers.find(fd);
+        if (it != g_transfers.end() && !it->second->finishing && !it->second->cancelled) {
+            it->second->cancelled = true;
+            accepted = true;
+        }
+    }
+#else
+    (void)info;
+#endif
+    napi_value value = nullptr;
+    napi_get_boolean(env, accepted, &value);
+    return value;
+}
+
 napi_value TrustUnsupported(napi_env env, napi_callback_info info) {
     (void)info;
     return StartAsync(env, new (std::nothrow) UnsupportedWork());
@@ -1096,6 +1474,18 @@ napi_value RemoteClose(napi_env env, napi_callback_info info) {
         delete work;
         return nullptr;
     }
+    return StartAsync(env, work);
+}
+
+napi_value RemotePreparePassword(napi_env env, napi_callback_info info) {
+    napi_value args[1] = {};
+    if (ParseArgCount(env, info, args, 1) != 1) return nullptr;
+    auto* work = new (std::nothrow) SubmitPasswordWork();
+    if (work == nullptr || !ReadString(env, args[0], &work->sessionText, 32)) {
+        delete work;
+        return nullptr;
+    }
+    work->prepare = true;
     return StartAsync(env, work);
 }
 
@@ -1188,8 +1578,10 @@ napi_value RemoteInputOp(napi_env env, napi_callback_info info, const char* op, 
             napi_get_value_int32(env, args[3], &y) != napi_ok) {
             return nullptr;
         }
-        paramsJson = "{\"buttons\":" + std::to_string(buttons) + ",\"x\":" + std::to_string(x) +
-                     ",\"y\":" + std::to_string(y) + "}";
+        // The ArkTS input queue supplies deltas. Zero movement preserves the
+        // current pointer position during a tap or wheel press/release.
+        paramsJson = "{\"relative\":true,\"buttons\":" + std::to_string(buttons) + ",\"dx\":" + std::to_string(x) +
+                     ",\"dy\":" + std::to_string(y) + "}";
     } else if (std::strcmp(op, "rfb.key") == 0) {
         int32_t keysym = 0;
         bool down = false;
@@ -1307,8 +1699,16 @@ napi_value FilesUnsupported(napi_env env, napi_callback_info info) {
 napi_value Init(napi_env env, napi_value exports) {
     const napi_property_descriptor properties[] = {
         {"engineInfo", nullptr, EngineInfo, nullptr, nullptr, nullptr, napi_default, nullptr},
+#ifdef OWNMESH_HUKS
+        {"engineVersion", nullptr, EngineVersion, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"trustVerifyBundleSync", nullptr, TrustVerifyBundleSync, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
         {"trustVerifyBundle", nullptr, TrustVerifyBundle, nullptr, nullptr, nullptr, napi_default, nullptr},
+#ifdef OWNMESH_HUKS
+        {"trustVerifyInventory", nullptr, TrustVerifyInventory, nullptr, nullptr, nullptr, napi_default, nullptr},
+#else
         {"trustVerifyInventory", nullptr, TrustUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
         {"trustSignPairingChallenge", nullptr, TrustUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteOpen", nullptr, RemoteOpen, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteClose", nullptr, RemoteClose, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1320,6 +1720,7 @@ napi_value Init(napi_env env, napi_value exports) {
         {"remoteClipboardSend", nullptr, RemoteClipboardSend, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteClipboardReceive", nullptr, RemoteClipboardReceive, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteSelectDisplay", nullptr, RemoteSelectDisplay, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"remotePreparePassword", nullptr, RemotePreparePassword, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteSubmitPassword", nullptr, RemoteSubmitPassword, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"registerCallbacks", nullptr, RegisterCallbacks, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"remoteFrameStats", nullptr, RemoteFrameStatsNapi, nullptr, nullptr, nullptr, napi_default, nullptr},
@@ -1331,7 +1732,18 @@ napi_value Init(napi_env env, napi_value exports) {
         {"filesCommitUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"filesAbortUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"filesTransferStatus", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesCancelTransfer", nullptr, FilesCancelTransfer, nullptr, nullptr, nullptr, napi_default, nullptr},
+#ifdef OWNMESH_HUKS
+        {"filesOpenDirectory", nullptr, FilesOpenDirectory, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesListRemote", nullptr, FilesListRemote, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesUpload", nullptr, FilesUpload, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesDownload", nullptr, FilesDownload, nullptr, nullptr, nullptr, napi_default, nullptr},
+#else
+        {"filesOpenDirectory", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
         {"filesListRemote", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesUpload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+        {"filesDownload", nullptr, FilesUnsupported, nullptr, nullptr, nullptr, napi_default, nullptr},
+#endif
     };
     if (napi_define_properties(env, exports, sizeof(properties) / sizeof(properties[0]), properties) != napi_ok) {
         return nullptr;

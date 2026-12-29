@@ -9,17 +9,23 @@ use russh_sftp::client::RawSftpSession;
 use russh_sftp::protocol::{FileAttributes, OpenFlags};
 use serde_json::json;
 
+const FLOW_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(120);
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires the Go host-agent toolchain and module cache"]
 async fn go_host_agent_files_rfb_and_revocation() {
-    run_flow(false).await;
+    tokio::time::timeout(FLOW_TIMEOUT, run_flow(false))
+        .await
+        .expect("go_host_agent_files_rfb_and_revocation timed out");
 }
 
 #[cfg(target_os = "linux")]
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 #[ignore = "requires Linux, Go, Xtigervnc and tigervncpasswd"]
 async fn go_host_agent_tigervnc_loopback() {
-    run_flow(true).await;
+    tokio::time::timeout(FLOW_TIMEOUT, run_flow(true))
+        .await
+        .expect("go_host_agent_tigervnc_loopback timed out");
 }
 
 fn assert_update(update: &[u8], tiger: bool) {
@@ -276,7 +282,10 @@ async fn run_flow(tiger: bool) {
     other_revoked.issued_at = now_s();
     other_revoked.expires = now_s() + 86_400;
     other_revoked.revoked = vec!["dev_other".into()];
-    let other = core.inventory_verify(&other_revoked.envelope()).await.unwrap();
+    let other = core
+        .inventory_verify(&other_revoked.envelope())
+        .await
+        .unwrap();
     assert!(other.verified);
     assert_eq!(other.revoked_targets, vec!["dev_other".to_string()]);
     assert!(other.targets.iter().any(|t| t.target_id == TARGET_ID));
@@ -293,4 +302,103 @@ async fn run_flow(tiger: bool) {
     assert!(reader.expect_closed().await, "RFB was not revoked");
     assert!(ssh.open_ownmesh_rfb().await.is_err());
     assert!(connect_with_signer(&cfg, signer).await.is_err());
+}
+
+/// Windows as the controlled host: the desktop core sends and reads clipboard text
+/// through the real Go agent and the packaged `ownmesh-clipboard` helper. The test
+/// replaces the interactive user's text clipboard, so it is ignored by default.
+#[cfg(windows)]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+#[ignore = "requires Windows, Go and an interactive desktop session; replaces clipboard text"]
+async fn go_host_agent_windows_clipboard_helper() {
+    tokio::time::timeout(FLOW_TIMEOUT, run_windows_clipboard())
+        .await
+        .expect("go_host_agent_windows_clipboard_helper timed out");
+}
+
+#[cfg(windows)]
+async fn run_windows_clipboard() {
+    use std::process::Command;
+    let dir = tempfile::tempdir().unwrap();
+    let helper = dir.path().join("ownmesh-clipboard.exe");
+    let host =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../services/host-agent");
+    assert!(Command::new("go")
+        .current_dir(&host)
+        .args(["build", "-trimpath", "-ldflags", "-H=windowsgui", "-o"])
+        .arg(&helper)
+        .arg("./cmd/ownmesh-clipboard")
+        .status()
+        .expect("Go toolchain is required for this test")
+        .success());
+    let signer = Arc::new(SoftwareP256Signer::from_seed(SIGNER_SEED).unwrap());
+    let (mut peer, cfg) = GoPeer::start_with_clipboard_helper(dir.path(), &signer, &helper);
+    let admin = TestServer::start(|_| TestResponse::empty(404)).await;
+    let portal = TestServer::start(|_| TestResponse::empty(404)).await;
+    let internal = TestServer::start(|_| TestResponse::empty(404)).await;
+    let bundle = build_bundle(
+        &admin.origin,
+        &portal.origin,
+        &internal.origin,
+        DEVICE_ID,
+        DEVICE_NAME,
+        "target",
+    );
+    let harness = TestHarness::new(
+        dir.path().to_path_buf(),
+        now_s(),
+        SIGNER_SEED,
+        TEST_PASSPHRASE,
+        true,
+        Some(cfg.port),
+    );
+    let core = &harness.core;
+    core.bundle_apply_trust(&bundle, true, None, false)
+        .await
+        .unwrap();
+    assert_eq!(peer.exchange(json!("clipboard")), true);
+    let mut spec = InventorySpec::base(&cfg.host_key_fingerprint);
+    spec.grant_remote = "control".into();
+    spec.grant_files = "deny".into();
+    spec.grant_clipboard = true;
+    assert!(
+        core.inventory_verify(&spec.envelope())
+            .await
+            .unwrap()
+            .verified
+    );
+    let session = core.remote_connect(TARGET_ID, "control").await.unwrap();
+    assert!(session.clipboard_allowed);
+    let id = &session.session_id;
+
+    let text = "OwnMesh 剪贴板 ✓ 😀\r\nline 2";
+    let sent = core.remote_send_clipboard(id, text).await.unwrap();
+    assert_eq!(sent.bytes, text.len());
+    // An independent reader confirms the text reached the Windows clipboard.
+    let out = Command::new("powershell.exe")
+        .args(["-NoProfile", "-NonInteractive", "-Command",
+            "[Console]::OutputEncoding=[Text.Encoding]::UTF8; [Console]::Write((Get-Clipboard -Raw))"])
+        .output()
+        .unwrap();
+    assert_eq!(String::from_utf8(out.stdout).unwrap(), text);
+    let read = core.remote_read_clipboard(id).await.unwrap();
+    assert_eq!(read.text.as_str(), text);
+    let too_big = "a".repeat(65_537);
+    assert_eq!(
+        core.remote_send_clipboard(id, &too_big)
+            .await
+            .unwrap_err()
+            .code,
+        "INPUT_TOO_LARGE"
+    );
+
+    // Real-time withdrawal of the clipboard grant on the host stops the exec channel
+    // even before the client inventory changes.
+    assert_eq!(peer.exchange(json!("clipboard-off")), true);
+    assert!(core.remote_read_clipboard(id).await.is_err());
+    assert_eq!(peer.exchange(json!("revoke")), true);
+    assert!(core
+        .remote_send_clipboard(id, "after revoke")
+        .await
+        .is_err());
 }

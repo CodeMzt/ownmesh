@@ -60,7 +60,7 @@ internal enum class FetchStatus(val wire: Int) {
 
 internal data class FetchTicket(val purpose: FetchPurpose, val revision: Long, val requestId: Long)
 
-private fun OnboardingRecord.identity() = MobileBinding.digest(
+internal fun OnboardingRecord.identity() = MobileBinding.digest(
     listOf(instanceId, deviceId, token).joinToString("\u0000"),
 )
 

@@ -1,4 +1,5 @@
-import { useEffect, useRef, useState, type ReactNode } from 'react';
+import { useSelectionMarker } from '@/components/ui/useSelectionMarker';
+import { lazy, Suspense, useEffect, useRef, useState, type ReactNode } from 'react';
 import { errorMessageKey } from '@/api/errors';
 import { useOverviewQuery, useRestoreStatusQuery } from '@/api/queries';
 import type { Overview } from '@/api/types';
@@ -6,7 +7,9 @@ import { BrandWordmark } from '@/components/Brand';
 import { Icon, type IconName } from '@/components/icons';
 import { Notice } from '@/components/ui/Alert';
 import { StatusPill, type PillTone } from '@/components/ui/Badge';
-import { ConfirmDialog } from '@/components/ui/ConfirmDialog';
+const LazyConfirmDialog = lazy(() =>
+  import('@/components/ui/ConfirmDialog').then((m) => ({ default: m.ConfirmDialog })),
+);
 import { MenuButton, type MenuItem } from '@/components/ui/Menu';
 import { formatClock } from '@/i18n/format';
 import { useI18n, type Translator } from '@/i18n';
@@ -224,18 +227,22 @@ function AccountMenu() {
   return (
     <>
       <MenuButton label={deviceLabel ? `${t('nav.menuLabel')} · ${deviceLabel}` : t('nav.menuLabel')} icon="user" items={items} />
-      <ConfirmDialog
-        open={signOutOpen}
-        onCancel={() => {
-          if (!busy) setSignOutOpen(false);
-        }}
-        onConfirm={() => void signOut()}
-        busy={busy}
-        title={t('security.signOutConfirmTitle')}
-        body={t('security.signOutConfirmBody')}
-        confirmLabel={t('nav.signOut')}
-        initialFocus="cancel"
-      />
+      {signOutOpen ? (
+        <Suspense fallback={null}>
+          <LazyConfirmDialog
+            open={signOutOpen}
+            onCancel={() => {
+              if (!busy) setSignOutOpen(false);
+            }}
+            onConfirm={() => void signOut()}
+            busy={busy}
+            title={t('security.signOutConfirmTitle')}
+            body={t('security.signOutConfirmBody')}
+            confirmLabel={t('nav.signOut')}
+            initialFocus="cancel"
+          />
+        </Suspense>
+      ) : null}
     </>
   );
 }
@@ -256,35 +263,33 @@ function QuarantineBanner() {
   );
 }
 
-function MobileTabBar() {
+function PrimaryLinks({ mobile = false }: { mobile?: boolean }) {
   const t = useI18n().t;
   const { location } = useRouter();
-  return (
-    <nav className="om-tabbar" aria-label={t('nav.primaryLabel')}>
-      <div className="om-tabbar__inner">
-        {NAV_ITEMS.map((item) => {
-          const active = isActive(location.pathname, item);
-          return (
-            <Link
-              key={item.path}
-              to={item.path}
-              className={['om-tabbar__item', active ? 'is-active' : ''].filter(Boolean).join(' ')}
-              aria-current={active ? 'page' : undefined}
-              data-testid={`tab-${item.path.slice(1)}`}
-            >
-              <Icon name={item.icon} size={21} />
-              <span className="om-tabbar__label">{t(item.mobileLabelKey ?? item.labelKey)}</span>
-            </Link>
-          );
-        })}
-      </div>
-    </nav>
-  );
+  const marker = useSelectionMarker();
+  const linkClass = mobile ? 'om-tabbar__item' : 'om-capsule__link';
+  return NAV_ITEMS.map((item) => {
+    const active = isActive(location.pathname, item);
+    return (
+      <Link
+        key={item.path}
+        to={item.path}
+        className={active ? `${linkClass} is-active` : linkClass}
+        aria-current={active ? 'page' : undefined}
+        data-testid={`${mobile ? 'tab' : 'nav'}-${item.path.slice(1)}`}
+      >
+        {active && marker}
+        <Icon name={item.icon} size={mobile ? 21 : 16} />
+        <span className={mobile ? 'om-tabbar__label' : undefined}>
+          {t(mobile && item.mobileLabelKey ? item.mobileLabelKey : item.labelKey)}
+        </span>
+      </Link>
+    );
+  });
 }
 
 export function AppShell({ children }: { children: ReactNode }) {
   const t = useI18n().t;
-  const { location } = useRouter();
 
   return (
     <div className="om-app">
@@ -297,21 +302,7 @@ export function AppShell({ children }: { children: ReactNode }) {
             <BrandWordmark markSize={26} />
           </Link>
           <nav className="om-capsule" aria-label={t('nav.primaryLabel')}>
-            {NAV_ITEMS.map((item) => {
-              const active = isActive(location.pathname, item);
-              return (
-                <Link
-                  key={item.path}
-                  to={item.path}
-                  className={['om-capsule__link', active ? 'is-active' : ''].filter(Boolean).join(' ')}
-                  aria-current={active ? 'page' : undefined}
-                  data-testid={`nav-${item.path.slice(1)}`}
-                >
-                  <Icon name={item.icon} size={16} />
-                  <span>{t(item.labelKey)}</span>
-                </Link>
-              );
-            })}
+            <PrimaryLinks />
           </nav>
           <div className="om-topbar__actions">
             <ServicePill />
@@ -325,14 +316,9 @@ export function AppShell({ children }: { children: ReactNode }) {
       <main id="main" tabIndex={-1} className="om-main">
         {children}
       </main>
-      <footer className="om-footer">
-        <span className="om-footer__brand">OwnMesh</span>
-        <span aria-hidden="true">·</span>
-        <span>{t('settings.licenseValue')}</span>
-        <span aria-hidden="true">·</span>
-        <span>v{__APP_VERSION__}</span>
-      </footer>
-      <MobileTabBar />
+      <nav className="om-tabbar" aria-label={t('nav.primaryLabel')}>
+        <div className="om-tabbar__inner"><PrimaryLinks mobile /></div>
+      </nav>
     </div>
   );
 }

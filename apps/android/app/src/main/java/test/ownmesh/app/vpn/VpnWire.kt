@@ -9,7 +9,7 @@ internal object VpnWire {
         "consent_required", "establish_failed", "vpn_conflict", "storage_locked", "no_confirmed_profile",
         "profile_invalid", "user_disconnect", "revoked_by_system", "libbox_start_failed", "libbox_config_invalid",
         "libbox_permission_denied", "libbox_network_unreachable", "libbox_platform_unsupported", "libbox_tun_start_failed",
-        "restored_previous", "subscription_revoked", "profile_changed", "candidate_active")
+        "restored_previous", "subscription_revoked", "profile_changed", "candidate_active", "exit_unavailable")
     private val errors = listOf(null, "errors.storageUnavailable", "errors.profileInvalid", "errors.vpnEngineUnavailable",
         "errors.vpnConsentRequired", "errors.vpnConflict", "errors.noProfile")
     private val engines = listOf(null, "1.14.3")

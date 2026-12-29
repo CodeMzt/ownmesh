@@ -3,7 +3,7 @@
 // request dedupe + abort, retry with backoff for idempotent GETs, stale-time, polling
 // intervals, keep-previous-data placeholders, targeted invalidation, and per-key
 // subscriptions via useSyncExternalStore so only affected components re-render.
-import { useEffect, useRef, useState, useSyncExternalStore } from 'react';
+import { useCallback, useRef, useSyncExternalStore } from 'react';
 import { isApiError } from './errors';
 
 export type QueryKey = readonly unknown[];
@@ -60,10 +60,11 @@ interface Entry {
   invalidated: boolean;
   inFlight: Promise<void> | null;
   abort: AbortController | null;
-  intervalId: ReturnType<typeof setInterval> | null;
+  stopPolling?: () => void;
   intervalMs: number | null;
   gcTimer: ReturnType<typeof setTimeout> | null;
-  failureCount: number;
+  retryAt: number;
+  deferred?: ReturnType<typeof setTimeout>;
   enabled: boolean;
 }
 
@@ -93,10 +94,9 @@ export class QueryClient {
         invalidated: true,
         inFlight: null,
         abort: null,
-        intervalId: null,
         intervalMs: null,
         gcTimer: null,
-        failureCount: 0,
+        retryAt: 0,
         enabled: true,
       };
       this.entries.set(keyStr, entry);
@@ -131,12 +131,37 @@ export class QueryClient {
     };
   }
 
+  private cancelRead(entry: Entry): void {
+    entry.abort?.abort();
+    entry.abort = null;
+    entry.inFlight = null;
+  }
+
+  /** Only restart actively observed GETs stranded on the previous network. */
+  resumeNetwork(): void {
+    for (const entry of this.entries.values()) {
+      if (!entry.observers.size || !entry.enabled) continue;
+      const { error } = entry.snapshot;
+      if (!entry.inFlight && !(isApiError(error) && (error.kind === 'network' || error.kind === 'timeout'))) continue;
+      this.cancelRead(entry);
+      void this.fetch(entry.keyStr, true);
+    }
+  }
+
+  private pauseRead(entry: Entry): void {
+    this.cancelDeferred(entry);
+    if (entry.inFlight && entry.abort) {
+      // Release immediately. A quick return to the page must start a fresh
+      // read even if the previous fetch is still unwinding or backing off.
+      this.cancelRead(entry);
+      entry.invalidated = true;
+      entry.snapshot = entry.snapshot.data === undefined ? IDLE_SNAPSHOT : { ...entry.snapshot, isFetching: false };
+    }
+  }
+
   private release(entry: Entry): void {
     this.stopInterval(entry);
-    if (entry.inFlight && entry.abort) {
-      // Cancel in-flight requests when the last observer unmounts (route change).
-      entry.abort.abort();
-    }
+    this.pauseRead(entry);
     if (entry.gcTimer) clearTimeout(entry.gcTimer);
     entry.gcTimer = setTimeout(() => {
       if (entry.observers.size === 0) {
@@ -154,43 +179,64 @@ export class QueryClient {
     entry.enabled = behavior.enabled !== false;
     // Keep polling interval in sync with the latest behavior.
     const interval = behavior.refetchInterval ?? 0;
-    if (interval > 0 && entry.observers.size > 0) {
+    if (interval > 0 && entry.enabled && entry.observers.size > 0) {
       if (entry.intervalMs !== interval) {
         this.stopInterval(entry);
         entry.intervalMs = interval;
-        entry.intervalId = setInterval(() => {
-          void this.fetch(keyStr, true);
-        }, interval);
+        // One clock per key, even when the page and toolbar share a read.
+        const poll = () => void this.fetch(keyStr, true);
+        let timer = document.hidden ? undefined : setInterval(poll, interval);
+        const onVisibility = () => {
+          clearInterval(timer);
+          if (document.hidden) {
+            this.pauseRead(entry);
+            return;
+          }
+          timer = setInterval(poll, interval);
+          poll();
+        };
+        document.addEventListener('visibilitychange', onVisibility);
+        entry.stopPolling = () => {
+          clearInterval(timer);
+          document.removeEventListener('visibilitychange', onVisibility);
+        };
       }
     } else {
       this.stopInterval(entry);
     }
-    if (behavior.enabled === false) return;
-    const opts = entry.options;
-    const stale = entry.invalidated || entry.snapshot.data === undefined || Date.now() - entry.snapshot.dataUpdatedAt > opts.staleTime;
-    if (stale && !entry.inFlight) void this.fetch(keyStr, false);
-  }
-
-  deactivate(keyStr: string): void {
-    const entry = this.entries.get(keyStr);
-    if (entry && entry.observers.size === 0) this.stopInterval(entry);
+    // fetch already checks visibility, staleness and an in-flight read.
+    void this.fetch(keyStr, false);
   }
 
   private stopInterval(entry: Entry): void {
-    if (entry.intervalId) {
-      clearInterval(entry.intervalId);
-      entry.intervalId = null;
-    }
+    entry.stopPolling?.();
+    entry.stopPolling = undefined;
     entry.intervalMs = null;
+  }
+
+  private cancelDeferred(entry: Entry): void {
+    clearTimeout(entry.deferred);
+    entry.deferred = undefined;
   }
 
   /** Fetches a query, deduping concurrent calls. Returns the in-flight promise. */
   fetch(keyStr: string, force: boolean): Promise<void> {
     const entry = this.entries.get(keyStr);
     if (!entry || !entry.options) return Promise.resolve();
-    if (!entry.enabled) return Promise.resolve();
+    if (!entry.enabled || (entry.intervalMs && document.hidden)) return Promise.resolve();
     const opts = entry.options;
     if (entry.inFlight) return entry.inFlight;
+    // One deferred read per active key. SSE invalidation and manual refresh
+    // must respect the same server deadline as the normal retry path.
+    const wait = entry.retryAt - Date.now();
+    if (wait > 0) {
+      if (entry.observers.size) entry.deferred ??= setTimeout(() => {
+        entry.deferred = undefined;
+        void this.fetch(keyStr, true);
+      }, Math.min(wait, 0x7fffffff));
+      return Promise.resolve();
+    }
+    this.cancelDeferred(entry);
     if (!force && !entry.invalidated && entry.snapshot.data !== undefined) {
       const staleMs = Date.now() - entry.snapshot.dataUpdatedAt;
       if (staleMs <= opts.staleTime) return Promise.resolve();
@@ -206,13 +252,15 @@ export class QueryClient {
       error: hasData ? entry.snapshot.error : null,
     });
 
+    // A save or stream event can invalidate this read while it is in flight.
+    // Keep one pending refresh per key, without publishing the obsolete result.
+    const refreshPending = () => entry.invalidated && entry.enabled && entry.observers.size > 0;
     const run = async (): Promise<void> => {
       let attempt = 0;
       for (;;) {
         try {
           const data = await opts.queryFn({ signal: controller.signal });
-          if (controller.signal.aborted) return;
-          entry.failureCount = 0;
+          if (controller.signal.aborted || refreshPending()) return;
           entry.snapshot = {
             data,
             error: null,
@@ -223,19 +271,21 @@ export class QueryClient {
           this.emit(entry);
           return;
         } catch (error) {
-          if (controller.signal.aborted || (isApiError(error) && error.kind === 'aborted')) {
+          // release() and clear() already reset the snapshot. A new request
+          // may own this entry by the time the abandoned one rejects.
+          if (controller.signal.aborted) return;
+          if (isApiError(error) && error.kind === 'aborted') {
+            controller.abort();
             entry.snapshot = { ...entry.snapshot, isFetching: false, status: hasData ? entry.snapshot.status : 'idle' };
             this.emit(entry);
             return;
           }
-          if (opts.retry(attempt, error)) {
+          if (isApiError(error) && error.retryAfterS) entry.retryAt = Date.now() + error.retryAfterS * 1000;
+          else if (refreshPending()) return;
+          else if (opts.retry(attempt, error) && !(isApiError(error) && error.status === 429)) {
             attempt += 1;
             await new Promise<void>((resolve) => setTimeout(resolve, Math.min(4000, 600 * 2 ** attempt)));
-            if (controller.signal.aborted) {
-              entry.snapshot = { ...entry.snapshot, isFetching: false, status: hasData ? entry.snapshot.status : 'idle' };
-              this.emit(entry);
-              return;
-            }
+            if (controller.signal.aborted || refreshPending()) return;
             continue;
           }
           entry.snapshot = {
@@ -250,10 +300,11 @@ export class QueryClient {
       }
     };
 
-    const promise = run().finally(() => {
+    const promise: Promise<void> = run().finally(() => {
       if (entry.inFlight === promise) {
         entry.inFlight = null;
         entry.abort = null;
+        if (!controller.signal.aborted && refreshPending()) return this.fetch(keyStr, false);
       }
     });
     entry.inFlight = promise;
@@ -285,10 +336,9 @@ export class QueryClient {
         entry.gcTimer = null;
       }
       entry.invalidated = true;
-      if (entry.abort) entry.abort.abort();
-      entry.abort = null;
-      entry.inFlight = null;
-      entry.failureCount = 0;
+      entry.retryAt = 0;
+      this.cancelDeferred(entry);
+      this.cancelRead(entry);
       entry.enabled = true;
       entry.snapshot = IDLE_SNAPSHOT;
       this.emit(entry);
@@ -324,19 +374,13 @@ export function useQuery<T>(client: QueryClient, options: UseQueryOptions<T>): U
   const optionsRef = useRef(options);
   optionsRef.current = options;
 
-  const [snapshot, setSnapshot] = useState<QuerySnapshot>(() => client.snapshotOf(options.queryKey));
-  // Re-sync when the key changes (render-time derived state pattern).
-  const [trackedKey, setTrackedKey] = useState(keyStr);
-  if (trackedKey !== keyStr) {
-    setTrackedKey(keyStr);
-    setSnapshot(client.snapshotOf(options.queryKey));
-  }
-
   const staleTime = options.staleTime ?? DEFAULT_STALE_TIME;
   const refetchInterval = options.refetchInterval;
 
-  useEffect(() => {
-    const unsubscribe = client.subscribe(keyStr, () => setSnapshot(client.snapshotOf(optionsRef.current.queryKey)));
+  const subscribe = useCallback((notify: () => void) => {
+    // A hidden consumer must not disable another component's active poller.
+    if (!enabled) return () => undefined;
+    const unsubscribe = client.subscribe(keyStr, notify);
     const getInternal = (): InternalOptions => {
       const o = optionsRef.current;
       return {
@@ -353,19 +397,18 @@ export function useQuery<T>(client: QueryClient, options: UseQueryOptions<T>): U
       staleTime,
       refetchInterval,
     });
-    setSnapshot(client.snapshotOf(optionsRef.current.queryKey));
-    return () => {
-      unsubscribe();
-      client.deactivate(keyStr);
-    };
+    return unsubscribe;
   }, [client, keyStr, enabled, staleTime, refetchInterval]);
+
+  const current = () => enabled ? client.snapshotOf(options.queryKey) : IDLE_SNAPSHOT;
+  const snapshot = useSyncExternalStore(subscribe, current, current);
 
   // keepPreviousData placeholder support.
   const placeholder = options.placeholderData === 'keepPrevious';
   const previousRef = useRef<{ keyStr: string; data: T | undefined }>({ keyStr, data: undefined });
   let data = snapshot.data as T | undefined;
   let isPlaceholderData = false;
-  if (data === undefined && placeholder && previousRef.current.data !== undefined) {
+  if (enabled && data === undefined && placeholder && previousRef.current.data !== undefined) {
     data = previousRef.current.data;
     isPlaceholderData = true;
   }
@@ -387,7 +430,7 @@ export function useQuery<T>(client: QueryClient, options: UseQueryOptions<T>): U
     isFetching: snapshot.isFetching,
     isError,
     isPlaceholderData,
-    refetch: () => client.refetch(keyStr),
+    refetch: () => enabled ? client.refetch(keyStr) : Promise.resolve(),
   };
 }
 

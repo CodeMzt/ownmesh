@@ -144,7 +144,8 @@ export function parseProblem(status: number, bodyText: string, retryAfterHeader?
       return {
         type,
         code,
-        status: typeof body.status === 'number' ? body.status as number : status,
+        // The HTTP status decides session invalidation, not an advisory JSON field.
+        status,
         title: asString(body.title, code),
         detail: asString(body.detail, ''),
         instance: asString(body.instance, ''),

@@ -1,3 +1,4 @@
+import { useSelectionMarker } from './useSelectionMarker';
 import { useRef, type KeyboardEvent as ReactKeyboardEvent } from 'react';
 import { Icon, type IconName } from '@/components/icons';
 
@@ -20,6 +21,7 @@ export interface SegmentedControlProps<T extends string> {
 
 /** Single-select segmented control with roving tabindex and arrow-key support (06 §8.2). */
 export function SegmentedControl<T extends string>({ options, value, onChange, ariaLabel, className, size = 'md' }: SegmentedControlProps<T>) {
+  const marker = useSelectionMarker();
   const refs = useRef<Array<HTMLButtonElement | null>>([]);
 
   const focusAndSelect = (index: number) => {
@@ -64,6 +66,7 @@ export function SegmentedControl<T extends string>({ options, value, onChange, a
             onClick={() => onChange(option.value)}
             onKeyDown={(event) => onKeyDown(event, index)}
           >
+            {active && marker}
             {option.icon ? <Icon name={option.icon} size={15} /> : null}
             <span className="om-seg__label">{option.label}</span>
             {option.count !== undefined ? <span className="om-seg__count">{option.count}</span> : null}

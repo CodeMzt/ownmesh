@@ -3,6 +3,8 @@
 // Handles strict challenge binding validation, X.509 SPKI DER -> uncompressed point
 // extraction, and ASN.1 DER ECDSA -> raw 64-byte IEEE P1363 (r||s) conversion.
 
+import { sha256HexBytes } from './sha256';
+
 export const PAIRING_KEY_ALIAS: string = 'ownmesh.pairing.login.p256.v1';
 export const SSH_KEY_ALIAS: string = 'ownmesh.pairing.ssh.p256.v1';
 
@@ -82,22 +84,32 @@ function isValidScalar(bytes32: Uint8Array, offset: number): boolean {
 }
 
 // Extracts the uncompressed 65-byte P-256 point (0x04 || X || Y) from a 91-byte
-// X.509 SPKI DER buffer (HUKS exportKeyItem output) or a raw 65-byte point, and
-// encodes it as unpadded base64url (87 chars).
-export function parseP256PublicKeyPointB64Url(input: Uint8Array): string | null {
-  let point: Uint8Array;
+// X.509 SPKI DER buffer (HUKS exportKeyItem output) or a raw 65-byte point.
+function parseP256Point(input: Uint8Array): Uint8Array | null {
   if (input.length === 91) {
     for (let i = 0; i < P256_SPKI_PREFIX.length; i++) {
       if (input[i] !== P256_SPKI_PREFIX[i]) {
         return null;
       }
     }
-    point = input.subarray(26, 91);
-  } else if (input.length === 65 && input[0] === 0x04) {
-    point = input;
-  } else {
-    return null;
+    return input.subarray(26, 91);
   }
+  return input.length === 65 && input[0] === 0x04 ? input : null;
+}
+
+export interface PairingDigests {
+  login: string;
+  ssh: string;
+}
+
+export function pairingPointDigest(input: Uint8Array): string | null {
+  const point = parseP256Point(input);
+  return point === null ? null : sha256HexBytes(Array.from(point));
+}
+
+export function parseP256PublicKeyPointB64Url(input: Uint8Array): string | null {
+  const point = parseP256Point(input);
+  if (point === null) return null;
   const encoded: string = base64UrlEncode(point);
   return POINT_B64_RE.test(encoded) ? encoded : null;
 }
@@ -212,7 +224,9 @@ export function buildPairingMessage(
   }
   const base: string = 'OwnMesh v1\n' + origin + '\n' + purpose + '\n' + deviceId + '\n' + nonce;
   if (purpose === 'register') {
-    if (sshPublic === null || !POINT_B64_RE.test(sshPublic)) {
+    // A login-only repair does not replace the device's existing SSH key.
+    if (sshPublic === null) return base;
+    if (!POINT_B64_RE.test(sshPublic)) {
       return null;
     }
     return base + '\nssh-p256:' + sshPublic;

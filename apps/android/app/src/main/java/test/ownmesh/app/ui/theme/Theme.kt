@@ -39,9 +39,15 @@ val LocalOwnMeshReducedTransparency = staticCompositionLocalOf { false }
 
 /** Typography from tokens.json typography.styles; system fonts only, tabular numerals on data. */
 object OwnMeshType {
-    val display = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 36.sp, letterSpacing = (-0.6).sp)
-    val title1 = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 31.sp, letterSpacing = (-0.5).sp)
-    val title2 = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.4).sp)
+    private val displaySans = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold, fontSize = 32.sp, lineHeight = 36.sp, letterSpacing = (-0.6).sp)
+    private val displaySerif = displaySans.copy(fontFamily = FontFamily.Serif)
+    val display: TextStyle @Composable get() = if (OwnMeshTheme.colors.isDark) displaySans else displaySerif
+    private val title1Sans = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Bold, fontSize = 26.sp, lineHeight = 31.sp, letterSpacing = (-0.5).sp)
+    private val title1Serif = title1Sans.copy(fontFamily = FontFamily.Serif)
+    val title1: TextStyle @Composable get() = if (OwnMeshTheme.colors.isDark) title1Sans else title1Serif
+    private val title2Sans = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold, fontSize = 22.sp, lineHeight = 28.sp, letterSpacing = (-0.4).sp)
+    private val title2Serif = title2Sans.copy(fontFamily = FontFamily.Serif)
+    val title2: TextStyle @Composable get() = if (OwnMeshTheme.colors.isDark) title2Sans else title2Serif
     val title3 = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold, fontSize = 19.sp, lineHeight = 25.sp, letterSpacing = (-0.25).sp)
     val headline = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.SemiBold, fontSize = 16.sp, lineHeight = 22.sp, letterSpacing = (-0.15).sp)
     val body = TextStyle(fontFamily = FontFamily.Default, fontWeight = FontWeight.Normal, fontSize = 15.sp, lineHeight = 23.sp)
@@ -62,6 +68,7 @@ private val OwnMeshShapes = Shapes(
     extraLarge = RoundedCornerShape(OwnRadius.xl.dp),
 )
 
+@Composable
 private fun materialTypography(): Typography = Typography(
     displayLarge = OwnMeshType.display,
     headlineLarge = OwnMeshType.title1,
@@ -88,7 +95,7 @@ fun OwnMeshTheme(
     val materialColors = if (darkTheme) {
         darkColorScheme(
             primary = colors.accent,
-            onPrimary = colors.inkInverse,
+            onPrimary = colors.inkOnAccent,
             primaryContainer = colors.accentSoft,
             onPrimaryContainer = colors.inkPrimary,
             secondary = colors.inverse,
@@ -112,7 +119,7 @@ fun OwnMeshTheme(
     } else {
         lightColorScheme(
             primary = colors.accent,
-            onPrimary = colors.inkInverse,
+            onPrimary = colors.inkOnAccent,
             primaryContainer = colors.accentSoft,
             onPrimaryContainer = colors.inkPrimary,
             secondary = colors.inverse,

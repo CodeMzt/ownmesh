@@ -23,7 +23,8 @@ import { useI18n } from '@/i18n';
 import { PageHeader } from '@/app/layout/PageHeader';
 import { Link, useRouter } from '@/app/router';
 import { useRuntime, useStepUpRunner, useToasts } from '@/app/providers/runtime';
-import { createDeviceKey, deleteDeviceKey, isDeviceKeySupported, readDeviceKeyMetadata, signChallenge } from '@/platform/deviceKey';
+import { sha256Hex } from '@/lib/locator';
+import { base64UrlDecode, createDeviceKey, deleteDeviceKey, isDeviceKeySupported, readDeviceKeyMetadata, rememberDeviceKey, signChallenge } from '@/platform/deviceKey';
 import { isStepUpCancelled } from '@/stores/stepUp';
 import './security.css';
 
@@ -39,8 +40,14 @@ function auditActionLabel(action: string, t: ReturnType<typeof useI18n>['t']): s
   return t(KNOWN_AUDIT_ACTIONS.has(action) ? `audit.action.${action}` : 'audit.action.other');
 }
 
-function kindLabel(kind: string | null, t: ReturnType<typeof useI18n>['t']): string {
+function keyKindLabel(kind: string | null, t: ReturnType<typeof useI18n>['t']): string {
   switch (kind) {
+    case 'admin_login':
+      return t('security.loginKey');
+    case 'ssh_access':
+      return t('security.remoteKey');
+    case 'client':
+      return t('devices.kindClient');
     case 'target':
       return t('devices.kindTarget');
     case 'infrastructure':
@@ -48,7 +55,7 @@ function kindLabel(kind: string | null, t: ReturnType<typeof useI18n>['t']): str
     case 'proxy_only':
       return t('devices.kindProxyOnly');
     default:
-      return t('devices.kindClient');
+      return t('common.unknown');
   }
 }
 
@@ -262,6 +269,22 @@ function SessionsPanel() {
 /* ------------------------------------------------------------------------- */
 /* Trusted devices                                                            */
 /* ------------------------------------------------------------------------- */
+// Older browsers saved the public point but not the server-issued ID.
+// Keep labels out of this decision, even when only one key is listed.
+function browserKeyId(meta: ReturnType<typeof readDeviceKeyMetadata>, keys: TrustedDeviceKey[]) {
+  if (!meta) return null;
+  if (meta.registrationId) return meta.registrationId;
+  try {
+    const point = base64UrlDecode(meta.publicKey);
+    if (point.length !== 65 || point[0] !== 4) return null;
+    const fingerprint = sha256Hex(point);
+    const matches = keys.filter((k) => k.kind === 'admin_login' && k.publicPointSha256 === fingerprint);
+    return matches.length === 1 ? matches[0].id : null;
+  } catch {
+    return null;
+  }
+}
+
 function TrustedPanel() {
   const { t, locale } = useI18n();
   const { api, queryClient } = useRuntime();
@@ -272,13 +295,25 @@ function TrustedPanel() {
   const [revokeBusy, setRevokeBusy] = useState(false);
   const [revokeError, setRevokeError] = useState<string | null>(null);
 
-  const [localKey, setLocalKey] = useState(() => readDeviceKeyMetadata());
+  const [localKey, setLocalKey] = useState(() => __BUILD_TARGET__ === 'web' ? readDeviceKeyMetadata() : null);
+  const [forgetOpen, setForgetOpen] = useState(false);
+  const forgetLocal = async () => {
+    if (localKey) await deleteDeviceKey(localKey.deviceId);
+    setLocalKey(readDeviceKeyMetadata());
+    setForgetOpen(false);
+  };
   const [label, setLabel] = useState('');
   const [regBusy, setRegBusy] = useState(false);
   const [regError, setRegError] = useState<string | null>(null);
 
   const data = query.data;
   const keys = data?.keys ?? [];
+  const browserKey = browserKeyId(localKey, keys);
+  const [revokeTitle, revokeBody] = revokeTarget?.kind === 'ssh_access'
+    ? ['security.revokeRemoteKeyTitle', 'security.revokeRemoteKeyBody']
+    : revokeTarget?.kind === 'admin_login'
+      ? ['security.revokeLoginKeyTitle', 'security.revokeLoginKeyBody']
+      : ['security.revokeKeyTitle', 'security.revokeKeyBody'];
 
   const confirmRevoke = async () => {
     if (!revokeTarget || revokeBusy) return;
@@ -286,6 +321,9 @@ function TrustedPanel() {
     setRevokeError(null);
     try {
       await stepUp.run(() => api.trustedDevices.revoke(revokeTarget.id));
+      if (revokeTarget.kind === 'admin_login' && browserKey === revokeTarget.id) {
+        await forgetLocal();
+      }
       invalidateTrustedQueries(queryClient);
       toasts.success('security.revokeKeyDone');
       setRevokeTarget(null);
@@ -309,22 +347,27 @@ function TrustedPanel() {
     let createdKeyId: string | null = null;
     try {
       const challenge = await stepUp.run(() => api.pairing.challenge('register'));
-      let meta = readDeviceKeyMetadata();
-      if (!meta) {
-        const id = localKeyId();
-        meta = await createDeviceKey(id, label.trim());
-        createdKeyId = meta.deviceId;
+      // A different tab may have finished registering while we confirmed the password.
+      const existing = readDeviceKeyMetadata();
+      if (existing) {
+        setLocalKey(existing);
+        invalidateTrustedQueries(queryClient);
+        return;
       }
+      const meta = await createDeviceKey(localKeyId(), label.trim());
+      createdKeyId = meta.deviceId;
       const signature = await signChallenge(meta.deviceId, challenge.message);
-      await stepUp.run(() =>
+      const registered = await stepUp.run(() =>
         api.pairing.register({
           nonce: challenge.nonce,
-          public: meta!.publicKey,
+          public: meta.publicKey,
           signature,
           label: label.trim() || undefined,
         }),
       );
-      setLocalKey(meta);
+      if (registered.kind !== 'admin_login' || !registered.id) throw new Error('invalid_registration');
+      setLocalKey(rememberDeviceKey(meta, registered.id));
+      createdKeyId = null;
       invalidateTrustedQueries(queryClient);
       setLabel('');
       toasts.success('security.registered');
@@ -368,7 +411,10 @@ function TrustedPanel() {
                 <div className="sec-row__main">
                   <div className="sec-row__title-line">
                     <span className="sec-row__title om-truncate">{key.label ?? key.device ?? key.id}</span>
-                    <Badge tone="neutral">{kindLabel(key.kind, t)}</Badge>
+                    <Badge tone="neutral">{keyKindLabel(key.kind, t)}</Badge>
+                    {key.kind === 'admin_login' && key.id === browserKey ? (
+                      <Badge tone="ok">{t('security.thisBrowser')}</Badge>
+                    ) : null}
                   </div>
                   <dl className="sec-row__meta">
                     <div>
@@ -404,43 +450,59 @@ function TrustedPanel() {
         )}
       </section>
 
-      <section className="om-card" aria-labelledby="sec-register-title">
-        <div className="om-card__head">
-          <div>
-            <h2 id="sec-register-title" className="om-card__title">
-              {t('security.registerThisBrowser')}
-            </h2>
-            <p className="om-card__subtitle">{t('security.registerBody')}</p>
-          </div>
-        </div>
-        {localKey ? (
-          <Notice tone="info" icon="key">
-            {t('security.alreadyRegistered')}
-          </Notice>
-        ) : (
-          <form className="om-form sec-register-form" onSubmit={(e) => void registerBrowser(e)} noValidate>
-            {regError ? (
-              <Notice tone="danger" live>
-                <span data-testid="register-error">{t(regError)}</span>
-              </Notice>
-            ) : null}
-            <TextField
-              label={t('security.registerLabel')}
-              placeholder={t('security.registerLabelPlaceholder')}
-              value={label}
-              onChange={(event) => setLabel(event.target.value)}
-              maxLength={64}
-              hint={t('common.optional')}
-              disabled={regBusy}
-            />
-            <div className="sec-register-form__actions">
-              <Button type="submit" variant="secondary" icon="key" loading={regBusy} loadingLabel={t('common.working')} data-testid="register-browser">
-                {t('security.registerAction')}
-              </Button>
+      {__BUILD_TARGET__ === 'web' ? (
+        <section className="om-card" aria-labelledby="sec-register-title">
+          <div className="om-card__head">
+            <div>
+              <h2 id="sec-register-title" className="om-card__title">
+                {t('security.registerThisBrowser')}
+              </h2>
+              <p className="om-card__subtitle">{t('security.registerBody')}</p>
             </div>
-          </form>
-        )}
-      </section>
+          </div>
+          {localKey ? (
+            <>
+              <Notice tone="info" icon="key">{t('security.alreadyRegistered')}</Notice>
+              {data && !keys.some((key) => key.kind === 'admin_login' && key.id === browserKey) ? (
+                <Button variant="secondary" size="sm" onClick={() => setForgetOpen(true)}>
+                  {t('security.forgetLocal')}
+                </Button>
+              ) : null}
+              <ConfirmDialog
+                open={forgetOpen}
+                title={t('security.forgetLocalTitle')}
+                body={t('security.forgetLocalBody')}
+                confirmLabel={t('security.forgetLocal')}
+                tone="danger"
+                onConfirm={() => void forgetLocal()}
+                onCancel={() => setForgetOpen(false)}
+              />
+            </>
+          ) : (
+            <form className="om-form sec-register-form" onSubmit={(e) => void registerBrowser(e)} noValidate>
+              {regError ? (
+                <Notice tone="danger" live>
+                  <span data-testid="register-error">{t(regError)}</span>
+                </Notice>
+              ) : null}
+              <TextField
+                label={t('security.registerLabel')}
+                placeholder={t('security.registerLabelPlaceholder')}
+                value={label}
+                onChange={(event) => setLabel(event.target.value)}
+                maxLength={64}
+                hint={t('common.optional')}
+                disabled={regBusy}
+              />
+              <div className="sec-register-form__actions">
+                <Button type="submit" variant="secondary" icon="key" loading={regBusy} loadingLabel={t('common.working')} data-testid="register-browser">
+                  {t('security.registerAction')}
+                </Button>
+              </div>
+            </form>
+          )}
+        </section>
+      ) : null}
 
       <ConfirmDialog
         open={revokeTarget !== null}
@@ -450,8 +512,8 @@ function TrustedPanel() {
         onConfirm={() => void confirmRevoke()}
         busy={revokeBusy}
         tone="danger"
-        title={t('security.revokeKeyTitle', { name: revokeTarget?.label ?? revokeTarget?.device ?? revokeTarget?.id ?? '' })}
-        body={t('security.revokeKeyBody')}
+        title={t(revokeTitle, { name: revokeTarget?.label ?? revokeTarget?.device ?? revokeTarget?.id ?? '' })}
+        body={t(revokeBody)}
         confirmLabel={t('security.revokeKey')}
       >
         {revokeError ? (
@@ -595,7 +657,6 @@ export default function SecurityPage() {
     <>
       <PageHeader
         title={t('security.title')}
-        subtitle={t('security.subtitle')}
         actions={
           <Button variant="secondary" icon="refresh" onClick={refresh} loading={sessionsQuery.isFetching || trustedQuery.isFetching} loadingLabel={t('common.loading')}>
             {t('common.refresh')}
@@ -604,7 +665,7 @@ export default function SecurityPage() {
       />
       {quarantined ? <Notice tone="warn" icon="shield-alert">{t('quarantine.body')}</Notice> : null}
       <TabList tabs={tabs} value={activeTab} onChange={setTab} ariaLabel={t('security.tabsLabel')} idBase={idBase} />
-      <div role="tabpanel" id={tabPanelId(idBase, activeTab)} aria-labelledby={tabId(idBase, activeTab)} tabIndex={0} className="sec-panel">
+      <div key={activeTab} role="tabpanel" id={tabPanelId(idBase, activeTab)} aria-labelledby={tabId(idBase, activeTab)} tabIndex={0} className="sec-panel">
         {activeTab === 'sessions' ? <SessionsPanel /> : activeTab === 'trusted' ? <TrustedPanel /> : <AccountPanel />}
       </div>
     </>

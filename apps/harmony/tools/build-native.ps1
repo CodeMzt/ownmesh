@@ -49,6 +49,10 @@ if (-not [string]::IsNullOrWhiteSpace($Tags)) {
   $tagList = @($Tags -split '[\s,]+' | Where-Object { $_ -ne '' })
 }
 $expectFixture = $tagList -contains 'rfbfixture'
+$expectHuks = $tagList -contains 'ownmesh_huks'
+if ($expectFixture -and $expectHuks) {
+  throw 'HUKS builds (ownmesh_huks) must not be mixed with rfbfixture.'
+}
 if ($expectFixture) {
   if (-not $outProvided) {
     throw 'Fixture builds (-Tags rfbfixture) require an explicit separate -Out directory.'
@@ -113,7 +117,7 @@ foreach ($dir in @($scratch, $tmpRoot, $goWork, $goTmp,
 $env:GOTOOLCHAIN = 'local'
 $env:GOENV = 'off'
 $env:GOEXPERIMENT = ''
-$env:GOFLAGS = ''
+$env:GOFLAGS = '-p=1'
 $env:GOWORK = 'off'
 $env:GOTELEMETRY = 'off'
 $env:GOROOT = $OhosGo
@@ -154,6 +158,12 @@ foreach ($name in $abis) {
       throw "Fixture output directory already contains a non-fixture library: $core"
     }
   }
+  if ($expectHuks -and (Test-Path -LiteralPath $core)) {
+    $existing = [Text.Encoding]::ASCII.GetString([IO.File]::ReadAllBytes($core))
+    if ($existing.Contains($marker) -or $existing.Contains('rfbfixture')) {
+      throw "HUKS output directory already contains a fixture library: $core"
+    }
+  }
   $env:GOARCH = $goarch
   $env:CC = "$clang -target $triple --sysroot=$sysrootUnix -D__MUSL__"
   $env:CGO_CFLAGS = '-O2 -ftls-model=global-dynamic'
@@ -163,7 +173,7 @@ foreach ($name in $abis) {
   $ext = "-Wl,--version-script=$versionMapUnix -Wl,-soname,libmeshremote.so -Wl,-z,relro,-z,now,-z,noexecstack -Wl,-z,max-page-size=16384"
   $ldflags = "-s -w -linkmode external -extldflags '$ext'"
   $goArgs = @('build', '-mod=readonly', '-trimpath', '-buildmode=c-shared')
-  if (-not [string]::IsNullOrWhiteSpace($Tags)) { $goArgs += @('-tags', $Tags) }
+  if ($tagList.Count -gt 0) { $goArgs += @('-tags', ($tagList -join ',')) }
   $goArgs += @('-ldflags', $ldflags, '-o', $core, './cabi')
   Push-Location -LiteralPath $remoteGo
   try {
@@ -178,7 +188,11 @@ foreach ($name in $abis) {
   $cxxArgs = @(
     "--target=$triple", "--sysroot=$sysrootUnix",
     '-std=c++17', '-O2', '-fPIC', '-shared', '-fvisibility=hidden',
-    '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror',
+    '-fno-exceptions', '-fno-rtti', '-Wall', '-Wextra', '-Werror'
+  )
+  if ($expectHuks) { $cxxArgs += '-DOWNMESH_HUKS' }
+  if ($expectFixture) { $cxxArgs += '-DOWNMESH_RFB_FIXTURE' }
+  $cxxArgs += @(
     '-I', "$remoteGoUnix/include", '-I', $cppUnix,
     (Join-Path $cppDir 'ownmesh_napi.cpp'), (Join-Path $cppDir 'presenter.cpp'),
     '-L', $outDir.Replace('\', '/'), '-lmeshremote',
@@ -213,6 +227,14 @@ foreach ($name in $abis) {
       }
     } elseif ($markerCount -ne 0 -or $tagCount -ne 0) {
       throw "Fixture marker leaked into production build $lib"
+    }
+  }
+  if ($expectHuks) {
+    if ($exports -notmatch '(^|,)mesh_verify_inventory(,|$)') {
+      throw "HUKS build missing mesh_verify_inventory export: $core"
+    }
+    if ($needed -notmatch 'libhuks_ndk\.z\.so') {
+      throw "HUKS build missing libhuks_ndk.z.so dependency: $core"
     }
   }
   if ($expectFixture) {

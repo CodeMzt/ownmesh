@@ -6,6 +6,8 @@
 //! `SecurityResult == 0`, sends `ClientInit(shared=0)`, and validates `ServerInit`.
 //! Downstream, the loopback bridge speaks `None` security to the packaged patched noVNC.
 
+use std::future::Future;
+use std::time::Duration;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 
 use crate::credential::{vnc_auth_response, Credential};
@@ -14,6 +16,17 @@ use crate::protocol::{
     SECURITY_TYPE_NONE, SECURITY_TYPE_VNC_AUTH,
 };
 use crate::RfbError;
+
+// Bound each expected reply, rather than each TCP fragment. The desktop
+// also caps the whole negotiation so byte trickles cannot extend it forever.
+const REPLY_TIMEOUT: Duration = Duration::from_secs(8);
+
+async fn receive<T>(read: impl Future<Output = std::io::Result<T>>, field: &str) -> Result<T, RfbError> {
+    tokio::time::timeout(REPLY_TIMEOUT, read)
+        .await
+        .map_err(|_| RfbError::Transport(format!("waiting for {field} timed out")))?
+        .map_err(|e| RfbError::Transport(format!("reading {field}: {e}")))
+}
 
 const MAX_SECURITY_TYPES: usize = 64;
 const MAX_REFUSAL_REASON: usize = 1024;
@@ -37,10 +50,7 @@ where
 {
     // 1. Protocol version: server must send exactly RFB 003.008; client echoes the same.
     let mut version = [0u8; 12];
-    stream
-        .read_exact(&mut version)
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading server version: {e}")))?;
+    receive(stream.read_exact(&mut version), "server version").await?;
     if &version != RFB_VERSION_38 {
         return Err(RfbError::ProtocolError(format!(
             "unsupported server RFB version {:?}; only RFB 003.008 is accepted",
@@ -53,24 +63,14 @@ where
         .map_err(|e| RfbError::Transport(format!("writing client version: {e}")))?;
 
     // 2. Security types.
-    let count = stream
-        .read_u8()
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading security type count: {e}")))?;
+    let count = receive(stream.read_u8(), "security type count").await?;
     if count == 0 {
-        let reason_len = stream
-            .read_u32()
-            .await
-            .map_err(|e| RfbError::ProtocolError(format!("reading refusal length: {e}")))?
-            as usize;
+        let reason_len = receive(stream.read_u32(), "refusal length").await? as usize;
         if reason_len > MAX_REFUSAL_REASON {
             return Err(RfbError::ProtocolError("server refusal reason too long".into()));
         }
         let mut reason = vec![0u8; reason_len];
-        stream
-            .read_exact(&mut reason)
-            .await
-            .map_err(|e| RfbError::ProtocolError(format!("reading refusal reason: {e}")))?;
+        receive(stream.read_exact(&mut reason), "refusal reason").await?;
         return Err(RfbError::ProtocolError(format!(
             "server refused connection: {}",
             String::from_utf8_lossy(&reason)
@@ -81,10 +81,7 @@ where
         return Err(RfbError::ProtocolError("too many security types".into()));
     }
     let mut types = vec![0u8; count_usize];
-    stream
-        .read_exact(&mut types)
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading security types: {e}")))?;
+    receive(stream.read_exact(&mut types), "security types").await?;
     // Only VncAuth (2) may be selected. Type 1 (None) is never selected even when offered.
     if !types.contains(&SECURITY_TYPE_VNC_AUTH) {
         return Err(RfbError::ProtocolError(
@@ -98,10 +95,7 @@ where
 
     // 3. VncAuth challenge/response.
     let mut challenge = [0u8; 16];
-    stream
-        .read_exact(&mut challenge)
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading VncAuth challenge: {e}")))?;
+    receive(stream.read_exact(&mut challenge), "VncAuth challenge").await?;
     let response = vnc_auth_response(credential, &challenge);
     stream
         .write_all(&response[..])
@@ -109,10 +103,7 @@ where
         .map_err(|e| RfbError::Transport(format!("writing VncAuth response: {e}")))?;
 
     // 4. SecurityResult: 0 = OK, 1 = failed, 2 = too many attempts.
-    let result = stream
-        .read_u32()
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading SecurityResult: {e}")))?;
+    let result = receive(stream.read_u32(), "SecurityResult").await?;
     match result {
         0 => {}
         1 => return Err(RfbError::AuthRejected),
@@ -132,10 +123,7 @@ where
 
     // 6. ServerInit, read exactly and validate bounds before allocating the title.
     let mut fixed = [0u8; 24];
-    stream
-        .read_exact(&mut fixed)
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading ServerInit: {e}")))?;
+    receive(stream.read_exact(&mut fixed), "ServerInit").await?;
     let width = u16::from_be_bytes([fixed[0], fixed[1]]);
     let height = u16::from_be_bytes([fixed[2], fixed[3]]);
     let name_len = u32::from_be_bytes([fixed[20], fixed[21], fixed[22], fixed[23]]) as usize;
@@ -159,10 +147,7 @@ where
     }
     let _ = probe_header;
     probe.resize(24 + name_len, 0);
-    stream
-        .read_exact(&mut probe[24..])
-        .await
-        .map_err(|e| RfbError::ProtocolError(format!("reading ServerInit name: {e}")))?;
+    receive(stream.read_exact(&mut probe[24..]), "ServerInit name").await?;
     let (server_init, used) = parse_server_init(&probe)?;
     if used != probe.len() {
         return Err(RfbError::ProtocolError("ServerInit length mismatch".into()));
@@ -350,7 +335,7 @@ mod tests {
     }
 
     /// Real async handshake test over a tokio duplex stream with a fake VncAuth server.
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn upstream_vnc_auth_handshake_success_and_failures() {
         use crate::credential::derive_credential;
 
@@ -371,17 +356,20 @@ mod tests {
             stream.read_exact(&mut ver).await.unwrap();
             assert_eq!(&ver, RFB_VERSION_38);
             // Security list.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
             stream.write_all(&[types.len() as u8]).await.unwrap();
             stream.write_all(&types).await.unwrap();
             let mut chosen = [0u8; 1];
             stream.read_exact(&mut chosen).await.unwrap();
             assert_eq!(chosen[0], SECURITY_TYPE_VNC_AUTH);
             // Challenge + response.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
             stream.write_all(&challenge).await.unwrap();
             let mut response = vec![0u8; 16];
             stream.read_exact(&mut response).await.unwrap();
             assert_eq!(response, expected_response);
             // SecurityResult.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
             stream.write_all(&security_result.to_be_bytes()).await.unwrap();
             if security_result != 0 {
                 return;
@@ -391,6 +379,7 @@ mod tests {
             stream.read_exact(&mut client_init).await.unwrap();
             assert_eq!(client_init[0], 0, "client must send ClientInit shared=0");
             // ServerInit.
+            tokio::time::sleep(Duration::from_millis(3500)).await;
             let init = canonical_server_init(1280, 720, "work-pc");
             stream.write_all(&encode_server_init(&init)).await.unwrap();
             // Keep stream open until client drops; then it will EOF.
@@ -398,7 +387,8 @@ mod tests {
             let _ = stream.read(&mut sink).await;
         }
 
-        // Success path.
+        // Four healthy relay round trips total 14s, past the old 12s setup limit.
+        let started = tokio::time::Instant::now();
         let (client, server) = duplex(4096);
         let exp = expected_response.clone();
         let server_task = tokio::spawn(fake_server(
@@ -409,6 +399,7 @@ mod tests {
             exp,
         ));
         let auth = negotiate_upstream_rfb(client, &credential).await.unwrap();
+        assert!(started.elapsed() >= Duration::from_secs(14));
         assert_eq!(auth.server_init.width, 1280);
         assert_eq!(auth.server_init.height, 720);
         assert_eq!(auth.server_init.name, "work-pc");
@@ -416,6 +407,15 @@ mod tests {
         assert_eq!(auth.server_init_bytes.len(), 24 + "work-pc".len());
         drop(auth);
         server_task.await.unwrap();
+
+        // Partial bytes do not buy another reply window. A stall is a transport
+        // error, never an authentication rejection that could erase the credential.
+        let (client, mut server) = duplex(4096);
+        server.write_all(b"RFB ").await.unwrap();
+        let started = tokio::time::Instant::now();
+        let err = negotiate_upstream_rfb(client, &credential).await.err().unwrap();
+        assert!(matches!(err, RfbError::Transport(_)));
+        assert!(started.elapsed() >= REPLY_TIMEOUT && started.elapsed() < REPLY_TIMEOUT + Duration::from_secs(1));
 
         // None-only server is rejected before any auth response.
         let (client, server) = duplex(4096);

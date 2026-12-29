@@ -11,6 +11,7 @@ import test.ownmesh.app.domain.AccessMatrix
 import test.ownmesh.app.domain.AccessParty
 import test.ownmesh.app.domain.AccessRule
 import test.ownmesh.app.domain.ActivityItem
+import test.ownmesh.app.domain.ApiException
 import test.ownmesh.app.domain.BundleEnvelope
 import test.ownmesh.app.domain.BundlePurpose
 import test.ownmesh.app.domain.CredentialRotation
@@ -33,6 +34,7 @@ import test.ownmesh.app.domain.SessionsInfo
 import test.ownmesh.app.domain.TargetInfo
 import test.ownmesh.app.domain.TrafficPoint
 import test.ownmesh.app.domain.TrafficSnapshot
+import test.ownmesh.app.domain.TransportError
 import test.ownmesh.app.domain.TrustedDeviceKey
 import test.ownmesh.app.domain.TrustedDevicesInfo
 import java.time.Instant
@@ -248,7 +250,7 @@ fun normalizeActivity(array: JsonArray?): List<ActivityItem> = array?.mapNotNull
     )
 } ?: emptyList()
 
-fun normalizeDeviceList(raw: JsonElement, fetchedAt: Instant): DeviceListSnapshot {
+fun normalizeDeviceList(raw: JsonElement, fetchedAt: Instant, serverTime: Instant? = null): DeviceListSnapshot {
     val root = raw as? JsonObject
     val inventory = root?.obj("inventory")
     val stale = inventory?.bool("stale") ?: false
@@ -258,7 +260,7 @@ fun normalizeDeviceList(raw: JsonElement, fetchedAt: Instant): DeviceListSnapsho
         else -> JsonArray(emptyList())
     }
     val devices = array.mapNotNull { e -> (e as? JsonObject)?.let { normalizeDevice(it, stale, fetchedAt) } }
-    return DeviceListSnapshot(devices, inventory?.long("revision"), stale, fetchedAt)
+    return DeviceListSnapshot(devices, inventory?.long("revision"), stale, fetchedAt, serverTime)
 }
 
 fun normalizeBundleEnvelope(raw: JsonObject?): BundleEnvelope? {
@@ -400,9 +402,11 @@ fun normalizeSessions(raw: JsonObject): SessionsInfo {
 }
 
 fun normalizeTrustedDevices(raw: JsonObject): TrustedDevicesInfo {
-    val keys = raw.arr("keys")?.mapNotNull { e ->
-        val o = e as? JsonObject ?: return@mapNotNull null
-        val id = o.str("id") ?: return@mapNotNull null
+    // Absence from this list can retire a local key. Never turn a malformed list into an empty one.
+    fun invalid(): Nothing = throw ApiException(transport = TransportError.INVALID_RESPONSE)
+    val keys = (raw.arr("keys") ?: invalid()).map { e ->
+        val o = e as? JsonObject ?: invalid()
+        val id = o.str("id")?.takeIf { it.isNotBlank() } ?: invalid()
         TrustedDeviceKey(
             id = id,
             device = o.str("device"),
@@ -412,7 +416,7 @@ fun normalizeTrustedDevices(raw: JsonObject): TrustedDevicesInfo {
             createdAt = o.instant("created_at"),
             lastUsedAt = o.instant("last_used_at"),
         )
-    } ?: emptyList()
+    }
     return TrustedDevicesInfo(keys, raw.int("limit"))
 }
 

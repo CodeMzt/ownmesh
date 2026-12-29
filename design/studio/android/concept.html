@@ -1,0 +1,128 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1,viewport-fit=cover">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self' file:; img-src 'self' file:; style-src 'self' file: 'unsafe-inline'; connect-src 'none'">
+  <title>OwnMesh · Android · 静谧</title>
+  <link rel="stylesheet" href="concept.css">
+  <script src="../assets/trackpad.js" defer></script>
+  <script src="concept.js" defer></script>
+</head>
+<body>
+<svg aria-hidden="true" style="position:absolute;width:0;height:0">
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="m9 6 6 6-6 6"/></symbol>
+  <symbol id="monitor" viewBox="0 0 24 24"><rect x="2" y="4" width="20" height="14" rx="2"/><path d="M12 18v3m-4 0h8"/></symbol>
+  <symbol id="laptop" viewBox="0 0 24 24"><path d="M4 17V6q0-1 1-1h14q1 0 1 1v11M2 18h20l-1 2H3Z"/></symbol>
+  <symbol id="eye" viewBox="0 0 24 24"><path d="M2 12q10-15 20 0-10 15-20 0Z"/><circle cx="12" cy="12" r="3"/></symbol>
+  <symbol id="pointer" viewBox="0 0 24 24"><path d="m5 4 14 6.5-6.5 2L10 19zM13 13l6.4 6.4"/></symbol>
+  <symbol id="folder" viewBox="0 0 24 24"><path d="M2 7q0-1.7 1.8-1.7h5l2.6 2.5h8.8Q22 7.8 22 9.5v8.2q0 1.7-1.8 1.7H3.8Q2 19.4 2 17.7Z"/></symbol>
+  <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5zm9 0v5h5M9 12h6m-6 4h4"/></symbol>
+  <symbol id="cover" viewBox="0 0 24 24"><path d="M4 9V4h5m6 0h5v5m0 6v5h-5m-6 0H4v-5"/></symbol>
+  <symbol id="fit" viewBox="0 0 24 24"><path d="M4 9h5V4m6 0v5h5m0 6h-5v5m-6 0v-5H4"/></symbol>
+  <symbol id="scroll" viewBox="0 0 24 24"><path d="m7 8 5-5 5 5M7 16l5 5 5-5"/></symbol>
+  <symbol id="release" viewBox="0 0 24 24"><path stroke-width="2.8" d="M8 5v14m8-14v14"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="M5 5l14 14M5 19 19 5"/></symbol>
+  <symbol id="back" viewBox="0 0 24 24"><path d="M11 5 4 12l7 7M4 12h16"/></symbol>
+  <symbol id="history" viewBox="0 0 24 24"><path d="M3 10a9 9 0 1 1 2.4 8M3 5v5h5m4-3v5l3 2"/></symbol>
+</svg>
+<main>
+  <div class="system" aria-hidden="true">
+    <time>9:41</time>
+    <svg viewBox="0 0 62 16"><path d="M0 4q9-7 18 0L9 14ZM22 14 35 2v12ZM43 3h14q2 0 2 2v6q0 2-2 2H43q-2 0-2-2V5q0-2 2-2Z M60 6h1v4h-1Z"/></svg>
+  </div>
+  <section class="overview">
+    <header>
+      <div class="brand">
+        <svg viewBox="0 0 30 30"><path d="M24 7a12 12 0 1 0 2.5 12" stroke-width="3.3"/><circle cx="24" cy="7" r="4.1" fill="var(--brand)" stroke="none"/></svg>
+        OwnMesh
+      </div>
+      <button type="button" class="icon" id="menu" aria-label="更多选项"><svg viewBox="0 0 24 24"><path stroke-width="3.4" d="M12 5v.05M12 12v.05M12 19v.05"/></svg></button>
+    </header>
+    <div class="title">
+      <h1>我的电脑</h1>
+      <span><i></i>组网已连接</span>
+    </div>
+    <div class="space">
+      <article id="hero" data-state="ready">
+        <svg id="contours" aria-hidden="true" viewBox="0 0 258 218"></svg>
+        <div class="glint"></div>
+        <button type="button" id="study" class="target">
+          <span class="eyebrow"><svg><use href="#history"/></svg>上次使用</span>
+          <strong>书房电脑</strong>
+          <small>Windows 11<span class="sep">·</span>在线</small>
+        </button>
+        <div class="actions">
+          <button type="button" id="connect" class="primary"><svg><use href="#pointer"/></svg>远程控制</button>
+          <button type="button" id="files"><svg><use href="#folder"/></svg>文件</button>
+        </div>
+        <div class="progress" hidden>
+          <div class="focus"><svg><use href="#monitor"/></svg></div>
+          <strong>书房电脑</strong>
+          <small id="connection" role="status"></small>
+          <div class="actions">
+            <button type="button" class="primary" id="retry" hidden>重试</button>
+            <button type="button" id="cancel">取消</button>
+          </div>
+        </div>
+      </article>
+    </div>
+    <section class="others">
+      <h2>其他电脑</h2>
+      <button class="device" id="work">
+        <svg><use href="#monitor"/></svg>
+        <span><strong>工作站</strong><small>Ubuntu<span class="sep">·</span>仅查看</small></span>
+        <svg><use href="#arrow"/></svg>
+      </button>
+      <button class="device" disabled>
+        <svg><use href="#laptop"/></svg>
+        <span><strong>旅行笔记本</strong><small>Windows 11<span class="sep">·</span>离线</small></span>
+      </button>
+    </section>
+  </section>
+  <nav>
+    <svg class="rail-brand" viewBox="0 0 30 30" aria-label="OwnMesh"><path d="M24 7a12 12 0 1 0 2.5 12" stroke-width="3.3"/><circle cx="24" cy="7" r="4.1" fill="var(--brand)" stroke="none"/></svg>
+    <a aria-current="page" href="#hero"><span><svg viewBox="0 0 24 24"><path d="m3 10 9-7 9 7v10q0 1-1 1h-5v-7H9v7H4q-1 0-1-1Z" fill="currentColor" stroke-width="1.2"/></svg></span>首页</a>
+    <button type="button" id="devices"><span><svg viewBox="0 0 24 24"><path d="M12 5H4q-1 0-1 1v11h8m-10 2h10M15 8h6a1 1 0 0 1 1 1v10q0 1-1 1h-6q-1 0-1-1V9q0-1 1-1Zm2 9h2"/></svg></span>设备</button>
+    <button type="button" id="settings"><span><svg viewBox="0 0 24 24"><path d="M10 3h4l.8 2.4 2 .9 2.5-.8 2 3.5-1.7 2v2l1.7 2-2 3.5-2.5-.8-2 .9L14 21h-4l-.8-2.4-2-.9-2.5.8-2-3.5 1.7-2v-2L2.7 9l2-3.5 2.5.8 2-.9Z"/><circle cx="12" cy="12" r="3.25"/></svg></span>设置</button>
+  </nav>
+  <div class="gesture" aria-hidden="true"></div>
+</main>
+<dialog id="local">
+  <form method="dialog">
+    <header><h2></h2><button class="icon" value="close" aria-label="关闭"><svg><use href="#close"/></svg></button></header>
+    <section id="list"></section>
+    <output role="status" id="result"></output>
+  </form>
+</dialog>
+<dialog id="options">
+  <form method="dialog">
+    <header><h2>预览设置</h2><button class="icon" value="close" aria-label="关闭"><svg><use href="#close"/></svg></button></header>
+    <button value="theme">切换浅色 / 深色</button>
+    <button value="motion">切换减少动态</button>
+    <button value="fail">模拟连接失败</button>
+  </form>
+</dialog>
+<section id="viewer" hidden>
+  <header>
+    <button class="icon" id="exit" aria-label="结束会话"><svg><use href="#back"/></svg></button>
+    <strong id="hostname"></strong>
+    <span id="status" role="status">仅查看</span>
+    <button class="icon" id="portraitZoom" aria-label="铺满"><svg><use href="#cover"/></svg></button>
+  </header>
+  <div id="surface">
+    <div class="desk"></div>
+    <span class="point" hidden></span>
+    <span id="hint"></span>
+  </div>
+  <div class="commands" id="tools">
+    <button type="button" class="primary" id="control"><svg><use href="#pointer"/></svg><span><span id="verb">接管</span><span class="long">控制</span></span></button>
+    <button type="button" id="landscapeZoom"><svg><use href="#cover"/></svg><span>铺满</span></button>
+    <div id="wheel" aria-label="上下滑动滚动"><svg><use href="#scroll"/></svg></div>
+    <button type="button" id="end" aria-label="结束会话"><svg><use href="#close"/></svg><span>结束<span class="long">会话</span></span></button>
+    <button type="button" id="fold" aria-label="收起工具栏" aria-expanded="true"><svg><use href="#arrow"/></svg></button>
+  </div>
+  <div class="gesture" aria-hidden="true"></div>
+</section>
+</body>
+</html>

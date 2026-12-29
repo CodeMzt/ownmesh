@@ -1,5 +1,5 @@
 import { useMemo } from 'react';
-import { QrCapacityError, encodeQr, qrSvgPath } from '@/lib/qr';
+import { encodeQr, qrSvgPath } from '@/lib/qr';
 
 export interface QRCodeProps {
   /** The compact locator only — never a bundle, token, or membership key. */
@@ -17,22 +17,22 @@ export interface QRCodeProps {
 export function QRCode({ value, label, fallbackLabel, className }: QRCodeProps) {
   const result = useMemo(() => {
     try {
-      return { ok: true as const, matrix: encodeQr(value) };
-    } catch (error) {
-      if (error instanceof QrCapacityError) return { ok: false as const };
-      return { ok: false as const };
+      const matrix = encodeQr(value);
+      return { version: matrix.version, ...qrSvgPath(matrix) };
+    } catch {
+      return null;
     }
   }, [value]);
-  if (!result.ok) {
+  if (!result) {
     return (
       <p className={['om-qr-fallback', className].filter(Boolean).join(' ')} role="note">
         {fallbackLabel}
       </p>
     );
   }
-  const { path, viewBox } = qrSvgPath(result.matrix);
+  const { path, viewBox } = result;
   return (
-    <div className={['om-qr', className].filter(Boolean).join(' ')} data-qr-version={result.matrix.version}>
+    <div className={['om-qr', className].filter(Boolean).join(' ')} data-qr-version={result.version}>
       <svg viewBox={viewBox} role="img" aria-label={label} className="om-qr__svg" shapeRendering="crispEdges">
         <path d={path} fill="currentColor" />
       </svg>
