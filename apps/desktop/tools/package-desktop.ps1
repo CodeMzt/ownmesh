@@ -55,10 +55,10 @@ try {
   $bundleArg = $requestedBundles -join ','
   $buildStarted = [DateTime]::UtcNow
   $tauriArgs = @('build', '--config', $overlayConfig, '--no-sign', '--bundles', $bundleArg)
-  if (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
-    & cargo tauri @tauriArgs
-  } elseif (Test-Path -LiteralPath '.\node_modules\.bin\tauri.cmd') {
+  if (Test-Path -LiteralPath '.\node_modules\.bin\tauri.cmd') {
     & .\node_modules\.bin\tauri.cmd @tauriArgs
+  } elseif (Get-Command cargo-tauri -ErrorAction SilentlyContinue) {
+    & cargo tauri @tauriArgs
   } elseif (Get-Command tauri.cmd -CommandType Application -ErrorAction SilentlyContinue) {
     & tauri.cmd @tauriArgs
   } else {

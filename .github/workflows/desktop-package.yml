@@ -72,11 +72,6 @@ jobs:
           GOPROXY: "off"
           CGO_ENABLED: "0"
         run: go test -mod=readonly -trimpath -count=1 .
-      - name: Install Tauri CLI v2
-        shell: pwsh
-        run: |
-          cargo install tauri-cli --version "=2.13.0" --locked
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
       - name: Build shared web console assets
         shell: pwsh
         run: |
@@ -133,8 +128,6 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends libwebkit2gtk-4.1-dev libsecret-1-dev libayatana-appindicator3-dev librsvg2-dev libssl-dev patchelf
-      - name: Install Tauri CLI v2
-        run: cargo install tauri-cli --version "=2.13.0" --locked
       - name: Prepare shared web console and desktop dependencies
         run: |
           npm --prefix apps/web ci
@@ -144,7 +137,7 @@ jobs:
         working-directory: apps/desktop
         run: |
           config="$(node tools/prepare-overlay.mjs)"
-          cargo tauri build --config "$config" --no-sign --bundles deb,appimage
+          ./node_modules/.bin/tauri build --config "$config" --no-sign --bundles deb,appimage
       - name: Collect installers, metadata, and SHA256SUMS
         shell: bash
         run: |

@@ -53,7 +53,8 @@ The manual `desktop-package.yml` workflow builds unsigned Windows and Linux
 installers. Only the packaging commands below add the helper. Plain `cargo check`,
 `cargo test` and `cargo tauri dev` still work without staging it.
 
-Use Node 22+, Rust and Tauri CLI 2.13.0 with the platform's packaging tools.
+Use Node 22+, Rust and the platform's packaging tools. The desktop lockfile pins
+Tauri CLI 2.13.0, installed locally by `npm ci`.
 Prepare the frontend and Go module cache from `apps/desktop` on the build host.
 The Go download requires Go 1.27.5 and can be skipped with a trusted prebuilt pair.
 
@@ -74,7 +75,7 @@ For Linux, run the following in a POSIX shell from `apps/desktop`.
 
 ```sh
 config="$(node tools/prepare-overlay.mjs)" &&
-cargo tauri build --config "$config" --no-sign --bundles deb,appimage
+./node_modules/.bin/tauri build --config "$config" --no-sign --bundles deb,appimage
 ```
 
 The preparation script verifies the Go cache, builds with module downloads

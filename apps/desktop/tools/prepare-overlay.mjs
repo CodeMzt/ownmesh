@@ -63,7 +63,8 @@ if (values.prebuilt) {
   go(['mod', 'verify']);
   const flags = ['-mod=readonly', '-trimpath', '-buildvcs=false'];
   go(['build', ...flags, '-tags', tags, '-ldflags', '-s -w', '-o', exe, '.'], { GOOS, GOARCH });
-  go(['run', ...flags, 'notices.go', exe]);
+  // -trimpath removes the compiled-in toolchain root needed to find Go's LICENSE.
+  go(['run', ...flags, 'notices.go', exe], { GOROOT: go(['env', 'GOROOT']) });
 }
 if (GOOS === 'linux') chmodSync(exe, 0o755);
 
