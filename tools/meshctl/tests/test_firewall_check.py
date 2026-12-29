@@ -21,6 +21,15 @@ def states(root: Path, *, pending=False):
     return ctl, proxy
 
 
+def test_security_doctor_does_not_certify_stun_reachability(repo, tmp_path):
+    result = run_doctor(
+        config_path=repo / "deploy/deployment.example.toml", state_root=tmp_path,
+        runtime_root=tmp_path / "run", security=True,
+    )
+    stun = next(c for c in result["checks"] if c["code"] == "NET005")
+    assert stun["status"] == "skip" and "UDP 3478" in stun["message"]
+
+
 def test_doctor_missing_verifier_for_adopted_egress(tmp_path):
     states(tmp_path)
     result = run_doctor(state_root=tmp_path, runtime_root=tmp_path / "run")

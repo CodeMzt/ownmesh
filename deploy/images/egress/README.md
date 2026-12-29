@@ -12,11 +12,27 @@ docker build -t ownmesh-local/egress:dev -f deploy/images/egress/Dockerfile.data
 The first build uses Go 1.24.5. The second uses a digest-pinned Go 1.26.12
 builder. `build-upstreams.sh` checks the architecture-specific SHA-256 for
 Hysteria 2 `app/v2.14.0` and its license, verifies the GOST `v3.3.3` source
-archive, verifies the pinned `go-gost/x` dependency and checks the file digest
-before and after applying the tracked UDP accounting patch. It records both
-licenses, the patch, the GOST module inventory and built binary digests under
+archive, verifies the pinned `go-gost/x` dependency and checks the output
+digests after the UDP accounting and session termination patches. It records
+the licenses, patches, GOST module inventory and built binary digests under
 `/usr/share/doc/ownmesh/egress/`. The GOST version string is
-`3.3.3-ownmesh.1`. The repository carries no server executable.
+`3.3.3-ownmesh.2`. The repository carries no server executable.
+
+## Upgrading session revocation
+
+Update the data-plane image and `egress-ctl` together before upgrading the
+control plane. Preserve `X-OwnMesh-Egress-Generation` on internal auth
+responses. New proxy connections use a device-specific generation so that
+late cleanup cannot close a fresh login after password rotation or re-enable.
+Legacy sessions use the bare device ID. During a mixed-version upgrade,
+avoid re-enabling devices until the old authorization path has drained.
+
+Check for pending `egress_kick` jobs after upgrading. An old or unavailable
+proxy keeps cleanup pending. No listener is restarted. The controller checks
+once per second and verifies closure again outside the authentication window.
+Hysteria 2 consumes one kick per client ID on traffic. Multiple connections
+may need multiple checks, and idle clients may remain online until they send
+or receive traffic. New authentication is denied immediately on revocation.
 
 For an offline data-plane build, keep the digest-pinned builder or set
 `GOST_BUILD_IMAGE` to a trusted equivalent with the same exact Go toolchain,

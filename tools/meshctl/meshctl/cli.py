@@ -14,7 +14,7 @@ from .util import MeshctlError, print_err, redact, repo_root
 
 app = typer.Typer(
     name="meshctl",
-    help="OwnMesh operator CLI: config validate/render, bootstrap, keys, backup/restore, host-agent pins, doctor.",
+    help="OwnMesh operator CLI: up, config validate/render, bootstrap, keys, backup/restore, host-agent pins, doctor.",
     add_completion=False,
     no_args_is_help=True,
     pretty_exceptions_enable=False,
@@ -760,6 +760,7 @@ def host_agent_init(
     pins_out: Optional[Path] = typer.Option(None, "--pins-out", help="Export installation pin material only (not persisted policy-keys.json; never overwrites)."),
     secrets_dir: Optional[Path] = typer.Option(None, "--secrets-dir", help="Secrets dir containing keys-manifest.json (default: <paths.secrets_dir> or <state_root>/secrets)."),
     platform: str = typer.Option("linux", "--platform", help="linux or windows."),
+    resolve_internal: bool = typer.Option(False, "--resolve-internal", help="Use the adopted single-host control address without internal DNS (requires a current host agent)."),
     force: bool = typer.Option(False, "--force", help="Overwrite existing config output only (never overwrites --pins-out)."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
 ) -> None:
@@ -781,6 +782,7 @@ def host_agent_init(
             target_id=target_id,
             target_name=target_name,
             files_root=files_root,
+            resolve_internal=resolve_internal,
             force=force,
         )
     except MeshctlError as exc:
@@ -1066,7 +1068,7 @@ def doctor_cmd(
     runtime_root: Optional[Path] = typer.Option(None, "--runtime-root", help="Runtime root (default /run/ownmesh)."),
     backup_key_dir: Optional[Path] = typer.Option(None, "--backup-key-dir", help="Host-side backup key dir."),
     security: bool = typer.Option(False, "--security", help="Add security-mode checks (modes/ownership, exposure notes)."),
-    ops_url: Optional[str] = typer.Option(None, "--ops-url", help="If set, probe <ops-url>/healthz."),
+    ops_url: Optional[str] = typer.Option(None, "--ops-url", help="Check /healthz and /readyz on the local ops listener, including Headscale status."),
     profile: str = typer.Option("single-host", "--profile", help="Deployment profile for config validation."),
     json_out: bool = typer.Option(False, "--json", help="Emit JSON."),
 ) -> None:
@@ -1093,6 +1095,46 @@ def doctor_cmd(
         typer.echo(f"doctor: {'ok' if result['ok'] else 'FAILED'} ({s['ok']} ok, {s['warn']} warn, {s['fail']} fail, {s['skip']} skip)")
     if not result["ok"]:
         raise typer.Exit(int(result["exit_code"]))
+
+
+@app.command("up")
+def up_cmd(
+    domain: str = typer.Option(..., "--domain", help="Base DNS domain without a scheme or port."),
+    email: str = typer.Option(..., "--email", help="ACME contact email."),
+    image_lock: Optional[Path] = typer.Option(None, "--image-lock", help="Verified images.lock.toml from this build."),
+    dns_file: Optional[Path] = typer.Option(None, "--dns-file", help="Private RFC 2136 env file for first install."),
+    allow_unsigned: bool = typer.Option(False, "--allow-unsigned", help="Accept manually verified development images."),
+    password_stdin: bool = typer.Option(False, "--admin-password-stdin", help="Read the initial password from stdin."),
+    apply: bool = typer.Option(False, "--apply", help="Install or resume on the local Linux server."),
+    json_out: bool = typer.Option(False, "--json", help="Print a non-secret report."),
+) -> None:
+    """Preview or install a single control host, including the overlay and web console."""
+    from .up import up
+
+    try:
+        report = up(domain=domain, email=email, image_lock=image_lock, dns_file=dns_file, apply=apply,
+                    allow_unsigned=allow_unsigned, password_stdin=password_stdin)
+    except MeshctlError as exc:
+        _fail(exc)
+    except OSError as exc:
+        _fail(MeshctlError(f"cannot access installation files ({exc.strerror})", code="UP003"))
+    if json_out:
+        _emit_json(report)
+        return
+    typer.echo(f"Single host ({report['mode']})  {report['config']}")
+    typer.echo("Public DNS  " + ", ".join(report["public_dns"]))
+    typer.echo("Private console  " + report["admin"])
+    if not apply:
+        typer.echo("Preview only. No Docker or DNS checks, no writes. To install, supply a verified "
+                   "--image-lock and private --dns-file and add --apply on the server.")
+    else:
+        typer.echo(f"Control overlay  {report['address']}")
+        command = "./ownmesh" if (repo_root() / "ownmesh").is_file() else "meshctl"
+        typer.echo(f"Next, issue the first client privately: {command} device add --config {report['config']} "
+                   "--name work-pc --platform windows --bundle-out /root/first.json")
+        for warning in report["warnings"]:
+            typer.echo(f"warning: {warning}", err=True)
+    typer.echo("Egress stays off until firewall verification and registration.")
 
 
 @app.command("first-boot")
@@ -1141,6 +1183,8 @@ def first_boot_cmd(
             f"  Headscale API key: {key.get('status')} "
             f"(rotated={key.get('rotated')}, placeholder_rejected={key.get('placeholder_rejected')})"
         )
+        if ttl := key.get("issued_ttl"):
+            typer.echo(f"  New Headscale service credential valid for {ttl}. Plan maintenance before expiry.")
         infrastructure = report.get("infrastructure")
         if isinstance(infrastructure, dict):
             typer.echo(

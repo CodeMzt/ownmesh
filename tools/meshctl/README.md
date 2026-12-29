@@ -1,5 +1,7 @@
 # meshctl — OwnMesh operator CLI
 
+For a new control host, [single-host setup](../../deploy/SERVER.md) combines image preparation, bootstrap, DNS configuration and first boot. Preview with `meshctl up --domain example.test --email ops@example.test`. Apply requires an explicitly supplied release lock and DNS credentials. Egress registration remains separate.
+
 `meshctl` provides the operator-facing local helper commands implemented for M0.5/M2 from
 `docs/design/01 §6`, `02 §3/§5`, `04`, `10 §2–§5`, `12`, `14` and the G3/G4 decisions:
 configuration validation/rendering, first-install bootstrap, host-side key status/rotation
@@ -63,10 +65,18 @@ this table summarizes implemented behavior.
 | `meshctl egress adopt --state-root DIR --role control\|egress [--node-id ID] [--identity-out FILE]` | Discovers/adopts the infrastructure overlay identity and writes the non-secret, tamper-evident identity file used by split `egress join`. | 0, 1, 2 |
 | `meshctl egress join --state-root DIR [--bundle-dir DIR] [--identity-file FILE] [--join-token FILE] [--egress-ctl-bin PATH] [--dns-resolver IP:53 ...] [--control-overlay-ip IP ...]` | Implements the split bundle/identity flow: install handoff bundle and start overlay (`--bundle-dir` without identity), validate adopted identity/prefixes, verify firewall proof, render config, start/wait `egress-ctl`+`egress-proxy`, and poll registration to `active`. When `--join-token` supplies a replacement token, only `egress-ctl` is force-recreated (`--force-recreate --no-deps egress-ctl`) before the wait/start sequence so it reads the fresh token. | 0, 1, 2 |
 | `meshctl device add --config deployment.toml --name NAME --platform PLATFORM --bundle-out NEW_FILE [--profile single-host\|control] [--state-root DIR] [--json]` | Local first client only. Run after `first-boot --apply`. The control service signs and stores the enrollment. A retry for the same pending client returns identical unconsumed bytes until expiry. The private file is created exclusively. Reports include the fingerprint and admin URL. Use the console for later devices. | 0, 1, 2 |
-| `meshctl host-agent init-config --config deployment.toml --out FILE --target-id ID --target-name NAME --listen-address IP --files-root PATH [--pins-out FILE] [--secrets-dir DIR] [--platform linux\|windows]` | Emit the Go runtime config with embedded `initial_pins`. Supply a Headscale-assigned address and an absolute path on the target. `--pins-out` exports installation metadata only. Keep `policy-keys.json` under the agent's control. | 0, 1, 2 |
+| `meshctl host-agent init-config --config deployment.toml --out FILE --target-id ID --target-name NAME --listen-address IP --files-root PATH [--pins-out FILE] [--secrets-dir DIR] [--platform linux\|windows] [--resolve-internal]` | Emit the Go runtime config with embedded `initial_pins`. Supply a Headscale-assigned address and an absolute path on the target. `--pins-out` exports installation metadata only. Keep `policy-keys.json` under the agent's control. | 0, 1, 2 |
 | `meshctl host-agent verify-pins FILE` | Checks the CLI installation format only. It cannot validate the agent’s persisted state. | 0, 3 |
-| `meshctl doctor [--config ...] [--state-root ...] [--security] [--ops-url ...] [--json]` | Basic environment/state checks (`RUN`, `CFG`, `SEC`, `TLS`, `NET` codes): Python ≥3.12, Docker presence warning, config strict validation, secrets scan, `ops.token` absence from `auth-secrets`, token independence, runtime dir modes (G4-01), egress pin expiry, optional ops `/healthz` probe. Explicitly lists what it did **not** verify (real listeners, DNS, containers). | 0, 3 |
+| `meshctl doctor [--config ...] [--state-root ...] [--security] [--ops-url ...] [--json]` | Basic environment/state checks (`RUN`, `CFG`, `SEC`, `TLS`, `NET` codes): Python ≥3.12, Docker presence warning, config strict validation, secrets scan, `ops.token` absence from `auth-secrets`, token independence, runtime dir modes (G4-01), egress pin expiry, optional ops `/healthz` and `/readyz` checks. `NET004` reports the running control plane’s last Headscale result. See [credential recovery](../../docs/troubleshooting/server-and-maintenance.md#headscale-service-credential). Explicitly lists what it did **not** verify (real listeners, DNS, containers). | 0, 3 |
 | `egress register`, `egress status`, `meshctl device list/revoke`, `meshctl target list/enroll` | **Explicit placeholders** (exit 4): `egress register` is intentionally only an `egress-ctl` action; `egress status` and the `device`/`target` admin clients need the running control-plane admin API with Fresh session auth, which the current M0.5 CLI does not implement. (`egress join-token`, `egress adopt`, and `egress join` are implemented above.) | 4 |
+
+If the target cannot resolve the internal hostname, add `--resolve-internal` on the
+single-host control machine after first boot. This reads the adopted IPv4 from
+the matching, unedited render in `<state_root>/config`. The agent uses that
+address only for dialing and still verifies the original HTTPS hostname.
+For split deployments or an unavailable render, download the configuration
+from the admin console. Omit the flag for older agents that require DNS and
+reject the optional `internal_address` field.
 
 ### Exit codes
 

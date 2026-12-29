@@ -2,6 +2,14 @@
 .env
 .env.*
 !.env.example
+ownmesh-dns.env
+acme-dns.env
+host-agent.json
+deployment.toml
+images.lock.toml
+first.json
+ownmesh-server/
+ownmesh-server-linux-amd64.tar.gz*
 *.local.json
 *.local.yaml
 *.local.yml
@@ -47,6 +55,8 @@ apps/harmony/entry/libs/
 apps/android/**/build/
 apps/android/.idea/
 apps/android/local.properties
+apps/desktop/src-tauri/binaries/ownmesh-overlay-*
+apps/desktop/dist-packages/
 
 # Caddy modules build from committed fixed go.mod/go.sum/main.go sources.
 !deploy/images/caddy/build/

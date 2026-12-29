@@ -41,6 +41,7 @@ from .services import (
     firewall_matrix,
     render_headscale_yaml,
     render_overlay_join_template,
+    stun_ingress_notice,
 )
 from .util import (
     IS_WINDOWS,
@@ -432,6 +433,8 @@ def render_all(
         overlay_ipv4=adopted_overlay_ipv4 or "", overlay_ipv6=adopted_overlay_ipv6,
     )
     matrix = firewall_matrix(dep, profile=profile, dns_resolvers=dns_resolvers, control_ips=control_ips)
+    if notice := stun_ingress_notice(dep, profile):
+        result.warnings.append(notice)
     result.issues.extend(check_egress_plan(proxy_cfg, ctl_cfg, matrix))
     ctl_toml = toml_dumps(ctl_cfg, header_comment="egress-ctl runtime config — non-secret; UID 10003. Token values live only in read-only secret files.")
     nft = _egress_firewall(

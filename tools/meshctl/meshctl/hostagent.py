@@ -10,6 +10,7 @@ import re
 from pathlib import Path
 from typing import Any
 
+from .config import INTERNAL_URL_RE, deployment_lock_digest, validate_ipv4_cidr
 from .keys import load_manifest
 from .util import (
     MeshctlError,
@@ -240,6 +241,33 @@ def host_agent_config(
     }
 
 
+def _control_address(dep: dict[str, Any], origin: str, listen_address: str) -> str:
+    from .first_boot import _validate_adopted_node_identity
+    from .render import _existing_egress_identity
+
+    # Only single-host first boot renders the control node as the local egress identity.
+    directory = Path(dep.get("paths", {}).get("state_root", "/srv/ownmesh")) / "config"
+    node_id, v4, v6 = _existing_egress_identity(directory, "single-host", deployment_lock_digest(dep))
+    try:
+        _, v4, v6 = _validate_adopted_node_identity({"node_id": node_id, "ipv4": v4, "ipv6": v6})
+        net = validate_ipv4_cidr(dep.get("overlay", {}).get("ipv4_cidr", "100.64.0.0/16"))
+        address = ipaddress.IPv4Address(v4)
+        if (
+            INTERNAL_URL_RE.fullmatch(origin)
+            and address in net
+            and address not in (net.network_address, net.broadcast_address)
+            and str(ipaddress.ip_address(listen_address.strip())) not in (v4, v6)
+        ):
+            return v4
+    except (MeshctlError, ValueError):
+        pass
+    raise MeshctlError(
+        "cannot verify a distinct, adopted single-host control address for this HTTPS deployment",
+        code="HA001", exit_code=2,
+        hint="check the deployment and first-boot render, or download the host config from the admin console",
+    )
+
+
 def write_host_agent_artifacts(
     dep: dict[str, Any],
     *,
@@ -251,6 +279,7 @@ def write_host_agent_artifacts(
     target_id: str,
     target_name: str,
     files_root: str,
+    resolve_internal: bool = False,
     force: bool = False,
 ) -> dict[str, Any]:
     pins = build_initial_pins(secrets_dir)
@@ -263,6 +292,8 @@ def write_host_agent_artifacts(
         files_root=files_root,
         initial_pins=pins,
     )
+    if resolve_internal:
+        config["internal_address"] = _control_address(dep, config["internal_origin"], listen_address)
     config_out = Path(config_out)
     _check_output(config_out)
     if config_out.name.lower() in {"host_key", "host_key.pub"}:

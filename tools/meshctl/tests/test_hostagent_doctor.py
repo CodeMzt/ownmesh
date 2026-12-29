@@ -6,17 +6,22 @@ import json
 import os
 import shutil
 import subprocess
-from pathlib import Path
 
+import httpx
 import pytest
-from typer.testing import CliRunner
-
-from conftest import ADMIN_PASSWORD
 from meshctl.cli import app
+from meshctl.config import toml_dumps
 from meshctl.doctor import run_doctor
-from meshctl.hostagent import build_initial_pins, host_agent_config, verify_policy_keys, write_policy_keys
-from meshctl.keys import load_manifest, rotate_key
-from meshctl.util import MeshctlError, b64u_encode, json_dumps_pretty
+from meshctl.hostagent import (
+    build_initial_pins,
+    host_agent_config,
+    verify_policy_keys,
+    write_policy_keys,
+)
+from meshctl.keys import rotate_key
+from meshctl.render import render_all, write_render
+from meshctl.util import MeshctlError, json_dumps_pretty
+from typer.testing import CliRunner
 
 runner = CliRunner()
 
@@ -196,6 +201,52 @@ def test_cli_host_agent_init_and_verify(state_env, repo, tmp_path):
     assert res.exit_code == 3
 
 
+def test_cli_resolve_internal_requires_matching_single_host_render(state_env, tmp_path):
+    dep = state_env.dep
+    dep["paths"]["state_root"] = state_env.state.as_posix()
+    deployment = tmp_path / "deployment.toml"
+    deployment.write_text(toml_dumps(dep), encoding="utf-8")
+    directory = state_env.state / "config"
+    out = tmp_path / "agent.json"
+    args = [
+        "host-agent", "init-config", "--config", str(deployment), "--out", str(out),
+        "--secrets-dir", str(state_env.secrets), "--listen-address", "100.64.0.42",
+        "--target-id", "dev_work_pc", "--target-name", "work-pc", "--files-root", "/srv/share",
+    ]
+
+    def refuse():
+        result = runner.invoke(app, [*args, "--resolve-internal"])
+        assert result.exit_code == 2 and "admin console" in result.output
+        assert not out.exists()
+
+    def render_identity(address, profile="single-host"):
+        render = render_all(dep, profile=profile, egress_node_id="11", adopted_overlay_ipv4=address)
+        write_render(render, directory)
+
+    refuse()  # bootstrap has no adopted identity
+    render_identity("100.64.0.2", profile="egress")
+    refuse()
+    render_identity("100.65.0.2")  # outside this deployment's overlay
+    refuse()
+    render_identity("100.64.0.42")  # the target itself
+    refuse()
+
+    render_identity("100.64.0.2")
+    assert runner.invoke(app, args).exit_code == 0
+    legacy = json.loads(out.read_text(encoding="utf-8"))
+    assert "internal_address" not in legacy
+    out.unlink()
+    assert runner.invoke(app, [*args, "--resolve-internal"]).exit_code == 0
+    assert json.loads(out.read_text(encoding="utf-8")) == {**legacy, "internal_address": "100.64.0.2"}
+    out.unlink()
+    deployment.write_text(toml_dumps({**dep, "instance": {"domain": "other.test"}}), encoding="utf-8")
+    refuse()
+    deployment.write_text(toml_dumps(dep), encoding="utf-8")
+    with (directory / "egress" / "egress-ctl.toml").open("a", encoding="utf-8") as file:
+        file.write("# edited\n")
+    refuse()
+
+
 def test_cli_init_config_passes_go_check_config(state_env, repo, tmp_path):
     go_bin = shutil.which("go")
     if go_bin is None:
@@ -216,7 +267,7 @@ def test_cli_init_config_passes_go_check_config(state_env, repo, tmp_path):
             "--files-root", str(tmp_path / "shared"),
         ])
         assert res.exit_code == 0, res.output
-        chk = subprocess.run([str(binary), "-config", str(cfg), "-check-config"], capture_output=True, text=True, timeout=30)
+        chk = subprocess.run([str(binary), "-config", str(cfg), "-check-config"], check=False, capture_output=True, text=True, timeout=30)
         assert chk.returncode == 0, chk.stdout + chk.stderr
         assert f"listen={listen}" in chk.stdout
 
@@ -249,6 +300,49 @@ def test_doctor_clean_state_and_detections(state_env, repo, tmp_path):
     # missing config is skipped, not failed
     res = run_doctor(config_path=tmp_path / "missing.toml", state_root=tmp_path / "empty-state")
     assert any(c["code"] == "CFG002" and c["status"] == "skip" for c in res["checks"])
+
+
+@pytest.mark.parametrize(
+    ("http_status", "deps", "expected", "detail"),
+    [
+        (200, {"headscale": "degraded", "headscale_error": "auth_rejected"}, "fail", "credential"),
+        (200, {"headscale": "degraded", "headscale_error": "unreachable"}, "warn", "unreachable"),
+        (200, {"headscale": "degraded", "headscale_error": "timeout"}, "warn", "timed out"),
+        (200, {"headscale": "degraded", "headscale_error": "upstream"}, "warn", "unexpected response"),
+        (200, {"headscale": "degraded"}, "warn", "degraded"),
+        (200, {"headscale": "degraded", "headscale_error": "private-upstream-detail"}, "warn", "degraded"),
+        (200, {}, "warn", "unknown"),
+        (200, {"headscale": "ok"}, "ok", "Headscale"),
+        (503, {"headscale": "ok"}, "fail", "503"),
+    ],
+)
+def test_doctor_reports_headscale_after_liveness(monkeypatch, tmp_path, http_status, deps, expected, detail):
+    paths = []
+
+    def probe(_client, url):
+        paths.append(httpx.URL(url).path)
+        if paths[-1] == "/healthz":
+            return httpx.Response(200)
+        return httpx.Response(http_status, json={"status": "ok", "dependencies": deps})
+
+    monkeypatch.setattr(httpx.Client, "get", probe)
+    report = run_doctor(ops_url="http://127.0.0.1:8003/", runtime_root=tmp_path / "runtime")
+    assert paths == ["/healthz", "/readyz"]
+    check = next(c for c in report["checks"] if c["code"] == "NET004")
+    assert check["status"] == expected and detail in check["message"]
+    assert report["exit_code"] == (3 if expected == "fail" else 0)
+    assert "private-upstream-detail" not in json.dumps(report)
+
+
+def test_doctor_stops_at_unreachable_ops_and_hides_exception(monkeypatch, tmp_path):
+    def probe(_client, url):
+        assert url.endswith("/healthz")
+        raise httpx.ConnectError("private-upstream-detail")
+
+    monkeypatch.setattr(httpx.Client, "get", probe)
+    report = run_doctor(ops_url="http://127.0.0.1:8003", runtime_root=tmp_path / "runtime")
+    assert report["exit_code"] == 3
+    assert "private-upstream-detail" not in json.dumps(report)
 
 
 def test_cli_doctor_json_and_exit_codes(state_env, repo):

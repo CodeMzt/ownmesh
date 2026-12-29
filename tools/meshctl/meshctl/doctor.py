@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import os
 import platform
 import shutil
@@ -10,9 +9,12 @@ import sys
 from pathlib import Path
 from typing import Any
 
+import httpx
+
 from . import firewall_check
 from .config import load_deployment, validate_deployment_data
 from .keys import scan_keys
+from .services import stun_ingress_notice
 from .util import IS_WINDOWS, isoformat_z, now_utc, parse_iso8601, posix_mode, read_json
 
 CHECK_ORDER = {"fail": 0, "warn": 1, "ok": 2, "skip": 3}
@@ -20,6 +22,43 @@ CHECK_ORDER = {"fail": 0, "warn": 1, "ok": 2, "skip": 3}
 
 def _check(code: str, status: str, path: str, message: str, hint: str = "") -> dict[str, Any]:
     return {"code": code, "status": status, "path": path, "message": message, "hint": hint}
+
+
+def _readiness_check(client: httpx.Client, ops_url: str) -> dict[str, Any]:
+    """Use the running control plane's last observation without loading service credentials."""
+    try:
+        response = client.get(ops_url.rstrip("/") + "/readyz")
+        if response.status_code != 200:
+            return _check("NET004", "fail", ops_url, f"ops /readyz returned HTTP {response.status_code}", "check control-plane readiness and restore mode")
+        body = response.json()
+    except httpx.HTTPError:
+        return _check("NET004", "fail", ops_url, "ops /readyz unreachable")
+    except ValueError:
+        return _check("NET004", "warn", ops_url, "ops /readyz returned invalid JSON")
+
+    if not isinstance(body, dict) or body.get("status") != "ok":
+        return _check("NET004", "fail", ops_url, "ops /readyz did not confirm readiness")
+    deps = body.get("dependencies")
+    status = deps.get("headscale") if isinstance(deps, dict) else None
+    if status == "degraded":
+        reason = deps.get("headscale_error")
+        if reason == "auth_rejected":
+            return _check(
+                "NET004", "fail", ops_url, "Headscale rejected the control-plane API credential",
+                "check for an expired or revoked API key and confirm the running control plane loaded the current key",
+            )
+        if reason == "unreachable":
+            return _check("NET004", "warn", ops_url, "Headscale API unreachable", "check the local Headscale listener and connectivity")
+        if reason == "timeout":
+            return _check("NET004", "warn", ops_url, "Headscale API timed out", "check Headscale load and connectivity")
+        if reason == "upstream":
+            return _check("NET004", "warn", ops_url, "Headscale API returned an unexpected response", "check Headscale logs")
+        return _check("NET004", "warn", ops_url, "Headscale degraded", "check the control-plane and Headscale logs")
+    if status == "ok":
+        return _check("NET004", "ok", ops_url, "Last Headscale API operation succeeded")
+    if status in ("disabled", "fake"):
+        return _check("NET004", "skip", ops_url, "Headscale API checks disabled")
+    return _check("NET004", "warn", ops_url, "Headscale status unknown", "retry after the next presence refresh")
 
 
 def run_doctor(
@@ -65,6 +104,8 @@ def run_doctor(
                 checks.append(_check("CFG001", "fail", str(config_path), f"{len(errs)} configuration error(s): {errs[0].format_text()}", "run meshctl config validate --strict"))
             else:
                 checks.append(_check("CFG001", "ok", str(config_path), "deployment.toml passes strict schema + semantic validation"))
+                if security and (notice := stun_ingress_notice(dep, profile)):
+                    checks.append(_check(notice.code, "skip", notice.path, notice.message, notice.hint))
             if dep.get("paths", {}).get("state_root") and state_root is None:
                 state_root = Path(dep["paths"]["state_root"])
         except Exception as exc:  # noqa: BLE001
@@ -190,17 +231,16 @@ def run_doctor(
 
     # ---- network / ops reachability (only when explicitly asked) ----
     if ops_url:
-        import httpx
-
         try:
-            with httpx.Client(timeout=3.0) as client:
+            with httpx.Client(timeout=3.0, trust_env=False, follow_redirects=False) as client:
                 resp = client.get(ops_url.rstrip("/") + "/healthz")
-            if resp.status_code == 200:
-                checks.append(_check("NET001", "ok", ops_url, "ops /healthz responded 200"))
-            else:
-                checks.append(_check("NET001", "fail", ops_url, f"ops /healthz returned HTTP {resp.status_code}", "inspect control-plane logs"))
-        except httpx.HTTPError as exc:
-            checks.append(_check("NET001", "fail", ops_url, f"ops listener unreachable: {exc}", "ensure control-plane is running and ops_bind is loopback 127.0.0.1:8003"))
+                if resp.status_code == 200:
+                    checks.append(_check("NET001", "ok", ops_url, "ops /healthz responded 200"))
+                    checks.append(_readiness_check(client, ops_url))
+                else:
+                    checks.append(_check("NET001", "fail", ops_url, f"ops /healthz returned HTTP {resp.status_code}", "inspect control-plane logs"))
+        except (httpx.HTTPError, httpx.InvalidURL):
+            checks.append(_check("NET001", "fail", ops_url, "ops listener unreachable", "ensure control-plane is running and ops_bind is loopback 127.0.0.1:8003"))
         if security:
             checks.append(_check("NET002", "skip", "listeners", "listener/public-exposure scan (ss/firewall/DNS/real Caddy probes) requires the real Linux Compose stack; not verified in this environment"))
 

@@ -340,6 +340,7 @@ def test_headscale_config_yaml(rendered, example_dep):
     assert doc["derp"]["server"]["enabled"] is True
     assert doc["derp"]["server"]["region_code"] == "home"
     assert doc["derp"]["server"]["stun_listen_addr"] == "0.0.0.0:3478"
+    assert any(w.code == "NET005" and "UDP 3478" in w.message for w in rendered.warnings)
     assert doc["derp"]["urls"] == []
     assert doc["dns"]["magic_dns"] is True
     assert doc["dns"]["base_domain"] == "mesh.internal"
@@ -358,8 +359,25 @@ def test_headscale_custom_prefixes_and_stun_disabled(dep_copy):
     assert doc["prefixes"]["v4"] == "100.100.0.0/20"
     assert doc["prefixes"]["v6"] == "fd7a:115c:a1e0:ab00::/56"
     assert doc["derp"]["server"]["stun_listen_addr"] == ""
+    assert not any(w.code == "NET005" for w in res.warnings)
     control = tomllib.loads(res.files["control.toml"])
     assert control["mesh"]["cidrs"] == ["100.100.0.0/20", "fd7a:115c:a1e0:ab00::/56"]
+
+
+@pytest.mark.parametrize("profile,enabled", [("control", True), ("egress", True), ("control", False)])
+def test_stun_ingress_notice_only_on_control_host(dep_copy, profile, enabled):
+    dep_copy["control"]["egress_auth_url"] = "https://internal.example.test/internal/v1/egress/auth"
+    dep_copy["features"]["embedded_derp"] = enabled
+    dep_copy["ports"]["stun_udp"] = 3535
+    result = render_all(dep_copy, profile=profile)
+    server = yaml.safe_load(result.files["headscale/config.yaml"])["derp"]["server"]
+    assert server["stun_listen_addr"] == ("0.0.0.0:3535" if enabled else "")
+    plan = json.loads(result.files["deployment.lock.json"])
+    notices = [w for w in plan["warnings"] if w["code"] == "NET005"]
+    if enabled and profile == "control":
+        assert len(notices) == 1 and "UDP 3535" in notices[0]["message"]
+    else:
+        assert not notices
 
 
 def test_egress_configs_uid_split_and_stats_alignment(rendered):

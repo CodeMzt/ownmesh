@@ -173,6 +173,8 @@ class FakeDocker:
         self.calls: list[tuple[list[str], float, dict[str, str]]] = []
         self.headscale = headscale
         self.api_key = api_key
+        self.key_file: Path | None = None
+        self.mounted_key: str | None = None
         self.fail_apikeys = False
         self.malformed_apikeys = False
         self.local_backend_state = "Running"
@@ -190,6 +192,10 @@ class FakeDocker:
         call = list(argv)
         self.calls.append((call, timeout_s, dict(env)))
         if "app.adopt_infrastructure" in call:
+            # Adoption verifies the node through the running container's bind mount.
+            if self.headscale is not None and self.mounted_key not in self.headscale.valid_keys:
+                return fb.CommandResult(1, "", "ADOPT_INFRA_RUNTIME")
+
             def flag_value(name: str) -> str:
                 try:
                     return str(call[call.index(name) + 1])
@@ -247,6 +253,10 @@ class FakeDocker:
             and "--force-recreate" in call
         ):
             return fb.CommandResult(17, "", "reload failure canary hskey-secret-canary")
+        if "up" in call and "control-plane" in call and (self.mounted_key is None or "--force-recreate" in call):
+            # Plain compose up on an existing container keeps the old inode.
+            assert self.key_file is not None
+            self.mounted_key = self.key_file.read_text(encoding="ascii").strip()
         if (
             call[-1] == "overlay-client"
             and "up" in call
@@ -279,6 +289,7 @@ def _run(
     config_path: Path | None = None,
     host_preflight=None,
 ):
+    runner.key_file = state_env.state / "secrets" / "headscale.api_key"
     return fb.first_boot(
         config_path=config_path or state_env.dep_file,
         state_root=state_env.state,
@@ -520,6 +531,8 @@ def test_apply_generates_real_headscale_key_joins_overlay_and_adopts_identity(st
     api_calls = [argv for argv, _, _ in runner.calls if "apikeys" in argv]
     assert len(api_calls) == 1
     assert "/ko-app/headscale" in api_calls[0] and "apikeys" in api_calls[0] and "create" in api_calls[0]
+    assert api_calls[0][-2:] == ["--expiration", "2160h"]
+    assert report["headscale_api_key"]["issued_ttl"] == "2160h"
     assert all(API_KEY not in " ".join(argv) for argv, _, _ in runner.calls)
     assert all(NEW_PREAUTH not in " ".join(argv) for argv, _, _ in runner.calls)
     assert all(API_KEY not in json.dumps(env) and NEW_PREAUTH not in json.dumps(env) for _, _, env in runner.calls)
@@ -555,6 +568,7 @@ def test_apply_second_run_reuses_identity_without_duplicate_user_or_node(state_e
     second = _run(state_env, apply=True, runner=runner, headscale=headscale)
     assert second["headscale_api_key"]["verified"] is True
     assert second["headscale_api_key"]["rotated"] is False
+    assert "issued_ttl" not in second["headscale_api_key"]
     assert second["adopted"]["node_id"] == first["adopted"]["node_id"]
     assert second["adopted"]["reused_existing"] is True
     assert second["adopted"]["new_identity"] is False
@@ -599,6 +613,49 @@ def test_first_apply_boundedly_recreates_only_core_services_after_adoption(state
             assert 0 < timeout_s <= 60
     assert not (state / ".first-boot-reload.json").exists()
     assert "BEGIN PRIVATE KEY" not in json.dumps(report)
+
+
+@pytest.mark.parametrize("interrupted", [False, True])
+def test_expired_headscale_key_rebinds_control_plane_without_rejoining(state_env, interrupted):
+    headscale = FakeHeadscale(valid_keys={API_KEY})
+    headscale.add_node_on_overlay = True
+    runner = FakeDocker(headscale)
+    _run(state_env, apply=True, runner=runner, headscale=headscale)
+    config_before = tree_snapshot(state_env.state / "config")
+    marker = state_env.state / ".first-boot-reload.json"
+    runner.calls.clear()
+    runner.api_key = API_KEY + "-replacement"
+    headscale.valid_keys = {runner.api_key}  # The stored key now returns 401.
+    expected = ["control-plane"]
+    if interrupted:
+        # A previous Caddy reload is still outstanding when the key expires.
+        files = ["caddy/caddy.json"]
+        marker.write_text(json.dumps({"schema": 1, "services": ["caddy"], "files": files}), encoding="utf-8")
+        expected.append("caddy")
+        runner.fail_reload_service = "control-plane"
+        with pytest.raises(MeshctlError) as exc:
+            _run(state_env, apply=True, runner=runner, headscale=headscale)
+        assert exc.value.code == "FB010"
+        assert not _adopt_commands(runner)
+        assert json.loads(marker.read_text(encoding="utf-8")) == {
+            "schema": 1, "services": expected, "files": [*files, "secrets/headscale.api_key"]
+        }
+        assert sum("apikeys" in argv for argv, _, _ in runner.calls) == 1
+        runner.fail_reload_service = None
+        runner.calls.clear()
+
+    result = _run(state_env, apply=True, runner=runner, headscale=headscale)
+    assert sum("apikeys" in argv for argv, _, _ in runner.calls) == (0 if interrupted else 1)
+    assert [argv[-1] for argv in _reload_commands(runner)] == expected
+    assert result["core_reload"]["services"] == expected
+    adopt_idx = _call_index(runner, lambda a: "app.adopt_infrastructure" in a)
+    assert _call_index(runner, lambda a: "--force-recreate" in a and a[-1] == "control-plane") < adopt_idx
+    if interrupted:
+        assert _call_index(runner, lambda a: "--force-recreate" in a and a[-1] == "caddy") > adopt_idx
+    assert result["rendered_changed"] == []
+    assert tree_snapshot(state_env.state / "config") == config_before
+    assert headscale.preauth_calls == 1
+    assert not marker.exists()
 
 
 def test_interrupted_core_reload_is_resumed_on_reentry_without_recreating_identity(state_env):

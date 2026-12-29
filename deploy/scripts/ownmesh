@@ -1,0 +1,11 @@
+#!/bin/sh
+# Launcher inside the Linux amd64 server archive. Keep caller-relative file arguments.
+set -eu
+here=$(CDPATH='' cd -- "$(dirname -- "$0")" && pwd -P)
+export OWNMESH_REPO_ROOT="$here" PYTHONPATH="$here/tools/meshctl:$here/lib" PYTHONDONTWRITEBYTECODE=1
+unset PYTHONHOME
+if [ "${1:-}" = up ]; then
+    shift
+    set -- up --image-lock "$here/images.lock.toml" "$@"
+fi
+exec python3.12 -P -S -m meshctl "$@"

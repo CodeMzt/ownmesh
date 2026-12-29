@@ -1,5 +1,7 @@
 # OwnMesh reference deployment (`deploy/`)
 
+For a new server, start with the [single-host installer](SERVER.md). For an existing server, see [operations](../docs/self-hosting/operations.md).
+
 Everything here is **non-secret** and synthetic (`example.test`). Secrets, keys, tokens and the
 Argon2id verifier are generated per host by `meshctl bootstrap --apply` into the state root.
 No real domains, personal paths, credentials or private keys ship in this tree.

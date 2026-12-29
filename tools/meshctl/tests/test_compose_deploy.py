@@ -97,7 +97,9 @@ def test_control_plane_mounts_and_secrets_least_privilege(projects):
     assert not cp.get("cap_add")
     # healthcheck uses loopback ops liveness, never Caddy admin
     hc = " ".join(cp["healthcheck"]["test"])
-    assert "127.0.0.1:8003/healthz" in hc
+    assert "HTTPConnection('127.0.0.1', 8003," in hc
+    assert "request('GET', '/healthz')" in hc
+    assert "getresponse().status != 200" in hc
     assert "2019" not in hc
     # depends on migrations completing and supports the loopback listeners
     assert cp["depends_on"]["migrate"]["condition"] == "service_completed_successfully"

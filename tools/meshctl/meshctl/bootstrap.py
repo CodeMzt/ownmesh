@@ -821,6 +821,7 @@ def bootstrap(
         if rendered.firewall["plan"] == "blocked":
             rep.warnings.append("No usable firewall plan. Keep egress stopped until the generated policy is installed and verified.")
         render_report["warnings"] = [w.to_dict() for w in rendered.warnings]
+        rep.warnings.extend(w.message for w in rendered.warnings if w.code == "NET005")
         render_report["files"] = sorted(rendered.files)
         if apply:
             # Preserve the operator input next to rendered config.

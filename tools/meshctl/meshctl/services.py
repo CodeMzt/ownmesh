@@ -10,7 +10,7 @@ from typing import Any
 import yaml
 
 from .caddy import HEADSCALE_PIN
-from .config import DEFAULT_EGRESS_GID, Issue, error
+from .config import DEFAULT_EGRESS_GID, Issue, error, warning
 from .util import parse_duration
 
 ADOPTED_OVERLAY_PLACEHOLDER = "${OWNMESH_ADOPTED_OVERLAY_ADDRESS}"
@@ -22,14 +22,31 @@ EGRESS_STATE_DIR = "/var/lib/ownmesh/egress-state"
 NODE_ID_PLACEHOLDER = "${OWNMESH_EGRESS_NODE_ID}"
 
 
+def _stun_port(dep: dict[str, Any]) -> int:
+    if not dep.get("features", {}).get("embedded_derp", True):
+        return 0
+    return dep.get("ports", {}).get("stun_udp", 3478)
+
+
+def stun_ingress_notice(dep: dict[str, Any], profile: str) -> Issue | None:
+    """STUN binds on the control host, outside Caddy and the egress UID policy."""
+    port = _stun_port(dep)
+    if not port or profile not in ("single-host", "control"):
+        return None
+    return warning(
+        "NET005", "ports.stun_udp",
+        f"Headscale STUN needs inbound UDP {port} on the control host. Public reachability is unverified.",
+        "Check both host and provider firewalls and verify STUN from an external network.",
+    )
+
+
 def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
     inst = dep.get("instance", {})
     domain = inst.get("domain", "example.test")
     hs_host = inst.get("headscale_host", f"hs.{domain}")
     overlay = dep.get("overlay", {})
-    ports = dep.get("ports", {})
     features = dep.get("features", {})
-    stun_port = ports.get("stun_udp", 3478)
+    stun_port = _stun_port(dep)
     stun_addr = f"0.0.0.0:{stun_port}" if stun_port else ""
     config: dict[str, Any] = {
         "server_url": f"https://{hs_host}",
@@ -91,7 +108,7 @@ def render_headscale_config(dep: dict[str, Any]) -> dict[str, Any]:
 def render_headscale_yaml(dep: dict[str, Any]) -> str:
     header = (
         f"# OwnMesh Headscale configuration — rendered by meshctl; pinned Headscale v{HEADSCALE_PIN}.\n"
-        "# Loopback-only HTTP API/DERP; public exposure is exclusively Caddy's hs vhost allowlist.\n"
+        "# Caddy fronts HTTP and DERP. Enabled STUN receives UDP directly on the control host.\n"
         "# UNVERIFIED against the real pinned binary until M0.5 Compose/real-binary tests run.\n"
     )
     return header + yaml.safe_dump(render_headscale_config(dep), sort_keys=False, allow_unicode=True)

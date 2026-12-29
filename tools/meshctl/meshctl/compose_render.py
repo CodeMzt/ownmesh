@@ -158,8 +158,10 @@ def _control_plane_service() -> dict[str, Any]:
             [
                 "CMD",
                 "python",
+                "-IS",
                 "-c",
-                "import sys,urllib.request; sys.exit(0 if urllib.request.urlopen('http://127.0.0.1:8003/healthz', timeout=2).status == 200 else 1)",
+                "import http.client; c = http.client.HTTPConnection('127.0.0.1', 8003, timeout=2); "
+                "c.request('GET', '/healthz'); raise SystemExit(c.getresponse().status != 200)",
             ]
         ),
         "restart": "unless-stopped",

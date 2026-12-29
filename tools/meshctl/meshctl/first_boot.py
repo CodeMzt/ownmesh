@@ -56,7 +56,7 @@ DEFAULT_POLL_INTERVAL_S = 0.5
 CONTROL_DEVICE_ID = "dev_control"
 CONTROL_HEADSCALE_USER = "om-dev-control"
 CONTROL_OVERLAY_HOSTNAME = "ownmesh-control"
-HEADSCALE_API_KEY_EXPIRY = "24h"
+HEADSCALE_API_KEY_EXPIRY = "2160h"  # 90 days for the control-plane service only.
 PREAUTH_TTL_S = 900
 OVERLAY_UID = 20003
 OVERLAY_GID = 20003
@@ -64,6 +64,7 @@ TUN_DEVICE_PATH = Path("/dev/net/tun")
 UNPRIVILEGED_PORT_START_PATH = Path("/proc/sys/net/ipv4/ip_unprivileged_port_start")
 CADDY_MIN_BIND_PORT = 80
 PENDING_RELOAD_FILE = ".first-boot-reload.json"
+HEADSCALE_KEY_RELOAD_FILE = "secrets/headscale.api_key"
 CORE_RELOAD_SERVICES = ("control-plane", "caddy")
 SERVICES_BY_RENDERED_FILE = {
     "control.toml": ("control-plane",),
@@ -1262,13 +1263,16 @@ def _services_for_changed_files(changed: list[str]) -> set[str]:
     return services
 
 
-def _reload_core_services(ctx: _Context, services: set[str], files: set[str]) -> dict[str, Any]:
-    remaining = [service for service in CORE_RELOAD_SERVICES if service in services]
-    if not remaining:
-        return {"id": "core-reload", "status": "not_required", "services": []}
-    _write_pending_reload(ctx, remaining, files)
+def _reload_core_services(
+    ctx: _Context, pending: set[str], files: set[str], *, before_adoption: bool = False
+) -> list[str]:
+    """Consume successful reloads, leaving unrelated work and failed attempts pending."""
     completed: list[str] = []
-    for service in list(remaining):
+    for service in CORE_RELOAD_SERVICES:
+        if service not in pending:
+            continue
+        if before_adoption and (service != "control-plane" or HEADSCALE_KEY_RELOAD_FILE not in files):
+            continue
         ctx.run_compose(
             [
                 "up",
@@ -1286,17 +1290,14 @@ def _reload_core_services(ctx: _Context, services: set[str], files: set[str]) ->
             cap_s=60,
         )
         completed.append(service)
-        remaining = [item for item in remaining if item != service]
-        if remaining:
-            _write_pending_reload(ctx, remaining, files)
+        pending.remove(service)
+        if service == "control-plane":
+            files.discard(HEADSCALE_KEY_RELOAD_FILE)
+        if pending:
+            _write_pending_reload(ctx, pending, files)
         else:
             _clear_pending_reload(ctx)
-    return {
-        "id": "core-reload",
-        "status": "completed",
-        "services": completed,
-        "files": sorted(set(files)),
-    }
+    return completed
 
 
 def _inspect_state_for_plan(ctx: _Context) -> dict[str, Any]:
@@ -1328,7 +1329,7 @@ def _inspect_state_for_plan(ctx: _Context) -> dict[str, Any]:
         {
             "id": "headscale-api-key",
             "status": "planned",
-            "description": "verify existing key against loopback Headscale or replace placeholder with a real API key",
+            "description": "verify the service key against loopback Headscale and replace a placeholder or rejected key",
         },
         {"id": "core-start", "status": "planned", "description": "wait for migrate/control-plane/caddy/headscale health"},
         ca_action,
@@ -1351,7 +1352,7 @@ def _inspect_state_for_plan(ctx: _Context) -> dict[str, Any]:
                 "resume pending bounded core reload for "
                 + ", ".join(pending_reload["services"])
                 if pending_reload
-                else "boundedly recreate only control-plane/caddy with rendered config when adoption or config changes require it"
+                else "recreate only affected core services after adoption, config changes or service key replacement"
             ),
         },
     ]
@@ -1588,6 +1589,10 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             key = ""
     else:
         key = ""
+    rendered_identity = state["rendered_identity"]
+    pending = state["pending_reload"] or {}
+    services_to_reload = set(pending.get("services", ()))
+    files_to_reload = set(pending.get("files", ()))
     rotated = False
     if not existing_verified:
         result = ctx.run_compose(
@@ -1611,6 +1616,13 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             raise _error("FB005", "generated Headscale API key did not authenticate to local Headscale")
         key = raw
         rotated = True
+        if rendered_identity.get("adopted"):
+            # Atomic replacement leaves a running container bound to the old file.
+            # Checkpoint before writing so a retry with a valid key still rebinds it.
+            # Initial adoption already schedules both core services below.
+            services_to_reload.add("control-plane")
+            files_to_reload.add(HEADSCALE_KEY_RELOAD_FILE)
+            _write_pending_reload(ctx, services_to_reload, files_to_reload)
     if rotated or not _credential_permissions_ok(
         ctx.secrets_dir / "headscale.api_key", uid=ctx.root_uid, gid=ctx.root_gid
     ):
@@ -1747,6 +1759,8 @@ def _apply(ctx: _Context) -> dict[str, Any]:
         )
         new_identity = True
 
+    # Even an unchanged adoption verifies the node using the container's mounted key.
+    reloaded = _reload_core_services(ctx, services_to_reload, files_to_reload, before_adoption=True)
     infrastructure = _adopt_control_infrastructure(ctx, adopted)
     actions.append(
         {
@@ -1774,7 +1788,6 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             "FB011",
             "actual-address configuration render failed: " + "; ".join(issue.format_text() for issue in render_errors[:4]),
         )
-    rendered_identity = state["rendered_identity"]
     identity_transition = (
         not rendered_identity.get("adopted")
         or rendered_identity.get("node_id") != adopted["node_id"]
@@ -1782,13 +1795,10 @@ def _apply(ctx: _Context) -> dict[str, Any]:
         or rendered_identity.get("ipv6") != adopted["ipv6"]
     )
     preview_changed = _preview_render_changes(rendered, ctx.config_dir)
-    services_to_reload = set(CORE_RELOAD_SERVICES) if identity_transition else set()
+    if identity_transition:
+        services_to_reload.update(CORE_RELOAD_SERVICES)
     services_to_reload.update(_services_for_changed_files(preview_changed))
-    pending = state["pending_reload"]
-    pending_services = set(pending["services"]) if pending else set()
-    pending_files = set(pending["files"]) if pending else set()
-    services_to_reload.update(pending_services)
-    files_to_reload = pending_files | set(preview_changed)
+    files_to_reload.update(preview_changed)
     if services_to_reload:
         _write_pending_reload(ctx, services_to_reload, files_to_reload)
     try:
@@ -1796,7 +1806,13 @@ def _apply(ctx: _Context) -> dict[str, Any]:
     except OSError as exc:
         raise _error("FB011", "rendered configuration could not be written") from exc
     actions.append({"id": "render", "status": "completed", "changed": changed})
-    reload_action = _reload_core_services(ctx, services_to_reload, files_to_reload)
+    reloaded.extend(_reload_core_services(ctx, services_to_reload, files_to_reload))
+    reload_action = {
+        "id": "core-reload",
+        "status": "completed" if reloaded else "not_required",
+        "services": reloaded,
+        **({"files": sorted(files_to_reload)} if reloaded else {}),
+    }
     actions.append(reload_action)
     warnings.extend(issue.message for issue in rendered.warnings if issue.code not in {"CFG092"})
     warnings.extend(
@@ -1841,6 +1857,7 @@ def _apply(ctx: _Context) -> dict[str, Any]:
             "configured": True,
             "placeholder_suspected": bool(key_state.get("placeholder_suspected")),
             "rotated": rotated,
+            **({"issued_ttl": HEADSCALE_API_KEY_EXPIRY} if rotated else {}),
             "placeholder_rejected": bool(key_state.get("placeholder_suspected") and rotated),
         },
         "adopted": {
